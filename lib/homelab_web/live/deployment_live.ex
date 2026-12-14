@@ -937,7 +937,9 @@ defmodule HomelabWeb.DeploymentLive do
     :exit, _ -> default
   end
 
-  defp percent_of(_part, 0), do: 0.0
+  # `==` rather than a literal `0` in the head: an idle window totals 0.0, which the
+  # pattern `0` does not match.
+  defp percent_of(_part, whole) when whole == 0, do: 0.0
   defp percent_of(part, whole), do: part / whole * 100
 
   defp load_resource_stats(socket) do
