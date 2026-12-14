@@ -1935,6 +1935,37 @@ defmodule HomelabWeb.DeploymentLiveTest do
       assert text_of(view, "#traffic-requests-value") == "200"
     end
 
+    test "a deployment with no requests in the window still opens", %{
+      conn: conn,
+      tenant: tenant,
+      template: template,
+      bypass: bypass
+    } do
+      serve_metrics(bypass, traefik_body(@service, 1200))
+
+      base = DateTime.utc_now() |> DateTime.add(-120, :second)
+
+      # Samples inside the window whose counters never move. The stored values are floats,
+      # so the window's request total is 0.0 rather than the integer 0 an empty window has.
+      for offset <- [0, 10, 20] do
+        Homelab.Telemetry.record_snapshot(
+          %{traefik: %{@service => %{requests_total: 1000, error_count: 10}}},
+          DateTime.add(base, offset, :second)
+        )
+      end
+
+      deployment = routed_deployment(tenant, template)
+
+      # Traffic is computed on mount whichever tab was asked for, so an error there takes
+      # down the settings form too.
+      {:ok, view, _html} = live(conn, ~p"/deployments/#{deployment.id}?tab=settings")
+      assert has_element?(view, "#settings-form")
+
+      render_click(view, "switch_tab", %{"tab" => "traffic"})
+      assert text_of(view, "#traffic-requests-value") == "0"
+      assert text_of(view, "#traffic-errors-value") == "0"
+    end
+
     test "an unreachable Traefik still renders the tab", %{
       conn: conn,
       tenant: tenant,
