@@ -5,6 +5,9 @@ defmodule HomelabWeb.SettingsLiveTest do
   import Homelab.Factory
   import Mox
 
+  alias Homelab.Backups.TargetConfig
+  alias Homelab.Backups.Targets.{LocalDisk, S3}
+
   setup :set_mox_global
   setup :verify_on_exit!
 
@@ -1627,6 +1630,53 @@ defmodule HomelabWeb.SettingsLiveTest do
 
       assert html =~ Homelab.Backups.Keys.fingerprint_of(key)
       refute html =~ Homelab.Backups.Keys.format(key)
+    end
+
+    # Submitted through the rendered form, so a field the page names differently from
+    # what the handler reads fails here rather than on the operator's screen.
+    test "saving a local-disk destination configures it", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/settings")
+      render_click(view, "switch_section", %{"section" => "backups"})
+
+      view
+      |> form("#backup-target-form", %{
+        "target" => %{"root" => "/media/backups", "compression" => "none"}
+      })
+      |> render_submit()
+
+      assert {:ok, LocalDisk, %{root: "/media/backups"}} = TargetConfig.resolve()
+      assert TargetConfig.compression() == :none
+      assert has_element?(view, "#backup-target-status", "Local disk")
+      assert has_element?(view, "#backup-target-form input[value='/media/backups']")
+    end
+
+    test "saving an S3 destination configures it, secret included", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/settings")
+      render_click(view, "switch_section", %{"section" => "backups"})
+      render_click(view, "select_backup_target_kind", %{"kind" => "s3"})
+
+      view
+      |> form("#backup-target-form", %{
+        "target" => %{
+          "s3_endpoint" => "https://s3.example.test",
+          "s3_bucket" => "homelab",
+          "s3_region" => "eu-west-1",
+          "s3_access_key_id" => "AKIDEXAMPLE",
+          "s3_secret_access_key" => "s3cr3t"
+        }
+      })
+      |> render_submit()
+
+      assert {:ok, S3,
+              %{
+                endpoint: "https://s3.example.test",
+                bucket: "homelab",
+                region: "eu-west-1",
+                access_key_id: "AKIDEXAMPLE",
+                secret_access_key: "s3cr3t"
+              }} = TargetConfig.resolve()
+
+      refute render(view) =~ "s3cr3t"
     end
 
     test "escrow state is reported, not implied", %{conn: conn} do

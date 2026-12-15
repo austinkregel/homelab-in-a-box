@@ -963,19 +963,22 @@ defmodule HomelabWeb.SettingsLive do
     |> assign(:backup_target_status, TargetConfig.resolve())
     |> assign(
       :backup_target_form,
-      to_form(%{
-        "kind" => Settings.get(keys.kind) || "local_disk",
-        "compression" => Settings.get(keys.compression) || "gzip",
-        "root" => Settings.get(keys.root) || "",
-        "s3_endpoint" => Settings.get(keys.s3.endpoint) || "",
-        "s3_bucket" => Settings.get(keys.s3.bucket) || "",
-        "s3_region" => Settings.get(keys.s3.region) || "",
-        "s3_prefix" => Settings.get(keys.s3.prefix) || "",
-        "s3_access_key_id" => Settings.get(keys.s3.access_key_id) || "",
-        # Never echoed back — a rendered secret is a secret in the page source.
-        "s3_secret_access_key" => "",
-        "s3_storage_class" => Settings.get(keys.s3.storage_class) || ""
-      })
+      to_form(
+        %{
+          "kind" => Settings.get(keys.kind) || "local_disk",
+          "compression" => Settings.get(keys.compression) || "gzip",
+          "root" => Settings.get(keys.root) || "",
+          "s3_endpoint" => Settings.get(keys.s3.endpoint) || "",
+          "s3_bucket" => Settings.get(keys.s3.bucket) || "",
+          "s3_region" => Settings.get(keys.s3.region) || "",
+          "s3_prefix" => Settings.get(keys.s3.prefix) || "",
+          "s3_access_key_id" => Settings.get(keys.s3.access_key_id) || "",
+          # Never echoed back — a rendered secret is a secret in the page source.
+          "s3_secret_access_key" => "",
+          "s3_storage_class" => Settings.get(keys.s3.storage_class) || ""
+        },
+        as: :target
+      )
     )
   end
 
@@ -1130,7 +1133,6 @@ defmodule HomelabWeb.SettingsLive do
           for={@backup_target_form}
           id="backup-target-form"
           phx-submit="save_backup_target"
-          as={:target}
           class="space-y-4"
         >
           <div class="flex gap-2">
