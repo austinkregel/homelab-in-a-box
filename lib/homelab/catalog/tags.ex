@@ -2,143 +2,121 @@ defmodule Homelab.Catalog.Tags do
   @moduledoc """
   Which versions of an image an operator can actually choose.
 
-  `list_tags/2` has been declared on `Homelab.Behaviours.ContainerRegistry` and
-  implemented by every registry driver since they were written, and nothing ever
-  called it — the version picker's backend existed before the picker did. This
-  module is the missing caller: it maps an image reference to the driver that hosts
-  it and asks that driver what tags exist.
+  Asks the image's own registry through the OCI Distribution API
+  (`Homelab.Registries.Distribution`), so every registry the daemon can pull from can
+  be listed -- Docker Hub, GHCR, lscr.io, Quay, ECR Public, self-hosted -- with the
+  same credentials the daemon pulls with. This replaced per-vendor drivers: GitHub's
+  packages API refused anonymous callers even for public images, so GHCR never listed
+  without a token, and Docker Hub's tag API stops anonymous paging at 1,000 tags.
 
-  Two rules it exists to enforce:
+  ## Order
 
-    * **Never raise.** A tag list is a convenience on top of a free-text field. A
-      registry that is slow, rate-limiting, unreachable, or returning a shape the
-      driver did not expect must degrade to "no list available", never take out the
-      Settings page the operator is trying to fix something else on.
-    * **Never claim support it does not have.** A driver that does not advertise
-      `:list_tags`, a self-hosted registry, an unrecognised host, or a digest-pinned
-      ref all resolve to `{:error, :unsupported}` — which the UI renders as "type a
-      tag" rather than as a failure.
+  The registry lists tags in its own order (usually lexical, without dates), so the
+  order here is by version, via `Homelab.Catalog.ImageTag` and Composer's comparison:
+
+    1. tags of the **same variant** as the one deployed, newest version first -- the
+       choices that are a version change rather than a different image;
+    2. versioned tags of other variants, newest first;
+    3. tags that name no version (`latest`, `bookworm`, commit hashes), alphabetically.
+
+  A deployed tag that names no version (`latest`) says nothing about its variant, so
+  no variant is preferred and every versioned tag is ordered by version alone.
+
+  ## Prereleases
+
+  Alpha, beta, RC and dev tags are left out unless asked for, because someone on a
+  stable release is not choosing between it and a beta. The default comes from the
+  deployed tag: a deployment already on a prerelease sees prereleases.
+
+  ## Failure
+
+  `{:error, :unsupported}` means there is nothing to ask: a digest-pinned or malformed
+  reference. Anything else is a registry that was asked and did not answer, and is
+  returned as such -- the page shows it, and the free-text field still works.
+
+  Which client is asked is `config :homelab, :registry_client` (default
+  `Homelab.Registries.Distribution`), so tests never reach a real registry unless they
+  point one at a fake.
   """
 
-  alias Homelab.Catalog.ImageRef
-  alias Homelab.Config
+  alias Homelab.Catalog.{ImageRef, ImageTag, Version}
+  alias Homelab.Registries.Distribution
 
-  # Registry APIs page; the drivers ask for 50. Showing every tag of a busy image is
-  # not useful anyway — an operator picking a version wants the recent ones.
   @default_limit 50
 
   @doc """
-  Tags available for an image reference, newest first.
+  Tags available for an image reference, ordered as described in the moduledoc.
 
-  Returns `{:error, :unsupported}` when the ref's registry has no tag API we can
-  use, and `{:error, reason}` when the registry was asked and did not answer.
+  Options: `:limit` (default #{@default_limit}); `:prereleases` (default
+  `prereleases_by_default?(image_ref)`).
   """
   @spec available_for(String.t(), keyword()) ::
-          {:ok, [Homelab.Catalog.TagInfo.t()]} | {:error, :unsupported | term()}
+          {:ok, [ImageTag.t()]} | {:error, :unsupported | Distribution.error()}
   def available_for(image_ref, opts \\ []) when is_binary(image_ref) do
-    with {:ok, repo} <- repo_for(image_ref),
-         {:ok, driver} <- driver_for(image_ref),
-         {:ok, tags} <- safe_list_tags(driver, repo, opts) do
-      {:ok, tags |> Enum.filter(&taggable?/1) |> sort_newest_first() |> take(opts)}
+    if supported?(image_ref) do
+      with {:ok, session} <- client().connect(image_ref),
+           {:ok, tags} <- client().tags(session) do
+        current = current(image_ref)
+        prereleases? = Keyword.get(opts, :prereleases, current.prerelease?)
+
+        {:ok,
+         tags
+         |> Enum.map(&ImageTag.parse/1)
+         |> Enum.reject(&(not prereleases? and ImageTag.prerelease?(&1)))
+         |> order(current.tag)
+         |> Enum.take(Keyword.get(opts, :limit, @default_limit))}
+      end
+    else
+      {:error, :unsupported}
     end
   end
 
   @doc """
-  The registry driver that hosts an image ref, if it can list tags.
-
-  Public because the UI needs to know whether to offer a picker at all before it
-  spends a request finding out.
+  Whether `available_for/2` lists prereleases when not told: true when the deployed
+  tag is itself one.
   """
-  @spec driver_for(String.t()) :: {:ok, module()} | {:error, :unsupported}
-  def driver_for(image_ref) when is_binary(image_ref) do
-    driver_id = Config.registry_for_image(image_ref)
+  @spec prereleases_by_default?(String.t()) :: boolean()
+  def prereleases_by_default?(image_ref) when is_binary(image_ref),
+    do: current(image_ref).prerelease?
 
-    # `Code.ensure_loaded?/1` before `function_exported?/3`: in a release, modules
-    # load lazily and `function_exported?/3` answers FALSE for a module that simply
-    # has not been loaded yet. Config.active_driver/2 documents the same trap.
-    Config.registries()
-    |> Enum.find(fn mod ->
-      Code.ensure_loaded?(mod) and
-        function_exported?(mod, :driver_id, 0) and
-        mod.driver_id() == driver_id and
-        lists_tags?(mod)
-    end)
-    |> case do
-      nil -> {:error, :unsupported}
-      mod -> {:ok, mod}
-    end
+  defp current(image_ref) do
+    tag = ImageTag.parse(ImageRef.tag(image_ref) || "latest")
+    %{tag: tag, prerelease?: ImageTag.prerelease?(tag)}
   end
 
-  @doc "True when a tag picker can be offered for this reference at all."
-  @spec supported?(String.t()) :: boolean()
+  @doc """
+  True when the reference names a tag whose siblings can be listed: it parses and is
+  not pinned to a digest. Says nothing about whether the registry will answer.
+  """
+  @spec supported?(String.t() | nil) :: boolean()
   def supported?(image_ref) when is_binary(image_ref) do
-    match?({:ok, _}, repo_for(image_ref)) and match?({:ok, _}, driver_for(image_ref))
+    match?({:ok, %{digest: nil}}, ImageRef.parse(image_ref))
   end
 
   def supported?(_image_ref), do: false
 
-  # --- Private ---
+  defp order(tags, current) do
+    {versioned, unversioned} = Enum.split_with(tags, &ImageTag.versioned?/1)
+    {same_variant, other_variant} = Enum.split_with(versioned, &(&1.variant == current.variant))
 
-  # A digest-pinned ref has no tag to move; ImageRef rejects it here rather than
-  # letting us ask a registry for tags we would not be able to apply.
-  defp repo_for(image_ref) do
-    case ImageRef.registry_repo(image_ref) do
-      {:ok, repo} -> {:ok, repo}
-      {:error, :invalid} -> {:error, :unsupported}
-    end
+    newest_first(same_variant) ++
+      newest_first(other_variant) ++ Enum.sort_by(unversioned, & &1.tag)
   end
 
-  defp lists_tags?(mod) do
-    function_exported?(mod, :capabilities, 0) and :list_tags in mod.capabilities()
+  # Ties (`8.3` and `8.3.0` normalize alike) keep the more specific tag first, then the
+  # newest build (`-ls301` before `-ls300`); tags equal in all of that (`1.0` and
+  # `1.0-alpine`) fall back to alphabetical.
+  defp newest_first(tags) do
+    Enum.sort(tags, fn a, b ->
+      case Version.compare(a.version, b.version) do
+        :gt -> true
+        :lt -> false
+        :eq when a.precision != b.precision -> a.precision > b.precision
+        :eq when a.build != b.build -> (a.build || -1) > (b.build || -1)
+        :eq -> a.tag <= b.tag
+      end
+    end)
   end
 
-  # A driver talks to a third party over the network. Req raises on some transport
-  # failures rather than returning them, and a driver's body-parsing clause can
-  # FunctionClauseError on an unexpected shape. Neither is worth a 500 on a page
-  # whose free-text field works regardless.
-  defp safe_list_tags(driver, repo, opts) do
-    case driver.list_tags(repo, opts) do
-      {:ok, tags} when is_list(tags) -> {:ok, tags}
-      {:error, reason} -> {:error, reason}
-      other -> {:error, {:unexpected, other}}
-    end
-  rescue
-    error -> {:error, {:exception, Exception.message(error)}}
-  catch
-    :exit, reason -> {:error, {:exit, reason}}
-    thrown -> {:error, {:throw, thrown}}
-  end
-
-  defp taggable?(%{tag: tag}) when is_binary(tag), do: String.trim(tag) != ""
-  defp taggable?(_), do: false
-
-  # Newest first, with undated tags last rather than dropped — GHCR and ECR both
-  # return entries with no usable timestamp, and a tag with no date is still a tag
-  # the operator may need.
-  defp sort_newest_first(tags) do
-    Enum.sort_by(tags, &sort_key/1, :desc)
-  end
-
-  defp sort_key(%{last_updated: value}), do: {dated?(value), timestamp(value)}
-
-  defp dated?(value), do: if(timestamp(value) == 0, do: 0, else: 1)
-
-  # `last_updated` is whatever the registry returned: Docker Hub and GHCR send an
-  # ISO8601 string, ECR sends an epoch number. Anything unparseable sorts as undated.
-  defp timestamp(%DateTime{} = dt), do: DateTime.to_unix(dt)
-  defp timestamp(value) when is_integer(value), do: value
-  defp timestamp(value) when is_float(value), do: trunc(value)
-
-  defp timestamp(value) when is_binary(value) do
-    case DateTime.from_iso8601(value) do
-      {:ok, dt, _offset} -> DateTime.to_unix(dt)
-      {:error, _reason} -> 0
-    end
-  end
-
-  defp timestamp(_value), do: 0
-
-  defp take(tags, opts) do
-    Enum.take(tags, Keyword.get(opts, :limit, @default_limit))
-  end
+  defp client, do: Application.get_env(:homelab, :registry_client, Distribution)
 end

@@ -98,24 +98,21 @@ defmodule Homelab.Catalog.ImageRef do
   end
 
   @doc """
-  The repository string a registry driver's `list_tags/2` expects.
+  The repository path the image's registry addresses it by, without the host.
 
-  Docker Hub's API namespaces official images under `library/`, so a bare `nginx`
-  must be sent as `library/nginx` — without it the tags endpoint 404s, which is why
-  a naive version picker appears to work for `linuxserver/sonarr` and silently fails
-  for every official image.
+  Docker Hub namespaces official images under `library/`, so a bare `nginx` must be
+  asked for as `library/nginx` — without it every registry endpoint 404s, which is why
+  a naive client appears to work for `linuxserver/sonarr` and silently fails for every
+  official image.
 
-  Returns `{:error, :invalid}` for a ref we cannot address, including digest-pinned
-  refs: those have no tag to list against.
+  Returns `{:error, :invalid}` for a ref that does not parse.
   """
   @spec registry_repo(String.t()) :: {:ok, String.t()} | {:error, :invalid}
   def registry_repo(ref) do
     with {:ok, parsed} <- parse(ref) do
-      cond do
-        parsed.digest -> {:error, :invalid}
-        docker_hub?(parsed.registry) -> {:ok, hub_repo(parsed.path)}
-        true -> {:ok, parsed.path}
-      end
+      if docker_hub?(parsed.registry),
+        do: {:ok, hub_repo(parsed.path)},
+        else: {:ok, parsed.path}
     end
   end
 

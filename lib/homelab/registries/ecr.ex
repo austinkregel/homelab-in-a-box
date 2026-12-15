@@ -18,7 +18,7 @@ defmodule Homelab.Registries.ECR do
   def description, do: "AWS Elastic Container Registry public gallery"
 
   @impl true
-  def capabilities, do: [:search, :list_tags]
+  def capabilities, do: [:search]
 
   @impl true
   def search(query, opts \\ []) do
@@ -66,46 +66,6 @@ defmodule Homelab.Registries.ECR do
   end
 
   @impl true
-  def list_tags(image, _opts \\ []) do
-    body = %{
-      "repositoryName" => image,
-      "maxResults" => 50
-    }
-
-    headers = [
-      {"content-type", "application/x-amz-json-1.1"},
-      {"x-amz-target", "SpencerFrontendService.DescribeImageTags"}
-    ]
-
-    case Req.post("#{base_url()}/", json: body, headers: headers) do
-      {:ok, %{status: 200, body: %{"imageTagDetails" => details}}} ->
-        tags =
-          Enum.map(details, fn d ->
-            %Homelab.Catalog.TagInfo{
-              tag: d["imageTag"],
-              digest: d["imageDigest"],
-              last_updated: d["imagePushedAt"],
-              size_bytes: d["imageSizeInBytes"],
-              architectures: []
-            }
-          end)
-
-        {:ok, tags}
-
-      {:ok, %{status: 200, body: body}} ->
-        # Some ECR versions return "imageTags" instead of "imageTagDetails"
-        tags = parse_image_tags(body)
-        {:ok, tags}
-
-      {:ok, %{status: status, body: body}} ->
-        {:error, {:http_error, status, body}}
-
-      {:error, reason} ->
-        {:error, reason}
-    end
-  end
-
-  @impl true
   def full_image_ref(name, tag), do: "public.ecr.aws/#{name}:#{tag}"
 
   # --- Private ---
@@ -137,18 +97,4 @@ defmodule Homelab.Registries.ECR do
 
   defp maybe_put(map, _key, nil), do: map
   defp maybe_put(map, key, value), do: Map.put(map, key, value)
-
-  defp parse_image_tags(%{"imageTagDetails" => details}) do
-    Enum.map(details, fn d ->
-      %Homelab.Catalog.TagInfo{
-        tag: d["imageTag"],
-        digest: d["imageDigest"],
-        last_updated: d["imagePushedAt"],
-        size_bytes: d["imageSizeInBytes"],
-        architectures: []
-      }
-    end)
-  end
-
-  defp parse_image_tags(_), do: []
 end

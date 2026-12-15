@@ -25,14 +25,6 @@ defmodule HomelabWeb.DeploymentHostPortsTest do
   setup :verify_on_exit!
 
   setup do
-    # Opening Settings asks the image's registry which tags exist. Nothing here reads
-    # that list, and the real Docker Hub driver answers by opening a TLS connection to
-    # hub.docker.com, so offer no registry at all: `Tags.supported?/1` is then false and
-    # the version field stays the free-text control it degrades to anyway.
-    previous_registries = Application.get_env(:homelab, :registries)
-    Application.put_env(:homelab, :registries, [])
-    on_exit(fn -> restore(:registries, previous_registries) end)
-
     Homelab.Mocks.Orchestrator
     |> stub(:deploy, fn _spec -> {:ok, "svc_1"} end)
     |> stub(:undeploy, fn _id -> :ok end)
@@ -70,9 +62,6 @@ defmodule HomelabWeb.DeploymentHostPortsTest do
 
     %{git: git}
   end
-
-  defp restore(key, nil), do: Application.delete_env(:homelab, key)
-  defp restore(key, value), do: Application.put_env(:homelab, key, value)
 
   defp save(conn, app, settings) do
     {:ok, view, _html} = live(conn, ~p"/deployments/#{app.id}")

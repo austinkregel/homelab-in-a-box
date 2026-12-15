@@ -103,15 +103,19 @@ config :homelab,
   # (`MetadataEnricher`), so each enricher is still tested directly against Bypass.
   image_inspector: Homelab.Catalog.Enrichers.ImageInspectorStub,
   repo_scanner: Homelab.Catalog.Enrichers.RepoScannerStub,
+  # Nor a real registry for the version picker: a deployment's Settings tab lists the
+  # image's tags on open. Tests that exercise listing point the real client at
+  # `Homelab.FakeRegistry`.
+  registry_client: Homelab.Registries.OfflineRegistryClient,
   # The URL check polls. Tests that stage an unreachable URL are asserting the timeout
   # path, and must not spend the production 90s doing it.
   verify_url_timeout_ms: 50,
   verify_url_interval_ms: 10,
   start_services: false,
-  # No registry driver by default, for the same reason: catalog search and the
-  # deployment settings tag list both call out to hub.docker.com the moment a driver
-  # is configured. Tests that exercise a driver install their own — either a stub
-  # module, or the real `Homelab.Registries.DockerHub` pointed at Bypass.
+  # No registry driver by default, for the same reason: catalog search calls out to
+  # hub.docker.com the moment a driver is configured. Tests that exercise a driver
+  # install their own — either a stub module, or the real
+  # `Homelab.Registries.DockerHub` pointed at Bypass.
   registries: [],
   # In-process copy (no helper container) so migration steps run against temp dirs.
   migrate_copy_engine: Homelab.Deployments.Migrate.LocalCopyEngine

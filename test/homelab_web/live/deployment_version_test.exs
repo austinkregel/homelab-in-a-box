@@ -9,35 +9,15 @@ defmodule HomelabWeb.DeploymentVersionTest do
   import Homelab.Factory
   import Mox
 
-  alias Homelab.Catalog.TagInfo
   alias Homelab.Deployments
+  alias Homelab.FakeRegistry
+  alias Homelab.Registries.Distribution
   alias Homelab.Repo
 
   @moduletag :capture_log
 
   setup :set_mox_global
   setup :verify_on_exit!
-
-  defmodule HubStub do
-    @moduledoc false
-    def driver_id, do: "dockerhub"
-    def capabilities, do: [:search, :list_tags]
-
-    def list_tags(_repo, _opts) do
-      {:ok,
-       [
-         %TagInfo{tag: "16.11.0", last_updated: "2026-01-01T00:00:00Z"},
-         %TagInfo{tag: "17.0.0", last_updated: "2026-06-01T00:00:00Z"}
-       ]}
-    end
-  end
-
-  defmodule ErroringStub do
-    @moduledoc false
-    def driver_id, do: "dockerhub"
-    def capabilities, do: [:list_tags]
-    def list_tags(_repo, _opts), do: {:error, {:http_error, 429}}
-  end
 
   setup do
     Homelab.Mocks.Orchestrator
@@ -54,20 +34,26 @@ defmodule HomelabWeb.DeploymentVersionTest do
     |> stub(:update_record, fn _zone, _id, _record -> {:ok, %{id: "rec_1"}} end)
     |> stub(:delete_record, fn _zone, _id -> :ok end)
 
-    previous_registries = Application.get_env(:homelab, :registries)
+    # Docker Hub, as far as Distribution can tell, is this fake.
+    registry =
+      FakeRegistry.start(%{"gitlab/gitlab-ce" => %{tags: ["16.11.0", "17.0.0", "17.1.0-rc1"]}})
+
+    previous_client = Application.get_env(:homelab, :registry_client)
     previous_domain = Application.get_env(:homelab, :base_domain)
-    Application.put_env(:homelab, :registries, [HubStub])
+    Application.put_env(:homelab, :registry_client, Distribution)
+    Application.put_env(:homelab, Distribution, docker_hub_url: registry.base_url)
     Application.put_env(:homelab, :base_domain, "test.local")
 
     on_exit(fn ->
-      restore(:registries, previous_registries)
+      restore(:registry_client, previous_client)
+      restore(Distribution, nil)
       restore(:base_domain, previous_domain)
     end)
 
     template = insert(:app_template, name: "GitLab", image: "gitlab/gitlab-ce:16.11.0")
     deployment = insert(:deployment, app_template: template, status: :running)
 
-    %{deployment: deployment, template: template}
+    %{deployment: deployment, template: template, registry: registry}
   end
 
   defp restore(key, nil), do: Application.delete_env(:homelab, key)
@@ -222,11 +208,32 @@ defmodule HomelabWeb.DeploymentVersionTest do
       assert Repo.reload!(deployment).image_override == nil
     end
 
-    test "a registry that will not answer degrades to the text field", %{
+    test "prereleases are hidden until asked for, and the switch says which", %{
       conn: conn,
       deployment: deployment
     } do
-      Application.put_env(:homelab, :registries, [ErroringStub])
+      view = settings_view(conn, deployment)
+      render_click(view, "start_settings_edit", %{})
+      render_async(view)
+
+      toggle = "#settings-prereleases-toggle"
+      assert has_element?(view, "#{toggle}[aria-checked=false]", "Prereleases: hidden")
+      assert has_element?(view, "[phx-value-tag='17.0.0']")
+      refute has_element?(view, "[phx-value-tag='17.1.0-rc1']")
+
+      view |> element(toggle) |> render_click()
+      render_async(view)
+
+      assert has_element?(view, "#{toggle}[aria-checked=true]", "Prereleases: shown")
+      assert has_element?(view, "[phx-value-tag='17.1.0-rc1']")
+    end
+
+    test "a registry that will not answer degrades to the text field", %{
+      conn: conn,
+      deployment: deployment,
+      registry: registry
+    } do
+      Bypass.down(registry.bypass)
 
       view = settings_view(conn, deployment)
       render_click(view, "start_settings_edit", %{})

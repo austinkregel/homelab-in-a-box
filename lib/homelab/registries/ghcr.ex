@@ -14,7 +14,7 @@ defmodule Homelab.Registries.GHCR do
 
   @impl true
   def capabilities do
-    base = [:search, :list_tags]
+    base = [:search]
     if configured?(), do: [:pull_auth | base], else: base
   end
 
@@ -32,25 +32,6 @@ defmodule Homelab.Registries.GHCR do
     with {:error, _} <- fetch_packages(org_url, headers, query),
          {:error, _} <- fetch_packages(user_url, headers, query) do
       {:error, :not_found}
-    end
-  end
-
-  @impl true
-  def list_tags(image, _opts \\ []) do
-    [owner | rest] = String.split(image, "/")
-    package = Enum.join(rest, "/")
-
-    if package == "" do
-      {:error, :invalid_image}
-    else
-      # Try orgs first, then users
-      org_url = "#{base_url()}/orgs/#{owner}/packages/container/#{package}/versions"
-      user_url = "#{base_url()}/users/#{owner}/packages/container/#{package}/versions"
-
-      with {:error, _} <- fetch_versions(org_url),
-           {:error, _} <- fetch_versions(user_url) do
-        {:error, :not_found}
-      end
     end
   end
 
@@ -150,38 +131,5 @@ defmodule Homelab.Registries.GHCR do
       deprecated?: false,
       auth_required?: false
     }
-  end
-
-  defp fetch_versions(url) do
-    headers = auth_headers()
-
-    case Req.get(url, headers: headers) do
-      {:ok, %{status: 200, body: body}} when is_list(body) ->
-        tags =
-          body
-          |> Enum.flat_map(fn version ->
-            metadata = version["metadata"] || %{}
-            container = metadata["container"] || %{}
-            tag_names = container["tags"] || []
-
-            Enum.map(tag_names, fn tag ->
-              %Homelab.Catalog.TagInfo{
-                tag: tag,
-                digest: version["name"],
-                last_updated: version["created_at"],
-                size_bytes: nil,
-                architectures: []
-              }
-            end)
-          end)
-
-        {:ok, tags}
-
-      {:ok, %{status: status}} ->
-        {:error, {:http_error, status}}
-
-      {:error, reason} ->
-        {:error, reason}
-    end
   end
 end

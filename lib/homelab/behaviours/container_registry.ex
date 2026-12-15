@@ -5,9 +5,13 @@ defmodule Homelab.Behaviours.ContainerRegistry do
   Registries are where container images are stored and pulled from
   (Docker Hub, GHCR, ECR). For curated app directories, see
   `Homelab.Behaviours.ApplicationCatalog`.
+
+  Listing an image's tags and reading its digest are not per-driver: every registry
+  serves the same OCI Distribution API, and `Homelab.Registries.Distribution` speaks it
+  for all of them.
   """
 
-  @type capability :: :search | :list_tags | :pull_auth
+  @type capability :: :search | :pull_auth
 
   @callback driver_id() :: String.t()
   @callback display_name() :: String.t()
@@ -16,8 +20,6 @@ defmodule Homelab.Behaviours.ContainerRegistry do
 
   @callback search(query :: String.t(), opts :: keyword()) ::
               {:ok, [Homelab.Catalog.CatalogEntry.t()]} | {:error, term()}
-  @callback list_tags(image :: String.t(), opts :: keyword()) ::
-              {:ok, [Homelab.Catalog.TagInfo.t()]} | {:error, term()}
   @callback full_image_ref(name :: String.t(), tag :: String.t()) :: String.t()
 
   @callback pull_auth_config() ::

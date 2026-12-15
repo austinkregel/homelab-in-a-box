@@ -27,22 +27,6 @@ defmodule Homelab.Registries.GHCRTest do
     end
   end
 
-  describe "list_tags/2" do
-    test "returns tags for a package" do
-      bypass = Bypass.open()
-      base_url = ApiServer.ghcr(bypass)
-      Application.put_env(:homelab, GHCR, base_url: base_url)
-      on_exit(fn -> Application.delete_env(:homelab, GHCR) end)
-
-      {:ok, tags} = GHCR.list_tags("myorg/myapp")
-      assert length(tags) > 0
-    end
-
-    test "returns error for invalid image format" do
-      assert {:error, :invalid_image} = GHCR.list_tags("no-slash")
-    end
-  end
-
   describe "full_image_ref/2" do
     test "constructs GHCR image reference" do
       assert GHCR.full_image_ref("myorg/myapp", "v1") == "ghcr.io/myorg/myapp:v1"
