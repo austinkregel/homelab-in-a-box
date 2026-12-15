@@ -138,8 +138,12 @@ defmodule Homelab.Catalog.ImageRefTest do
       assert {:ok, "hotio/sonarr"} = ImageRef.registry_repo("ghcr.io/hotio/sonarr:release")
     end
 
-    test "a digest-pinned ref has no tags to list" do
-      assert {:error, :invalid} = ImageRef.registry_repo("nginx@sha256:abc123")
+    test "a digest-pinned ref still names its repository" do
+      assert {:ok, "library/nginx"} = ImageRef.registry_repo("nginx@sha256:abc123")
+    end
+
+    test "a ref that does not parse is invalid" do
+      assert {:error, :invalid} = ImageRef.registry_repo("")
     end
   end
 

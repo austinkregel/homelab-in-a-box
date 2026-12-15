@@ -1,28 +1,22 @@
 defmodule Homelab.Catalog.Enrichers.ImageInspector do
   @moduledoc """
-  Inspects Docker images via the Registry V2 API to extract metadata
-  (ExposedPorts, Volumes, Env, Labels) without pulling the full image.
+  Reads an image's config blob from its registry to extract metadata (ExposedPorts,
+  Volumes, Env, Labels) without pulling the image.
 
-  Supports Docker Hub, GHCR, lscr.io (proxied Docker Hub), ECR Public, and any
-  other Registry V2 host named in the reference — including the self-hosted
-  registry at `Homelab.Config.registry_ref_prefix/0`.
+  The registry conversation -- finding the registry, authenticating, fetching the
+  manifest and blob -- is `Homelab.Registries.Distribution`'s, so this works against
+  any registry that serves the Distribution API: Docker Hub, GHCR, lscr.io, Quay, ECR
+  Public, GitLab's registry, and the self-hosted one.
   """
 
   require Logger
 
-  @docker_hub_registry "https://registry-1.docker.io"
-  @docker_hub_auth "https://auth.docker.io"
-  @ghcr_registry "https://ghcr.io"
-  @ecr_registry "https://public.ecr.aws"
+  alias Homelab.Registries.Distribution
 
-  # Hosts that are all names for Docker Hub's Registry V2 endpoint, plus lscr.io,
-  # which proxies it.
-  @docker_hub_hosts ~w(docker.io index.docker.io registry-1.docker.io lscr.io)
-
-  @manifest_v2 "application/vnd.docker.distribution.manifest.v2+json"
-  @manifest_list "application/vnd.docker.distribution.manifest.list.v2+json"
-  @oci_manifest "application/vnd.oci.image.manifest.v1+json"
-  @oci_index "application/vnd.oci.image.index.v1+json"
+  @single_image_manifests [
+    "application/vnd.docker.distribution.manifest.v2+json",
+    "application/vnd.oci.image.manifest.v1+json"
+  ]
 
   @type enrichment_result :: %{
           ports: [map()],
@@ -33,12 +27,11 @@ defmodule Homelab.Catalog.Enrichers.ImageInspector do
 
   @spec inspect(String.t()) :: {:ok, enrichment_result()} | {:error, term()}
   def inspect(full_ref) when is_binary(full_ref) do
-    {registry_url, auth_url, repo, tag} = parse_image_ref(full_ref)
-    Logger.info("[ImageInspector] Inspecting #{full_ref} → #{registry_url}/#{repo}:#{tag}")
+    Logger.info("[ImageInspector] Inspecting #{full_ref}")
 
-    with {:ok, token} <- fetch_auth_token(auth_url, repo, full_ref),
-         {:ok, config_digest} <- fetch_manifest(registry_url, repo, tag, token),
-         {:ok, config} <- fetch_config_blob(registry_url, repo, config_digest, token) do
+    with {:ok, session} <- Distribution.connect(full_ref),
+         {:ok, config_digest} <- config_digest(session),
+         {:ok, config} <- Distribution.json_blob(session, config_digest) do
       result = extract_metadata(config)
 
       Logger.info(
@@ -60,188 +53,31 @@ defmodule Homelab.Catalog.Enrichers.ImageInspector do
       {:error, {:inspect_failed, Exception.message(e)}}
   end
 
-  @doc false
-  def parse_image_ref(ref) do
-    ref = String.trim(ref)
-
-    {host, path} = split_registry_host(ref)
-    {registry_url, auth_url} = registry_for(host)
-    {repo, tag} = split_repo_tag(path)
-
-    repo = if host == nil and not String.contains?(repo, "/"), do: "library/#{repo}", else: repo
-
-    {registry_url, auth_url, repo, tag}
-  end
-
-  # The first segment is a registry host, not a Docker Hub namespace, only when it
-  # looks like one: it carries a dot (`registry.example.com`), carries a port
-  # (`host:5000`), or is literally `localhost`. `linuxserver/nextcloud` has none of
-  # those, so it stays a Hub namespace.
-  defp split_registry_host(ref) do
-    case String.split(ref, "/", parts: 2) do
-      [first, path] ->
-        if registry_host?(first), do: {first, path}, else: {nil, ref}
-
-      [_] ->
-        {nil, ref}
-    end
-  end
-
-  defp registry_host?(segment) do
-    segment == "localhost" or String.contains?(segment, ".") or String.contains?(segment, ":")
-  end
-
-  defp registry_for(nil), do: {docker_hub_registry(), docker_hub_auth()}
-  defp registry_for("ghcr.io"), do: {ghcr_registry(), ghcr_registry()}
-  defp registry_for("public.ecr.aws"), do: {ecr_registry(), nil}
-
-  defp registry_for(host) when host in @docker_hub_hosts,
-    do: {docker_hub_registry(), docker_hub_auth()}
-
-  # Any other host is its own Registry V2 endpoint, and issues its own tokens. This
-  # is the path the self-hosted registry (`Homelab.Config.registry_ref_prefix/0`)
-  # takes.
-  defp registry_for(host) do
-    url = registry_scheme(host) <> host
-    {url, url}
-  end
-
-  # Loopback registries are served over plain HTTP, the same default Docker applies
-  # to them.
-  defp registry_scheme("localhost"), do: "http://"
-  defp registry_scheme("localhost:" <> _), do: "http://"
-  defp registry_scheme("127.0.0.1" <> _), do: "http://"
-  defp registry_scheme(_), do: "https://"
-
-  # A tag can only follow the LAST "/". Splitting the whole path on its first colon
-  # instead would read the port out of `host:5000/library/alpine:latest` as the tag.
-  defp split_repo_tag(path) do
-    {prefix, name} =
-      case String.split(path, "/") do
-        [name] -> {"", name}
-        segments -> {Enum.join(Enum.drop(segments, -1), "/") <> "/", List.last(segments)}
-      end
-
-    case String.split(name, ":") do
-      [name] -> {prefix <> name, "latest"}
-      parts -> {prefix <> Enum.join(Enum.drop(parts, -1), ":"), List.last(parts)}
-    end
-  end
-
-  defp endpoints, do: Application.get_env(:homelab, __MODULE__, [])
-
-  defp docker_hub_registry, do: endpoints()[:docker_hub_url] || @docker_hub_registry
-  defp docker_hub_auth, do: endpoints()[:docker_hub_auth_url] || @docker_hub_auth
-  defp ghcr_registry, do: endpoints()[:ghcr_url] || @ghcr_registry
-  defp ecr_registry, do: endpoints()[:ecr_url] || @ecr_registry
-
-  defp fetch_auth_token(nil, _repo, _full_ref), do: {:ok, nil}
-
-  defp fetch_auth_token(auth_url, repo, full_ref) do
-    token_url =
-      cond do
-        auth_url == docker_hub_auth() ->
-          "#{auth_url}/token?service=registry.docker.io&scope=repository:#{repo}:pull"
-
-        auth_url == ghcr_registry() ->
-          "#{auth_url}/token?service=ghcr.io&scope=repository:#{repo}:pull"
-
-        true ->
-          "#{auth_url}/token?scope=repository:#{repo}:pull"
-      end
-
-    opts = [receive_timeout: 10_000] ++ basic_auth(full_ref)
-
-    case Req.get(token_url, opts) do
-      {:ok, %{status: 200, body: %{"token" => token}}} ->
-        {:ok, token}
-
-      {:ok, %{status: status, body: body}} ->
-        token_service_declined(auth_url, status, body)
-
-      {:error, reason} ->
-        {:error, {:auth_request_failed, reason}}
-    end
-  end
-
-  # Docker Hub and GHCR always run a token service, so anything but a token from
-  # them is the real failure and stops the walk here. A self-hosted or third-party
-  # registry need not run one at all — a plain Registry V2 serves manifests
-  # anonymously — so there we carry on unauthenticated and let the manifest
-  # request be the one that reports a 401.
-  defp token_service_declined(auth_url, status, body) do
-    if auth_url in [docker_hub_auth(), ghcr_registry()] do
-      {:error, {:auth_failed, status, body}}
-    else
-      {:ok, nil}
-    end
-  end
-
-  # The token endpoint hands out an ANONYMOUS token to an unauthenticated request
-  # even for a private repo — it just isn't valid for it, so the failure only shows
-  # up later as a 401/403 ("invalid token") on the manifest. Present the registry
-  # credentials here so the token comes back scoped to the private repo.
-  defp basic_auth(full_ref) do
-    case Homelab.Docker.RegistryAuth.auth_config_for_ref(full_ref) do
-      %{"username" => username, "password" => password} ->
-        [auth: {:basic, "#{username}:#{password}"}]
-
-      _ ->
-        []
-    end
-  end
-
-  defp fetch_manifest(registry_url, repo, tag, token) do
-    url = "#{registry_url}/v2/#{repo}/manifests/#{tag}"
-
-    accept =
-      Enum.join([@manifest_v2, @manifest_list, @oci_manifest, @oci_index], ", ")
-
-    headers = [{"accept", accept}]
-    headers = if token, do: [{"authorization", "Bearer #{token}"} | headers], else: headers
-
-    case Req.get(url, headers: headers, receive_timeout: 15_000) do
-      {:ok, %{status: 200, body: %{"config" => %{"digest" => digest}}}} ->
+  # A single-image manifest names its config blob directly; an index (multi-platform)
+  # names one manifest per platform, and the metadata is read from linux/amd64's.
+  defp config_digest(session) do
+    case Distribution.manifest(session) do
+      {:ok, %{"config" => %{"digest" => digest}}} ->
         {:ok, digest}
 
-      {:ok, %{status: 200, body: %{"manifests" => manifests}}} when is_list(manifests) ->
-        resolve_manifest_list(registry_url, repo, manifests, token)
+      {:ok, %{"manifests" => manifests}} when is_list(manifests) ->
+        platform_config_digest(session, manifests)
 
-      {:ok, %{status: status, body: body}} ->
-        {:error, {:manifest_failed, status, body}}
+      {:ok, other} ->
+        {:error, {:unrecognised_manifest, Map.keys(other)}}
 
-      {:error, reason} ->
-        {:error, {:manifest_request_failed, reason}}
+      {:error, _} = error ->
+        error
     end
   end
 
-  defp resolve_manifest_list(registry_url, repo, manifests, token) do
-    preferred =
-      Enum.find(manifests, fn m ->
-        platform = m["platform"] || %{}
-        platform["architecture"] == "amd64" and platform["os"] == "linux"
-      end) ||
-        Enum.find(manifests, fn m ->
-          platform = m["platform"] || %{}
-          platform["os"] == "linux"
-        end) ||
-        List.first(manifests)
-
-    case preferred do
+  defp platform_config_digest(session, manifests) do
+    case preferred_platform(manifests) do
       %{"digest" => digest} ->
-        url = "#{registry_url}/v2/#{repo}/manifests/#{digest}"
-        headers = [{"accept", @manifest_v2 <> ", " <> @oci_manifest}]
-        headers = if token, do: [{"authorization", "Bearer #{token}"} | headers], else: headers
-
-        case Req.get(url, headers: headers, receive_timeout: 15_000) do
-          {:ok, %{status: 200, body: %{"config" => %{"digest" => config_digest}}}} ->
-            {:ok, config_digest}
-
-          {:ok, %{status: status, body: body}} ->
-            {:error, {:manifest_failed, status, body}}
-
-          {:error, reason} ->
-            {:error, {:manifest_request_failed, reason}}
+        case Distribution.manifest(session, digest, @single_image_manifests) do
+          {:ok, %{"config" => %{"digest" => config_digest}}} -> {:ok, config_digest}
+          {:ok, other} -> {:error, {:unrecognised_manifest, Map.keys(other)}}
+          {:error, _} = error -> error
         end
 
       nil ->
@@ -249,27 +85,15 @@ defmodule Homelab.Catalog.Enrichers.ImageInspector do
     end
   end
 
-  defp fetch_config_blob(registry_url, repo, digest, token) do
-    url = "#{registry_url}/v2/#{repo}/blobs/#{digest}"
-    headers = [{"accept", "application/vnd.docker.container.image.v1+json"}]
-    headers = if token, do: [{"authorization", "Bearer #{token}"} | headers], else: headers
+  defp preferred_platform(manifests) do
+    Enum.find(manifests, &(platform(&1) == {"linux", "amd64"})) ||
+      Enum.find(manifests, &match?({"linux", _}, platform(&1))) ||
+      List.first(manifests)
+  end
 
-    case Req.get(url, headers: headers, receive_timeout: 15_000) do
-      {:ok, %{status: 200, body: body}} when is_map(body) ->
-        {:ok, body}
-
-      {:ok, %{status: 200, body: body}} when is_binary(body) ->
-        case Jason.decode(body) do
-          {:ok, parsed} -> {:ok, parsed}
-          {:error, _} -> {:error, {:blob_not_json, String.slice(body, 0, 200)}}
-        end
-
-      {:ok, %{status: status, body: body}} ->
-        {:error, {:blob_failed, status, body}}
-
-      {:error, reason} ->
-        {:error, {:blob_request_failed, reason}}
-    end
+  defp platform(manifest) do
+    platform = manifest["platform"] || %{}
+    {platform["os"], platform["architecture"]}
   end
 
   @doc false

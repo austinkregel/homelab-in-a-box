@@ -24,8 +24,7 @@ defmodule Homelab.Registries.DockerHubTest do
     end
 
     test "returns capabilities" do
-      assert :search in DockerHub.capabilities()
-      assert :list_tags in DockerHub.capabilities()
+      assert DockerHub.capabilities() == [:search]
     end
   end
 
@@ -49,14 +48,6 @@ defmodule Homelab.Registries.DockerHubTest do
 
       {:ok, entries} = DockerHub.search("nonexistent")
       assert entries == []
-    end
-  end
-
-  describe "list_tags/2" do
-    test "returns tags for an image" do
-      {:ok, tags} = DockerHub.list_tags("library/nginx")
-      assert length(tags) > 0
-      assert hd(tags).tag == "latest"
     end
   end
 

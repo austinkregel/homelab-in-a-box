@@ -38,14 +38,6 @@ defmodule HomelabWeb.DeploymentLiveTest do
     |> stub(:driver_id, fn -> "traefik" end)
     |> stub(:display_name, fn -> "Traefik" end)
 
-    # Opening Settings asks the image's registry which tags exist. Nothing here reads
-    # that list, and the real Docker Hub driver answers by opening a TLS connection to
-    # hub.docker.com, so offer no registry at all: `Tags.supported?/1` is then false and
-    # the version field stays the free-text control it degrades to anyway.
-    previous_registries = Application.get_env(:homelab, :registries)
-    Application.put_env(:homelab, :registries, [])
-    on_exit(fn -> restore(:registries, previous_registries) end)
-
     {:ok, conn: conn, tenant: tenant, template: template, deployment: deployment}
   end
 

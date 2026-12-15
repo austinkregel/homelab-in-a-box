@@ -25,28 +25,10 @@ defmodule Homelab.TestFixtures.ApiServer do
         }
       ])
 
-    tag_results =
-      Keyword.get(opts, :tag_results, [
-        %{
-          "name" => "latest",
-          "digest" => "sha256:abc123",
-          "last_updated" => "2024-01-01T00:00:00Z",
-          "full_size" => 50_000_000,
-          "images" => [%{"architecture" => "amd64"}]
-        }
-      ])
-
     Bypass.stub(bypass, :any, :any, fn conn ->
-      cond do
-        String.contains?(conn.request_path, "/search/repositories") ->
-          json_resp(conn, 200, %{"results" => search_results})
-
-        String.contains?(conn.request_path, "/tags") ->
-          json_resp(conn, 200, %{"results" => tag_results})
-
-        true ->
-          Plug.Conn.resp(conn, 404, "Not Found")
-      end
+      if String.contains?(conn.request_path, "/search/repositories"),
+        do: json_resp(conn, 200, %{"results" => search_results}),
+        else: Plug.Conn.resp(conn, 404, "Not Found")
     end)
 
     "http://localhost:#{bypass.port}"
@@ -58,27 +40,10 @@ defmodule Homelab.TestFixtures.ApiServer do
         %{"name" => "myapp", "html_url" => "https://github.com/org/myapp"}
       ])
 
-    versions =
-      Keyword.get(opts, :versions, [
-        %{
-          "name" => "v1.0.0",
-          "created_at" => "2024-01-01T00:00:00Z",
-          "metadata" => %{"container" => %{"tags" => ["latest", "v1.0.0"]}}
-        }
-      ])
-
     Bypass.stub(bypass, :any, :any, fn conn ->
-      cond do
-        String.contains?(conn.request_path, "/packages/container/") and
-            String.contains?(conn.request_path, "/versions") ->
-          json_resp(conn, 200, versions)
-
-        String.contains?(conn.request_path, "/packages") ->
-          json_resp(conn, 200, packages)
-
-        true ->
-          Plug.Conn.resp(conn, 404, "Not Found")
-      end
+      if String.contains?(conn.request_path, "/packages"),
+        do: json_resp(conn, 200, packages),
+        else: Plug.Conn.resp(conn, 404, "Not Found")
     end)
 
     "http://localhost:#{bypass.port}"
@@ -90,31 +55,14 @@ defmodule Homelab.TestFixtures.ApiServer do
         %{"repositoryName" => "nginx", "repositoryDescription" => "Nginx image"}
       ])
 
-    tags =
-      Keyword.get(opts, :tags, [
-        %{
-          "imageTag" => "latest",
-          "imageDigest" => "sha256:abc",
-          "imagePushedAt" => 1_704_067_200,
-          "imageSizeInBytes" => 50_000_000
-        }
-      ])
-
     Bypass.stub(bypass, "POST", "/", fn conn ->
       {:ok, _body, conn} = Plug.Conn.read_body(conn)
       target = Plug.Conn.get_req_header(conn, "x-amz-target") |> List.first("")
 
       response =
-        cond do
-          String.contains?(target, "DescribeRepositories") ->
-            %{"repositories" => repos}
-
-          String.contains?(target, "DescribeImageTags") ->
-            %{"imageTagDetails" => tags}
-
-          true ->
-            %{"error" => "unknown target"}
-        end
+        if String.contains?(target, "DescribeRepositories"),
+          do: %{"repositories" => repos},
+          else: %{"error" => "unknown target"}
 
       json_resp(conn, 200, response)
     end)

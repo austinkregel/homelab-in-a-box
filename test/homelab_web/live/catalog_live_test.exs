@@ -1058,7 +1058,6 @@ defmodule HomelabWeb.CatalogLiveTest do
 
     def search(_query, _opts), do: {:ok, []}
 
-    def list_tags(_image, _opts), do: {:ok, []}
     def full_image_ref(name, tag), do: "#{name}:#{tag}"
     def configured?, do: true
     def pull_auth_config, do: {:error, :not_configured}
@@ -1751,7 +1750,6 @@ defmodule HomelabWeb.CatalogLiveTest do
 
     def search(_query, _opts), do: {:ok, []}
 
-    def list_tags(_image, _opts), do: {:ok, []}
     def full_image_ref(name, tag), do: "#{name}:#{tag}"
     def configured?, do: true
     def pull_auth_config, do: {:error, :not_configured}

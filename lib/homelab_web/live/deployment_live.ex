@@ -69,9 +69,10 @@ defmodule HomelabWeb.DeploymentLive do
       |> assign(:netns_donor_env, %{})
       |> assign(:version_edit_mode, false)
       |> assign(:version_image, "")
-      # :idle | :loading | {:ok, [TagInfo]} | {:error, reason}. A registry that cannot
+      # :idle | :loading | {:ok, [ImageTag]} | {:error, reason}. A registry that cannot
       # list tags is not an error state — the free-text field is the real control.
       |> assign(:available_tags, :idle)
+      |> assign(:show_prereleases, false)
       |> assign(:resource_stats, nil)
       |> assign(:traffic, nil)
       |> assign(:traffic_windows, @traffic_windows)
@@ -430,6 +431,14 @@ defmodule HomelabWeb.DeploymentLive do
      |> assign(:settings_review, nil)
      |> assign(:netns_candidates, netns_candidates(deployment))
      |> assign(:gpu_advertised_kinds, advertised_gpu_kinds())
+     |> assign(:show_prereleases, Tags.prereleases_by_default?(form.image))
+     |> load_available_tags()}
+  end
+
+  def handle_event("settings_toggle_prereleases", _params, socket) do
+    {:noreply,
+     socket
+     |> assign(:show_prereleases, !socket.assigns.show_prereleases)
      |> load_available_tags()}
   end
 
@@ -1659,6 +1668,7 @@ defmodule HomelabWeb.DeploymentLive do
             netns_candidates={@netns_candidates}
             gpu_kinds={@gpu_advertised_kinds}
             available_tags={@available_tags}
+            show_prereleases={@show_prereleases}
             review={@settings_review}
             netns_donor={@netns_donor}
             netns_children={@netns_children}
@@ -2294,11 +2304,14 @@ defmodule HomelabWeb.DeploymentLive do
   # worker pool and starve real background jobs — reached a simpler way.
   defp load_available_tags(socket) do
     image = socket.assigns.settings_form.image
+    prereleases? = socket.assigns.show_prereleases
 
     if connected?(socket) and Tags.supported?(image) do
       socket
       |> assign(:available_tags, :loading)
-      |> start_async(:available_tags, fn -> Tags.available_for(image) end)
+      |> start_async(:available_tags, fn ->
+        Tags.available_for(image, prereleases: prereleases?)
+      end)
     else
       # Unsupported is not a failure: the free-text field is the real control, and the
       # picker is a convenience on top of it.

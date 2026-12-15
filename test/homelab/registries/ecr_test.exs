@@ -32,14 +32,6 @@ defmodule Homelab.Registries.ECRTest do
     end
   end
 
-  describe "list_tags/2" do
-    test "returns tags for a repository" do
-      {:ok, tags} = ECR.list_tags("nginx")
-      assert length(tags) > 0
-      assert hd(tags).tag == "latest"
-    end
-  end
-
   describe "full_image_ref/2" do
     test "constructs ECR image reference" do
       assert ECR.full_image_ref("nginx", "latest") == "public.ecr.aws/nginx:latest"

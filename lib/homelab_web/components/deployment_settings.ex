@@ -54,6 +54,7 @@ defmodule HomelabWeb.DeploymentSettings do
   attr :netns_candidates, :list, default: []
   attr :gpu_kinds, :list, default: []
   attr :available_tags, :any, default: :idle
+  attr :show_prereleases, :boolean, default: false
   attr :review, :list, default: nil
   attr :netns_donor, :any, default: nil
   attr :netns_children, :list, default: []
@@ -81,6 +82,7 @@ defmodule HomelabWeb.DeploymentSettings do
         deployment={@deployment}
         editing={@editing}
         tags={@available_tags}
+        show_prereleases={@show_prereleases}
       />
       <.network_card
         form={@form}
@@ -227,11 +229,37 @@ defmodule HomelabWeb.DeploymentSettings do
         </p>
       </div>
 
-      <div :if={@editing && match?({:ok, _}, @tags)} class="flex flex-col gap-1.5">
-        <span class="text-xs font-medium text-base-content/50">Available versions</span>
-        <div class="flex flex-wrap gap-1.5">
+      <div
+        :if={@editing && (@tags == :loading || match?({:ok, _}, @tags))}
+        id="settings-available-versions"
+        class="flex flex-col gap-1.5"
+      >
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-xs font-medium text-base-content/50">Available versions</span>
+          <button
+            type="button"
+            id="settings-prereleases-toggle"
+            role="switch"
+            aria-checked={to_string(@show_prereleases)}
+            phx-click="settings_toggle_prereleases"
+            class="group flex items-center gap-2 text-xs text-base-content/50 hover:text-base-content transition-colors cursor-pointer"
+          >
+            <span>Prereleases: {if(@show_prereleases, do: "shown", else: "hidden")}</span>
+            <span class={[
+              "relative inline-flex h-4 w-7 shrink-0 rounded-full transition-colors duration-200",
+              if(@show_prereleases, do: "bg-primary", else: "bg-base-content/20")
+            ]}>
+              <span class={[
+                "absolute top-0.5 h-3 w-3 rounded-full bg-base-100 shadow transition-transform duration-200",
+                if(@show_prereleases, do: "translate-x-3.5", else: "translate-x-0.5")
+              ]} />
+            </span>
+          </button>
+        </div>
+        <div :if={match?({:ok, [_ | _]}, @tags)} class="flex flex-wrap gap-1.5">
           <button
             :for={tag <- elem(@tags, 1)}
+            id={"settings-tag-#{tag.tag}"}
             type="button"
             phx-click="settings_select_tag"
             phx-value-tag={tag.tag}
@@ -243,15 +271,17 @@ defmodule HomelabWeb.DeploymentSettings do
                   "border-base-content/10 bg-base-200 text-base-content/70 hover:text-base-content"
               )
             ]}
-            title={tag.last_updated && "Updated #{tag.last_updated}"}
           >
             {tag.tag}
           </button>
         </div>
+        <p :if={@tags == {:ok, []}} class="text-xs text-base-content/40">
+          The registry lists no versions to show here.
+        </p>
+        <p :if={@tags == :loading} class="text-xs text-base-content/40">
+          Asking the registry…
+        </p>
       </div>
-      <p :if={@editing && @tags == :loading} class="text-xs text-base-content/40">
-        Asking the registry…
-      </p>
       <p :if={@editing && match?({:error, _}, @tags)} class="text-xs text-base-content/40">
         The registry did not answer — type a tag above instead.
       </p>
