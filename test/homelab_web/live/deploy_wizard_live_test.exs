@@ -1255,7 +1255,7 @@ defmodule HomelabWeb.DeployWizardLiveTest do
       Homelab.Mocks.Orchestrator
       |> stub(:deploy, fn _spec -> {:ok, "svc_123"} end)
       |> stub(:stats, fn _id -> {:error, :not_found} end)
-      |> stub(:logs, fn _id, _opts -> {:ok, ""} end)
+      |> stub(:logs, fn _id, _opts -> {:ok, []} end)
       |> stub(:list_services, fn -> {:ok, []} end)
       |> stub(:get_service, fn _id -> {:error, :not_found} end)
 
@@ -1294,7 +1294,7 @@ defmodule HomelabWeb.DeployWizardLiveTest do
       Homelab.Mocks.Orchestrator
       |> stub(:deploy, fn _spec -> {:ok, "svc_matrix"} end)
       |> stub(:stats, fn _id -> {:error, :not_found} end)
-      |> stub(:logs, fn _id, _opts -> {:ok, ""} end)
+      |> stub(:logs, fn _id, _opts -> {:ok, []} end)
       |> stub(:list_services, fn -> {:ok, []} end)
       |> stub(:get_service, fn _id -> {:error, :not_found} end)
 
@@ -1351,7 +1351,7 @@ defmodule HomelabWeb.DeployWizardLiveTest do
       Homelab.Mocks.Orchestrator
       |> stub(:deploy, fn _spec -> {:ok, "svc_matrix"} end)
       |> stub(:stats, fn _id -> {:error, :not_found} end)
-      |> stub(:logs, fn _id, _opts -> {:ok, ""} end)
+      |> stub(:logs, fn _id, _opts -> {:ok, []} end)
       |> stub(:list_services, fn -> {:ok, []} end)
       |> stub(:get_service, fn _id -> {:error, :not_found} end)
 
@@ -1449,7 +1449,7 @@ defmodule HomelabWeb.DeployWizardLiveTest do
       Homelab.Mocks.Orchestrator
       |> stub(:deploy, fn _spec -> {:ok, "svc_456"} end)
       |> stub(:stats, fn _id -> {:error, :not_found} end)
-      |> stub(:logs, fn _id, _opts -> {:ok, ""} end)
+      |> stub(:logs, fn _id, _opts -> {:ok, []} end)
       |> stub(:list_services, fn -> {:ok, []} end)
       |> stub(:get_service, fn _id -> {:error, :not_found} end)
 
@@ -1476,7 +1476,7 @@ defmodule HomelabWeb.DeployWizardLiveTest do
       Homelab.Mocks.Orchestrator
       |> stub(:deploy, fn _spec -> {:error, :connection_refused} end)
       |> stub(:stats, fn _id -> {:error, :not_found} end)
-      |> stub(:logs, fn _id, _opts -> {:ok, ""} end)
+      |> stub(:logs, fn _id, _opts -> {:ok, []} end)
       |> stub(:list_services, fn -> {:ok, []} end)
       |> stub(:get_service, fn _id -> {:error, :not_found} end)
 
@@ -1522,7 +1522,7 @@ defmodule HomelabWeb.DeployWizardLiveTest do
       Homelab.Mocks.Orchestrator
       |> stub(:deploy, fn _spec -> {:ok, "svc_compose_1"} end)
       |> stub(:stats, fn _id -> {:error, :not_found} end)
-      |> stub(:logs, fn _id, _opts -> {:ok, ""} end)
+      |> stub(:logs, fn _id, _opts -> {:ok, []} end)
       |> stub(:list_services, fn -> {:ok, []} end)
       |> stub(:get_service, fn _id -> {:error, :not_found} end)
 

@@ -2085,56 +2085,74 @@ defmodule Homelab.Orchestrators.DockerEngineTest do
     end
   end
 
-  describe "logs/1 — strip_docker_log_headers" do
-    test "strips the 8-byte multiplexed stream header from each line" do
-      header = <<1, 0, 0, 0, 0, 0, 0, 13>>
-      line1 = header <> "hello world!!"
-      line2 = header <> "second line!!"
-      body = line1 <> "\n" <> line2
+  describe "logs/2" do
+    defp log_frame(type, payload),
+      do: <<type, 0, 0, 0, byte_size(payload)::32, payload::binary>>
 
-      expect(Homelab.Mocks.DockerClient, :get, fn path, _opts ->
-        assert path ==
-                 "/containers/cid/logs?stdout=true&stderr=true&tail=100&timestamps=false"
-
-        {:ok, body}
+    defp stub_logs(tty?, logs_result) do
+      stub(Homelab.Mocks.DockerClient, :get, fn
+        "/containers/cid/json", _opts -> {:ok, %{"Config" => %{"Tty" => tty?}}}
+        "/containers/cid/logs?" <> _query, _opts -> logs_result
       end)
-
-      assert {:ok, "hello world!!\nsecond line!!"} = DockerEngine.logs("cid")
     end
 
-    test "leaves lines of 8 bytes or fewer untouched" do
-      expect(Homelab.Mocks.DockerClient, :get, fn _path, _opts ->
-        {:ok, "short\n" <> <<1, 2, 3, 4, 5, 6, 7, 8>>}
-      end)
+    test "parses multiplexed frames into lines tagged by stream" do
+      body = log_frame(1, "hello world!!\nhi\n") <> log_frame(2, "second line!!\n")
+      stub_logs(false, {:ok, body})
 
-      assert {:ok, stripped} = DockerEngine.logs("cid")
-      assert stripped == "short\n" <> <<1, 2, 3, 4, 5, 6, 7, 8>>
+      assert {:ok,
+              [
+                %{stream: :stdout, text: "hello world!!"},
+                %{stream: :stdout, text: "hi"},
+                %{stream: :stderr, text: "second line!!"}
+              ]} = DockerEngine.logs("cid")
+    end
+
+    test "reads a TTY container's output as raw text" do
+      stub_logs(true, {:ok, "a line longer than eight bytes\r\n"})
+
+      assert {:ok, [%{stream: :tty, text: "a line longer than eight bytes"}]} =
+               DockerEngine.logs("cid")
     end
 
     test "honors :tail and :timestamps options in the query string" do
-      expect(Homelab.Mocks.DockerClient, :get, fn path, _opts ->
-        assert path ==
-                 "/containers/cid/logs?stdout=true&stderr=true&tail=10&timestamps=true"
+      stub(Homelab.Mocks.DockerClient, :get, fn
+        "/containers/cid/json", _opts ->
+          {:ok, %{"Config" => %{"Tty" => false}}}
 
-        {:ok, ""}
+        path, _opts ->
+          assert path ==
+                   "/containers/cid/logs?stdout=true&stderr=true&tail=10&timestamps=true"
+
+          {:ok, ""}
       end)
 
-      assert {:ok, ""} = DockerEngine.logs("cid", tail: 10, timestamps: true)
+      assert {:ok, []} = DockerEngine.logs("cid", tail: 10, timestamps: true)
     end
 
-    test "inspects a non-binary body" do
-      expect(Homelab.Mocks.DockerClient, :get, fn _path, _opts ->
-        {:ok, %{"unexpected" => "shape"}}
-      end)
+    test "fails on a non-binary body" do
+      stub_logs(false, {:ok, %{"unexpected" => "shape"}})
 
-      assert {:ok, result} = DockerEngine.logs("cid")
-      assert result == inspect(%{"unexpected" => "shape"})
+      assert {:error, {:unexpected_log_body, %{"unexpected" => "shape"}}} =
+               DockerEngine.logs("cid")
     end
 
-    test "propagates a client error" do
-      expect(Homelab.Mocks.DockerClient, :get, fn _path, _opts ->
+    test "fails when inspect does not report the TTY flag" do
+      stub(Homelab.Mocks.DockerClient, :get, fn "/containers/cid/json", _opts -> {:ok, %{}} end)
+
+      assert {:error, {:unexpected_inspect_body, %{}}} = DockerEngine.logs("cid")
+    end
+
+    test "propagates an inspect error" do
+      stub(Homelab.Mocks.DockerClient, :get, fn "/containers/cid/json", _opts ->
         {:error, :boom}
       end)
+
+      assert {:error, :boom} = DockerEngine.logs("cid")
+    end
+
+    test "propagates a logs error" do
+      stub_logs(false, {:error, :boom})
 
       assert {:error, :boom} = DockerEngine.logs("cid")
     end

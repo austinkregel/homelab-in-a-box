@@ -23,7 +23,7 @@ defmodule HomelabWeb.DeployWizardAdvancedTest do
     Homelab.Mocks.Orchestrator
     |> stub(:deploy, fn _spec -> {:ok, "svc_1"} end)
     |> stub(:stats, fn _id -> {:error, :not_found} end)
-    |> stub(:logs, fn _id, _opts -> {:ok, ""} end)
+    |> stub(:logs, fn _id, _opts -> {:ok, []} end)
     |> stub(:list_services, fn -> {:ok, []} end)
     # The wizard's config step reads the host's volumes to suggest names for a
     # managed volume row.

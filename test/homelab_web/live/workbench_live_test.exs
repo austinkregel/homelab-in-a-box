@@ -164,7 +164,9 @@ defmodule HomelabWeb.WorkbenchLiveTest do
         {:ok,
          %{id: "run-abc123", name: "x", state: :running, replicas: 1, image: "i", labels: %{}}}
       end)
-      |> stub(:logs, fn _id, _opts -> {:ok, "app running\n"} end)
+      |> stub(:logs, fn _id, _opts ->
+        {:ok, [%Homelab.Docker.LogLine{stream: :stdout, text: "app running"}]}
+      end)
       |> stub(:undeploy, fn _id -> :ok end)
 
       {:ok, view, _html} = live(conn, ~p"/workbench")

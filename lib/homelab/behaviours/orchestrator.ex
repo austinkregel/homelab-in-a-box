@@ -95,7 +95,8 @@ defmodule Homelab.Behaviours.Orchestrator do
   @callback list_services() :: {:ok, [service_status()]} | {:error, term()}
   @callback get_service(service_id()) :: {:ok, service_status()} | {:error, term()}
   @callback health_check(service_id()) :: {:ok, :healthy | :unhealthy} | {:error, term()}
-  @callback logs(service_id(), opts :: keyword()) :: {:ok, String.t()} | {:error, term()}
+  @callback logs(service_id(), opts :: keyword()) ::
+              {:ok, [Homelab.Docker.LogLine.t()]} | {:error, term()}
   @callback stats(service_id()) :: {:ok, map()} | {:error, term()}
 
   @type network :: %{name: String.t(), driver: String.t(), labels: map()}

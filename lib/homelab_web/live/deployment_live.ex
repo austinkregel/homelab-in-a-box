@@ -45,7 +45,9 @@ defmodule HomelabWeb.DeploymentLive do
       |> assign(:readiness, [])
       |> assign(:active_tab, "overview")
       |> assign(:tabs, @tabs)
-      |> assign(:logs, "")
+      |> assign(:log_lines, [])
+      |> assign(:logs_notice, nil)
+      |> assign(:logs_error, nil)
       |> assign(:logs_loading, false)
       |> assign(:follow_logs, false)
       |> assign(:log_timer, nil)
@@ -243,18 +245,10 @@ defmodule HomelabWeb.DeploymentLive do
   def handle_info(:poll_logs, socket) do
     socket =
       if socket.assigns.follow_logs && socket.assigns.deployment.external_id do
-        logs =
-          case Homelab.Config.orchestrator().logs(socket.assigns.deployment.external_id,
-                 tail: 200
-               ) do
-            {:ok, log_text} -> log_text
-            {:error, _} -> socket.assigns.logs
-          end
-
         timer = Process.send_after(self(), :poll_logs, @log_poll_interval)
 
         socket
-        |> assign(:logs, logs)
+        |> fetch_logs(socket.assigns.deployment.external_id)
         |> assign(:log_timer, timer)
       else
         assign(socket, :log_timer, nil)
@@ -266,32 +260,42 @@ defmodule HomelabWeb.DeploymentLive do
   def handle_info(:load_logs, socket) do
     deployment = socket.assigns.deployment
 
-    logs =
-      cond do
-        deployment.external_id ->
-          case Homelab.Config.orchestrator().logs(deployment.external_id, tail: 200) do
-            {:ok, log_text} -> log_text
-            {:error, _} -> "Failed to load logs."
-          end
-
-        deployment.status == :failed && deployment.error_message ->
-          "Deployment failed before container started:\n\n#{deployment.error_message}"
-
-        deployment.status == :pending ->
-          "Deployment is pending — waiting for container to start."
-
-        deployment.status == :deploying ->
-          "Container is starting up..."
-
-        true ->
-          "No container associated with this deployment."
+    socket =
+      if deployment.external_id do
+        fetch_logs(socket, deployment.external_id)
+      else
+        socket
+        |> assign(:log_lines, [])
+        |> assign(:logs_error, nil)
+        |> assign(:logs_notice, no_container_notice(deployment))
       end
 
-    {:noreply,
-     socket
-     |> assign(:logs, logs)
-     |> assign(:logs_loading, false)}
+    {:noreply, assign(socket, :logs_loading, false)}
   end
+
+  # A failed fetch keeps the lines already on screen, and the error says they are old.
+  defp fetch_logs(socket, external_id) do
+    socket = assign(socket, :logs_notice, nil)
+
+    case Homelab.Config.orchestrator().logs(external_id, tail: 200) do
+      {:ok, lines} ->
+        socket
+        |> assign(:log_lines, lines)
+        |> assign(:logs_error, nil)
+
+      {:error, reason} ->
+        assign(socket, :logs_error, inspect(reason, limit: 20, printable_limit: 500))
+    end
+  end
+
+  defp no_container_notice(%{status: :failed, error_message: message}) when is_binary(message),
+    do: "Deployment failed before container started:\n\n#{message}"
+
+  defp no_container_notice(%{status: :pending}),
+    do: "Deployment is pending — waiting for container to start."
+
+  defp no_container_notice(%{status: :deploying}), do: "Container is starting up..."
+  defp no_container_notice(_), do: "No container associated with this deployment."
 
   @impl true
   def handle_async(:available_tags, {:ok, result}, socket) do
@@ -1623,12 +1627,30 @@ defmodule HomelabWeb.DeploymentLive do
             <pre :if={@logs_loading} class="text-sm text-base-content/50 font-mono">
               Loading logs...
             </pre>
-            <pre
-              :if={!@logs_loading}
-              class="text-sm text-base-content font-mono whitespace-pre-wrap break-all"
-            >
-              {@logs}
-            </pre>
+            <div :if={!@logs_loading} class="text-sm text-base-content font-mono">
+              <div :if={@logs_error} id="logs-error" role="alert" class="mb-3 text-error">
+                <p>Failed to load logs: {@logs_error}</p>
+                <p :if={@log_lines != []}>
+                  The lines below are from the last successful fetch.
+                </p>
+              </div>
+              <p :if={@logs_notice} id="logs-notice" class="whitespace-pre-wrap">{@logs_notice}</p>
+              <div id="log-lines">
+                <div
+                  :for={line <- @log_lines}
+                  data-stream={line.stream}
+                  class={[
+                    "flex gap-2",
+                    line.stream == :stderr && "border-l-2 border-error bg-error/10 pl-2"
+                  ]}
+                >
+                  <span :if={line.stream == :stderr} class="shrink-0 select-none text-error">
+                    stderr
+                  </span>
+                  <span class="min-w-0 whitespace-pre-wrap break-all">{line.text}</span>
+                </div>
+              </div>
+            </div>
           </div>
           <script :type={Phoenix.LiveView.ColocatedHook} name=".LogViewer">
             export default {

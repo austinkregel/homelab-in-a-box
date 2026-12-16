@@ -10,6 +10,7 @@ defmodule Homelab.Orchestrators.DockerSwarm do
   @behaviour Homelab.Behaviours.Orchestrator
 
   alias Homelab.Docker.Client
+  alias Homelab.Docker.LogStream
   alias Homelab.Docker.Network
   alias Homelab.Docker.RegistryAuth
   alias Homelab.Infrastructure.GpuFacts
@@ -445,10 +446,23 @@ defmodule Homelab.Orchestrators.DockerSwarm do
     path =
       "/services/#{service_id}/logs?stdout=true&stderr=true&tail=#{tail}&timestamps=#{timestamps}"
 
-    case Client.get(path) do
-      {:ok, body} when is_binary(body) -> {:ok, strip_docker_log_headers(body)}
-      {:ok, body} -> {:ok, inspect(body)}
-      {:error, reason} -> {:error, reason}
+    with {:ok, tty?} <- tty?(service_id),
+         {:ok, body} <- Client.get(path) do
+      LogStream.parse(body, tty?)
+    end
+  end
+
+  # Swarm omits `TTY` from the spec when it is false.
+  defp tty?(service_id) do
+    case Client.get("/services/#{service_id}") do
+      {:ok, %{"Spec" => %{"TaskTemplate" => %{"ContainerSpec" => spec}}}} ->
+        {:ok, Map.get(spec, "TTY", false)}
+
+      {:ok, body} ->
+        {:error, {:unexpected_inspect_body, body}}
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
@@ -825,19 +839,4 @@ defmodule Homelab.Orchestrators.DockerSwarm do
 
   defp task_healthy?(%{"Status" => %{"State" => "running"}}), do: true
   defp task_healthy?(_), do: false
-
-  # Docker log output has 8-byte headers per frame. Strip them for readability.
-  defp strip_docker_log_headers(binary) when is_binary(binary) do
-    binary
-    |> String.split("\n")
-    |> Enum.map(fn line ->
-      if byte_size(line) > 8 do
-        <<_header::binary-size(8), rest::binary>> = line
-        rest
-      else
-        line
-      end
-    end)
-    |> Enum.join("\n")
-  end
 end

@@ -14,7 +14,7 @@ defmodule HomelabWeb.AppsLiveTest do
     |> stub(:driver_id, fn -> "docker" end)
     |> stub(:display_name, fn -> "Docker" end)
     |> stub(:stats, fn _id -> {:error, :not_found} end)
-    |> stub(:logs, fn _id, _opts -> {:ok, ""} end)
+    |> stub(:logs, fn _id, _opts -> {:ok, []} end)
 
     Homelab.Mocks.Gateway
     |> stub(:driver_id, fn -> "traefik" end)
