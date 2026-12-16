@@ -173,7 +173,7 @@ defmodule HomelabWeb.WorkbenchLive do
 
       logs =
         case orchestrator.logs(socket.assigns.run_id, tail: 200) do
-          {:ok, log_text} -> log_text
+          {:ok, lines} -> Enum.map_join(lines, "\n", & &1.text)
           {:error, _} -> socket.assigns.run_logs
         end
 

@@ -25,7 +25,7 @@ defmodule HomelabWeb.DeploymentLiveTest do
     |> stub(:driver_id, fn -> "docker" end)
     |> stub(:display_name, fn -> "Docker" end)
     |> stub(:stats, fn _id -> {:error, :not_found} end)
-    |> stub(:logs, fn _id, _opts -> {:ok, ""} end)
+    |> stub(:logs, fn _id, _opts -> {:ok, []} end)
     # The Volumes editor reads the host's volumes to fill a shared row's dropdown; the
     # tests about that list override this with volumes of its own.
     |> stub(:list_volumes, fn -> {:ok, []} end)
@@ -40,6 +40,8 @@ defmodule HomelabWeb.DeploymentLiveTest do
 
     {:ok, conn: conn, tenant: tenant, template: template, deployment: deployment}
   end
+
+  defp log_line(text, stream \\ :stdout), do: %Homelab.Docker.LogLine{stream: stream, text: text}
 
   defp restore(key, nil), do: Application.delete_env(:homelab, key)
   defp restore(key, value), do: Application.put_env(:homelab, key, value)
@@ -414,7 +416,9 @@ defmodule HomelabWeb.DeploymentLiveTest do
 
     test "refresh_logs reloads logs", %{conn: conn, deployment: dep} do
       Homelab.Mocks.Orchestrator
-      |> stub(:logs, fn _id, _opts -> {:ok, "log line 1\nlog line 2"} end)
+      |> stub(:logs, fn _id, _opts ->
+        {:ok, [log_line("log line 1"), log_line("log line 2")]}
+      end)
 
       {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}")
       render_click(view, "switch_tab", %{"tab" => "logs"})
@@ -749,7 +753,7 @@ defmodule HomelabWeb.DeploymentLiveTest do
 
     test ":poll_logs fetches fresh logs when following", %{conn: conn, deployment: dep} do
       Homelab.Mocks.Orchestrator
-      |> stub(:logs, fn _id, _opts -> {:ok, "fresh log output"} end)
+      |> stub(:logs, fn _id, _opts -> {:ok, [log_line("fresh log output")]} end)
 
       {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}")
       render_click(view, "switch_tab", %{"tab" => "logs"})
@@ -763,7 +767,7 @@ defmodule HomelabWeb.DeploymentLiveTest do
 
     test ":load_logs loads logs from orchestrator", %{conn: conn, deployment: dep} do
       Homelab.Mocks.Orchestrator
-      |> stub(:logs, fn _id, _opts -> {:ok, "loaded log content"} end)
+      |> stub(:logs, fn _id, _opts -> {:ok, [log_line("loaded log content")]} end)
 
       {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}")
       send(view.pid, :load_logs)
@@ -940,6 +944,69 @@ defmodule HomelabWeb.DeploymentLiveTest do
       _ = :sys.get_state(view.pid)
       html = render(view)
       assert html =~ "Failed to load logs"
+    end
+  end
+
+  describe "logs tab streams and fetch errors" do
+    defp open_logs(conn, dep) do
+      {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}?tab=logs")
+      _ = :sys.get_state(view.pid)
+      view
+    end
+
+    test "marks stderr lines and not stdout lines", %{conn: conn, deployment: dep} do
+      Homelab.Mocks.Orchestrator
+      |> stub(:logs, fn _id, _opts ->
+        {:ok, [log_line("all good"), log_line("it broke", :stderr)]}
+      end)
+
+      view = open_logs(conn, dep)
+
+      assert has_element?(view, ~s(#log-lines [data-stream="stdout"]), "all good")
+      assert has_element?(view, ~s(#log-lines [data-stream="stderr"]), "it broke")
+      assert has_element?(view, ~s(#log-lines [data-stream="stderr"]), "stderr")
+      refute has_element?(view, ~s(#log-lines [data-stream="stdout"]), "stderr")
+      refute has_element?(view, "#logs-error")
+    end
+
+    test "a failed poll shows the error, and the next good poll clears it", %{
+      conn: conn,
+      deployment: dep
+    } do
+      Homelab.Mocks.Orchestrator
+      |> stub(:logs, fn _id, _opts -> {:ok, [log_line("before the failure")]} end)
+
+      view = open_logs(conn, dep)
+      render_click(view, "toggle_follow_logs", %{})
+
+      Homelab.Mocks.Orchestrator
+      |> stub(:logs, fn _id, _opts -> {:error, {:connection_error, :econnrefused}} end)
+
+      send(view.pid, :poll_logs)
+      _ = :sys.get_state(view.pid)
+
+      assert has_element?(view, "#logs-error", "econnrefused")
+      assert has_element?(view, "#logs-error", "last successful fetch")
+      assert has_element?(view, "#log-lines", "before the failure")
+
+      Homelab.Mocks.Orchestrator
+      |> stub(:logs, fn _id, _opts -> {:ok, [log_line("after recovery")]} end)
+
+      send(view.pid, :poll_logs)
+      _ = :sys.get_state(view.pid)
+
+      refute has_element?(view, "#logs-error")
+      assert has_element?(view, "#log-lines", "after recovery")
+    end
+
+    test "a failed first load does not claim to show older lines", %{conn: conn, deployment: dep} do
+      Homelab.Mocks.Orchestrator
+      |> stub(:logs, fn _id, _opts -> {:error, :timeout} end)
+
+      view = open_logs(conn, dep)
+
+      assert has_element?(view, "#logs-error", "timeout")
+      refute has_element?(view, "#logs-error", "last successful fetch")
     end
   end
 
@@ -2042,7 +2109,7 @@ defmodule HomelabWeb.DeploymentLiveTest do
   describe "refresh_logs event" do
     test "triggers log reload", %{conn: conn, deployment: dep} do
       Homelab.Mocks.Orchestrator
-      |> stub(:logs, fn _id, _opts -> {:ok, "refreshed logs"} end)
+      |> stub(:logs, fn _id, _opts -> {:ok, [log_line("refreshed logs")]} end)
 
       {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}")
       render_click(view, "switch_tab", %{"tab" => "logs"})

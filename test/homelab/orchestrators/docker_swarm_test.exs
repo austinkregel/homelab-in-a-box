@@ -208,7 +208,7 @@ defmodule Homelab.Orchestrators.DockerSwarmTest do
           Process.sleep(2000)
 
           case DockerSwarm.logs(service_id, tail: 10) do
-            {:ok, logs} -> assert is_binary(logs)
+            {:ok, logs} -> assert is_list(logs)
             {:error, _} -> :ok
           end
 
@@ -1256,44 +1256,76 @@ defmodule Homelab.Orchestrators.DockerSwarmTest do
   end
 
   describe "logs/2 (mocked daemon)" do
-    test "requests the right path and strips 8-byte frame headers" do
-      expect(Homelab.Mocks.DockerClient, :get, fn path, _opts ->
-        assert path ==
-                 "/services/svc1/logs?stdout=true&stderr=true&tail=10&timestamps=false"
+    defp log_frame(type, payload),
+      do: <<type, 0, 0, 0, byte_size(payload)::32, payload::binary>>
 
-        # Two frames, each prefixed with an 8-byte header.
-        {:ok, "HEADER01hello\nHEADER02world"}
+    # Swarm omits `TTY` from the spec when it is false.
+    defp stub_logs(container_spec, logs_result) do
+      stub(Homelab.Mocks.DockerClient, :get, fn
+        "/services/svc1", _opts ->
+          {:ok, %{"Spec" => %{"TaskTemplate" => %{"ContainerSpec" => container_spec}}}}
+
+        "/services/svc1/logs?" <> _query, _opts ->
+          logs_result
+      end)
+    end
+
+    test "requests the right path and parses frames into lines tagged by stream" do
+      stub(Homelab.Mocks.DockerClient, :get, fn
+        "/services/svc1", _opts ->
+          {:ok, %{"Spec" => %{"TaskTemplate" => %{"ContainerSpec" => %{}}}}}
+
+        path, _opts ->
+          assert path ==
+                   "/services/svc1/logs?stdout=true&stderr=true&tail=10&timestamps=false"
+
+          {:ok, log_frame(1, "hello\nx\n") <> log_frame(2, "world\n")}
       end)
 
-      assert {:ok, "hello\nworld"} = DockerSwarm.logs("svc1", tail: 10)
+      assert {:ok,
+              [
+                %{stream: :stdout, text: "hello"},
+                %{stream: :stdout, text: "x"},
+                %{stream: :stderr, text: "world"}
+              ]} = DockerSwarm.logs("svc1", tail: 10)
+    end
+
+    test "reads a TTY service's output as raw text" do
+      stub_logs(%{"TTY" => true}, {:ok, "a line longer than eight bytes\r\n"})
+
+      assert {:ok, [%{stream: :tty, text: "a line longer than eight bytes"}]} =
+               DockerSwarm.logs("svc1")
     end
 
     test "honors the :timestamps option and default tail of 100" do
-      expect(Homelab.Mocks.DockerClient, :get, fn path, _opts ->
-        assert path ==
-                 "/services/svc1/logs?stdout=true&stderr=true&tail=100&timestamps=true"
+      stub(Homelab.Mocks.DockerClient, :get, fn
+        "/services/svc1", _opts ->
+          {:ok, %{"Spec" => %{"TaskTemplate" => %{"ContainerSpec" => %{}}}}}
 
-        {:ok, ""}
+        path, _opts ->
+          assert path ==
+                   "/services/svc1/logs?stdout=true&stderr=true&tail=100&timestamps=true"
+
+          {:ok, ""}
       end)
 
-      assert {:ok, ""} = DockerSwarm.logs("svc1", timestamps: true)
+      assert {:ok, []} = DockerSwarm.logs("svc1", timestamps: true)
     end
 
-    test "lines of 8 bytes or fewer are left untouched" do
-      stub(Homelab.Mocks.DockerClient, :get, fn _path, _opts -> {:ok, "short\nx"} end)
-      assert {:ok, "short\nx"} = DockerSwarm.logs("svc1")
+    test "fails on a non-binary body" do
+      stub_logs(%{}, {:ok, %{"k" => "v"}})
+
+      assert {:error, {:unexpected_log_body, %{"k" => "v"}}} = DockerSwarm.logs("svc1")
     end
 
-    test "inspects a non-binary body" do
-      stub(Homelab.Mocks.DockerClient, :get, fn _path, _opts -> {:ok, %{"k" => "v"}} end)
-      assert {:ok, body} = DockerSwarm.logs("svc1")
-      assert body == inspect(%{"k" => "v"})
+    test "fails when the service has no container spec" do
+      stub(Homelab.Mocks.DockerClient, :get, fn "/services/svc1", _opts -> {:ok, %{}} end)
+
+      assert {:error, {:unexpected_inspect_body, %{}}} = DockerSwarm.logs("svc1")
     end
 
     test "propagates a client error" do
-      expect(Homelab.Mocks.DockerClient, :get, fn _path, _opts ->
-        {:error, {:http_error, 500, %{}}}
-      end)
+      stub_logs(%{}, {:error, {:http_error, 500, %{}}})
 
       assert {:error, {:http_error, 500, %{}}} = DockerSwarm.logs("svc1")
     end

@@ -27,7 +27,7 @@ defmodule HomelabWeb.DeploymentSettingsTest do
     |> stub(:publish, fn _, _ -> :ok end)
     |> stub(:unpublish, fn _, _ -> :ok end)
     |> stub(:stats, fn _id -> {:error, :not_found} end)
-    |> stub(:logs, fn _id, _opts -> {:ok, ""} end)
+    |> stub(:logs, fn _id, _opts -> {:ok, []} end)
     |> stub(:list_services, fn -> {:ok, []} end)
     |> stub(:get_service, fn _id -> {:error, :not_found} end)
 

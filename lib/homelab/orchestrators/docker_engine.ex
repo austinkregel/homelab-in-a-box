@@ -13,6 +13,7 @@ defmodule Homelab.Orchestrators.DockerEngine do
   @behaviour Homelab.Behaviours.Orchestrator
 
   alias Homelab.Docker.Client
+  alias Homelab.Docker.LogStream
   alias Homelab.Docker.Network
   alias Homelab.Deployments.GpuSpec
 
@@ -206,9 +207,16 @@ defmodule Homelab.Orchestrators.DockerEngine do
     path =
       "/containers/#{service_id}/logs?stdout=true&stderr=true&tail=#{tail}&timestamps=#{timestamps}"
 
-    case Client.get(path) do
-      {:ok, body} when is_binary(body) -> {:ok, strip_docker_log_headers(body)}
-      {:ok, body} -> {:ok, inspect(body)}
+    with {:ok, tty?} <- tty?(service_id),
+         {:ok, body} <- Client.get(path) do
+      LogStream.parse(body, tty?)
+    end
+  end
+
+  defp tty?(container_id) do
+    case Client.get("/containers/#{container_id}/json") do
+      {:ok, %{"Config" => %{"Tty" => tty?}}} when is_boolean(tty?) -> {:ok, tty?}
+      {:ok, body} -> {:error, {:unexpected_inspect_body, body}}
       {:error, reason} -> {:error, reason}
     end
   end
@@ -962,18 +970,4 @@ defmodule Homelab.Orchestrators.DockerEngine do
   end
 
   defp calc_cpu_percent(_), do: 0.0
-
-  defp strip_docker_log_headers(binary) when is_binary(binary) do
-    binary
-    |> String.split("\n")
-    |> Enum.map(fn line ->
-      if byte_size(line) > 8 do
-        <<_header::binary-size(8), rest::binary>> = line
-        rest
-      else
-        line
-      end
-    end)
-    |> Enum.join("\n")
-  end
 end
