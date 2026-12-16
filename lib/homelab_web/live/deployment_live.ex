@@ -1794,7 +1794,7 @@ defmodule HomelabWeb.DeploymentLive do
                   >
                     <td class="py-2 font-mono text-base-content/70">{key}</td>
                     <td class="py-2 font-mono text-base-content">
-                      {mask_secret(key, val)}
+                      {if secret_key?(key), do: Homelab.SecretKeys.mask(), else: val}
                     </td>
                   </tr>
                 </tbody>
@@ -2282,10 +2282,8 @@ defmodule HomelabWeb.DeploymentLive do
     end
   end
 
-  # One definition, shared with the wizard and the API serializer. This copy was the
-  # narrowest of the three — only PASSWORD and SECRET — so an `API_TOKEN`, an
-  # `*_API_KEY` or a `DATABASE_URL` was rendered in plaintext on the Environment tab
-  # while the very same variable was masked in the wizard. See `Homelab.SecretKeys`.
+  # Shared with the wizard and the API serializer, so a variable is masked on all of them
+  # or none. See `Homelab.SecretKeys`.
   defp secret_key?(key), do: Homelab.SecretKeys.sensitive?(key)
 
   # The one sentence every config save ends with. A save no longer applies anything
@@ -2552,18 +2550,6 @@ defmodule HomelabWeb.DeploymentLive do
   end
 
   defp derived_volume_name(_deployment, _path), do: nil
-
-  defp mask_secret(key, val) when is_binary(key) do
-    if String.contains?(String.upcase(key), "PASSWORD") or
-         String.contains?(String.upcase(key), "SECRET") or
-         String.contains?(String.upcase(key), "TOKEN") do
-      "••••••••"
-    else
-      val
-    end
-  end
-
-  defp mask_secret(_, val), do: val
 
   defp format_datetime(nil), do: "—"
   defp format_datetime(dt), do: Calendar.strftime(dt, "%Y-%m-%d %H:%M")
