@@ -1469,6 +1469,37 @@ defmodule HomelabWeb.DeploymentLiveTest do
       refute html =~ "s3cret"
     end
 
+    test "masks every value the shared secret rule names", %{conn: conn, tenant: tenant} do
+      template =
+        insert(:app_template,
+          default_env: %{
+            "API_KEY" => "key-from-template",
+            "SMTP_PASS" => "mail-from-template",
+            "SITE_URL" => "https://site.example.test"
+          }
+        )
+
+      dep =
+        insert(:deployment,
+          tenant: tenant,
+          app_template: template,
+          status: :running,
+          external_id: "c_shared_rule",
+          env_overrides: %{"DATABASE_URL" => "postgres://app:url-password@db/app"}
+        )
+
+      {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}?tab=environment")
+      html = render(view)
+
+      assert html =~ "API_KEY"
+      assert html =~ "SMTP_PASS"
+      assert html =~ "DATABASE_URL"
+      refute html =~ "key-from-template"
+      refute html =~ "mail-from-template"
+      refute html =~ "url-password"
+      assert html =~ "https://site.example.test"
+    end
+
     test "env edit form shows input fields", %{conn: conn, deployment: dep} do
       {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}")
       render_click(view, "switch_tab", %{"tab" => "environment"})
