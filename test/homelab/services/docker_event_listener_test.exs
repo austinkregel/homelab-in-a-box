@@ -95,16 +95,32 @@ defmodule Homelab.Services.DockerEventListenerTest do
     :ok
   end
 
+  # An event from the container the deployment's row names, as the daemon sends it: the
+  # container's id in `Actor.ID` and its labels among the attributes.
   defp container_event(action, deployment_id, extra_attrs \\ %{}) do
+    event_from(row_container(deployment_id), action, deployment_id, extra_attrs)
+  end
+
+  defp event_from(container_id, action, deployment_id, extra_attrs \\ %{}) do
     %{
       "Type" => "container",
       "Action" => action,
       "Actor" => %{
+        "ID" => container_id,
         "Attributes" =>
           Map.merge(%{"homelab.deployment_id" => to_string(deployment_id)}, extra_attrs)
       }
     }
   end
+
+  defp row_container(deployment_id) when is_integer(deployment_id) do
+    case Deployments.get_deployment(deployment_id) do
+      {:ok, deployment} -> deployment.external_id
+      {:error, :not_found} -> nil
+    end
+  end
+
+  defp row_container(_deployment_id), do: nil
 
   defp insert_deployment(status) do
     # `external_id` is required for publish/unpublish to do anything: they attach and
@@ -536,6 +552,86 @@ defmodule Homelab.Services.DockerEventListenerTest do
 
       assert reload_status(d.id) == :deploying
       assert :sys.get_state(pid).connected
+    end
+  end
+
+  # While DockerEngine replaces a container, two containers carry the deployment's label:
+  # the previous one, which the row names, and the new one. A new one that fails is
+  # removed, and its kill, die and stop are not the deployment going down.
+  describe "events from a container the row does not name" do
+    setup do
+      test_pid = self()
+      pid = start_connected_listener()
+
+      stub(Homelab.Mocks.Orchestrator, :unpublish, fn container_id, _network ->
+        send(test_pid, {:unpublished, container_id})
+        :ok
+      end)
+
+      %{listener: pid}
+    end
+
+    test "a rejected replacement's removal leaves the row and its route alone", %{
+      listener: pid
+    } do
+      d = insert_deployment(:running)
+
+      push_events(pid, [
+        event_from("rejected-new", "kill", d.id, %{"signal" => "9"}),
+        event_from("rejected-new", "die", d.id, %{"exitCode" => "137"}),
+        event_from("rejected-new", "stop", d.id),
+        event_from("rejected-new", "health_status: unhealthy", d.id)
+      ])
+
+      assert reload_status(d.id) == :running
+      refute_received {:unpublished, _}
+    end
+
+    test "the named container's own stop still marks the row stopped", %{listener: pid} do
+      d = insert_deployment(:running)
+
+      push_events(pid, [container_event("stop", d.id)])
+
+      assert reload_status(d.id) == :stopped
+      assert_received {:unpublished, _}
+    end
+
+    test "a row that names no container yet takes events from its labelled container", %{
+      listener: pid
+    } do
+      d = insert(:deployment, status: :pending, external_id: nil)
+
+      push_events(pid, [event_from("first-container", "start", d.id)])
+
+      assert reload_status(d.id) == :deploying
+    end
+
+    test "on Swarm, a task container's events apply to the service the row names", %{
+      listener: pid
+    } do
+      d = insert(:deployment, status: :running, domain: nil, external_id: "service-1")
+
+      push_events(pid, [
+        event_from("task-container-1", "die", d.id, %{
+          "exitCode" => "1",
+          "com.docker.swarm.service.id" => "service-1"
+        })
+      ])
+
+      assert reload_status(d.id) == :failed
+    end
+
+    test "on Swarm, another service's task container is ignored", %{listener: pid} do
+      d = insert(:deployment, status: :running, domain: nil, external_id: "service-1")
+
+      push_events(pid, [
+        event_from("task-container-2", "die", d.id, %{
+          "exitCode" => "1",
+          "com.docker.swarm.service.id" => "service-2"
+        })
+      ])
+
+      assert reload_status(d.id) == :running
     end
   end
 end

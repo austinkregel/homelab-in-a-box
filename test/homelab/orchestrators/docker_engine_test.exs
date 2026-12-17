@@ -558,7 +558,13 @@ defmodule Homelab.Orchestrators.DockerEngineTest do
       test_pid = self()
       {:ok, seen} = Agent.start_link(fn -> false end)
 
-      stub(Homelab.Mocks.DockerClient, :get, fn _path, _opts -> {:ok, %{}} end)
+      stub(Homelab.Mocks.DockerClient, :get, fn
+        "/containers/myapp/json", _opts -> {:ok, %{"Id" => "old-cid", "HostConfig" => %{}}}
+        "/containers/cid/json", _opts -> {:ok, %{"State" => %{"Running" => true}}}
+        "/containers/" <> _, _opts -> {:error, {:not_found, %{}}}
+        _path, _opts -> {:ok, %{}}
+      end)
+
       stub(Homelab.Mocks.DockerClient, :post_stream, fn _path, _opts -> :ok end)
       stub(Homelab.Mocks.DockerClient, :delete, fn _path, _opts -> {:ok, %{}} end)
 
@@ -1641,63 +1647,109 @@ defmodule Homelab.Orchestrators.DockerEngineTest do
   end
 
   describe "deploy/1 — name conflict recovery" do
-    test "on a 409 conflict, stops + force-removes the old container, then recreates" do
-      test_pid = self()
+    # The old container's inspect, by name and later by id once it has been renamed.
+    defp stub_conflict_daemon(test_pid, new_state) do
+      stub(Homelab.Mocks.DockerClient, :get, fn path, _opts ->
+        case path do
+          "/containers/myapp/json" ->
+            {:ok,
+             %{
+               "Id" => "old-cid",
+               "Name" => "/myapp",
+               "HostConfig" => %{"RestartPolicy" => %{"Name" => "unless-stopped"}}
+             }}
 
-      stub(Homelab.Mocks.DockerClient, :get, fn _path, _opts -> {:ok, %{}} end)
+          "/containers/old-cid/json" ->
+            {:ok, %{"Id" => "old-cid", "Name" => "/myapp-previous"}}
+
+          "/containers/new-cid/json" ->
+            {:ok, %{"State" => new_state}}
+
+          "/containers/" <> _ ->
+            {:error, {:not_found, %{}}}
+
+          _ ->
+            {:ok, %{}}
+        end
+      end)
+
       stub(Homelab.Mocks.DockerClient, :post_stream, fn _path, _opts -> :ok end)
 
       stub(Homelab.Mocks.DockerClient, :delete, fn path, _opts ->
-        send(test_pid, {:delete, path})
+        send(test_pid, {:call, :delete, path, nil})
         {:ok, %{}}
       end)
+    end
+
+    defp calls do
+      receive do
+        {:call, method, path, body} -> [{method, path, body} | calls()]
+      after
+        0 -> []
+      end
+    end
+
+    test "on a 409 conflict, keeps the old container stopped until the new one runs" do
+      test_pid = self()
+      stub_conflict_daemon(test_pid, %{"Status" => "running", "Running" => true})
 
       # First create -> conflict; second create -> success.
       {:ok, agent} = Agent.start_link(fn -> 0 end)
 
-      stub(Homelab.Mocks.DockerClient, :post, fn path, _body, _opts ->
-        send(test_pid, {:post, path})
+      stub(Homelab.Mocks.DockerClient, :post, fn path, body, _opts ->
+        send(test_pid, {:call, :post, path, body})
 
-        cond do
-          String.starts_with?(path, "/containers/create") ->
-            n = Agent.get_and_update(agent, fn n -> {n, n + 1} end)
-            if n == 0, do: {:error, {:conflict, %{}}}, else: {:ok, %{"Id" => "new-cid"}}
-
-          String.ends_with?(path, "/start") ->
-            {:ok, %{}}
-
-          true ->
-            {:ok, %{}}
+        if String.starts_with?(path, "/containers/create") do
+          n = Agent.get_and_update(agent, fn n -> {n, n + 1} end)
+          if n == 0, do: {:error, {:conflict, %{}}}, else: {:ok, %{"Id" => "new-cid"}}
+        else
+          {:ok, %{}}
         end
       end)
 
       assert {:ok, "new-cid"} = DockerEngine.deploy(base_spec())
 
-      # Old container stopped by name, then force-removed by name.
-      assert_received {:post, "/containers/myapp/stop"}
-      assert_received {:delete, "/containers/myapp?force=true"}
-      assert_received {:post, "/containers/new-cid/start"}
+      assert [
+               {:post, "/containers/create?name=myapp", _},
+               {:post, "/containers/old-cid/stop", nil},
+               {:post, "/containers/old-cid/update", %{"RestartPolicy" => %{"Name" => "no"}}},
+               {:post, "/containers/old-cid/rename?name=myapp-previous", nil},
+               {:post, "/containers/create?name=myapp", _},
+               {:post, "/containers/new-cid/start", nil},
+               {:delete, "/containers/old-cid?force=true", nil}
+             ] = calls()
     end
 
-    test "returns the error when the recreate after a conflict also fails" do
-      stub(Homelab.Mocks.DockerClient, :get, fn _path, _opts -> {:ok, %{}} end)
-      stub(Homelab.Mocks.DockerClient, :post_stream, fn _path, _opts -> :ok end)
-      stub(Homelab.Mocks.DockerClient, :delete, fn _path, _opts -> {:ok, %{}} end)
+    test "returns the error when the recreate after a conflict also fails, and restarts the old one" do
+      test_pid = self()
+      stub_conflict_daemon(test_pid, %{})
 
       {:ok, agent} = Agent.start_link(fn -> 0 end)
 
-      stub(Homelab.Mocks.DockerClient, :post, fn path, _body, _opts ->
-        cond do
-          String.starts_with?(path, "/containers/create") ->
-            n = Agent.get_and_update(agent, fn n -> {n, n + 1} end)
-            if n == 0, do: {:error, {:conflict, %{}}}, else: {:error, :still_broken}
+      stub(Homelab.Mocks.DockerClient, :post, fn path, body, _opts ->
+        send(test_pid, {:call, :post, path, body})
 
-          true ->
-            {:ok, %{}}
+        if String.starts_with?(path, "/containers/create") do
+          n = Agent.get_and_update(agent, fn n -> {n, n + 1} end)
+          if n == 0, do: {:error, {:conflict, %{}}}, else: {:error, :still_broken}
+        else
+          {:ok, %{}}
         end
       end)
 
       assert {:error, :still_broken} = DockerEngine.deploy(base_spec())
+
+      assert [
+               {:post, "/containers/create?name=myapp", _},
+               {:post, "/containers/old-cid/stop", nil},
+               {:post, "/containers/old-cid/update", %{"RestartPolicy" => %{"Name" => "no"}}},
+               {:post, "/containers/old-cid/rename?name=myapp-previous", nil},
+               {:post, "/containers/create?name=myapp", _},
+               {:post, "/containers/old-cid/rename?name=myapp", nil},
+               {:post, "/containers/old-cid/update",
+                %{"RestartPolicy" => %{"Name" => "unless-stopped"}}},
+               {:post, "/containers/old-cid/start", nil}
+             ] = calls()
     end
   end
 

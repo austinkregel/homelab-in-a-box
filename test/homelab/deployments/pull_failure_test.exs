@@ -51,6 +51,10 @@ defmodule Homelab.Deployments.PullFailureTest do
         send(test_pid, {:image_inspect, path})
         if host_holds?, do: {:ok, %{"Id" => "sha256:old"}}, else: {:error, {:not_found, "no"}}
 
+      # No replace was left unfinished: there is no `<name>-previous` container.
+      "/containers/" <> _, _opts ->
+        {:error, {:not_found, "no such container"}}
+
       _path, _opts ->
         {:ok, %{}}
     end)
@@ -243,6 +247,11 @@ defmodule Homelab.Deployments.PullFailureTest do
       daemon(true)
 
       stub(Homelab.Mocks.Orchestrator, :deploy, &DockerEngine.deploy/1)
+
+      stub(Homelab.Mocks.Orchestrator, :get_service, fn "old-container" ->
+        {:ok, %{id: "old-container", state: :running}}
+      end)
+
       Application.put_env(:homelab, :ingress_proxy_ensurer, fn -> {:ok, :already_running} end)
       on_exit(fn -> Application.delete_env(:homelab, :ingress_proxy_ensurer) end)
 

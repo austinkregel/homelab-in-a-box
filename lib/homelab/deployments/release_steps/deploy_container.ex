@@ -55,13 +55,13 @@ defmodule Homelab.Deployments.ReleaseSteps.DeployContainer do
             # `@deployable_from` because a live workload's status should not be dragged
             # back to `:deploying`.
             #
-            # The ID still has to land. On DockerEngine `deploy/1` resolves the name
-            # conflict by stop + force-rm + create, so the id already on the row names a
-            # container that no longer exists: `AwaitHealth` polls the corpse, times
-            # out, and the rollback undeploys the container this step DID create,
-            # leaving `{:stopped, nil}` — which `Reconciler.converge_one/2` skips
-            # forever. Same fallback `start_deployment/1` and the reconciler's converge
-            # already carry.
+            # The ID still has to land. On DockerEngine `deploy/1` replaces the
+            # container and removes the previous one once the new one is proven, so the
+            # id already on the row names a container that no longer exists:
+            # `AwaitHealth` polls the corpse, times out, and the rollback undeploys the
+            # container this step DID create, leaving `{:stopped, nil}` — which
+            # `Reconciler.converge_one/2` skips forever. Same fallback
+            # `start_deployment/1` and the reconciler's converge already carry.
             #
             # `record_external_id/2`, not `ensure_external_id/2`: the id from `deploy/1`
             # is the workload we just created and is authoritative over the stale one.
@@ -82,7 +82,14 @@ defmodule Homelab.Deployments.ReleaseSteps.DeployContainer do
 
         {:error, reason} ->
           mark_failed(deployment, reason)
-          {:error, {:deploy_failed, deployment.id, reason}}
+
+          case restore_status_if_running(deployment, previous) do
+            :ok ->
+              {:error, {:deploy_failed, deployment.id, reason}}
+
+            {:error, restore_reason} ->
+              {:error, {:deploy_failed, deployment.id, reason, restore_reason}}
+          end
       end
     else
       # `SpecBuilder.build/1` failed. This `with` had no `else`, so the error fell
@@ -104,13 +111,18 @@ defmodule Homelab.Deployments.ReleaseSteps.DeployContainer do
   # container as the one that was there before.
   defp record_previous(step, deployment) do
     case step.resource_handle do
-      %{"previous_external_id" => id, "previous_status" => status} ->
-        %{"previous_external_id" => id, "previous_status" => status}
+      %{"previous_external_id" => id, "previous_status" => status} = handle ->
+        %{
+          "previous_external_id" => id,
+          "previous_status" => status,
+          "previous_error_message" => handle["previous_error_message"]
+        }
 
       _ ->
         previous = %{
           "previous_external_id" => deployment.external_id,
-          "previous_status" => to_string(deployment.status)
+          "previous_status" => to_string(deployment.status),
+          "previous_error_message" => deployment.error_message
         }
 
         _ = Releases.record_step_handle(step, previous)
@@ -123,16 +135,50 @@ defmodule Homelab.Deployments.ReleaseSteps.DeployContainer do
   #
   # Only for a deployment with no container. One that has a container keeps naming it:
   # every failure here happens before the orchestrator replaces anything (a spec that
-  # will not build, an image that will not pull), or else inside a replace, where the
-  # reconciler's next pass sees whether the old container survived and marks the row
-  # from that. The failure itself is on the release, the Activity log and the
-  # rollback notification.
+  # will not build, an image that will not pull), or else inside a replace, which brings
+  # the old container back before it returns (see `restore_status_if_running/2`). The
+  # failure itself is on the release, the Activity log and the rollback notification.
   defp mark_failed(%{external_id: nil} = deployment, reason) do
     _ = Deployments.update_status(deployment, :failed, error: inspect(reason))
     :ok
   end
 
   defp mark_failed(_deployment, _reason), do: :ok
+
+  # A failed replace stops the previous container and, on DockerEngine, starts it
+  # again before the deploy returns. The stop reaches the Docker event listener, which
+  # marks the row stopped or failed, and nothing else moves it back: the listener's
+  # `start` only moves a `:pending` row, and the reconciler promotes only `:pending` and
+  # `:deploying` rows to `:running`. Without this the previous version would be running
+  # while its row said otherwise, and the ingress invariant, which follows the row, would
+  # keep its route cut.
+  #
+  # Only once the orchestrator reports the previous container running. One it could not
+  # bring back keeps whatever the listener wrote, which is then true.
+  defp restore_status_if_running(deployment, %{"previous_external_id" => id} = previous)
+       when is_binary(id) do
+    case orchestrator().get_service(id) do
+      {:ok, %{state: :running}} ->
+        case Deployments.update_deployment(Deployments.get_deployment!(deployment.id), %{
+               status: String.to_existing_atom(previous["previous_status"]),
+               error_message: previous["previous_error_message"]
+             }) do
+          {:ok, _} -> :ok
+          {:error, reason} -> {:error, {:restore_row_failed, deployment.id, reason}}
+        end
+
+      {:ok, _not_running} ->
+        :ok
+
+      {:error, :not_found} ->
+        :ok
+
+      {:error, reason} ->
+        {:error, {:previous_container_unknown, id, reason}}
+    end
+  end
+
+  defp restore_status_if_running(_deployment, _previous), do: :ok
 
   @doc """
   Gives the deployment back the container it had before this step ran.
