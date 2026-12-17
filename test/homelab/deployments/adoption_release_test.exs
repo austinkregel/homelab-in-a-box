@@ -91,6 +91,9 @@ defmodule Homelab.Deployments.AdoptionReleaseTest do
     Application.put_env(:homelab, :verify_integrity_stable_ms, 5)
     Application.put_env(:homelab, :await_health_interval_ms, 5)
 
+    # The cutover pulls the replacement's image before it touches the original.
+    stub(Homelab.Mocks.Orchestrator, :pull, fn _spec -> :ok end)
+
     on_exit(fn ->
       for k <- [
             :container_ops,

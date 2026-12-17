@@ -16,6 +16,7 @@ defmodule Homelab.Orchestrators.DockerEngine do
   alias Homelab.Docker.LogStream
   alias Homelab.Docker.Network
   alias Homelab.Deployments.GpuSpec
+  alias Homelab.Deployments.ImageOrigin
 
   @impl true
   def driver_id, do: "docker_engine"
@@ -477,13 +478,17 @@ defmodule Homelab.Orchestrators.DockerEngine do
     end
   end
 
+  @impl true
+  def pull(spec), do: pull_image(spec.image, image_source(spec))
+
   # Whether this spec's image has a registry behind it. A spec that does not say is
   # treated as `:registry` -- fail closed, because the failure mode of guessing
-  # `:local` is a deploy that reports success while running the wrong image.
+  # `:host_only` is a deploy that reports success while running the wrong image.
   defp image_source(spec), do: Map.get(spec, :image_source, :registry)
 
-  # Images built in the Workbench live only in the local image store and have no
-  # registry to pull from, so skip the pull for the local-build namespace.
+  # Images built in the Workbench without the self-hosted registry live only in the
+  # local image store and have no registry to pull from, so skip the pull for the
+  # local-build namespace.
   defp pull_image("homelab-built/" <> _ = image, _source) do
     require Logger
     Logger.info("[DockerEngine] Using locally-built image #{image} (skipping pull)")
@@ -502,21 +507,7 @@ defmodule Homelab.Orchestrators.DockerEngine do
         :ok
 
       {:error, reason} ->
-        # Whether a pull failure is survivable is a property of the SPEC, not of what
-        # the daemon happens to be holding. An adopted or locally-built image has no
-        # registry to be pulled from, so failing there rolls a cutover back on an image
-        # the daemon already has. Everything else must come from the registry: falling
-        # back would run the old image and report the upgrade as done.
-        if source == :local and Homelab.Docker.Image.present?(image) do
-          Logger.warning(
-            "[DockerEngine] Could not pull #{image} (#{inspect(reason)}) — using the local image"
-          )
-
-          :ok
-        else
-          Logger.error("[DockerEngine] Failed to pull image #{image}: #{inspect(reason)}")
-          {:error, {:pull_failed, image, reason}}
-        end
+        ImageOrigin.after_failed_pull(image, source, reason, "[DockerEngine]")
     end
   end
 

@@ -65,6 +65,9 @@ defmodule Homelab.Deployments.ReleaseSteps.AdoptContainerTest do
     Application.put_env(:homelab, :managed_root, managed_root)
     Application.put_env(:homelab, :adopt_test_pid, self())
 
+    # The cutover pulls the replacement's image before it touches the original.
+    stub(Homelab.Mocks.Orchestrator, :pull, fn _spec -> :ok end)
+
     on_exit(fn ->
       Application.delete_env(:homelab, :container_ops)
       Application.delete_env(:homelab, :managed_root)

@@ -75,6 +75,11 @@ defmodule Homelab.Catalog.AppTemplate do
     # ownership so we never chown adopted data. nil = image default.
     field :user, :string
 
+    # Whether `image` can be pulled from a registry (`:registry`) or exists only in a
+    # host's local image store (`:host_only`). nil until established — see
+    # `Homelab.Deployments.ImageOrigin`, which is what decides what a failed pull means.
+    field :image_origin, Ecto.Enum, values: [:registry, :host_only]
+
     field :auth_mode, Ecto.Enum,
       values: [:oidc_standard, :device_flow, :app_token, :none],
       default: :none
@@ -90,7 +95,7 @@ defmodule Homelab.Catalog.AppTemplate do
                       capabilities_add capabilities_drop devices sysctls netns_donor_kind
                       ports suggested_additional_domains resource_limits backup_policy
                       health_check depends_on
-                      source source_id logo_url category auth_mode user)a
+                      source source_id logo_url category auth_mode user image_origin)a
 
   def changeset(app_template, attrs) do
     app_template
@@ -115,6 +120,17 @@ defmodule Homelab.Catalog.AppTemplate do
     # A malformed env schema does not fail at deploy time, it stops ASKING for a
     # variable — so the deploy succeeds without the credential it needed.
     |> EnvSchema.validate_changeset(:env_schema)
+    |> forget_image_origin_on_new_image()
     |> unique_constraint(:slug)
+  end
+
+  # The origin is a fact about ONE image ref. A new ref with the old answer attached
+  # would let a host-only verdict carry over onto an image a registry does serve.
+  defp forget_image_origin_on_new_image(changeset) do
+    if changed?(changeset, :image) and not changed?(changeset, :image_origin) do
+      put_change(changeset, :image_origin, nil)
+    else
+      changeset
+    end
   end
 end

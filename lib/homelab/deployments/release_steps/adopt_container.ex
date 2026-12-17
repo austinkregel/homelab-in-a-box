@@ -5,6 +5,8 @@ defmodule Homelab.Deployments.ReleaseSteps.AdoptContainer do
 
   `run/2`:
 
+    0. **Pulls the replacement's image** while the original is still serving, so a
+       failed pull leaves the original exactly as it was.
     1. **Final re-quiesce** of the original — records its restart policy, stops the
        container, and disables the policy. This closes the write-divergence window left
        open by `:resume_old` (which brought the original back up after phase-1's
@@ -38,8 +40,14 @@ defmodule Homelab.Deployments.ReleaseSteps.AdoptContainer do
     targets = preserve_targets(step)
     deployment = Deployments.get_deployment!(ctx.deployment.id)
 
+    # The replacement's image is put on the host BEFORE the original is touched. A failed
+    # step is not compensated — only completed ones are — so a pull that failed after
+    # the stop below left the original stopped, its restart policy "no", with nothing
+    # to bring it back.
+    #
     # Stop before disabling — see `QuiesceOld.run/2` for why the order matters.
-    with {:ok, policy} <- ops().restart_policy(old),
+    with :ok <- pull_replacement_image(deployment),
+         {:ok, policy} <- ops().restart_policy(old),
          :ok <- ops().stop(old, stop_timeout()),
          :ok <- ops().set_restart_policy(old, "no"),
          :ok <- delta_resync(targets),
@@ -102,6 +110,14 @@ defmodule Homelab.Deployments.ReleaseSteps.AdoptContainer do
   end
 
   # --- internals ------------------------------------------------------------
+
+  # The spec is built again for the deploy itself, after the original's port bindings
+  # have been imported; the image does not depend on them.
+  defp pull_replacement_image(deployment) do
+    with {:ok, spec} <- SpecBuilder.build(deployment) do
+      orchestrator().pull(spec)
+    end
+  end
 
   # An in-place target was never copied anywhere: the managed container mounts the
   # ORIGINAL directory. There is no permanent home to re-sync into, and "migrating" it

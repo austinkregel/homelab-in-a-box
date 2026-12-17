@@ -123,6 +123,7 @@ defmodule HomelabWeb.WorkbenchLive do
       description: "Built in Workbench",
       source: "built",
       source_id: image_tag,
+      image_origin: built_image_origin(image_tag, socket.assigns.build_image_tag),
       required_env: [],
       default_env: %{},
       ports: [],
@@ -280,6 +281,7 @@ defmodule HomelabWeb.WorkbenchLive do
          |> assign(:building, true)
          |> assign(:build_name, name)
          |> assign(:build_tag, tag)
+         |> assign(:build_image_tag, image_tag)
          |> assign(:build_log, [])
          |> assign(:build_error, nil)}
     end
@@ -903,6 +905,11 @@ defmodule HomelabWeb.WorkbenchLive do
   defp build_error_message(:missing_dockerfile), do: "A Dockerfile is required."
   defp build_error_message(:unnamed_file), do: "Every file must have a name."
   defp build_error_message(reason), do: "Build failed: #{inspect(reason)}"
+
+  # `ImageBuilder.build/3` hands back the tag it was asked to build when the image stayed
+  # on this host, and the self-hosted registry's ref when it was pushed there.
+  defp built_image_origin(local_tag, local_tag), do: :host_only
+  defp built_image_origin(_registry_ref, _local_tag), do: :registry
 
   defp upload_error_to_string(:too_large), do: "File exceeds the workspace quota."
   defp upload_error_to_string(:too_many_files), do: "Too many files (max 20)."
