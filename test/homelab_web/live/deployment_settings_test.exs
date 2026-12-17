@@ -128,13 +128,12 @@ defmodule HomelabWeb.DeploymentSettingsTest do
     test "the bar counts changes from different cards together", %{conn: conn, git: git} do
       view = editing(conn, git)
 
-      html =
-        render_change(view, "settings_changed", %{
-          "settings" => %{"image" => "forgejo/forgejo:9", "memory_mb" => "2048"}
-        })
+      render_change(view, "settings_changed", %{
+        "settings" => %{"image" => "forgejo/forgejo:9", "memory_mb" => "2048"}
+      })
 
-      assert html =~ "2 changes"
-      assert html =~ "recreates the container"
+      assert has_element?(view, "#settings-savebar", "2 unsaved changes")
+      assert has_element?(view, "#settings-savebar-consequence", "Recreates the container")
     end
 
     test "an untouched editor offers nothing to save", %{conn: conn, git: git} do

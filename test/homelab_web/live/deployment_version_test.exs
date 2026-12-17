@@ -217,14 +217,14 @@ defmodule HomelabWeb.DeploymentVersionTest do
       render_async(view)
 
       toggle = "#settings-prereleases-toggle"
-      assert has_element?(view, "#{toggle}[aria-checked=false]", "Prereleases: hidden")
+      assert has_element?(view, "#{toggle}[aria-checked=false][aria-label='Include prereleases']")
       assert has_element?(view, "[phx-value-tag='17.0.0']")
       refute has_element?(view, "[phx-value-tag='17.1.0-rc1']")
 
       view |> element(toggle) |> render_click()
       render_async(view)
 
-      assert has_element?(view, "#{toggle}[aria-checked=true]", "Prereleases: shown")
+      assert has_element?(view, "#{toggle}[aria-checked=true][aria-label='Include prereleases']")
       assert has_element?(view, "[phx-value-tag='17.1.0-rc1']")
     end
 
