@@ -1,4 +1,4 @@
-defmodule HomelabWeb.ChangesetErrorsTest do
+defmodule Homelab.ChangesetErrorsTest do
   @moduledoc """
   A refused save has to say why.
 
@@ -8,7 +8,7 @@ defmodule HomelabWeb.ChangesetErrorsTest do
   """
   use ExUnit.Case, async: true
 
-  alias HomelabWeb.ChangesetErrors
+  alias Homelab.ChangesetErrors
   alias Homelab.Deployments.Deployment
 
   defp changeset(errors) do
@@ -66,6 +66,30 @@ defmodule HomelabWeb.ChangesetErrorsTest do
 
       assert sentence =~ "must be in the same space"
       assert sentence =~ "is invalid"
+    end
+
+    test "a cast error on an enum or array field is said without its type" do
+      types = %{
+        kind: Ecto.ParameterizedType.init(Ecto.Enum, values: [:valid, :expired]),
+        tags: {:array, :string}
+      }
+
+      sentence =
+        {%{}, types}
+        |> Ecto.Changeset.cast(%{kind: "revoked", tags: "not-a-list"}, [:kind, :tags])
+        |> ChangesetErrors.to_sentence()
+
+      assert sentence == "Kind is invalid; Tags is invalid"
+    end
+
+    test "only the keys a message names are filled in" do
+      sentence =
+        changeset([
+          {:name, {"should be at most %{count} character(s)", [count: 63, type: {:array, :map}]}}
+        ])
+        |> ChangesetErrors.to_sentence()
+
+      assert sentence == "Name should be at most 63 character(s)"
     end
 
     test "a changeset with no errors still yields something sayable" do
