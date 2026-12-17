@@ -472,8 +472,9 @@ defmodule HomelabWeb.DomainsLive do
       issuer: domain.tls_issuer,
       checked_at: domain.tls_checked_at,
       expires_at: domain.tls_expires_at,
-      # `CertManager`'s record: `:failed` once a domain that served a valid certificate
-      # stops serving one, `:pending` while it never has.
+      # Decided from the same handshake as `status` and written with it (`TlsObserver`):
+      # `:failed` once a domain that served a valid certificate stops serving one,
+      # `:pending` while it never has.
       lifecycle: domain.tls_status
     }
   end
