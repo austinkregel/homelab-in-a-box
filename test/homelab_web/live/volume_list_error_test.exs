@@ -222,8 +222,15 @@ defmodule HomelabWeb.VolumeListErrorTest do
 
       render_submit(view, "deploy", params)
 
-      {:ok, reloaded} = Homelab.Catalog.get_app_template_by_slug(template.slug)
-      assert [%{"source" => "music-library", "borrowed" => true}] = reloaded.volumes
+      # The deployment records the volumes it was deployed with; the shared template is
+      # left as it was.
+      assert [deployment] = Homelab.Deployments.list_deployments()
+      assert deployment.app_template_id == template.id
+
+      assert [%{"container_path" => "/library", "source" => "music-library", "borrowed" => true}] =
+               deployment.volumes_override
+
+      assert Homelab.Repo.reload!(template).volumes == template.volumes
     end
   end
 
