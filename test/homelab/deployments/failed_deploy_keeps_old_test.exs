@@ -228,14 +228,17 @@ defmodule Homelab.Deployments.FailedDeployKeepsOldTest do
       %{donor: donor, child: child}
     end
 
-    test "a child whose pull fails leaves the re-created donor running", %{
-      donor: donor,
-      child: child
-    } do
+    test "a child that fails after the donor was re-created leaves the re-created donor running",
+         %{donor: donor, child: child} do
       stub_orchestrator(
-        %{donor.id => {:ok, "vpn-new"}, child.id => {:error, pull_failure("sonarr:latest")}},
+        %{
+          donor.id => {:ok, "vpn-new"},
+          child.id => {:error, {:replacement_not_proven, "sonarr-new", {:unhealthy, nil}}}
+        },
         %{"vpn-new" => :running, "vpn-old" => :not_found}
       )
+
+      stub(Homelab.Mocks.Orchestrator, :pull, fn _spec -> :ok end)
 
       assert {:ok, release} = Deployments.redeploy_netns_stack(donor)
       assert {:cancel, {:rolled_back, _}} = ReleaseRunner.run(release.id, owner: "t")

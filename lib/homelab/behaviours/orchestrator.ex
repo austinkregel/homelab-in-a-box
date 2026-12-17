@@ -58,8 +58,15 @@ defmodule Homelab.Behaviours.Orchestrator do
   the same meaning when it fails (`Homelab.Deployments.ImageOrigin`). For a caller that
   has to do something irreversible to a running container before it can deploy, so the
   image is known to be there first.
+
+  Reads only `:image` and `:image_source`, so a full service spec or
+  `SpecBuilder.image_spec/1` will do.
   """
-  @callback pull(service_spec()) :: :ok | {:error, term()}
+  @callback pull(%{
+              required(:image) => String.t(),
+              optional(:image_source) => term(),
+              optional(atom()) => term()
+            }) :: :ok | {:error, term()}
 
   @doc """
   Grants external reachability by attaching the WORKLOAD to the shared ingress
