@@ -92,9 +92,9 @@ defmodule HomelabWeb.DeploymentLiveTest do
     end
 
     test "shows overview tab by default", %{conn: conn, deployment: dep} do
-      {:ok, _view, html} = live(conn, ~p"/deployments/#{dep.id}")
-      assert html =~ "Details"
-      assert html =~ "Image"
+      {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}")
+      assert has_element?(view, "#overview-container")
+      assert has_element?(view, "#overview-image")
     end
 
     test "shows action buttons for running deployment", %{conn: conn, deployment: dep} do
@@ -398,8 +398,7 @@ defmodule HomelabWeb.DeploymentLiveTest do
       render_click(view, "switch_tab", %{"tab" => "logs"})
       _ = :sys.get_state(view.pid)
       render_click(view, "switch_tab", %{"tab" => "overview"})
-      html = render(view)
-      assert html =~ "Details"
+      assert has_element?(view, "#overview-container")
     end
   end
 
@@ -862,9 +861,9 @@ defmodule HomelabWeb.DeploymentLiveTest do
       refute has_element?(view, "button", "Restart")
     end
 
-    test "shows dash for external_id", %{conn: conn, pending_deployment: dep} do
-      {:ok, _view, html} = live(conn, ~p"/deployments/#{dep.id}")
-      assert html =~ "External ID"
+    test "says there is no container yet", %{conn: conn, pending_deployment: dep} do
+      {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}")
+      assert has_element?(view, "#overview-container-id", "No container")
     end
 
     test "load_logs shows pending message", %{conn: conn, pending_deployment: dep} do
@@ -1623,9 +1622,8 @@ defmodule HomelabWeb.DeploymentLiveTest do
 
   describe "overview tab status indicators" do
     test "running deployment shows Running status pill", %{conn: conn, deployment: dep} do
-      {:ok, _view, html} = live(conn, ~p"/deployments/#{dep.id}")
-      assert html =~ "Running"
-      assert html =~ "bg-success"
+      {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}")
+      assert has_element?(view, "#overview-state .hl-state.hl-ink-success", "Running")
     end
 
     test "stopped deployment shows Stopped status pill", %{
@@ -2449,8 +2447,9 @@ defmodule HomelabWeb.DeploymentLiveTest do
 
       insert(:backup_job, deployment: dep, status: :completed)
 
-      {:ok, _view, html} = live(conn, ~p"/deployments/#{dep.id}")
-      assert html =~ "4 / 4 ready"
+      {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}")
+      assert has_element?(view, "#production-ready")
+      refute has_element?(view, "#readiness")
     end
   end
 
@@ -2467,12 +2466,11 @@ defmodule HomelabWeb.DeploymentLiveTest do
       Application.put_env(:homelab, :tls_probe_result, :healthy)
 
       {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}")
-      html = render(view)
+      _ = render(view)
 
-      assert html =~ "TLS certificate"
-      assert html =~ "Valid"
-      assert html =~ "Let&#39;s Encrypt R3"
-      assert html =~ "60d"
+      assert has_element?(view, "#overview-certificate .hl-ink-success", "Valid")
+      assert has_element?(view, "#overview-certificate", "60d")
+      assert has_element?(view, "#overview-issuer", "Let's Encrypt R3")
     end
 
     test "calls out Traefik's self-signed default certificate", %{conn: conn, deployment: dep} do
@@ -2820,7 +2818,7 @@ defmodule HomelabWeb.DeploymentLiveTest do
 
       # Every release opens with the prepare stage, so that is the step it is on.
       assert html =~ "Reverse proxy running", "the button should name the step the release is on"
-      assert has_element?(view, "button[phx-click=\"redeploy\"][disabled]")
+      assert has_element?(view, "#overview-redeploy[disabled]")
     end
   end
 

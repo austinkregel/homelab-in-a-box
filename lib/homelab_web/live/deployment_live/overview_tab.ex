@@ -1,8 +1,8 @@
 defmodule HomelabWeb.DeploymentLive.OverviewTab do
   @moduledoc """
-  The Overview tab of a deployment: its identity and lifecycle actions, the TLS
-  certificate the domain is serving, why the last deploy stopped, the production
-  readiness checklist, details and live resource usage.
+  The Overview tab of a deployment: its header with the lifecycle actions, why the last
+  deploy stopped, the production-readiness checks that still need attention, and the
+  container, network and resource facts as key–value cards.
   """
   use HomelabWeb, :html
 
@@ -18,282 +18,337 @@ defmodule HomelabWeb.DeploymentLive.OverviewTab do
   attr :resource_stats, :map, required: true
 
   def tab(assigns) do
+    assigns =
+      assign(assigns,
+        gaps: Enum.reject(assigns.readiness, &(&1.status == :pass)),
+        failed_step: failed_step(assigns.driving_release),
+        url: public_url(assigns.deployment)
+      )
+
     ~H"""
-    <div id="overview-tab" class="space-y-4">
-      <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div class="flex items-center gap-5">
-          <div class="w-14 h-14 rounded-lg bg-primary/10 flex items-center justify-center overflow-hidden">
-            <img
-              :if={@deployment.app_template.logo_url}
-              src={@deployment.app_template.logo_url}
-              alt=""
-              class="w-full h-full object-contain"
-            />
-            <.icon
-              :if={!@deployment.app_template.logo_url}
-              name="hero-cube"
-              class="size-7 text-primary"
-            />
+    <div id="overview-tab" class="flex flex-col gap-6">
+      <.page_header id="overview-header" title="Overview">
+        <:fact :if={@driving_release}>
+          Release <span class="hl-mono">#{@driving_release.id}</span>
+          started {format_moment(@driving_release.inserted_at)}
+        </:fact>
+        <:fact :if={not can_redeploy?(@driving_release)}>
+          <.state id="overview-release-progress" tone="info">
+            {release_progress(@driving_release, @step_subjects)}
+          </.state>
+        </:fact>
+        <:fact class="hl-mono">{Access.effective_image(@deployment)}</:fact>
+        <:fact :if={@readiness != [] and @gaps == []}>
+          <.state id="production-ready" tone="success">Production ready</.state>
+        </:fact>
+        <:actions>
+          <div id="deployment-actions" class="hl-row flex-nowrap">
+            <.link
+              :if={@url}
+              id="open-deployment"
+              href={@url}
+              target="_blank"
+              rel="noopener noreferrer"
+              class="hl-btn hl-btn-secondary"
+            >
+              <.icon name="hero-arrow-top-right-on-square-mini" class="hl-icon size-4" />Open
+            </.link>
+            <button
+              :if={@deployment.status in [:stopped, :failed]}
+              id="start-deployment"
+              type="button"
+              phx-click="start"
+              class="hl-btn hl-btn-secondary"
+            >
+              <.icon name="hero-play-mini" class="hl-icon size-4" />Start
+            </button>
+            <button
+              :if={@deployment.status == :running && @deployment.external_id}
+              id="restart-deployment"
+              type="button"
+              phx-click="restart"
+              class="hl-btn hl-btn-secondary"
+            >
+              <.icon name="hero-arrow-path-mini" class="hl-icon size-4" />Restart
+            </button>
+            <.overflow_menu
+              id="deployment-menu"
+              label={"More actions for #{@deployment.app_template.name}"}
+            >
+              <:item
+                :if={@deployment.status == :running}
+                id="stop-deployment"
+                icon="hero-stop-mini"
+                on_click="stop"
+              >
+                Stop
+              </:item>
+              <:item
+                id="overview-redeploy"
+                icon="hero-rocket-launch-mini"
+                on_click="redeploy"
+                disabled={not can_redeploy?(@driving_release)}
+                data-confirm="Re-run the deployment steps for this stack from the start?"
+              >
+                <%= if can_redeploy?(@driving_release) do %>
+                  Re-run deploy
+                <% else %>
+                  {release_progress(@driving_release, @step_subjects)}
+                <% end %>
+              </:item>
+              <:item
+                :if={@tls != :no_domain}
+                id="recheck-tls"
+                icon="hero-lock-closed-mini"
+                on_click="recheck_tls"
+              >
+                Check certificate again
+              </:item>
+              <:item
+                id="delete-deployment"
+                icon="hero-trash-mini"
+                danger
+                on_click="delete"
+                data-confirm="Are you sure you want to delete this deployment?"
+              >
+                Delete app…
+              </:item>
+            </.overflow_menu>
           </div>
-          <div>
-            <h1 class="text-2xl font-bold text-base-content">{@deployment.app_template.name}</h1>
-            <.status_pill status={@deployment.status} />
-          </div>
-        </div>
-        <div id="deployment-actions" class="flex flex-wrap gap-2">
-          <button
-            :if={@deployment.status in [:stopped, :failed]}
-            id="start-deployment"
-            type="button"
-            phx-click="start"
-            class={[
-              action_button(),
-              "px-4 py-2 text-sm bg-success text-success-content hover:bg-success/90"
-            ]}
-          >
-            Start
-          </button>
-          <button
-            :if={@deployment.status == :running}
-            id="stop-deployment"
-            type="button"
-            phx-click="stop"
-            class={[
-              action_button(),
-              "px-4 py-2 text-sm bg-warning text-warning-content hover:bg-warning/90"
-            ]}
-          >
-            Stop
-          </button>
-          <button
-            :if={@deployment.status == :running && @deployment.external_id}
-            id="restart-deployment"
-            type="button"
-            phx-click="restart"
-            class={[
-              action_button(),
-              "px-4 py-2 text-sm bg-info text-info-content hover:bg-info/90"
-            ]}
-          >
-            Restart
-          </button>
-          <.redeploy_button
-            id="overview-redeploy"
-            release={@driving_release}
-            size="px-4 py-2 text-sm"
-            subjects={@step_subjects}
-          />
-          <button
-            id="delete-deployment"
-            type="button"
-            phx-click="delete"
-            data-confirm="Are you sure you want to delete this deployment?"
-            class={[action_button(), "px-4 py-2 text-sm bg-error/10 text-error hover:bg-error/20"]}
-          >
-            Delete
-          </button>
-        </div>
-      </div>
-      <.tls_card tls={@tls} domain={@deployment.domain} />
-      <div
+        </:actions>
+      </.page_header>
+
+      <.notice
         :if={@deployment.status == :failed && @deployment.error_message}
         id="deployment-error"
-        class="rounded-lg bg-error/10 border border-error/20 px-4 py-3 flex items-start gap-3"
+        tone="error"
+        title="Deployment failed"
       >
-        <.icon name="hero-exclamation-triangle" class="size-5 text-error flex-shrink-0 mt-0.5" />
-        <div>
-          <p class="text-sm font-semibold text-error">Deployment failed</p>
-          <p class="text-sm text-error/80 mt-0.5 font-mono">{@deployment.error_message}</p>
-        </div>
-      </div>
+        The Logs tab has the container's last output; Start runs it again.
+        <:details>{@deployment.error_message}</:details>
+      </.notice>
 
-      <%!-- Why the stack is stuck: a companion's failure lives on the app's
-            release, so surface the failed step here even when this row has no
-            error of its own. --%>
-      <div
-        :if={failed_step(@driving_release)}
+      <.notice
+        :if={@failed_step}
         id="release-failure"
-        class="rounded-lg bg-error/10 border border-error/20 px-4 py-3 flex items-start gap-3"
+        tone="error"
+        title={"Deploy stopped at \"#{step_headline(@failed_step, @driving_release, @step_subjects)}\""}
       >
-        <.icon name="hero-exclamation-triangle" class="size-5 text-error flex-shrink-0 mt-0.5" />
-        <div class="min-w-0">
-          <p class="text-sm font-semibold text-error">
-            Deploy stopped at "{step_headline(
-              failed_step(@driving_release),
-              @driving_release,
-              @step_subjects
-            )}"
-          </p>
-          <p
-            :if={failed_step(@driving_release).reason_message}
-            class="text-sm text-error/80 mt-0.5 font-mono break-words"
-          >
-            {failed_step(@driving_release).reason_message}
-          </p>
-          <p class="text-xs text-error/60 mt-1">
-            See the Releases tab for every step, or use "Re-run deploy" to try again.
-          </p>
-        </div>
-      </div>
+        See the Releases tab for every step, or use "Re-run deploy" to try again.
+        <:details :if={@failed_step.reason_message}>{@failed_step.reason_message}</:details>
+      </.notice>
 
-      <%!-- Production-readiness checklist: the bridge from iterating to prod --%>
-      <div id="readiness-checklist" class="rounded-lg bg-base-100 p-4 border border-base-content/5">
-        <div class="flex items-center justify-between mb-3">
-          <h3 class="text-sm font-semibold text-base-content/70">Production readiness</h3>
-          <span class="text-xs text-base-content/40">
-            {Enum.count(@readiness, &(&1.status == :pass))} / {length(@readiness)} ready
-          </span>
-        </div>
-        <ul class="space-y-2.5">
-          <li
-            :for={check <- Enum.sort_by(@readiness, &(&1.status == :pass))}
+      <.tls_notice tls={@tls} />
+
+      <section :if={@gaps != []} id="readiness" class="flex flex-col gap-3">
+        <.section_heading id="readiness-heading" title="Production readiness">
+          <:actions>
+            <span id="readiness-count" class="hl-subtle">
+              {length(@readiness) - length(@gaps)} of {length(@readiness)} ready
+            </span>
+          </:actions>
+        </.section_heading>
+        <.item_list id="readiness-checklist">
+          <.list_item
+            :for={check <- @gaps}
             id={"readiness-#{check.key}"}
-            class="flex items-start gap-3"
+            tone="warning"
+            status="Action needed"
           >
-            <.icon
-              name={
-                if(check.status == :pass,
-                  do: "hero-check-circle-mini",
-                  else: "hero-exclamation-circle-mini"
-                )
-              }
-              class={[
-                "size-4 mt-0.5 flex-shrink-0",
-                if(check.status == :pass, do: "text-success", else: "text-warning")
-              ]}
-            />
-            <div class="flex-1 min-w-0">
-              <p class="text-sm font-medium text-base-content">{check.title}</p>
-              <p class="text-xs text-base-content/40">{check.detail}</p>
-            </div>
-            <button
-              :if={check.status == :gap}
-              id={"readiness-fix-#{check.key}"}
-              type="button"
-              phx-click="switch_tab"
-              phx-value-tab={check.fix_tab}
-              class="text-xs font-medium text-primary hover:text-primary/80 flex-shrink-0"
-            >
-              Fix →
-            </button>
-          </li>
-        </ul>
-      </div>
-
-      <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <div id="deployment-details" class="rounded-lg bg-base-100 p-4 border border-base-content/5">
-          <h3 class="text-sm font-semibold text-base-content/70 mb-4">Details</h3>
-          <dl class="space-y-3 text-sm">
-            <div>
-              <dt class="text-base-content/50 flex items-center justify-between gap-2">
-                <span>Image</span>
-                <%!-- The image used to be a dead end here: displayed, never editable,
-                      with nothing to say where it could be changed. Matches the
-                      readiness checklist's "Fix →" affordance. --%>
-                <button
-                  type="button"
-                  phx-click="switch_tab"
-                  phx-value-tab="settings"
-                  class="text-xs font-medium text-primary hover:text-primary/80 cursor-pointer"
+            <:title>{check.title}</:title>
+            <:sub>{check.detail}</:sub>
+            <:actions>
+              <.overflow_menu
+                id={"readiness-#{check.key}-menu"}
+                label={"Actions for #{check.title}"}
+              >
+                <:item
+                  id={"readiness-fix-#{check.key}"}
+                  icon="hero-adjustments-horizontal-mini"
+                  on_click="switch_tab"
+                  phx-value-tab={check.fix_tab}
                 >
-                  Change →
-                </button>
-              </dt>
-              <dd class="font-mono text-base-content">
+                  Fix in {String.capitalize(check.fix_tab)}
+                </:item>
+              </.overflow_menu>
+            </:actions>
+          </.list_item>
+        </.item_list>
+      </section>
+
+      <div class="grid grid-cols-1 lg:grid-cols-3 gap-4 items-start">
+        <.kv_card id="overview-container" title="Container" icon="hero-cube">
+          <.kv_row id="overview-image" icon="hero-cube" label="Image">
+            <span class="flex items-center justify-end gap-2 min-w-0">
+              <span class="hl-mono truncate" title={Access.effective_image(@deployment)}>
                 {Access.effective_image(@deployment)}
-                <span
-                  :if={Access.image_overridden?(@deployment)}
-                  class="ml-1 px-1.5 py-0.5 rounded text-[10px] font-sans font-medium bg-primary/10 text-primary"
-                >
-                  Pinned
-                </span>
-              </dd>
-            </div>
-            <div>
-              <dt class="text-base-content/50">Domain</dt>
-              <dd class="text-base-content">{@deployment.domain || "—"}</dd>
-            </div>
-            <div>
-              <dt class="text-base-content/50">Space</dt>
-              <dd class="text-base-content">{@deployment.tenant.name}</dd>
-            </div>
-            <div>
-              <dt class="text-base-content/50">Created</dt>
-              <dd class="text-base-content">{format_datetime(@deployment.inserted_at)}</dd>
-            </div>
-            <div>
-              <dt class="text-base-content/50">External ID</dt>
-              <dd class="font-mono text-base-content/70 text-xs">
-                {@deployment.external_id || "—"}
-              </dd>
-            </div>
-          </dl>
-        </div>
+              </span>
+              <span :if={Access.image_overridden?(@deployment)} class="hl-tag">Pinned</span>
+              <button
+                id="overview-change-image"
+                type="button"
+                phx-click="switch_tab"
+                phx-value-tab="settings"
+                class="flex-none font-medium text-[color:var(--primary-text)] cursor-pointer"
+              >
+                Change
+              </button>
+            </span>
+          </.kv_row>
+          <.kv_row id="overview-state" icon="hero-signal" label="State">
+            <.state tone={status_tone(@deployment.status)}>
+              {format_status(@deployment.status)}
+            </.state>
+          </.kv_row>
+          <.kv_row id="overview-restart-policy" icon="hero-arrow-path" label="Restart policy">
+            <span class="hl-mono">{Access.effective_restart_policy(@deployment)}</span>
+          </.kv_row>
+          <.kv_row id="overview-memory-limit" icon="hero-cpu-chip" label="Memory limit">
+            {memory_limit(@deployment)}
+          </.kv_row>
+          <.kv_row id="overview-container-id" icon="hero-cube" label="Container ID">
+            <span :if={@deployment.external_id} class="hl-mono" title={@deployment.external_id}>
+              {@deployment.external_id}
+            </span>
+            <span :if={!@deployment.external_id} class="hl-subtle">No container</span>
+          </.kv_row>
+          <.kv_row id="overview-created" icon="hero-calendar" label="Created">
+            {Calendar.strftime(@deployment.inserted_at, "%b %-d, %Y")}
+          </.kv_row>
+        </.kv_card>
 
-        <div
-          :if={@resource_stats}
-          id="resource-usage"
-          class="rounded-lg bg-base-100 p-4 border border-base-content/5"
+        <.kv_card
+          id="overview-network"
+          title="Network"
+          icon="hero-globe-alt"
+          aside={access_label(@deployment)}
         >
-          <h3 class="text-sm font-semibold text-base-content/70 mb-4">Resource usage</h3>
-          <div class="space-y-4">
-            <div>
-              <div class="flex justify-between text-xs mb-1">
-                <span class="text-base-content/50">CPU</span>
-                <span class="text-base-content">
-                  {Float.round(@resource_stats.cpu_percent || 0, 1)}%
-                </span>
-              </div>
-              <div class="h-2 rounded-full bg-base-200 overflow-hidden">
-                <div
-                  class="h-full bg-primary rounded-full transition-all"
-                  style={"width: #{min_val(@resource_stats.cpu_percent || 0, 100)}%"}
-                >
-                </div>
-              </div>
-            </div>
-            <div>
-              <div class="flex justify-between text-xs mb-1">
-                <span class="text-base-content/50">Memory</span>
-                <span class="text-base-content">
-                  {format_bytes(@resource_stats.memory_usage || 0)} / {format_bytes(
-                    @resource_stats.memory_limit || 0
-                  )}
-                </span>
-              </div>
-              <div class="h-2 rounded-full bg-base-200 overflow-hidden">
-                <div
-                  class="h-full bg-info rounded-full transition-all"
-                  style={"width: #{memory_percent(@resource_stats)}%"}
-                >
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
+          <.kv_row :if={@deployment.domain} id="overview-route" icon="hero-globe-alt" label="Route">
+            <span class="hl-mono">{@deployment.domain}</span>
+            <span :if={@deployment.routed_port}>→ {@deployment.routed_port}</span>
+          </.kv_row>
+          <.kv_row
+            :if={Access.proxy_mode?(@deployment)}
+            id="overview-auth"
+            icon="hero-lock-closed"
+            label="Authentication"
+          >
+            {auth_label(@deployment)}
+          </.kv_row>
+          <.kv_row
+            :if={@tls != :no_domain}
+            id="overview-certificate"
+            icon="hero-shield-check"
+            label="Certificate"
+          >
+            <.certificate_state tls={@tls} />
+          </.kv_row>
+          <.kv_row
+            :if={match?({:ok, _}, @tls)}
+            id="overview-issuer"
+            icon="hero-shield-check"
+            label="Issuer"
+          >
+            {elem(@tls, 1).issuer}
+          </.kv_row>
+        </.kv_card>
+
+        <.kv_card :if={@resource_stats} id="resource-usage" title="Resources" icon="hero-cpu-chip">
+          <.kv_row id="resource-cpu" icon="hero-cpu-chip" label="CPU">
+            {Float.round((@resource_stats.cpu_percent || 0) * 1.0, 1)}%
+          </.kv_row>
+          <.kv_row id="resource-memory" icon="hero-circle-stack" label="Memory">
+            {memory_in_use(@resource_stats)}
+          </.kv_row>
+        </.kv_card>
       </div>
     </div>
     """
   end
 
-  defp memory_percent(stats) do
-    usage = stats.memory_usage || 0
-    limit = stats.memory_limit
+  # The certificate the domain is ACTUALLY serving, read from the live TLS handshake rather
+  # than from Traefik's opinion — Traefik reports a router as "active" even while it serves
+  # its self-signed default because ACME failed.
+  attr :tls, :any, required: true
 
-    # Docker reports a 0 memory_limit for containers with no limit set; `|| 1`
-    # doesn't catch 0 (truthy in Elixir), so guard explicitly to avoid a
-    # divide-by-zero ArithmeticError.
-    if is_number(limit) and limit > 0 do
-      min_val(round(usage / limit * 100), 100)
-    else
-      0
-    end
+  defp certificate_state(%{tls: tls} = assigns) when tls in [:loading, :idle] do
+    ~H"""
+    <.state tone="subtle">Checking…</.state>
+    """
   end
 
-  defp min_val(a, b) when a < b, do: a
-  defp min_val(_, b), do: b
+  defp certificate_state(%{tls: {:error, _}} = assigns) do
+    ~H"""
+    <.state tone="error">No TLS handshake</.state>
+    """
+  end
 
-  # The first step that failed on a release, if any — the reason the stack stalled.
+  defp certificate_state(%{tls: {:ok, cert}} = assigns) do
+    assigns = assign(assigns, :cert, cert)
+
+    ~H"""
+    <.state tone={cert_tone(@cert.status)}>{cert_words(@cert)}</.state>
+    """
+  end
+
+  defp cert_tone(:valid), do: "success"
+  defp cert_tone(:expiring), do: "warning"
+  defp cert_tone(status) when status in [:expired, :self_signed, :name_mismatch], do: "error"
+
+  defp cert_words(%{status: :valid} = cert),
+    do: "Valid until #{format_day(cert.not_after)} (#{cert.days_remaining}d)"
+
+  defp cert_words(%{status: :expiring} = cert),
+    do: "Expires #{format_day(cert.not_after)} (#{cert.days_remaining}d)"
+
+  defp cert_words(%{status: :expired} = cert), do: "Expired #{format_day(cert.not_after)}"
+  defp cert_words(%{status: :self_signed}), do: "Self-signed"
+  defp cert_words(%{status: :name_mismatch}), do: "Wrong name"
+
+  # A certificate a browser rejects is the headline, with what it means and what to do; a
+  # valid or merely expiring one is fully said by its row in the Network card.
+  attr :tls, :any, required: true
+
+  defp tls_notice(%{tls: {:error, reason}} = assigns) do
+    assigns = assign(assigns, :reason, reason)
+
+    ~H"""
+    <.notice id="tls-problem" tone="error" title="Could not complete a TLS handshake">
+      Nothing is answering on :443 for this name — the DNS record, the route, or the app
+      itself is not up.
+      <:details>{inspect(@reason)}</:details>
+    </.notice>
+    """
+  end
+
+  defp tls_notice(%{tls: {:ok, %{status: status} = cert}} = assigns)
+       when status in [:self_signed, :name_mismatch, :expired] do
+    assigns = assign(assigns, :cert, cert)
+
+    ~H"""
+    <.notice id="tls-problem" tone="error" title={tls_problem_title(@cert)}>
+      {tls_problem_detail(@cert)}
+      <:details>
+        Issuer: {@cert.issuer}<span :if={@cert.sans != []}> · Covers: {Enum.join(@cert.sans, ", ")}</span>
+      </:details>
+    </.notice>
+    """
+  end
+
+  defp tls_notice(assigns), do: ~H""
+
+  defp tls_problem_title(%{status: :self_signed}), do: "The certificate is self-signed"
+  defp tls_problem_title(%{status: :name_mismatch}), do: "The certificate is for another name"
+  defp tls_problem_title(%{status: :expired}), do: "The certificate has expired"
+
+  defp tls_problem_detail(%{status: :self_signed}),
+    do: "Traefik is serving its default certificate — ACME never issued a real one."
+
+  defp tls_problem_detail(%{status: :name_mismatch, subject: subject}),
+    do: "The served certificate is for #{subject}, not this domain."
+
+  defp tls_problem_detail(%{status: :expired}), do: "Browsers are rejecting this certificate."
+
   # The step a release STOPPED at — which is not the same as "a step that failed".
   #
   # An advisory step (`:verify_public_url`) records a failure and the saga carries on, so
@@ -308,114 +363,52 @@ defmodule HomelabWeb.DeploymentLive.OverviewTab do
 
   defp failed_step(_), do: nil
 
-  # What the domain is ACTUALLY serving, read from the live TLS handshake rather than
-  # from Traefik's opinion — Traefik reports a router as "active" even while it serves
-  # its self-signed default because ACME failed, which is the exact failure mode a
-  # custom (non-wildcard) domain hits.
-  attr :tls, :any, required: true
-  attr :domain, :string, default: nil
-
-  defp tls_card(assigns) do
-    ~H"""
-    <div
-      :if={@tls != :no_domain}
-      id="tls-card"
-      class="rounded-lg bg-base-100 border border-base-content/5 p-4"
-    >
-      <div class="flex items-center justify-between gap-3">
-        <div class="flex items-center gap-2">
-          <.icon name="hero-lock-closed" class="size-4 text-base-content/40" />
-          <span class="text-sm font-semibold text-base-content">TLS certificate</span>
-          <span class="text-[11px] text-base-content/40">{@domain}</span>
-        </div>
-        <button
-          type="button"
-          phx-click="recheck_tls"
-          class="text-[11px] text-primary hover:text-primary/80 cursor-pointer"
-        >
-          Re-check
-        </button>
-      </div>
-
-      <p :if={@tls in [:loading, :idle]} class="mt-2 text-xs text-base-content/40">
-        Checking the certificate being served…
-      </p>
-
-      <div :if={match?({:error, _}, @tls)} class="mt-2 flex items-start gap-2">
-        <.icon name="hero-exclamation-triangle" class="size-4 text-error shrink-0 mt-0.5" />
-        <div>
-          <p class="text-xs font-medium text-error">Could not complete a TLS handshake</p>
-          <p class="text-[11px] text-base-content/40">
-            Nothing is answering on :443 for this name — the DNS record, the route, or the
-            app itself is not up. {inspect(elem(@tls, 1))}
-          </p>
-        </div>
-      </div>
-
-      <div :if={match?({:ok, _}, @tls)} class="mt-3 space-y-2">
-        <% cert = elem(@tls, 1) %>
-        <div class="flex items-center gap-2">
-          <span class={[
-            "px-2 py-0.5 rounded text-[10px] font-semibold uppercase tracking-wide",
-            tls_badge_class(cert.status)
-          ]}>
-            {tls_status_label(cert.status)}
-          </span>
-          <span class="text-xs text-base-content/60">
-            {tls_status_detail(cert)}
-          </span>
-        </div>
-
-        <dl class="grid grid-cols-2 gap-x-6 gap-y-1 text-[11px]">
-          <div class="flex justify-between">
-            <dt class="text-base-content/40">Issuer</dt>
-            <dd class="text-base-content/70 font-medium truncate ml-2">{cert.issuer}</dd>
-          </div>
-          <div class="flex justify-between">
-            <dt class="text-base-content/40">Expires</dt>
-            <dd class={[
-              "font-medium ml-2",
-              if(cert.days_remaining <= 21, do: "text-warning", else: "text-base-content/70")
-            ]}>
-              {Calendar.strftime(cert.not_after, "%Y-%m-%d")} ({cert.days_remaining}d)
-            </dd>
-          </div>
-          <div class="flex justify-between col-span-2">
-            <dt class="text-base-content/40">Covers</dt>
-            <dd class="text-base-content/70 font-medium ml-2 truncate">
-              {Enum.join(cert.sans, ", ")}
-            </dd>
-          </div>
-        </dl>
-      </div>
-    </div>
-    """
+  # Where the app answers: only a reverse-proxied deployment with a domain has a URL, and
+  # Traefik serves it over HTTPS.
+  defp public_url(deployment) do
+    if Access.proxy_mode?(deployment) and is_binary(deployment.domain) and
+         deployment.domain != "" do
+      "https://#{deployment.domain}"
+    end
   end
 
-  # A self-signed cert is the headline: the browser rejects it outright, and it is what
-  # Traefik serves when ACME could not issue for this name.
-  defp tls_status_label(:valid), do: "Valid"
-  defp tls_status_label(:expiring), do: "Expiring"
-  defp tls_status_label(:expired), do: "Expired"
-  defp tls_status_label(:self_signed), do: "Self-signed"
-  defp tls_status_label(:name_mismatch), do: "Wrong name"
+  defp access_label(deployment) do
+    key = deployment |> Access.effective_exposure() |> Access.access_of()
+    {_key, label, _help} = List.keyfind(Access.access_choices(), key, 0)
+    label
+  end
 
-  defp tls_badge_class(:valid), do: "bg-success/10 text-success"
-  defp tls_badge_class(:expiring), do: "bg-warning/10 text-warning"
+  defp auth_label(deployment) do
+    key = deployment |> Access.effective_exposure() |> Access.auth_of()
+    {_key, label, _help} = List.keyfind(Access.auth_choices(), key, 0)
+    label
+  end
 
-  defp tls_badge_class(status) when status in [:expired, :self_signed, :name_mismatch],
-    do: "bg-error/10 text-error"
+  defp status_tone(:running), do: "success"
+  defp status_tone(:pending), do: "warning"
+  defp status_tone(:deploying), do: "info"
+  defp status_tone(status) when status in [:failed, :removing], do: "error"
+  defp status_tone(_status), do: "subtle"
 
-  defp tls_status_detail(%{status: :self_signed}),
-    do: "Traefik is serving its default certificate — ACME never issued a real one."
+  # With no `memory_mb` the container runs without a memory limit.
+  defp memory_limit(deployment) do
+    case Access.effective_resource_limits(deployment)["memory_mb"] do
+      mb when is_number(mb) -> format_bytes(mb * 1_048_576)
+      _ -> "No limit"
+    end
+  end
 
-  defp tls_status_detail(%{status: :name_mismatch, subject: subject}),
-    do: "The served certificate is for #{subject}, not this domain."
+  # Docker reports a 0 memory limit for a container with none set, so a 0 limit is left
+  # out rather than shown as "of 0 B".
+  defp memory_in_use(stats) do
+    usage = format_bytes(stats.memory_usage || 0)
 
-  defp tls_status_detail(%{status: :expired}), do: "Browsers are rejecting this certificate."
+    case stats.memory_limit do
+      limit when is_number(limit) and limit > 0 -> "#{usage} of #{format_bytes(limit)}"
+      _ -> usage
+    end
+  end
 
-  defp tls_status_detail(%{status: :expiring, days_remaining: days}),
-    do: "Renews automatically; #{days} days left."
-
-  defp tls_status_detail(%{issuer: issuer}), do: "Issued by #{issuer}."
+  defp format_moment(datetime), do: Calendar.strftime(datetime, "%b %-d, %H:%M")
+  defp format_day(datetime), do: Calendar.strftime(datetime, "%b %-d, %Y")
 end

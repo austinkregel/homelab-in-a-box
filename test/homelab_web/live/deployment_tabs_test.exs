@@ -76,9 +76,9 @@ defmodule HomelabWeb.DeploymentTabsTest do
       assert has_element?(view, "#deployment-actions #overview-redeploy")
       assert has_element?(view, "#deployment-actions #delete-deployment")
       refute has_element?(view, "#start-deployment")
-      assert has_element?(view, "#tls-card")
+      assert has_element?(view, "#overview-certificate")
       assert has_element?(view, "#readiness-checklist")
-      assert has_element?(view, "#deployment-details")
+      assert has_element?(view, "#overview-container")
       refute has_element?(view, "#deployment-error")
       refute has_element?(view, "#release-failure")
       refute has_element?(view, "#resource-usage")
@@ -90,12 +90,16 @@ defmodule HomelabWeb.DeploymentTabsTest do
       assert_only_panel(view, "overview-tab")
     end
 
-    test "lists every readiness check under its own id", %{conn: conn, deployment: dep} do
+    test "lists every readiness gap under its own id, and no passing check", %{
+      conn: conn,
+      deployment: dep
+    } do
       view = open(conn, dep, "overview")
 
       for check <- Readiness.checks(dep) do
-        assert has_element?(view, "#readiness-checklist #readiness-#{check.key}")
-        assert has_element?(view, "#readiness-fix-#{check.key}") == (check.status == :gap)
+        gap? = check.status == :gap
+        assert has_element?(view, "#readiness-checklist #readiness-#{check.key}") == gap?
+        assert has_element?(view, "#readiness-fix-#{check.key}") == gap?
       end
     end
 
@@ -142,7 +146,7 @@ defmodule HomelabWeb.DeploymentTabsTest do
       assert has_element?(view, "#start-deployment")
       refute has_element?(view, "#stop-deployment")
       refute has_element?(view, "#restart-deployment")
-      refute has_element?(view, "#tls-card")
+      refute has_element?(view, "#overview-certificate")
     end
 
     test "a release stopped at a failed step is called out", %{conn: conn, deployment: dep} do
