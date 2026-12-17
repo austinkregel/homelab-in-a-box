@@ -467,5 +467,39 @@ defmodule HomelabWeb.SettingsDataTest do
 
       assert_clean(view)
     end
+
+    test "Reclaim plans the re-deploy and takes the operator to its release", %{conn: conn} do
+      deployment =
+        insert(:deployment,
+          tenant: insert(:tenant),
+          app_template: insert(:app_template, name: "Plex"),
+          external_id: "svc0123456789abcdef"
+        )
+
+      {:ok, tasks} = Agent.start_link(fn -> [%{"Id" => "task1"}] end)
+
+      stub(Homelab.Mocks.DockerClient, :get, fn
+        "/services", _opts ->
+          {:ok, [%{"ID" => "svc0123456789abcdef", "Spec" => %{"Name" => "homelab_plex"}}]}
+
+        "/containers/json?all=true&filters=" <> _, _opts ->
+          {:ok, Agent.get(tasks, & &1)}
+      end)
+
+      stub(Homelab.Mocks.DockerClient, :delete, fn "/services/svc0123456789abcdef", _opts ->
+        Agent.update(tasks, fn _ -> [] end)
+        {:ok, %{}}
+      end)
+
+      view = open(conn, "import")
+      view |> element("#import-reclaim-#{deployment.id}") |> render_click()
+
+      release = Releases.driving_release(deployment.id)
+      assert release.plan["kind"] == "start"
+
+      path = "/deployments/#{deployment.id}?tab=releases"
+      assert {^path, %{"info" => info}} = assert_redirect(view)
+      assert info =~ "release ##{release.id} is planned"
+    end
   end
 end

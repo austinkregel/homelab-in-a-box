@@ -12,7 +12,7 @@ defmodule Homelab.Deployments.ReclaimTest do
   import Mox
 
   alias Homelab.Deployments
-  alias Homelab.Deployments.Reclaim
+  alias Homelab.Deployments.{Reclaim, Release, Releases}
 
   @moduletag :capture_log
 
@@ -104,7 +104,7 @@ defmodule Homelab.Deployments.ReclaimTest do
   end
 
   describe "reclaim/1" do
-    test "removes the service, waits for the task, then redeploys" do
+    test "removes the service, waits for the task, then plans the release that redeploys" do
       test_pid = self()
 
       stub(Homelab.Mocks.DockerClient, :delete, fn "/services/" <> id, _opts ->
@@ -124,24 +124,37 @@ defmodule Homelab.Deployments.ReclaimTest do
           {:ok, %{}}
       end)
 
-      Homelab.Mocks.Orchestrator
-      |> stub(:deploy, fn spec ->
-        send(test_pid, {:deployed, spec.service_name})
-        {:ok, "new-container-id"}
-      end)
-
-      # The deploy itself goes through the configured orchestrator; point it at the mock so
-      # this test is about ORDER, not about the Engine driver's payload.
-      Application.put_env(:homelab, :orchestrator, Homelab.Mocks.Orchestrator)
-
       deployment =
         Deployments.get_deployment!(hd(Homelab.Repo.all(Homelab.Deployments.Deployment)).id)
 
-      assert {:ok, reclaimed} = Reclaim.reclaim(deployment)
+      # Mox is strict and nothing stubs the orchestrator's deploy: the re-deploy is the
+      # release's, which runs after this returns.
+      assert {:ok, %Release{plan: %{"kind" => "start"}} = release} = Reclaim.reclaim(deployment)
 
       assert_received {:service_removed, @service_id}
-      assert_received {:deployed, _name}
-      assert reclaimed.external_id == "new-container-id"
+      assert release.deployment_id == deployment.id
+      assert Releases.driving_release(deployment.id).id == release.id
+      assert Deployments.get_deployment!(deployment.id).external_id == nil
+    end
+
+    test "a re-deploy that cannot be planned marks the deployment failed and says why", ctx do
+      ctx.deployment.app_template
+      |> Ecto.Changeset.change(required_env: ["API_KEY"])
+      |> Homelab.Repo.update!()
+
+      stub(Homelab.Mocks.DockerClient, :delete, fn "/services/" <> _id, _opts -> {:ok, %{}} end)
+
+      stub(Homelab.Mocks.DockerClient, :get, fn
+        "/containers/json?all=true&filters=" <> _rest, _opts -> {:ok, []}
+      end)
+
+      assert {:error, {:redeploy_failed, {:missing_required_env, ["API_KEY"]}}} =
+               Reclaim.reclaim(Deployments.get_deployment!(ctx.deployment.id))
+
+      row = Deployments.get_deployment!(ctx.deployment.id)
+      assert {row.status, row.external_id} == {:failed, nil}
+      assert row.error_message =~ "Its Swarm service was removed"
+      assert Releases.driving_release(row.id) == nil
     end
 
     test "a service that cannot be removed does NOT fall through to a deploy" do

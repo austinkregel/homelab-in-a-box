@@ -1,9 +1,10 @@
 defmodule HomelabWeb.DeploymentLifecycleAsyncTest do
   @moduledoc """
-  Start, Stop and Restart wait on the orchestrator, and on Swarm that wait lasts until
-  Swarm's verdict on the update: stop-first, then the new task's health, which can take
-  minutes. The pages that offer these controls (the deployment page, Apps and a space)
-  keep answering while it runs, show the control as pending, and say how it ended.
+  Stop and Restart wait on the orchestrator, and on Swarm that wait lasts until Swarm's
+  verdict on the update: stop-first, then the new task's health, which can take minutes.
+  The pages that offer these controls (the deployment page, Apps and a space) keep
+  answering while it runs, show the control as pending, and say how it ended. Start
+  plans a release, and the page says it was planned or why it could not be.
 
   The orchestrator call is held on a message from the test, so "while it runs" is a
   state the test controls rather than a race it hopes to catch.
@@ -16,6 +17,7 @@ defmodule HomelabWeb.DeploymentLifecycleAsyncTest do
   import Mox
 
   alias Homelab.Deployments
+  alias Homelab.Deployments.Releases
 
   setup :set_mox_global
   setup :verify_on_exit!
@@ -74,6 +76,16 @@ defmodule HomelabWeb.DeploymentLifecycleAsyncTest do
 
   defp release(pid, reply), do: send(pid, {:release, reply})
 
+  # A template that requires env the deployment does not set: its spec cannot be built,
+  # so a Start of it is refused before a release is planned.
+  defp unbuildable(deployment) do
+    deployment
+    |> Homelab.Repo.preload(:app_template)
+    |> Map.fetch!(:app_template)
+    |> Ecto.Changeset.change(required_env: ["API_KEY"])
+    |> Homelab.Repo.update!()
+  end
+
   # Clicks from another process: a page that runs the call in its own process does not
   # reply to the click until the call returns.
   defp click_and_go_on(view, selector) do
@@ -126,36 +138,28 @@ defmodule HomelabWeb.DeploymentLifecycleAsyncTest do
       assert has_element?(view, "#restart-deployment:not([disabled])", "Restart")
     end
 
-    test "Start runs off the page and shows Starting…", %{conn: conn, stopped: dep} do
-      hold(:deploy)
+    test "Start plans a release and says so", %{conn: conn, stopped: dep} do
+      expect(Homelab.Mocks.Orchestrator, :deploy, 0, fn _spec -> {:ok, "never"} end)
       {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}")
 
-      click = click_and_go_on(view, "#start-deployment")
-      assert_receive {:held, :deploy, held}
-
-      assert answers?(view), "the page stopped answering while the deploy ran"
-      assert has_element?(view, "#start-deployment[disabled]", "Starting…")
-      Task.await(click)
-
-      release(held, {:ok, "sonarr_container"})
+      view |> element("#start-deployment") |> render_click()
       render_async(view)
 
-      assert has_element?(view, "#flash-info", "Sonarr starting.")
+      assert %{plan: %{"kind" => "start"}} = Releases.driving_release(dep.id)
+      assert has_element?(view, "#flash-info", "Sonarr: release planned, watch the Releases tab.")
+      assert has_element?(view, "#start-deployment:not([disabled])")
     end
 
-    test "a failed Start says why", %{conn: conn, stopped: dep} do
-      hold(:deploy)
+    test "a Start that cannot be planned says why", %{conn: conn, stopped: dep} do
+      unbuildable(dep)
       {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}")
 
-      click = click_and_go_on(view, "#start-deployment")
-      assert_receive {:held, :deploy, held}
-      Task.await(click)
-
-      release(held, {:error, "out of disk"})
+      view |> element("#start-deployment") |> render_click()
       render_async(view)
 
       assert has_element?(view, "#flash-error", "Failed to start Sonarr")
-      assert has_element?(view, "#flash-error", "out of disk")
+      assert has_element?(view, "#flash-error", "missing_required_env")
+      assert Releases.driving_release(dep.id) == nil
     end
 
     test "Start on a donor with containers in its namespace says a release was planned", %{
@@ -200,7 +204,7 @@ defmodule HomelabWeb.DeploymentLifecycleAsyncTest do
       assert has_element?(
                view,
                "#flash-info",
-               "Gluetun: release started for the whole network group, watch the Releases tab."
+               "Gluetun: release planned, watch the Releases tab."
              )
     end
 
@@ -288,22 +292,31 @@ defmodule HomelabWeb.DeploymentLifecycleAsyncTest do
         assert has_element?(view, "#app-#{dep.id}-restart:not([disabled])", "Restart")
       end
 
-      test "Start runs off the page and shows Starting…", %{conn: conn, path: path, stopped: dep} do
-        hold(:deploy)
+      test "Start plans a release and says so", %{conn: conn, path: path, stopped: dep} do
+        expect(Homelab.Mocks.Orchestrator, :deploy, 0, fn _spec -> {:ok, "never"} end)
         {:ok, view, _html} = live(conn, path)
 
-        click = click_and_go_on(view, "#app-#{dep.id}-start")
-        assert_receive {:held, :deploy, held}
+        view |> element("#app-#{dep.id}-start") |> render_click()
+        render_async(view)
 
-        assert answers?(view), "the page stopped answering while the deploy ran"
-        assert has_element?(view, "#app-#{dep.id}-start[disabled]", "Starting…")
-        Task.await(click)
+        assert %{plan: %{"kind" => "start"}} = Releases.driving_release(dep.id)
 
-        release(held, {:error, "out of disk"})
+        assert has_element?(
+                 view,
+                 "#flash-info",
+                 "Sonarr: release planned, watch the Releases tab."
+               )
+      end
+
+      test "a Start that cannot be planned says why", %{conn: conn, path: path, stopped: dep} do
+        unbuildable(dep)
+        {:ok, view, _html} = live(conn, path)
+
+        view |> element("#app-#{dep.id}-start") |> render_click()
         render_async(view)
 
         assert has_element?(view, "#flash-error", "Failed to start Sonarr")
-        assert has_element?(view, "#flash-error", "out of disk")
+        assert has_element?(view, "#flash-error", "missing_required_env")
       end
 
       test "Stop runs off the page and shows Stopping…", %{conn: conn, path: path, running: dep} do

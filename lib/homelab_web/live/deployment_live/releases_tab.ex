@@ -270,6 +270,7 @@ defmodule HomelabWeb.DeploymentLive.ReleasesTab do
   # plus `deploy_release/2` itself, which records none because it is the default thing a
   # release is.
   defp release_kind(%{plan: %{"kind" => "reconfigure"}}), do: "Config change"
+  defp release_kind(%{plan: %{"kind" => "start"}}), do: "Start"
   defp release_kind(%{plan: %{"kind" => "adoption"}}), do: "Adoption"
   defp release_kind(_release), do: "Deploy"
 end

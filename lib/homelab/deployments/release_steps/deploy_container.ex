@@ -86,10 +86,8 @@ defmodule Homelab.Deployments.ReleaseSteps.DeployContainer do
   end
 
   defp deploy(spec, ctx, deployment, previous) do
-    # Secrets are merged by `SpecBuilder.build_env/5` now, so every deploy path gets
-    # them — including the imperative `start_deployment/1`/`recreate_deployment/1`
-    # pair, which used to drop them because this merge lived here rather than at the
-    # seam.
+    # Secrets are merged by `SpecBuilder.build_env/5`, the seam every deploy path
+    # shares, not here.
     spec =
       if SetAsideStack.set_aside?(Map.get(ctx, :release), deployment.id),
         do: Map.put(spec, :previous_set_aside, true),
@@ -114,8 +112,8 @@ defmodule Homelab.Deployments.ReleaseSteps.DeployContainer do
           # id already on the row names a container that no longer exists:
           # `AwaitHealth` polls the corpse, times out, and the rollback undeploys the
           # container this step DID create, leaving `{:stopped, nil}` — which
-          # `Reconciler.converge_one/2` skips forever. Same fallback
-          # `start_deployment/1` and the reconciler's converge already carry.
+          # `Reconciler.converge_one/2` skips forever. The reconciler's converge
+          # carries the same fallback.
           #
           # `record_external_id/2`, not `ensure_external_id/2`: the id from `deploy/1`
           # is the workload we just created and is authoritative over the stale one.

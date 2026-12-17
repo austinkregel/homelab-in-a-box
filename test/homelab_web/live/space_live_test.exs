@@ -5,6 +5,8 @@ defmodule HomelabWeb.SpaceLiveTest do
   import Homelab.Factory
   import Mox
 
+  alias Homelab.Deployments.Releases
+
   setup :set_mox_global
   setup :verify_on_exit!
 
@@ -136,17 +138,20 @@ defmodule HomelabWeb.SpaceLiveTest do
       assert html =~ "stopped"
     end
 
-    test "start starts a stopped deployment", %{conn: conn, tenant: tenant, stopped: dep} do
-      Homelab.Mocks.Orchestrator
-      |> expect(:deploy, fn _spec -> {:ok, "new_container_id"} end)
-
-      Homelab.Mocks.DnsProvider
-      |> stub(:create_record, fn _zone, _record -> {:ok, %{id: "rec_1"}} end)
+    test "start plans a release for a stopped deployment", %{
+      conn: conn,
+      tenant: tenant,
+      stopped: dep
+    } do
+      # The release deploys when it runs, not during the click.
+      expect(Homelab.Mocks.Orchestrator, :deploy, 0, fn _spec -> {:ok, "never"} end)
 
       {:ok, view, _html} = live(conn, ~p"/spaces/#{tenant.id}")
       render_click(view, "start", %{"id" => to_string(dep.id)})
-      html = render_async(view)
-      assert html =~ "starting" or html =~ dep.app_template.name
+      render_async(view)
+
+      assert %{plan: %{"kind" => "start"}} = Releases.driving_release(dep.id)
+      assert has_element?(view, "#flash-info", "release planned, watch the Releases tab.")
     end
 
     test "restart restarts a running deployment", %{conn: conn, tenant: tenant, running: dep} do
@@ -360,29 +365,25 @@ defmodule HomelabWeb.SpaceLiveTest do
   end
 
   describe "start deployment failure" do
-    test "start still succeeds with status update even on deploy error", %{
+    test "a start whose spec cannot be built fails the click and plans nothing", %{
       conn: conn,
-      tenant: tenant,
-      template: template
+      tenant: tenant
     } do
       stopped =
         insert(:deployment,
           tenant: tenant,
-          app_template: template,
+          app_template: insert(:app_template, name: "Needy", required_env: ["API_KEY"]),
           status: :stopped,
           external_id: "fail_start_container"
         )
 
-      Homelab.Mocks.Orchestrator
-      |> expect(:deploy, fn _spec -> {:error, "failed"} end)
-
-      Homelab.Mocks.DnsProvider
-      |> stub(:create_record, fn _zone, _record -> {:ok, %{id: "r1"}} end)
-
       {:ok, view, _html} = live(conn, ~p"/spaces/#{tenant.id}")
       render_click(view, "start", %{"id" => to_string(stopped.id)})
-      html = render_async(view)
-      assert html =~ "starting" or html =~ stopped.app_template.name
+      render_async(view)
+
+      assert has_element?(view, "#flash-error", "Failed to start Needy")
+      assert has_element?(view, "#flash-error", "missing_required_env")
+      assert Releases.driving_release(stopped.id) == nil
     end
   end
 
