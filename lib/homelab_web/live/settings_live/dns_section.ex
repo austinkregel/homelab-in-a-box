@@ -32,15 +32,13 @@ defmodule HomelabWeb.SettingsLive.DnsSection do
   def section(assigns) do
     ~H"""
     <div class="p-4 space-y-6">
-      <%!-- `phx-change` was missing entirely, so the three `:if`-gated credential blocks
-            below (Cloudflare token, the Namecheap fields, the internal-DNS fields) never
-            appeared until AFTER a save reloaded the section. The operator's first save
-            therefore set a registrar with no credentials, and was told it worked. --%>
+      <%!-- The `:if`-gated credential blocks below (Cloudflare token, the Namecheap
+            fields) follow the selects as they change, before anything is saved. --%>
       <.form
         for={%{}}
-        id="dns-settings-form"
-        phx-change="dns_selection_changed"
-        phx-submit="save_dns"
+        id="settings-form"
+        phx-change="settings_change"
+        phx-submit="save_settings"
         class="space-y-6"
       >
         <%!-- Registrar --%>
@@ -73,8 +71,10 @@ defmodule HomelabWeb.SettingsLive.DnsSection do
                 Cloudflare API Token
               </label>
               <input
+                id="dns-cloudflare-api-token-registrar"
                 type="password"
                 name="dns[cloudflare_api_token]"
+                phx-update="ignore"
                 placeholder={if(@cloudflare_token_set?, do: "••••••••", else: "Enter API token")}
                 class="w-full rounded-lg bg-base-200 border-0 text-sm text-base-content py-2.5 px-3 focus:ring-2 focus:ring-primary/50"
               />
@@ -114,8 +114,10 @@ defmodule HomelabWeb.SettingsLive.DnsSection do
                   API Key
                 </label>
                 <input
+                  id="dns-namecheap-api-key"
                   type="password"
                   name="dns[namecheap_api_key]"
+                  phx-update="ignore"
                   placeholder={
                     if(@namecheap_api_key_set?, do: "••••••••", else: "Enter Namecheap API key")
                   }
@@ -185,8 +187,10 @@ defmodule HomelabWeb.SettingsLive.DnsSection do
                 Cloudflare API Token
               </label>
               <input
+                id="dns-cloudflare-api-token-public"
                 type="password"
                 name="dns[cloudflare_api_token]"
+                phx-update="ignore"
                 placeholder={if(@cloudflare_token_set?, do: "••••••••", else: "Enter API token")}
                 class="w-full rounded-lg bg-base-200 border-0 text-sm text-base-content py-2.5 px-3 focus:ring-2 focus:ring-primary/50"
               />
@@ -248,8 +252,10 @@ defmodule HomelabWeb.SettingsLive.DnsSection do
                 ACME DNS API Token
               </label>
               <input
+                id="dns-acme-dns-api-token"
                 type="password"
                 name="dns[acme_dns_api_token]"
+                phx-update="ignore"
                 placeholder={if(@acme_token_set?, do: "••••••••", else: "Leave blank to reuse")}
                 class="w-full rounded-lg bg-base-200 border-0 text-sm text-base-content py-2.5 px-3 focus:ring-2 focus:ring-primary/50"
               />
@@ -323,8 +329,10 @@ defmodule HomelabWeb.SettingsLive.DnsSection do
                   API Key
                 </label>
                 <input
+                  id="dns-unifi-api-key"
                   type="password"
                   name="dns[unifi_api_key]"
+                  phx-update="ignore"
                   placeholder={if(@unifi_api_key_set?, do: "••••••••", else: "UniFi API key")}
                   class="w-full rounded-lg bg-base-200 border-0 text-sm text-base-content py-2 px-3 focus:ring-2 focus:ring-primary/50"
                 />
@@ -445,22 +453,16 @@ defmodule HomelabWeb.SettingsLive.DnsSection do
                   API Key
                 </label>
                 <input
+                  id="dns-pihole-api-key"
                   type="password"
                   name="dns[pihole_api_key]"
+                  phx-update="ignore"
                   placeholder={if(@pihole_api_key_set?, do: "••••••••", else: "Pi-hole API key")}
                   class="w-full rounded-lg bg-base-200 border-0 text-sm text-base-content py-2 px-3 focus:ring-2 focus:ring-primary/50"
                 />
               </div>
             </div>
           </div>
-        </div>
-
-        <div class="pt-2">
-          <.button
-            type="submit"
-            label="Save DNS Settings"
-            class="px-5 py-2.5 rounded-lg bg-primary text-primary-content text-sm font-semibold shadow-md shadow-primary/25 hover:shadow-lg hover:shadow-primary/30 transition-all cursor-pointer"
-          />
         </div>
       </.form>
     </div>

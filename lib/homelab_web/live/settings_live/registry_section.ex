@@ -52,8 +52,9 @@ defmodule HomelabWeb.SettingsLive.RegistrySection do
           <h3 class="text-sm font-semibold text-base-content mb-4">Credentials & options</h3>
           <.form
             for={%{}}
-            id="self-hosted-registry-form"
-            phx-submit="save_self_hosted_registry"
+            id="settings-form"
+            phx-change="settings_change"
+            phx-submit="save_settings"
             class="space-y-4"
           >
             <div>
@@ -69,8 +70,10 @@ defmodule HomelabWeb.SettingsLive.RegistrySection do
             <div>
               <label class="block text-sm font-medium text-base-content/70 mb-1.5">Password</label>
               <input
+                id="registry-password"
                 type="password"
                 name="registry[password]"
+                phx-update="ignore"
                 placeholder={if(@registry_password_set?, do: "••••••••", else: "set a password")}
                 class="w-full rounded-lg bg-base-200 border-0 text-sm text-base-content py-2.5 px-3 focus:ring-2 focus:ring-primary/50"
               />
@@ -96,11 +99,6 @@ defmodule HomelabWeb.SettingsLive.RegistrySection do
                 class="rounded"
               /> Also run the docker.io pull-through mirror
             </label>
-            <.button
-              type="submit"
-              label="Save"
-              class="px-4 py-2 rounded-lg bg-primary text-primary-content text-sm font-medium cursor-pointer"
-            />
           </.form>
         </div>
 

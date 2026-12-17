@@ -2,7 +2,8 @@ defmodule HomelabWeb.SettingsLive.InfrastructureSection do
   @moduledoc """
   The Infrastructure section of Settings: the Docker connection, the cluster panel for
   the selected orchestrator (Swarm levers, or read-only Docker Engine daemon facts), the
-  orchestrator and reverse-proxy choices, and the storage roots.
+  orchestrator and reverse-proxy choices, the storage roots, and the orphan sweep with the
+  orphans it is tracking.
   """
   use HomelabWeb, :html
 
@@ -28,191 +29,291 @@ defmodule HomelabWeb.SettingsLive.InfrastructureSection do
   attr :daemon_facts, :any,
     doc: "`DaemonFacts.load/0`'s result; only loaded, and only read, without `swarm_mode?`"
 
+  attr :sweep_mode, :string, required: true
+  attr :orphans, :list, required: true
+
   def section(assigns) do
     ~H"""
     <div class="p-4 space-y-5">
-      <div>
-        <h2 class="text-lg font-semibold text-base-content mb-4">Docker Connection</h2>
-        <div class="space-y-4 max-w-md">
-          <div>
-            <label class="block text-sm font-medium text-base-content/70 mb-1.5">Socket Path</label>
-            <input
-              type="text"
-              value={@docker_socket_path}
-              readonly
-              class="w-full rounded-lg bg-base-200 border-0 text-sm text-base-content/70 py-2.5 px-3 font-mono"
-            />
-          </div>
-          <div>
-            <label class="block text-sm font-medium text-base-content/70 mb-1.5">
-              Connection Status
-            </label>
-            <%= case @docker_version_info do %>
-              <% {:ok, info} -> %>
-                <div class="rounded-lg border border-success/20 bg-success/5 p-4">
-                  <div class="flex items-center gap-2 text-success font-medium mb-2">
-                    <.icon name="hero-check-circle" class="size-5" />
-                    <span>Connected</span>
+      <.form
+        for={%{}}
+        id="settings-form"
+        phx-change="settings_change"
+        phx-submit="save_settings"
+        class="space-y-5"
+      >
+        <div>
+          <h2 class="text-lg font-semibold text-base-content mb-4">Docker Connection</h2>
+          <div class="space-y-4 max-w-md">
+            <div>
+              <label class="block text-sm font-medium text-base-content/70 mb-1.5">Socket Path</label>
+              <input
+                type="text"
+                value={@docker_socket_path}
+                readonly
+                class="w-full rounded-lg bg-base-200 border-0 text-sm text-base-content/70 py-2.5 px-3 font-mono"
+              />
+            </div>
+            <div>
+              <label class="block text-sm font-medium text-base-content/70 mb-1.5">
+                Connection Status
+              </label>
+              <%= case @docker_version_info do %>
+                <% {:ok, info} -> %>
+                  <div class="rounded-lg border border-success/20 bg-success/5 p-4">
+                    <div class="flex items-center gap-2 text-success font-medium mb-2">
+                      <.icon name="hero-check-circle" class="size-5" />
+                      <span>Connected</span>
+                    </div>
+                    <p class="text-sm text-base-content/70">
+                      Version: {info["Version"] || info["ApiVersion"] || "—"}
+                    </p>
                   </div>
-                  <p class="text-sm text-base-content/70">
-                    Version: {info["Version"] || info["ApiVersion"] || "—"}
-                  </p>
-                </div>
-              <% {:error, reason} -> %>
-                <div class="rounded-lg border border-error/20 bg-error/5 p-4">
-                  <div class="flex items-center gap-2 text-error font-medium">
-                    <.icon name="hero-x-mark" class="size-5" />
-                    <span>Disconnected</span>
+                <% {:error, reason} -> %>
+                  <div class="rounded-lg border border-error/20 bg-error/5 p-4">
+                    <div class="flex items-center gap-2 text-error font-medium">
+                      <.icon name="hero-x-mark" class="size-5" />
+                      <span>Disconnected</span>
+                    </div>
+                    <p class="text-sm text-base-content/70 mt-1">{inspect(reason)}</p>
                   </div>
-                  <p class="text-sm text-base-content/70 mt-1">{inspect(reason)}</p>
-                </div>
-            <% end %>
+              <% end %>
+            </div>
           </div>
         </div>
-      </div>
 
-      <hr class="border-base-content/[0.06]" />
+        <hr class="border-base-content/[0.06]" />
 
-      {if @swarm_mode?, do: render_swarm_cluster(assigns), else: render_engine_daemon(assigns)}
+        {if @swarm_mode?, do: render_swarm_cluster(assigns), else: render_engine_daemon(assigns)}
 
-      <hr class="border-base-content/[0.06]" />
+        <hr class="border-base-content/[0.06]" />
 
-      <div>
-        <h2 class="text-lg font-semibold text-base-content mb-2">Container Orchestrator</h2>
-        <p class="text-sm text-base-content/50 mb-4">
-          Controls how containers are managed and deployed.
-        </p>
-        <div class="space-y-2 max-w-md">
-          <button
-            :for={mod <- @orchestrators}
-            type="button"
-            phx-click="save_orchestrator"
-            phx-value-driver={mod.driver_id()}
-            class={[
-              "w-full text-left rounded-lg border p-4 transition-all cursor-pointer",
-              if(@selected_orchestrator == mod.driver_id(),
-                do: "border-primary bg-primary/5 ring-1 ring-primary/20",
-                else: "border-base-content/10 hover:border-base-content/20 bg-base-100"
-              )
-            ]}
-          >
-            <div class="flex items-center gap-3">
-              <div class={[
-                "w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0",
+        <div>
+          <h2 class="text-lg font-semibold text-base-content mb-2">Container Orchestrator</h2>
+          <p class="text-sm text-base-content/50 mb-4">
+            Controls how containers are managed and deployed.
+          </p>
+          <div class="space-y-2 max-w-md">
+            <button
+              :for={mod <- @orchestrators}
+              type="button"
+              phx-click="save_orchestrator"
+              phx-value-driver={mod.driver_id()}
+              class={[
+                "w-full text-left rounded-lg border p-4 transition-all cursor-pointer",
                 if(@selected_orchestrator == mod.driver_id(),
-                  do: "border-primary",
-                  else: "border-base-content/20"
+                  do: "border-primary bg-primary/5 ring-1 ring-primary/20",
+                  else: "border-base-content/10 hover:border-base-content/20 bg-base-100"
                 )
-              ]}>
-                <div
-                  :if={@selected_orchestrator == mod.driver_id()}
-                  class="w-2 h-2 rounded-full bg-primary"
-                >
+              ]}
+            >
+              <div class="flex items-center gap-3">
+                <div class={[
+                  "w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0",
+                  if(@selected_orchestrator == mod.driver_id(),
+                    do: "border-primary",
+                    else: "border-base-content/20"
+                  )
+                ]}>
+                  <div
+                    :if={@selected_orchestrator == mod.driver_id()}
+                    class="w-2 h-2 rounded-full bg-primary"
+                  >
+                  </div>
+                </div>
+                <div>
+                  <p class="text-sm font-medium text-base-content">{mod.display_name()}</p>
+                  <p class="text-xs text-base-content/50 mt-0.5">{mod.description()}</p>
                 </div>
               </div>
-              <div>
-                <p class="text-sm font-medium text-base-content">{mod.display_name()}</p>
-                <p class="text-xs text-base-content/50 mt-0.5">{mod.description()}</p>
-              </div>
-            </div>
-          </button>
+            </button>
+          </div>
         </div>
-      </div>
 
-      <div>
-        <h2 class="text-lg font-semibold text-base-content mb-2">Reverse Proxy</h2>
-        <p class="text-sm text-base-content/50 mb-4">
-          Routes traffic to deployed apps via their domains on ports 80/443.
-        </p>
-        <div class="space-y-2 max-w-md">
-          <button
-            :for={mod <- @gateways}
-            type="button"
-            phx-click="save_gateway"
-            phx-value-driver={mod.driver_id()}
-            class={[
-              "w-full text-left rounded-lg border p-4 transition-all cursor-pointer",
-              if(@selected_gateway == mod.driver_id(),
-                do: "border-primary bg-primary/5 ring-1 ring-primary/20",
-                else: "border-base-content/10 hover:border-base-content/20 bg-base-100"
-              )
-            ]}
-          >
-            <div class="flex items-center gap-3">
-              <div class={[
-                "w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0",
+        <div>
+          <h2 class="text-lg font-semibold text-base-content mb-2">Reverse Proxy</h2>
+          <p class="text-sm text-base-content/50 mb-4">
+            Routes traffic to deployed apps via their domains on ports 80/443.
+          </p>
+          <div class="space-y-2 max-w-md">
+            <button
+              :for={mod <- @gateways}
+              type="button"
+              phx-click="save_gateway"
+              phx-value-driver={mod.driver_id()}
+              class={[
+                "w-full text-left rounded-lg border p-4 transition-all cursor-pointer",
                 if(@selected_gateway == mod.driver_id(),
-                  do: "border-primary",
-                  else: "border-base-content/20"
+                  do: "border-primary bg-primary/5 ring-1 ring-primary/20",
+                  else: "border-base-content/10 hover:border-base-content/20 bg-base-100"
                 )
-              ]}>
-                <div
-                  :if={@selected_gateway == mod.driver_id()}
-                  class="w-2 h-2 rounded-full bg-primary"
-                >
+              ]}
+            >
+              <div class="flex items-center gap-3">
+                <div class={[
+                  "w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0",
+                  if(@selected_gateway == mod.driver_id(),
+                    do: "border-primary",
+                    else: "border-base-content/20"
+                  )
+                ]}>
+                  <div
+                    :if={@selected_gateway == mod.driver_id()}
+                    class="w-2 h-2 rounded-full bg-primary"
+                  >
+                  </div>
+                </div>
+                <div>
+                  <p class="text-sm font-medium text-base-content">{mod.display_name()}</p>
+                  <p class="text-xs text-base-content/50 mt-0.5">{mod.description()}</p>
                 </div>
               </div>
-              <div>
-                <p class="text-sm font-medium text-base-content">{mod.display_name()}</p>
-                <p class="text-xs text-base-content/50 mt-0.5">{mod.description()}</p>
-              </div>
-            </div>
-          </button>
+            </button>
+          </div>
         </div>
-      </div>
 
-      <div>
-        <h2 class="text-lg font-semibold text-base-content mb-2">Storage roots</h2>
-        <p class="text-sm text-base-content/50 mb-4">
-          Where migration reads from and writes to. Set these to match your host's disk layout
-          <em>before</em>
-          importing an existing stack. (Also settable via the <code>HOMELAB_ADOPTION_ROOT</code>
-          / <code>HOMELAB_MANAGED_ROOT</code>
-          env vars; a value saved here wins.)
+        <div>
+          <h2 class="text-lg font-semibold text-base-content mb-2">Storage roots</h2>
+          <p class="text-sm text-base-content/50 mb-4">
+            Where migration reads from and writes to. Set these to match your host's disk layout
+            <em>before</em>
+            importing an existing stack. (Also settable via the <code>HOMELAB_ADOPTION_ROOT</code>
+            / <code>HOMELAB_MANAGED_ROOT</code>
+            env vars; a value saved here wins.)
+          </p>
+          <div id="storage-roots" class="space-y-4 max-w-md">
+            <div>
+              <label class="block text-sm font-medium text-base-content/70 mb-1.5">
+                Adoption root
+              </label>
+              <input
+                type="text"
+                name="storage[adoption_root]"
+                value={@adoption_root}
+                placeholder="/home/you/homelab"
+                class="w-full rounded-lg border border-base-content/15 bg-base-100 px-3 py-2 text-sm font-mono"
+              />
+              <p class="text-xs text-base-content/40 mt-1">
+                Only bind mounts under this path are discoverable for import.
+              </p>
+            </div>
+            <div>
+              <label class="block text-sm font-medium text-base-content/70 mb-1.5">
+                Managed root
+              </label>
+              <input
+                type="text"
+                name="storage[managed_root]"
+                value={@managed_root}
+                placeholder="/home/you/homelab-managed"
+                class="w-full rounded-lg border border-base-content/15 bg-base-100 px-3 py-2 text-sm font-mono"
+              />
+              <p class="text-xs text-base-content/40 mt-1">
+                Local disk (with headroom) where plane-managed volumes physically live. Not a network mount.
+              </p>
+            </div>
+          </div>
+        </div>
+      </.form>
+
+      <div class="rounded-lg border border-error/20 bg-error/5 p-4">
+        <h3 class="text-sm font-semibold text-base-content mb-2">Orphan sweep</h3>
+        <p class="text-xs text-base-content/60 mb-4">
+          An orphan is a managed container with no deployment record. Choose what the
+          reconciler does when it finds one.
         </p>
-        <.form
-          for={%{}}
-          id="storage-roots-form"
-          phx-submit="save_storage_roots"
-          class="space-y-4 max-w-md"
-        >
-          <div>
-            <label class="block text-sm font-medium text-base-content/70 mb-1.5">
-              Adoption root
-            </label>
+        <div class="space-y-3">
+          <label class="flex items-start gap-3 cursor-pointer">
             <input
-              type="text"
-              name="storage[adoption_root]"
-              value={@adoption_root}
-              placeholder="/home/you/homelab"
-              class="w-full rounded-lg border border-base-content/15 bg-base-100 px-3 py-2 text-sm font-mono"
+              type="radio"
+              name="sweep_mode"
+              value="sever_only"
+              checked={@sweep_mode == "sever_only"}
+              phx-click="save_sweep_mode"
+              phx-value-mode="sever_only"
+              class="mt-1"
             />
-            <p class="text-xs text-base-content/40 mt-1">
-              Only bind mounts under this path are discoverable for import.
-            </p>
-          </div>
-          <div>
-            <label class="block text-sm font-medium text-base-content/70 mb-1.5">
-              Managed root
-            </label>
+            <span class="text-xs">
+              <span class="font-semibold text-base-content">Sever only (default)</span>
+              <span class="block text-base-content/60">
+                Orphans lose their public route and are listed below, but are never deleted automatically.
+              </span>
+            </span>
+          </label>
+          <label class="flex items-start gap-3 cursor-pointer">
             <input
-              type="text"
-              name="storage[managed_root]"
-              value={@managed_root}
-              placeholder="/home/you/homelab-managed"
-              class="w-full rounded-lg border border-base-content/15 bg-base-100 px-3 py-2 text-sm font-mono"
+              type="radio"
+              name="sweep_mode"
+              value="armed"
+              checked={@sweep_mode == "armed"}
+              phx-click="save_sweep_mode"
+              phx-value-mode="armed"
+              data-confirm="Arm the orphan sweep? Managed containers without a deployment record will be PERMANENTLY REMOVED after the grace period."
+              class="mt-1"
             />
-            <p class="text-xs text-base-content/40 mt-1">
-              Local disk (with headroom) where plane-managed volumes physically live. Not a network mount.
-            </p>
-          </div>
-          <button
-            type="submit"
-            class="px-4 py-2 rounded-lg bg-primary text-primary-content text-sm font-semibold hover:bg-primary/90 cursor-pointer"
-          >
-            Save storage roots
-          </button>
-        </.form>
+            <span class="text-xs">
+              <span class="font-semibold text-error">Armed</span>
+              <span class="block text-base-content/60">
+                Orphans are deleted after the grace period. Use only when you trust every managed label.
+              </span>
+            </span>
+          </label>
+          <label class="flex items-start gap-3 cursor-pointer">
+            <input
+              type="radio"
+              name="sweep_mode"
+              value="paused"
+              checked={@sweep_mode == "paused"}
+              phx-click="save_sweep_mode"
+              phx-value-mode="paused"
+              class="mt-1"
+            />
+            <span class="text-xs">
+              <span class="font-semibold text-base-content">Paused</span>
+              <span class="block text-base-content/60">
+                No orphan handling at all — severed routes are not re-enforced. For manual surgery.
+              </span>
+            </span>
+          </label>
+        </div>
+
+        <div :if={@orphans != []} class="mt-4">
+          <h4 class="text-xs font-semibold text-base-content mb-2">Orphaned containers</h4>
+          <table class="w-full text-xs">
+            <thead>
+              <tr class="text-left text-base-content/50">
+                <th class="py-1 pr-2">Name</th>
+                <th class="py-1 pr-2">Container</th>
+                <th class="py-1 pr-2">Tenant / App</th>
+                <th class="py-1 pr-2">Detected</th>
+                <th class="py-1"></th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr :for={orphan <- @orphans} class="border-t border-base-content/[0.06]">
+                <td class="py-1 pr-2 font-mono">{orphan.name}</td>
+                <td class="py-1 pr-2 font-mono text-base-content/50">
+                  {String.slice(orphan.id, 0, 12)}
+                </td>
+                <td class="py-1 pr-2">{orphan.tenant || "—"} / {orphan.app || "—"}</td>
+                <td class="py-1 pr-2 text-base-content/50">
+                  {Calendar.strftime(orphan.detected_at, "%Y-%m-%d %H:%M")}
+                </td>
+                <td class="py-1 text-right">
+                  <button
+                    type="button"
+                    phx-click="remove_orphan"
+                    phx-value-id={orphan.id}
+                    data-confirm={"Permanently remove container #{orphan.name}? This cannot be undone."}
+                    class="text-error hover:underline cursor-pointer"
+                  >
+                    Remove now
+                  </button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </div>
     </div>
     """
@@ -305,7 +406,7 @@ defmodule HomelabWeb.SettingsLive.InfrastructureSection do
                 Each of these has a sane default, takes effect without restarting anything, and can
                 be set back if you don't like it.
               </p>
-              <.form for={%{}} id="swarm-settings-form" phx-submit="save_swarm_settings">
+              <div id="swarm-settings">
                 <div class="space-y-5">
                   <div :for={field <- @swarm_fields}>
                     <label class="block text-sm font-medium text-base-content/80 mb-1">
@@ -338,14 +439,8 @@ defmodule HomelabWeb.SettingsLive.InfrastructureSection do
                       {Map.get(@swarm_errors, field.key)}
                     </p>
                   </div>
-                  <button
-                    type="submit"
-                    class="px-4 py-2 rounded-lg bg-primary text-primary-content text-sm font-semibold hover:bg-primary/90 cursor-pointer"
-                  >
-                    Save cluster settings
-                  </button>
                 </div>
-              </.form>
+              </div>
             </div>
 
             <%!-- The levers we refuse to hand over, and why --%>
@@ -539,7 +634,7 @@ defmodule HomelabWeb.SettingsLive.InfrastructureSection do
 
   @doc """
   A sentence for a failed read or update of the swarm or daemon. Public because
-  `HomelabWeb.SettingsLive` words the flash for a refused `save_swarm_settings` with it.
+  `HomelabWeb.SettingsLive` words the flash for a refused swarm save with it.
   """
   def swarm_error_message({:docker_unavailable, reason}),
     do: "The Docker daemon could not be reached (#{inspect(reason)})."

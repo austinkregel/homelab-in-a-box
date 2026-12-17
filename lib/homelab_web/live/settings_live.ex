@@ -6,9 +6,10 @@ defmodule HomelabWeb.SettingsLive do
   alias Homelab.Accounts
   alias Homelab.Docker.Client, as: DockerClient
   alias Homelab.Infrastructure.DaemonFacts
-  alias Homelab.Deployments.AdoptionPolicy
-  alias Homelab.Deployments.PermanentHome
+  alias Homelab.Deployments.{Adoption, AdoptionPolicy, PermanentHome, Reclaim}
   alias Homelab.Infrastructure.SwarmSettings
+  alias Homelab.Orchestrators.DockerSwarm
+  alias Homelab.Services.Reconciler
   alias Homelab.Backups.Keys, as: BackupKeys
   alias Homelab.Backups.TargetConfig
 
@@ -16,29 +17,30 @@ defmodule HomelabWeb.SettingsLive do
     AuthenticationSection,
     BackupsSection,
     CatalogSection,
-    DangerZoneSection,
     DnsSection,
     GeneralSection,
     ImportSection,
     InfrastructureSection,
+    PendingChanges,
     RegistriesSection,
     RegistrySection,
     UsersSection
   }
 
-  @sections [
-    {"general", "General", "hero-cog-6-tooth"},
-    {"authentication", "Authentication", "hero-key"},
-    {"infrastructure", "Infrastructure", "hero-server-stack"},
-    {"backups", "Backups", "hero-shield-check"},
-    {"dns", "DNS & Domains", "hero-globe-alt"},
-    {"registry", "Registry", "hero-cube"},
-    {"registries", "Registries", "hero-archive-box"},
-    {"catalog", "Catalog", "hero-rectangle-stack"},
-    {"import", "Import", "hero-arrow-down-tray"},
-    {"users", "Users", "hero-user-group"},
-    {"danger_zone", "Danger Zone", "hero-exclamation-triangle"}
+  @nav [
+    {"Instance",
+     [
+       {"general", "General"},
+       {"authentication", "Authentication"},
+       {"infrastructure", "Infrastructure"},
+       {"dns", "DNS & Domains"}
+     ]},
+    {"Images", [{"registry", "Registry"}, {"registries", "Registries"}, {"catalog", "Catalog"}]},
+    {"Data", [{"backups", "Backups"}, {"import", "Import"}]},
+    {"Access", [{"users", "Users"}]}
   ]
+
+  @sections for {_group, items} <- @nav, {id, _label} <- items, do: id
 
   @impl true
   def mount(_params, _session, socket) do
@@ -48,9 +50,12 @@ defmodule HomelabWeb.SettingsLive do
       socket
       |> assign(:page_title, "Settings")
       |> assign(:tenants, tenants)
-      |> assign(:sections, @sections)
+      |> assign(:nav, @nav)
+      |> assign(:hiab_version, hiab_version())
       |> assign(:active_section, "general")
+      |> reset_settings_form()
       |> load_section_data("general")
+      |> assign_header()
 
     {:ok, socket}
   end
@@ -58,11 +63,12 @@ defmodule HomelabWeb.SettingsLive do
   @impl true
   def handle_params(params, _uri, socket) do
     section = params["section"] || "general"
-    section = if section in Enum.map(@sections, &elem(&1, 0)), do: section, else: "general"
+    section = if section in @sections, do: section, else: "general"
 
     {:noreply,
      socket
      |> assign(:active_section, section)
+     |> reset_settings_form()
      |> load_section_data(section)}
   end
 
@@ -71,39 +77,64 @@ defmodule HomelabWeb.SettingsLive do
     {:noreply,
      socket
      |> assign(:active_section, section)
+     |> reset_settings_form()
      |> push_patch(to: ~p"/settings?section=#{section}")
      |> load_section_data(section)}
   end
 
-  def handle_event("select_backup_target_kind", %{"kind" => kind}, socket) do
-    {:noreply, assign(socket, :backup_target_kind, kind)}
+  def handle_event("settings_change", params, socket) do
+    namespaces = socket.assigns |> settings_groups() |> Enum.map(& &1.ns)
+
+    {:noreply,
+     socket
+     |> assign(:settings_params, Map.take(params, namespaces))
+     |> assign_changes()}
   end
 
-  def handle_event("save_backup_target", %{"target" => params}, socket) do
-    keys = TargetConfig.settings_keys()
-    kind = params["kind"]
+  # Runs the save of every group with a change, and only those. A group whose save fails
+  # keeps what was typed into it, so its fields stay in the save bar; the others reload.
+  def handle_event("save_settings", params, socket) do
+    changed =
+      socket.assigns |> settings_groups() |> Enum.filter(&PendingChanges.changed?(&1, params))
 
-    Settings.set(keys.kind, kind, category: "backups")
-    Settings.set(keys.compression, params["compression"] || "gzip", category: "backups")
+    flash = socket.assigns.flash
 
-    case kind do
-      "local_disk" ->
-        Settings.set(keys.root, String.trim(params["root"] || ""), category: "backups")
+    {socket, failed, notes} =
+      Enum.reduce(changed, {socket, [], %{}}, fn group, {socket, failed, notes} ->
+        {status, socket} = save_group(group, Map.get(params, group.ns, %{}), clear_flash(socket))
+        notes = note_flash(notes, socket.assigns.flash)
+        failed = if status == :error, do: failed ++ [group], else: failed
 
-      "s3" ->
-        save_s3_settings(keys.s3, params)
-    end
+        {socket, failed, notes}
+      end)
 
-    socket = assign_backup_target(socket)
+    socket =
+      socket
+      |> restore_flash(flash, notes)
+      |> assign(:settings_params, PendingChanges.only(failed, params))
+      |> assign_header()
 
-    case socket.assigns.backup_target_status do
-      {:ok, module, _config} ->
-        {:noreply,
-         put_flash(socket, :info, "Backups will be written to #{module.display_name()}.")}
+    socket = if failed == [], do: update(socket, :settings_rev, &(&1 + 1)), else: socket
 
-      {:error, reason} ->
-        {:noreply, put_flash(socket, :error, target_error_message(reason))}
-    end
+    {:noreply, assign_changes(socket)}
+  end
+
+  def handle_event("discard_settings", _params, socket) do
+    {:noreply, socket |> reset_settings_form() |> assign_changes()}
+  end
+
+  # The kind is a hidden field the form submits, so choosing one is an unsaved change like
+  # any other.
+  def handle_event("select_backup_target_kind", %{"kind" => kind}, socket) do
+    params =
+      Map.update(
+        socket.assigns.settings_params,
+        "target",
+        %{"kind" => kind},
+        &Map.put(&1, "kind", kind)
+      )
+
+    {:noreply, socket |> assign(:settings_params, params) |> assign_changes()}
   end
 
   def handle_event("generate_recovery_key", _params, socket) do
@@ -143,118 +174,6 @@ defmodule HomelabWeb.SettingsLive do
      |> assign(:recovery_key_escrowed?, true)
      |> assign(:revealed_recovery_key, nil)
      |> put_flash(:info, "Recovery key marked as stored.")}
-  end
-
-  def handle_event(
-        "save_general",
-        %{"general" => %{"instance_name" => name, "base_domain" => domain} = general},
-        socket
-      ) do
-    Settings.set("instance_name", name)
-    Settings.set("base_domain", domain)
-    Settings.set("wildcard_domains", Map.get(general, "wildcard_domains", ""))
-
-    {:noreply,
-     socket
-     |> assign(:instance_name, name)
-     |> assign(:base_domain, domain)
-     |> put_flash(:info, "General settings saved!")}
-  end
-
-  def handle_event("save_registry", params, socket) do
-    registry_params = params["registry"] || %{}
-    registry_name = registry_params["registry"] || registry_params["registry_name"]
-
-    case registry_name do
-      "ghcr" ->
-        token = registry_params["ghcr_token"] || ""
-        if token != "", do: Settings.set("ghcr_token", token, encrypt: true)
-
-        username = registry_params["ghcr_username"] || ""
-        if username != "", do: Settings.set("ghcr_username", username)
-
-      "ecr" ->
-        key = registry_params["ecr_access_key"] || ""
-        secret = registry_params["ecr_secret_key"] || ""
-        region = registry_params["ecr_region"] || ""
-        if key != "", do: Settings.set("ecr_access_key", key, encrypt: true)
-        if secret != "", do: Settings.set("ecr_secret_key", secret, encrypt: true)
-        if region != "", do: Settings.set("ecr_region", region)
-
-      "docker_hub" ->
-        token = registry_params["docker_hub_token"] || ""
-        if token != "", do: Settings.set("docker_hub_token", token, encrypt: true)
-
-      _ ->
-        :ok
-    end
-
-    {:noreply,
-     socket
-     |> load_section_data("registries")
-     |> put_flash(:info, "Registry settings saved!")}
-  end
-
-  def handle_event("save_self_hosted_registry", %{"registry" => params}, socket) do
-    if (params["username"] || "") != "", do: Settings.set("registry_username", params["username"])
-
-    if (params["password"] || "") != "",
-      do: Settings.set("registry_password", params["password"], encrypt: true)
-
-    if (params["host_ip"] || "") != "", do: Settings.set("registry_host_ip", params["host_ip"])
-    Settings.set("registry_mirror_enabled", params["mirror_enabled"] || "false")
-
-    {:noreply,
-     socket
-     |> load_section_data("registry")
-     |> put_flash(:info, "Registry settings saved.")}
-  end
-
-  # Saving an issuer + client id turns OIDC enforcement on for every route. If the issuer
-  # is unreachable or wrong, the operator is locked out of the very page that would fix
-  # it (fail-open only reaches break-glass when break-glass is armed; otherwise it is a
-  # 503). So discovery is VERIFIED before the settings are written -- a configuration that
-  # cannot work is refused rather than persisted.
-  def handle_event("save_oidc", %{"oidc" => params}, socket) do
-    issuer = String.trim(params["issuer"] || "")
-    client_id = String.trim(params["client_id"] || "")
-    secret = params["client_secret"] || ""
-
-    case verify_issuer(issuer) do
-      {:error, message} ->
-        {:noreply,
-         socket
-         |> assign(:oidc_check, %{ok?: false, message: message})
-         |> put_flash(:error, "Not saved — the provider could not be verified.")}
-
-      :ok ->
-        Settings.set("oidc_issuer", issuer, category: "auth")
-        Settings.set("oidc_client_id", client_id, category: "auth")
-
-        # Blank means "keep the existing one" -- the form never renders the stored secret
-        # back, so an empty field is the normal state of an edit that isn't rotating it.
-        if secret != "",
-          do: Settings.set("oidc_client_secret", secret, category: "auth", encrypt: true)
-
-        {:noreply,
-         socket
-         |> load_section_data("authentication")
-         |> assign(:oidc_check, %{ok?: true, message: "Discovery succeeded. OIDC is configured."})
-         |> put_flash(:info, "OIDC settings saved.")}
-    end
-  end
-
-  # Deliberately NOT part of `save_oidc`: that handler refuses to persist anything when
-  # discovery fails, and the forward-auth endpoint is a different component from the
-  # issuer. Bundling them would make an unreachable OIDC provider block a change to the
-  # proxy address — including the change that fixes it.
-  def handle_event("save_forward_auth", %{"forward_auth" => params}, socket) do
-    put_setting(params, "forward_auth_address")
-
-    {:noreply,
-     socket
-     |> load_section_data("authentication")
-     |> put_flash(:info, "Forward-auth endpoint saved.")}
   end
 
   def handle_event("test_oidc", _params, socket) do
@@ -330,49 +249,6 @@ defmodule HomelabWeb.SettingsLive do
          socket
          |> assign(:import_services, [])
          |> assign(:import_error, "Discovery failed: #{inspect(reason)}")}
-    end
-  end
-
-  # The adoption root is the ONE setting that decides whether discovery sees anything, and
-  # it had no UI at all -- so a scan that matched nothing looked like "you have nothing to
-  # import" rather than "you are looking in the wrong place".
-  #
-  # It is compared against the HOST paths Docker reports for bind mounts, so it must be a
-  # host path. The default is System.user_home() <> "/homelab", which inside this
-  # container resolves to /root/homelab -- a path no host bind will ever start with.
-  def handle_event("save_adoption_root", %{"adoption" => %{"root" => root}}, socket) do
-    root = String.trim(root)
-
-    if String.starts_with?(root, "/") do
-      Settings.set("adoption_root", root, category: "adoption")
-
-      {:noreply,
-       socket
-       |> assign(:adoption_root, resolved_root(AdoptionPolicy.fetch_adoption_root()))
-       |> put_flash(:info, "Adoption root set to #{root}. Re-scan to discover.")}
-    else
-      {:noreply, put_flash(socket, :error, "The adoption root must be an absolute host path.")}
-    end
-  end
-
-  # The managed root is where adopted BYTES land, so an unset one is worse than an unset
-  # adoption root: discovery merely finds nothing, but a migrate-strategy import writes
-  # the operator's data to a `System.user_home()` path that the daemon then applies to the
-  # HOST — `/root/homelab-managed`, somewhere nobody chose. `PermanentHome` now refuses
-  # that outright when containerized; this is the control that resolves the refusal, and
-  # it sits next to the adoption root because they are set in the same sitting.
-  def handle_event("save_managed_root", %{"managed" => %{"root" => root}}, socket) do
-    root = String.trim(root)
-
-    if String.starts_with?(root, "/") do
-      Settings.set("managed_root", root, category: "adoption")
-
-      {:noreply,
-       socket
-       |> assign(:managed_root, resolved_root(PermanentHome.fetch_managed_root()))
-       |> put_flash(:info, "Managed root set to #{root}.")}
-    else
-      {:noreply, put_flash(socket, :error, "The managed root must be an absolute host path.")}
     end
   end
 
@@ -475,7 +351,7 @@ defmodule HomelabWeb.SettingsLive do
   def handle_event("reclaim_deployment", %{"id" => id}, socket) do
     deployment = Homelab.Deployments.get_deployment!(String.to_integer(id))
 
-    case Homelab.Deployments.Reclaim.reclaim(deployment) do
+    case Reclaim.reclaim(deployment) do
       {:ok, reclaimed} ->
         {:noreply,
          socket
@@ -507,56 +383,6 @@ defmodule HomelabWeb.SettingsLive do
      socket
      |> assign(:selected_gateway, driver_id)
      |> put_flash(:info, "Gateway updated!")}
-  end
-
-  def handle_event("save_swarm_settings", %{"swarm" => params}, socket) do
-    case SwarmSettings.update(params) do
-      {:ok, state} ->
-        {:noreply,
-         socket
-         |> assign(:swarm_state, {:ok, state})
-         |> assign(:swarm_values, state.values)
-         |> assign(:swarm_errors, %{})
-         |> put_flash(:info, "Swarm cluster settings saved.")}
-
-      # Field errors come back as a map keyed by field. Keep what the user typed on
-      # screen next to the error — re-rendering the saved values would silently
-      # discard the edit they were told to fix.
-      {:error, errors} when is_map(errors) ->
-        {:noreply,
-         socket
-         |> assign(:swarm_values, params)
-         |> assign(:swarm_errors, errors)
-         |> put_flash(:error, "Nothing was changed — check the highlighted fields.")}
-
-      {:error, reason} ->
-        {:noreply,
-         socket
-         |> assign(:swarm_errors, %{})
-         |> put_flash(
-           :error,
-           "Could not update the swarm: #{InfrastructureSection.swarm_error_message(reason)}"
-         )}
-    end
-  end
-
-  def handle_event("save_storage_roots", %{"storage" => params}, socket) do
-    # Persist to Settings AND put_env for immediate effect this run (the modules
-    # read the ETS-cached setting first, which set/3 populates).
-    for {key, value} <- [
-          {"adoption_root", params["adoption_root"]},
-          {"managed_root", params["managed_root"]}
-        ],
-        is_binary(value) and String.trim(value) != "" do
-      trimmed = String.trim(value)
-      Settings.set(key, trimmed, category: "infrastructure")
-      Application.put_env(:homelab, String.to_existing_atom(key), trimmed)
-    end
-
-    {:noreply,
-     socket
-     |> put_flash(:info, "Storage roots updated.")
-     |> load_section_data("infrastructure")}
   end
 
   # Deleting `setup_completed` is not a navigation aid. `RequireAuth` deliberately lets
@@ -616,7 +442,7 @@ defmodule HomelabWeb.SettingsLive do
           )
       end
 
-    {:noreply, load_section_data(socket, "danger_zone")}
+    {:noreply, load_section_data(socket, "general")}
   end
 
   def handle_event("save_sweep_mode", %{"mode" => mode}, socket)
@@ -626,7 +452,7 @@ defmodule HomelabWeb.SettingsLive do
     {:noreply,
      socket
      |> put_flash(:info, "Orphan sweep mode set to #{sweep_mode_label(mode)}.")
-     |> load_section_data("danger_zone")}
+     |> load_section_data("infrastructure")}
   end
 
   def handle_event("save_sweep_mode", _params, socket) do
@@ -646,7 +472,7 @@ defmodule HomelabWeb.SettingsLive do
 
   def handle_event("remove_orphan", %{"id" => id}, socket) do
     socket =
-      case Homelab.Services.Reconciler.remove_orphan(id) do
+      case Reconciler.remove_orphan(id) do
         :ok ->
           put_flash(socket, :info, "Orphaned container removed.")
 
@@ -657,64 +483,7 @@ defmodule HomelabWeb.SettingsLive do
           put_flash(socket, :error, "Could not remove container: #{inspect(reason)}")
       end
 
-    {:noreply, load_section_data(socket, "danger_zone")}
-  end
-
-  # Reveals the credential fields for whichever provider is selected, without saving.
-  # Reads the SELECTS only — the secret inputs are left alone so a half-typed token is
-  # never echoed back or persisted mid-edit.
-  def handle_event("dns_selection_changed", %{"dns" => params}, socket) do
-    {:noreply,
-     socket
-     |> assign(:selected_registrar, params["registrar"] || socket.assigns.selected_registrar)
-     |> assign(
-       :selected_public_dns,
-       params["public_dns_provider"] || socket.assigns.selected_public_dns
-     )
-     |> assign(
-       :selected_internal_dns,
-       params["internal_dns_provider"] || socket.assigns.selected_internal_dns
-     )}
-  end
-
-  def handle_event("dns_selection_changed", _params, socket), do: {:noreply, socket}
-
-  def handle_event("save_dns", %{"dns" => params}, socket) do
-    # Secrets: the field renders a `••••••••` placeholder and never the value, so a blank
-    # submission cannot be told apart from "leave it alone" — it means unchanged. The
-    # "Clear" affordance next to each one is how you actually remove a credential.
-    put_secret(params, "cloudflare_api_token")
-    put_secret(params, "acme_dns_api_token")
-    put_secret(params, "unifi_api_key")
-    put_secret(params, "pihole_api_key")
-    put_secret(params, "namecheap_api_key")
-
-    # Everything else renders its current value back into the form, so a blank IS a
-    # deliberate clear. Every one of these used to be `if value != "", do: set` — which
-    # made the "None" option on all three provider selects do nothing at all, with a
-    # "DNS settings saved!" flash and the old provider back in the box on re-render.
-    # There was no other way to stop the platform writing records at Cloudflare.
-    put_setting(params, "registrar")
-    put_setting(params, "public_dns_provider")
-    put_setting(params, "internal_dns_provider")
-    put_setting(params, "unifi_host")
-    put_setting(params, "unifi_site")
-    put_setting(params, "unifi_api_version")
-    put_setting(params, "pihole_url")
-    put_setting(params, Homelab.Networking.publish_address_setting())
-    put_setting(params, "namecheap_api_user")
-    put_setting(params, "namecheap_client_ip")
-
-    # Checkboxes post nothing when unchecked — and nothing when their whole section is
-    # `:if`-hidden, which is indistinguishable. Only write one when its section was
-    # actually on screen, or saving from a different registrar silently flips it.
-    put_checkbox(params, "unifi_skip_tls_verify", params["public_dns_provider"] == "unifi")
-    put_checkbox(params, "namecheap_use_sandbox", params["registrar"] == "namecheap")
-
-    {:noreply,
-     socket
-     |> load_section_data("dns")
-     |> put_flash(:info, "DNS settings saved!")}
+    {:noreply, load_section_data(socket, "infrastructure")}
   end
 
   # The only way to REMOVE a stored credential.
@@ -774,7 +543,483 @@ defmodule HomelabWeb.SettingsLive do
     present?.("oidc_issuer") and present?.("oidc_client_id")
   end
 
-  defp load_section_data(socket, "general") do
+  # --- Save bar ----------------------------------------------------------------
+
+  # `settings_rev` keys the section's markup, so bumping it replaces every input with
+  # the server's render — the only way to clear a typed secret, which is never echoed.
+  defp reset_settings_form(socket) do
+    socket
+    |> assign(:settings_params, %{})
+    |> assign(:swarm_errors, %{})
+    |> assign(:settings_rev, (socket.assigns[:settings_rev] || 0) + 1)
+  end
+
+  defp assign_changes(socket) do
+    changes =
+      PendingChanges.changes(settings_groups(socket.assigns), socket.assigns.settings_params)
+
+    assign(socket, :settings_changes, changes)
+  end
+
+  defp assign_header(socket),
+    do: assign(socket, :header_base_domain, Homelab.Config.base_domain())
+
+  defp hiab_version do
+    case Application.spec(:homelab, :vsn) do
+      nil -> nil
+      vsn -> to_string(vsn)
+    end
+  end
+
+  # Each group's save puts its own flash. Collect them, so two groups saved in one submit
+  # both say so, then put back whatever no group replaced.
+  defp note_flash(notes, flash) do
+    Enum.reduce([:info, :error], notes, fn kind, notes ->
+      case Phoenix.Flash.get(flash, kind) do
+        nil -> notes
+        message -> Map.update(notes, kind, [message], &(&1 ++ [message]))
+      end
+    end)
+  end
+
+  defp restore_flash(socket, before, notes) do
+    Enum.reduce([:info, :error], clear_flash(socket), fn kind, socket ->
+      case Map.fetch(notes, kind) do
+        {:ok, messages} -> put_flash(socket, kind, messages |> Enum.uniq() |> Enum.join(" "))
+        :error -> put_flash_if(socket, kind, Phoenix.Flash.get(before, kind))
+      end
+    end)
+  end
+
+  defp put_flash_if(socket, _kind, nil), do: socket
+  defp put_flash_if(socket, kind, message), do: put_flash(socket, kind, message)
+
+  defp settings_groups(%{active_section: section} = assigns), do: groups(section, assigns)
+
+  defp groups("general", a) do
+    [
+      PendingChanges.group(:general, "general", [
+        PendingChanges.value("instance_name", "Instance name", a.instance_name),
+        PendingChanges.value("base_domain", "Base domain", a.base_domain),
+        PendingChanges.value(
+          "wildcard_domains",
+          "Additional wildcard certificates",
+          a.wildcard_domains
+        )
+      ])
+    ]
+  end
+
+  defp groups("authentication", a) do
+    [
+      PendingChanges.group(:oidc, "oidc", [
+        PendingChanges.value("issuer", "Issuer URL", a.oidc_issuer),
+        PendingChanges.value("client_id", "Client ID", a.oidc_client_id),
+        PendingChanges.write_only("client_secret", "Client secret")
+      ]),
+      PendingChanges.group(:forward_auth, "forward_auth", [
+        PendingChanges.value(
+          "forward_auth_address",
+          "Forward auth address",
+          a.forward_auth_address
+        )
+      ])
+    ]
+  end
+
+  defp groups("infrastructure", a) do
+    swarm =
+      case a do
+        %{swarm_mode?: true, swarm_state: {:ok, _}} ->
+          [
+            PendingChanges.group(
+              :swarm,
+              "swarm",
+              for field <- a.swarm_fields do
+                PendingChanges.value(
+                  field.param,
+                  field.label,
+                  Map.get(a.swarm_values, field.param)
+                )
+              end
+            )
+          ]
+
+        _ ->
+          []
+      end
+
+    swarm ++
+      [
+        PendingChanges.group(:adoption_root, "storage", [
+          PendingChanges.value("adoption_root", "Adoption root", a.adoption_root)
+        ]),
+        PendingChanges.group(:managed_root, "storage", [
+          PendingChanges.value("managed_root", "Managed root", a.managed_root)
+        ])
+      ]
+  end
+
+  defp groups("dns", a) do
+    [
+      PendingChanges.group(:dns, "dns", [
+        PendingChanges.value("registrar", "Registrar provider", a.selected_registrar),
+        PendingChanges.write_only("cloudflare_api_token", "Cloudflare API token"),
+        PendingChanges.value(
+          "namecheap_api_user",
+          "Namecheap API username",
+          a.namecheap_api_user
+        ),
+        PendingChanges.write_only("namecheap_api_key", "Namecheap API key"),
+        PendingChanges.value(
+          "namecheap_client_ip",
+          "Whitelisted client IP",
+          a.namecheap_client_ip
+        ),
+        PendingChanges.checkbox(
+          "namecheap_use_sandbox",
+          "Use sandbox API",
+          a.namecheap_use_sandbox,
+          &(&1["registrar"] == "namecheap")
+        ),
+        PendingChanges.value("public_dns_provider", "Public DNS provider", a.selected_public_dns),
+        PendingChanges.write_only("acme_dns_api_token", "ACME DNS API token"),
+        PendingChanges.value(
+          "internal_dns_provider",
+          "Internal DNS provider",
+          a.selected_internal_dns
+        ),
+        PendingChanges.value("unifi_host", "Controller URL", a.unifi_host),
+        PendingChanges.write_only("unifi_api_key", "UniFi API key"),
+        PendingChanges.value("unifi_site", "Site", a.unifi_site),
+        PendingChanges.value("unifi_api_version", "API version", a.unifi_api_version),
+        PendingChanges.checkbox(
+          "unifi_skip_tls_verify",
+          "Skip TLS verification",
+          a.unifi_skip_tls_verify,
+          &(&1["public_dns_provider"] == "unifi"),
+          fn _ -> true end
+        ),
+        PendingChanges.value(
+          Homelab.Networking.publish_address_setting(),
+          "Point records at",
+          a.dns_publish_address
+        ),
+        PendingChanges.value("pihole_url", "Pi-hole URL", a.pihole_url),
+        PendingChanges.write_only("pihole_api_key", "Pi-hole API key")
+      ])
+    ]
+  end
+
+  defp groups("registry", a) do
+    [
+      PendingChanges.group(:self_hosted_registry, "registry", [
+        PendingChanges.value("username", "Username", a.registry_username),
+        PendingChanges.write_only("password", "Password"),
+        PendingChanges.value("host_ip", "Host IP", a.registry_host_ip),
+        PendingChanges.checkbox(
+          "mirror_enabled",
+          "Run the docker.io pull-through mirror",
+          to_string(a.registry_mirror_enabled?),
+          fn _ -> true end
+        )
+      ])
+    ]
+  end
+
+  defp groups("registries", a) do
+    [
+      PendingChanges.group(:ghcr, "registry", [
+        PendingChanges.value("ghcr_username", "GitHub username", a.ghcr_username),
+        PendingChanges.write_only("ghcr_token", "GitHub PAT")
+      ]),
+      PendingChanges.group(:ecr, "registry", [
+        PendingChanges.write_only("ecr_access_key", "Access key"),
+        PendingChanges.write_only("ecr_secret_key", "Secret key"),
+        PendingChanges.write_only("ecr_region", "Region")
+      ]),
+      PendingChanges.group(:docker_hub, "registry", [
+        PendingChanges.write_only("docker_hub_token", "Token")
+      ])
+    ]
+  end
+
+  defp groups("backups", a) do
+    saved = a.backup_target_form.params
+
+    [
+      PendingChanges.group(:backup_target, "target", [
+        PendingChanges.value("kind", "Destination", saved["kind"]),
+        PendingChanges.value("root", "Backup root", saved["root"]),
+        PendingChanges.value("s3_endpoint", "Endpoint", saved["s3_endpoint"]),
+        PendingChanges.value("s3_bucket", "Bucket", saved["s3_bucket"]),
+        PendingChanges.value("s3_region", "Region", saved["s3_region"]),
+        PendingChanges.value("s3_prefix", "Prefix", saved["s3_prefix"]),
+        PendingChanges.value("s3_access_key_id", "Access key", saved["s3_access_key_id"]),
+        PendingChanges.write_only("s3_secret_access_key", "Secret key"),
+        PendingChanges.value("s3_storage_class", "Storage class", saved["s3_storage_class"]),
+        PendingChanges.value("compression", "Compression", saved["compression"])
+      ])
+    ]
+  end
+
+  defp groups(_section, _assigns), do: []
+
+  # One clause per group: the save its own form used to submit to. Each returns
+  # `{:error, socket}` when it refused to save.
+  defp save_group(
+         %{id: :general},
+         %{"instance_name" => name, "base_domain" => domain} = general,
+         socket
+       ) do
+    wildcard = Map.get(general, "wildcard_domains", "")
+    Settings.set("instance_name", name)
+    Settings.set("base_domain", domain)
+    Settings.set("wildcard_domains", wildcard)
+
+    {:ok,
+     socket
+     |> assign(:instance_name, name)
+     |> assign(:base_domain, domain)
+     |> assign(:wildcard_domains, wildcard)
+     |> put_flash(:info, "General settings saved!")}
+  end
+
+  # Saving an issuer + client id turns OIDC enforcement on for every route. If the issuer
+  # is unreachable or wrong, the operator is locked out of the very page that would fix
+  # it (fail-open only reaches break-glass when break-glass is armed; otherwise it is a
+  # 503). So discovery is VERIFIED before the settings are written -- a configuration that
+  # cannot work is refused rather than persisted.
+  defp save_group(%{id: :oidc}, params, socket) do
+    issuer = String.trim(params["issuer"] || "")
+    client_id = String.trim(params["client_id"] || "")
+    secret = params["client_secret"] || ""
+
+    case verify_issuer(issuer) do
+      {:error, message} ->
+        {:error,
+         socket
+         |> assign(:oidc_check, %{ok?: false, message: message})
+         |> put_flash(:error, "Not saved — the provider could not be verified.")}
+
+      :ok ->
+        Settings.set("oidc_issuer", issuer, category: "auth")
+        Settings.set("oidc_client_id", client_id, category: "auth")
+
+        # Blank means "keep the existing one" -- the form never renders the stored secret
+        # back, so an empty field is the normal state of an edit that isn't rotating it.
+        if secret != "",
+          do: Settings.set("oidc_client_secret", secret, category: "auth", encrypt: true)
+
+        {:ok,
+         socket
+         |> load_section_data("authentication")
+         |> assign(:oidc_check, %{ok?: true, message: "Discovery succeeded. OIDC is configured."})
+         |> put_flash(:info, "OIDC settings saved.")}
+    end
+  end
+
+  # A group of its own, not part of the OIDC save: that save refuses to persist anything
+  # when discovery fails, and the forward-auth endpoint is a different component from the
+  # issuer. Bundling them would make an unreachable OIDC provider block a change to the
+  # proxy address — including the change that fixes it.
+  defp save_group(%{id: :forward_auth}, params, socket) do
+    put_setting(params, "forward_auth_address")
+
+    {:ok,
+     socket
+     |> load_section_data("authentication")
+     |> put_flash(:info, "Forward-auth endpoint saved.")}
+  end
+
+  defp save_group(%{id: :swarm}, params, socket) do
+    case SwarmSettings.update(params) do
+      {:ok, state} ->
+        {:ok,
+         socket
+         |> assign(:swarm_state, {:ok, state})
+         |> assign(:swarm_values, state.values)
+         |> assign(:swarm_errors, %{})
+         |> put_flash(:info, "Swarm cluster settings saved.")}
+
+      # Field errors come back as a map keyed by field. What the user typed stays on
+      # screen next to the error, because a failed group keeps its submitted params.
+      {:error, errors} when is_map(errors) ->
+        {:error,
+         socket
+         |> assign(:swarm_errors, errors)
+         |> put_flash(:error, "Nothing was changed — check the highlighted fields.")}
+
+      {:error, reason} ->
+        {:error,
+         socket
+         |> assign(:swarm_errors, %{})
+         |> put_flash(
+           :error,
+           "Could not update the swarm: #{InfrastructureSection.swarm_error_message(reason)}"
+         )}
+    end
+  end
+
+  # The adoption root is compared against the HOST paths Docker reports for bind mounts,
+  # and the managed root is where adopted bytes land on the host, so each must be an
+  # absolute host path. The default, System.user_home(), resolves to /root inside this
+  # container -- a path no host bind will ever start with.
+  defp save_group(%{id: :adoption_root}, params, socket),
+    do: save_storage_root("adoption_root", "adoption root", params, socket)
+
+  defp save_group(%{id: :managed_root}, params, socket),
+    do: save_storage_root("managed_root", "managed root", params, socket)
+
+  defp save_group(%{id: :dns}, params, socket) do
+    # Secrets: the field renders a `••••••••` placeholder and never the value, so a blank
+    # submission cannot be told apart from "leave it alone" — it means unchanged. The
+    # "Clear" affordance next to each one is how you actually remove a credential.
+    put_secret(params, "cloudflare_api_token")
+    put_secret(params, "acme_dns_api_token")
+    put_secret(params, "unifi_api_key")
+    put_secret(params, "pihole_api_key")
+    put_secret(params, "namecheap_api_key")
+
+    # Everything else renders its current value back into the form, so a blank IS a
+    # deliberate clear. Every one of these used to be `if value != "", do: set` — which
+    # made the "None" option on all three provider selects do nothing at all, with a
+    # "DNS settings saved!" flash and the old provider back in the box on re-render.
+    # There was no other way to stop the platform writing records at Cloudflare.
+    put_setting(params, "registrar")
+    put_setting(params, "public_dns_provider")
+    put_setting(params, "internal_dns_provider")
+    put_setting(params, "unifi_host")
+    put_setting(params, "unifi_site")
+    put_setting(params, "unifi_api_version")
+    put_setting(params, "pihole_url")
+    put_setting(params, Homelab.Networking.publish_address_setting())
+    put_setting(params, "namecheap_api_user")
+    put_setting(params, "namecheap_client_ip")
+
+    # Checkboxes post nothing when unchecked — and nothing when their whole section is
+    # `:if`-hidden, which is indistinguishable. Only write one when its section was
+    # actually on screen, or saving from a different registrar silently flips it.
+    put_checkbox(params, "unifi_skip_tls_verify", params["public_dns_provider"] == "unifi")
+    put_checkbox(params, "namecheap_use_sandbox", params["registrar"] == "namecheap")
+
+    {:ok,
+     socket
+     |> load_section_data("dns")
+     |> put_flash(:info, "DNS settings saved!")}
+  end
+
+  defp save_group(%{id: :self_hosted_registry}, params, socket) do
+    if (params["username"] || "") != "", do: Settings.set("registry_username", params["username"])
+
+    if (params["password"] || "") != "",
+      do: Settings.set("registry_password", params["password"], encrypt: true)
+
+    if (params["host_ip"] || "") != "", do: Settings.set("registry_host_ip", params["host_ip"])
+    Settings.set("registry_mirror_enabled", params["mirror_enabled"] || "false")
+
+    {:ok,
+     socket
+     |> load_section_data("registry")
+     |> put_flash(:info, "Registry settings saved.")}
+  end
+
+  defp save_group(%{id: :ghcr}, registry_params, socket) do
+    token = registry_params["ghcr_token"] || ""
+    if token != "", do: Settings.set("ghcr_token", token, encrypt: true)
+
+    username = registry_params["ghcr_username"] || ""
+    if username != "", do: Settings.set("ghcr_username", username)
+
+    registry_saved(socket)
+  end
+
+  defp save_group(%{id: :ecr}, registry_params, socket) do
+    key = registry_params["ecr_access_key"] || ""
+    secret = registry_params["ecr_secret_key"] || ""
+    region = registry_params["ecr_region"] || ""
+    if key != "", do: Settings.set("ecr_access_key", key, encrypt: true)
+    if secret != "", do: Settings.set("ecr_secret_key", secret, encrypt: true)
+    if region != "", do: Settings.set("ecr_region", region)
+
+    registry_saved(socket)
+  end
+
+  defp save_group(%{id: :docker_hub}, registry_params, socket) do
+    token = registry_params["docker_hub_token"] || ""
+    if token != "", do: Settings.set("docker_hub_token", token, encrypt: true)
+
+    registry_saved(socket)
+  end
+
+  # An unusable destination is still written; the flash says what it is missing.
+  defp save_group(%{id: :backup_target}, params, socket) do
+    keys = TargetConfig.settings_keys()
+    kind = params["kind"]
+
+    Settings.set(keys.kind, kind, category: "backups")
+    Settings.set(keys.compression, params["compression"] || "gzip", category: "backups")
+
+    case kind do
+      "local_disk" ->
+        Settings.set(keys.root, String.trim(params["root"] || ""), category: "backups")
+
+      "s3" ->
+        save_s3_settings(keys.s3, params)
+    end
+
+    socket = assign_backup_target(socket)
+
+    case socket.assigns.backup_target_status do
+      {:ok, module, _config} ->
+        {:ok, put_flash(socket, :info, "Backups will be written to #{module.display_name()}.")}
+
+      {:error, reason} ->
+        {:ok, put_flash(socket, :error, target_error_message(reason))}
+    end
+  end
+
+  defp registry_saved(socket) do
+    {:ok,
+     socket
+     |> load_section_data("registries")
+     |> put_flash(:info, "Registry settings saved!")}
+  end
+
+  # Persisted to Settings AND put_env for immediate effect this run (the modules read the
+  # ETS-cached setting first, which set/3 populates). A blank root is left as it is.
+  defp save_storage_root(key, name, params, socket) do
+    root = String.trim(params[key] || "")
+
+    cond do
+      root == "" ->
+        {:ok, storage_roots_saved(socket)}
+
+      String.starts_with?(root, "/") ->
+        Settings.set(key, root, category: "infrastructure")
+        Application.put_env(:homelab, String.to_existing_atom(key), root)
+        {:ok, storage_roots_saved(socket)}
+
+      true ->
+        {:error, put_flash(socket, :error, "The #{name} must be an absolute host path.")}
+    end
+  end
+
+  defp storage_roots_saved(socket) do
+    socket
+    |> put_flash(:info, "Storage roots updated.")
+    |> load_section_data("infrastructure")
+  end
+
+  # --- Section data ------------------------------------------------------------
+
+  defp load_section_data(socket, section) do
+    socket
+    |> load_section(section)
+    |> assign_changes()
+  end
+
+  defp load_section(socket, "general") do
     params = %{
       "instance_name" => Settings.get("instance_name", ""),
       "base_domain" => Settings.get("base_domain", ""),
@@ -785,9 +1030,10 @@ defmodule HomelabWeb.SettingsLive do
     |> assign(:base_domain, params["base_domain"])
     |> assign(:wildcard_domains, params["wildcard_domains"])
     |> assign(:general_form, to_form(params, as: :general))
+    |> assign(:tls_enforced?, Homelab.Infrastructure.tls_enforced?())
   end
 
-  defp load_section_data(socket, "authentication") do
+  defp load_section(socket, "authentication") do
     assign(socket, :oidc_issuer, Settings.get("oidc_issuer", ""))
     |> assign(:oidc_client_id, Settings.get("oidc_client_id", ""))
     |> assign(
@@ -802,7 +1048,7 @@ defmodule HomelabWeb.SettingsLive do
     |> assign_new(:oidc_check, fn -> nil end)
   end
 
-  defp load_section_data(socket, "infrastructure") do
+  defp load_section(socket, "infrastructure") do
     socket_path = DockerClient.socket_path()
 
     version_info =
@@ -811,24 +1057,13 @@ defmodule HomelabWeb.SettingsLive do
         {:error, reason} -> {:error, reason}
       end
 
-    current_orchestrator = Homelab.Config.orchestrator()
-
-    current_id =
-      if current_orchestrator && function_exported?(current_orchestrator, :driver_id, 0),
-        do: current_orchestrator.driver_id(),
-        else: nil
-
-    current_gateway = Homelab.Config.gateway()
-
-    current_gateway_id =
-      if current_gateway && function_exported?(current_gateway, :driver_id, 0),
-        do: current_gateway.driver_id(),
-        else: nil
+    current_id = driver_id(Homelab.Config.orchestrator())
+    current_gateway_id = driver_id(Homelab.Config.gateway())
 
     # The cluster panel follows the *selected* orchestrator, not the daemon: if the
     # operator has chosen Swarm we owe them the Swarm levers even when the daemon
     # says it is not in a swarm — that mismatch is itself the thing to show them.
-    swarm_mode? = current_id == Homelab.Orchestrators.DockerSwarm.driver_id()
+    swarm_mode? = current_id == DockerSwarm.driver_id()
 
     socket =
       assign(socket, :docker_socket_path, socket_path)
@@ -841,7 +1076,8 @@ defmodule HomelabWeb.SettingsLive do
       |> assign(:managed_root, resolved_root(PermanentHome.fetch_managed_root()))
       |> assign(:swarm_mode?, swarm_mode?)
       |> assign(:swarm_fields, SwarmSettings.fields())
-      |> assign(:swarm_errors, %{})
+      |> assign(:sweep_mode, Settings.get("reconciler_sweep_mode", "sever_only"))
+      |> assign(:orphans, Reconciler.list_orphans())
 
     if swarm_mode? do
       swarm_state = SwarmSettings.load()
@@ -860,7 +1096,7 @@ defmodule HomelabWeb.SettingsLive do
     end
   end
 
-  defp load_section_data(socket, "dns") do
+  defp load_section(socket, "dns") do
     socket
     |> assign(:cloudflare_token_set?, Settings.get("cloudflare_api_token") != nil)
     |> assign(:acme_token_set?, Settings.get("acme_dns_api_token") != nil)
@@ -889,7 +1125,7 @@ defmodule HomelabWeb.SettingsLive do
     |> assign(:dns_provider_options, Homelab.Config.dns_providers())
   end
 
-  defp load_section_data(socket, "registries") do
+  defp load_section(socket, "registries") do
     socket
     |> assign(:ghcr_token_set?, Settings.get("ghcr_token") != nil)
     |> assign(:ghcr_username, Settings.get("ghcr_username") || "")
@@ -897,7 +1133,7 @@ defmodule HomelabWeb.SettingsLive do
     |> assign(:docker_hub_token_set?, Settings.get("docker_hub_token") != nil)
   end
 
-  defp load_section_data(socket, "registry") do
+  defp load_section(socket, "registry") do
     base_domain = Homelab.Config.base_domain()
 
     assign(socket, :registry_enabled?, Settings.get("registry_enabled") == "true")
@@ -909,19 +1145,19 @@ defmodule HomelabWeb.SettingsLive do
     |> assign(:registry_mirror_host, "proxy-registry.#{base_domain}")
   end
 
-  defp load_section_data(socket, "import") do
+  defp load_section(socket, "import") do
     socket
     |> assign(:adoption_root, resolved_root(AdoptionPolicy.fetch_adoption_root()))
     |> assign(:managed_root, resolved_root(PermanentHome.fetch_managed_root()))
     # Deployments left behind by an orchestrator switch. Distinct from discovery: these are
     # already managed, their data is already plane-owned, and there is nothing to migrate
     # but the workload itself. See `Homelab.Deployments.Reclaim`.
-    |> assign(:stranded, Homelab.Deployments.Reclaim.stranded())
+    |> assign(:stranded, Reclaim.stranded())
     # Adopted deployments that never finished — :pending with no external_id. READ-ONLY:
     # they are the residue of failed imports (including the ones the inert space selector
     # left in the wrong space), and the platform cannot tell damage from a deliberate
     # choice, so it shows them and never touches them.
-    |> assign(:incomplete_imports, Homelab.Deployments.Adoption.incomplete_imports())
+    |> assign(:incomplete_imports, Adoption.incomplete_imports())
     |> assign_new(:adoption_total, fn -> nil end)
     |> assign_new(:import_existing, fn -> %{} end)
     |> assign_new(:import_services, fn -> nil end)
@@ -938,11 +1174,11 @@ defmodule HomelabWeb.SettingsLive do
     end)
   end
 
-  defp load_section_data(socket, "users") do
+  defp load_section(socket, "users") do
     assign(socket, :users, Accounts.list_users())
   end
 
-  defp load_section_data(socket, "catalog") do
+  defp load_section(socket, "catalog") do
     all =
       Enum.map(Homelab.Config.all_application_catalogs(), fn mod ->
         %{id: mod.driver_id(), name: mod.display_name(), description: mod.description()}
@@ -955,7 +1191,7 @@ defmodule HomelabWeb.SettingsLive do
 
   # The key is never revealed by simply opening the page — `revealed_recovery_key` is
   # reset on every visit, so it takes a deliberate click each time.
-  defp load_section_data(socket, "backups") do
+  defp load_section(socket, "backups") do
     socket
     |> assign(:recovery_key_fingerprint, recovery_key_fingerprint())
     |> assign(:recovery_key_escrowed?, BackupKeys.escrowed?())
@@ -963,41 +1199,41 @@ defmodule HomelabWeb.SettingsLive do
     |> assign_backup_target()
   end
 
-  defp load_section_data(socket, "danger_zone") do
-    socket
-    |> assign(:sweep_mode, Settings.get("reconciler_sweep_mode", "sever_only"))
-    |> assign(:orphans, Homelab.Services.Reconciler.list_orphans())
-    |> assign(:tls_enforced?, Homelab.Infrastructure.tls_enforced?())
-  end
+  defp load_section(socket, _), do: socket
 
-  defp load_section_data(socket, _), do: socket
+  # The driver a configured module names, or nil when none is configured or the module
+  # does not declare one.
+  defp driver_id(module) do
+    if module && function_exported?(module, :driver_id, 0), do: module.driver_id(), else: nil
+  end
 
   defp assign_backup_target(socket) do
     keys = TargetConfig.settings_keys()
 
     socket
-    |> assign(:backup_target_kind, Settings.get(keys.kind) || "local_disk")
     |> assign(:backup_target_status, TargetConfig.resolve())
     |> assign(
       :backup_target_form,
       to_form(
         %{
-          "kind" => Settings.get(keys.kind) || "local_disk",
-          "compression" => Settings.get(keys.compression) || "gzip",
-          "root" => Settings.get(keys.root) || "",
-          "s3_endpoint" => Settings.get(keys.s3.endpoint) || "",
-          "s3_bucket" => Settings.get(keys.s3.bucket) || "",
-          "s3_region" => Settings.get(keys.s3.region) || "",
-          "s3_prefix" => Settings.get(keys.s3.prefix) || "",
-          "s3_access_key_id" => Settings.get(keys.s3.access_key_id) || "",
+          "kind" => setting_or(keys.kind, "local_disk"),
+          "compression" => setting_or(keys.compression, "gzip"),
+          "root" => setting_or(keys.root, ""),
+          "s3_endpoint" => setting_or(keys.s3.endpoint, ""),
+          "s3_bucket" => setting_or(keys.s3.bucket, ""),
+          "s3_region" => setting_or(keys.s3.region, ""),
+          "s3_prefix" => setting_or(keys.s3.prefix, ""),
+          "s3_access_key_id" => setting_or(keys.s3.access_key_id, ""),
           # Never echoed back — a rendered secret is a secret in the page source.
           "s3_secret_access_key" => "",
-          "s3_storage_class" => Settings.get(keys.s3.storage_class) || ""
+          "s3_storage_class" => setting_or(keys.s3.storage_class, "")
         },
         as: :target
       )
     )
   end
+
+  defp setting_or(key, default), do: Settings.get(key) || default
 
   defp save_s3_settings(keys, params) do
     for {key, param} <- [
@@ -1049,53 +1285,51 @@ defmodule HomelabWeb.SettingsLive do
       notification_count={@notification_count}
       notifications={@notifications}
     >
-      <div class="space-y-10">
-        <%!-- Page header --%>
-        <div class="relative overflow-hidden rounded-lg bg-gradient-to-br from-primary/15 via-primary/5 to-transparent border border-primary/10 px-8 py-8">
-          <div class="absolute -top-20 -right-20 w-64 h-64 bg-primary/5 rounded-full blur-3xl"></div>
-          <div class="relative">
-            <div class="flex items-center gap-3 mb-2">
-              <div class="w-10 h-10 rounded-lg bg-primary/20 flex items-center justify-center">
-                <.icon name="hero-cog-6-tooth-solid" class="size-5 text-primary" />
-              </div>
-              <h1 class="text-2xl font-bold text-base-content tracking-tight">Settings</h1>
-            </div>
-            <p class="text-sm text-base-content/50 max-w-lg leading-relaxed mt-1">
-              Configure your Homelab instance, authentication, and integrations.
-            </p>
-          </div>
-        </div>
+      <.page_header id="settings-header" title="Settings">
+        <:fact class="hl-mono">{@header_base_domain}</:fact>
+        <:fact :if={@hiab_version}>HIAB v{@hiab_version}</:fact>
+      </.page_header>
 
-        <div class="flex flex-col lg:flex-row gap-8">
-          <%!-- Sidebar tabs --%>
-          <aside class="lg:w-56 flex-shrink-0">
-            <nav class="rounded-lg border border-base-content/[0.06] bg-base-100 overflow-hidden">
-              <button
-                :for={{id, label, icon} <- @sections}
-                type="button"
-                phx-click="switch_section"
-                phx-value-section={id}
-                class={[
-                  "w-full flex items-center gap-3 px-4 py-3 text-left text-sm font-medium transition-colors cursor-pointer border-b border-base-content/[0.04] last:border-b-0",
-                  @active_section == id && "bg-primary/10 text-primary",
-                  @active_section != id &&
-                    "text-base-content/60 hover:bg-base-content/[0.03] hover:text-base-content"
-                ]}
-              >
-                <.icon name={icon} class="size-5" />
-                {label}
-              </button>
-            </nav>
-          </aside>
+      <div class="hl-split">
+        <nav id="settings-nav" class="hl-subnav" aria-label="Settings">
+          <%= for {group, items} <- @nav do %>
+            <div class="hl-caps">{group}</div>
+            <a
+              :for={{id, label} <- items}
+              id={"settings-nav-#{id}"}
+              href="#"
+              phx-click="switch_section"
+              phx-value-section={id}
+              aria-current={@active_section == id && "page"}
+            >
+              {label}
+            </a>
+          <% end %>
+        </nav>
 
-          <%!-- Section content --%>
-          <div class="flex-1 min-w-0">
-            <div class="rounded-lg border border-base-content/[0.06] bg-base-100 overflow-hidden">
-              {section_content(assigns)}
-            </div>
-          </div>
+        <%!-- Keyed by `settings_rev`: a new id replaces every input with the server's
+             render, which is how Discard and a save clear typed secrets. --%>
+        <div id={"settings-section-#{@settings_rev}"} class="min-w-0">
+          {section_content(assigns)}
         </div>
       </div>
+
+      <:footer>
+        <.savebar id="settings-savebar" changes={@settings_changes}>
+          <:actions>
+            <button id="settings-discard" type="button" phx-click="discard_settings" class="hl-btn">
+              Discard
+            </button>
+            <.button
+              id="settings-save"
+              type="submit"
+              form="settings-form"
+              label="Save changes"
+              class="hl-btn hl-btn-primary"
+            />
+          </:actions>
+        </.savebar>
+      </:footer>
     </Layouts.app>
     """
   end
@@ -1103,12 +1337,14 @@ defmodule HomelabWeb.SettingsLive do
   defp section_content(%{active_section: "authentication"} = assigns) do
     ~H"""
     <AuthenticationSection.section
-      oidc_issuer={@oidc_issuer}
-      oidc_client_id={@oidc_client_id}
+      oidc_issuer={shown(@settings_params, "oidc", "issuer", @oidc_issuer)}
+      oidc_client_id={shown(@settings_params, "oidc", "client_id", @oidc_client_id)}
       oidc_client_secret_placeholder={@oidc_client_secret_placeholder}
       oidc_redirect_uri={@oidc_redirect_uri}
       oidc_check={@oidc_check}
-      forward_auth_address={@forward_auth_address}
+      forward_auth_address={
+        shown(@settings_params, "forward_auth", "forward_auth_address", @forward_auth_address)
+      }
     />
     """
   end
@@ -1124,13 +1360,15 @@ defmodule HomelabWeb.SettingsLive do
       selected_orchestrator={@selected_orchestrator}
       gateways={@gateways}
       selected_gateway={@selected_gateway}
-      adoption_root={@adoption_root}
-      managed_root={@managed_root}
+      adoption_root={shown(@settings_params, "storage", "adoption_root", @adoption_root)}
+      managed_root={shown(@settings_params, "storage", "managed_root", @managed_root)}
       swarm_mode?={@swarm_mode?}
       swarm_fields={@swarm_fields}
       swarm_errors={@swarm_errors}
       swarm_state={@swarm_state}
-      swarm_values={@swarm_values}
+      swarm_values={Map.merge(@swarm_values, Map.get(@settings_params, "swarm", %{}))}
+      sweep_mode={@sweep_mode}
+      orphans={@orphans}
     />
     """
   end
@@ -1144,12 +1382,14 @@ defmodule HomelabWeb.SettingsLive do
       selected_orchestrator={@selected_orchestrator}
       gateways={@gateways}
       selected_gateway={@selected_gateway}
-      adoption_root={@adoption_root}
-      managed_root={@managed_root}
+      adoption_root={shown(@settings_params, "storage", "adoption_root", @adoption_root)}
+      managed_root={shown(@settings_params, "storage", "managed_root", @managed_root)}
       swarm_mode?={@swarm_mode?}
       swarm_fields={@swarm_fields}
       swarm_errors={@swarm_errors}
       daemon_facts={@daemon_facts}
+      sweep_mode={@sweep_mode}
+      orphans={@orphans}
     />
     """
   end
@@ -1158,8 +1398,18 @@ defmodule HomelabWeb.SettingsLive do
     ~H"""
     <BackupsSection.section
       backup_target_status={@backup_target_status}
-      backup_target_form={@backup_target_form}
-      backup_target_kind={@backup_target_kind}
+      backup_target_form={
+        to_form(
+          Map.merge(
+            @backup_target_form.params,
+            Map.delete(Map.get(@settings_params, "target", %{}), "s3_secret_access_key")
+          ),
+          as: :target
+        )
+      }
+      backup_target_kind={
+        shown(@settings_params, "target", "kind", @backup_target_form.params["kind"])
+      }
       recovery_key_fingerprint={@recovery_key_fingerprint}
       recovery_key_escrowed?={@recovery_key_escrowed?}
       revealed_recovery_key={@revealed_recovery_key}
@@ -1168,42 +1418,59 @@ defmodule HomelabWeb.SettingsLive do
   end
 
   defp section_content(%{active_section: "dns"} = assigns) do
+    assigns = assign(assigns, :groups, settings_groups(assigns))
+
     ~H"""
     <DnsSection.section
       registrar_options={@registrar_options}
       dns_provider_options={@dns_provider_options}
-      selected_registrar={@selected_registrar}
-      selected_public_dns={@selected_public_dns}
-      selected_internal_dns={@selected_internal_dns}
+      selected_registrar={shown(@settings_params, "dns", "registrar", @selected_registrar)}
+      selected_public_dns={
+        shown(@settings_params, "dns", "public_dns_provider", @selected_public_dns)
+      }
+      selected_internal_dns={
+        shown(@settings_params, "dns", "internal_dns_provider", @selected_internal_dns)
+      }
       cloudflare_token_set?={@cloudflare_token_set?}
       acme_token_set?={@acme_token_set?}
       acme_token_source={@acme_token_source}
-      namecheap_api_user={@namecheap_api_user}
+      namecheap_api_user={shown(@settings_params, "dns", "namecheap_api_user", @namecheap_api_user)}
       namecheap_api_key_set?={@namecheap_api_key_set?}
-      namecheap_client_ip={@namecheap_client_ip}
-      namecheap_use_sandbox={@namecheap_use_sandbox}
-      unifi_host={@unifi_host}
+      namecheap_client_ip={
+        shown(@settings_params, "dns", "namecheap_client_ip", @namecheap_client_ip)
+      }
+      namecheap_use_sandbox={checkbox_shown(@settings_params, @groups, "namecheap_use_sandbox")}
+      unifi_host={shown(@settings_params, "dns", "unifi_host", @unifi_host)}
       unifi_api_key_set?={@unifi_api_key_set?}
-      unifi_site={@unifi_site}
-      unifi_api_version={@unifi_api_version}
-      unifi_skip_tls_verify={@unifi_skip_tls_verify}
+      unifi_site={shown(@settings_params, "dns", "unifi_site", @unifi_site)}
+      unifi_api_version={shown(@settings_params, "dns", "unifi_api_version", @unifi_api_version)}
+      unifi_skip_tls_verify={checkbox_shown(@settings_params, @groups, "unifi_skip_tls_verify")}
       host_addresses={@host_addresses}
-      dns_publish_address={@dns_publish_address}
+      dns_publish_address={
+        shown(
+          @settings_params,
+          "dns",
+          Homelab.Networking.publish_address_setting(),
+          @dns_publish_address
+        )
+      }
       detected_publish_address={@detected_publish_address}
-      pihole_url={@pihole_url}
+      pihole_url={shown(@settings_params, "dns", "pihole_url", @pihole_url)}
       pihole_api_key_set?={@pihole_api_key_set?}
     />
     """
   end
 
   defp section_content(%{active_section: "registry"} = assigns) do
+    assigns = assign(assigns, :groups, settings_groups(assigns))
+
     ~H"""
     <RegistrySection.section
       registry_enabled?={@registry_enabled?}
-      registry_username={@registry_username}
+      registry_username={shown(@settings_params, "registry", "username", @registry_username)}
       registry_password_set?={@registry_password_set?}
-      registry_mirror_enabled?={@registry_mirror_enabled?}
-      registry_host_ip={@registry_host_ip}
+      registry_mirror_enabled?={checkbox_shown(@settings_params, @groups, "mirror_enabled") == "true"}
+      registry_host_ip={shown(@settings_params, "registry", "host_ip", @registry_host_ip)}
       registry_host={@registry_host}
       registry_mirror_host={@registry_mirror_host}
     />
@@ -1213,7 +1480,7 @@ defmodule HomelabWeb.SettingsLive do
   defp section_content(%{active_section: "registries"} = assigns) do
     ~H"""
     <RegistriesSection.section
-      ghcr_username={@ghcr_username}
+      ghcr_username={shown(@settings_params, "registry", "ghcr_username", @ghcr_username)}
       ghcr_token_set?={@ghcr_token_set?}
       ecr_configured?={@ecr_configured?}
       docker_hub_token_set?={@docker_hub_token_set?}
@@ -1254,27 +1521,25 @@ defmodule HomelabWeb.SettingsLive do
     """
   end
 
-  defp section_content(%{active_section: "danger_zone"} = assigns) do
-    ~H"""
-    <DangerZoneSection.section
-      tls_enforced?={@tls_enforced?}
-      sweep_mode={@sweep_mode}
-      orphans={@orphans}
-    />
-    """
-  end
-
   # "general", and any section `switch_section` was handed that is not in `@sections`:
   # it is assigned before `handle_params/3` replaces it with "general".
   defp section_content(assigns) do
     ~H"""
     <GeneralSection.section
       general_form={@general_form}
-      instance_name={@instance_name}
-      base_domain={@base_domain}
-      wildcard_domains={@wildcard_domains}
+      instance_name={shown(@settings_params, "general", "instance_name", @instance_name)}
+      base_domain={shown(@settings_params, "general", "base_domain", @base_domain)}
+      wildcard_domains={shown(@settings_params, "general", "wildcard_domains", @wildcard_domains)}
+      tls_enforced?={@tls_enforced?}
     />
     """
+  end
+
+  defp shown(params, ns, key, saved), do: PendingChanges.shown(params, ns, key, saved)
+
+  defp checkbox_shown(params, groups, key) do
+    group = Enum.find(groups, fn group -> Enum.any?(group.fields, &(&1.key == key)) end)
+    PendingChanges.shown_checkbox(params, group, key)
   end
 
   # The URI the AuthController will actually send -- it builds the same path off the
@@ -1326,7 +1591,7 @@ defmodule HomelabWeb.SettingsLive do
   # failed run leaves the original container untouched and unlabelled.
   defp assign_existing_adoptions(socket, services) do
     names = Enum.map(services, & &1.name)
-    assign(socket, :import_existing, Homelab.Deployments.Adoption.existing_adoptions(names))
+    assign(socket, :import_existing, Adoption.existing_adoptions(names))
   end
 
   defp refresh_existing_adoptions(socket) do
@@ -1334,7 +1599,7 @@ defmodule HomelabWeb.SettingsLive do
   end
 
   defp default_selection(services) do
-    existing = Homelab.Deployments.Adoption.existing_adoptions(Enum.map(services, & &1.name))
+    existing = Adoption.existing_adoptions(Enum.map(services, & &1.name))
 
     services
     |> Enum.reject(&Map.has_key?(existing, &1.name))
