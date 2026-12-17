@@ -527,7 +527,7 @@ defmodule HomelabWeb.DomainsLiveTest do
           exposure_mode: :public,
           tls_observed_status: :valid,
           tls_matched_name: "app.assigned.example.com",
-          tls_checked_at: DateTime.utc_now() |> DateTime.truncate(:second)
+          tls_checked_at: DateTime.utc_now()
         )
 
       {:ok, deployment: deployment, domain: domain, zone: zone}
@@ -807,7 +807,7 @@ defmodule HomelabWeb.DomainsLiveTest do
           tls_issuer: "Let's Encrypt R3",
           tls_expires_at:
             DateTime.utc_now() |> DateTime.add(60, :day) |> DateTime.truncate(:second),
-          tls_checked_at: DateTime.utc_now() |> DateTime.truncate(:second)
+          tls_checked_at: DateTime.utc_now()
         )
 
       # A row nobody has observed yet.

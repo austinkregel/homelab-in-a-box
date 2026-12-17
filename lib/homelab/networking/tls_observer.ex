@@ -25,22 +25,45 @@ defmodule Homelab.Networking.TlsObserver do
     * anything else on a `:pending` domain, which has never served a valid certificate:
       it stays `:pending`.
     * anything else on any other domain, which served one before: `:failed`, logged as
-      an error on every handshake until it serves a valid certificate again. An expired
-      certificate records the date it expired.
+      an error on every handshake until it serves a valid certificate again.
+
+  An expired certificate records the date it expired, on a pending domain too.
 
   Every domain is decided on every handshake, whatever its status, so no status is one
   the domain cannot leave.
+
+  ## Two checks of one domain
+
+  The pass and a re-check can check the same domain at once. `tls_checked_at` is when
+  the handshake started, and the newest handshake wins: each write locks the row, and a
+  handshake that started before the one already recorded is not written. The status,
+  the renewal and their logs are decided from the locked row, not from the row as it
+  was listed before the handshake.
+
+  A domain deleted while its handshake was open has nothing to record and is skipped. A
+  write that fails is that domain's failure alone, returned in its outcome for the
+  caller to show, and every other domain is still recorded.
   """
 
   require Logger
 
+  import Ecto.Query, only: [from: 2]
+
   alias Homelab.Networking
   alias Homelab.Networking.Domain
+  alias Homelab.Repo
 
   @type result :: {:ok, map()} | {:error, term()}
 
-  @typedoc "What one domain's handshake found, and whether it recorded a renewal."
-  @type outcome :: %{result: result(), renewed?: boolean()}
+  @typedoc """
+  What became of a handshake's write: `:ok`; `:superseded` when a handshake that started
+  later was already recorded; `:deleted` when the domain was deleted while it was being
+  checked; `{:error, reason}` when the write failed.
+  """
+  @type recorded :: :ok | :superseded | :deleted | {:error, Ecto.Changeset.t() | Exception.t()}
+
+  @typedoc "What one domain's handshake found, what became of its write, and whether it recorded a renewal."
+  @type outcome :: %{result: result(), recorded: recorded(), renewed?: boolean()}
 
   @doc """
   Observes every domain and records what it found, returning `%{fqdn => outcome}`.
@@ -83,43 +106,111 @@ defmodule Homelab.Networking.TlsObserver do
     |> Enum.reduce(%{}, fn {:ok, {fqdn, result}}, acc -> Map.put(acc, fqdn, result) end)
   end
 
-  defp observe_one(%Domain{} = domain) do
+  @doc """
+  The domains whose handshake could not be written, as `{fqdn, reason}` sorted by fqdn,
+  with the reason said in words.
+  """
+  @spec write_failures(%{String.t() => outcome()}) :: [{String.t(), String.t()}]
+  def write_failures(outcomes) do
+    for {fqdn, %{recorded: {:error, reason}}} <- Enum.sort(outcomes),
+        do: {fqdn, describe_write_error(reason)}
+  end
+
+  defp observe_one(%Domain{} = listed) do
+    checked_at = DateTime.utc_now()
+
     result =
       try do
-        tls_probe().inspect_domain(domain.fqdn)
+        tls_probe().inspect_domain(listed.fqdn)
       rescue
         # `:public_key.pkix_decode_cert/2` raises on a certificate it cannot parse. One
         # unreadable certificate must not take down the pass for every other domain.
         error ->
-          Logger.warning("TlsObserver: #{domain.fqdn} served an unreadable certificate")
+          Logger.warning("TlsObserver: #{listed.fqdn} served an unreadable certificate")
           {:error, error}
       end
 
-    %{result: result, renewed?: record(domain, result)}
+    {recorded, renewed?} = record(listed, result, checked_at)
+    %{result: result, recorded: recorded, renewed?: renewed?}
   end
 
-  # Returns whether the write recorded a renewal.
-  defp record(domain, result) do
-    certificate = certificate(domain, result)
+  # Returns what became of the write, and whether it recorded a renewal.
+  defp record(listed, result, checked_at) do
+    {:ok, recorded} =
+      Repo.transaction(fn ->
+        Domain
+        |> from(where: [id: ^listed.id], lock: "FOR UPDATE")
+        |> Repo.one()
+        |> record_locked(listed, result, checked_at)
+      end)
+
+    recorded
+  rescue
+    # The database refused the write or could not be reached. That is this domain's
+    # failure, returned to the caller to show; the other domains are still recorded.
+    error in [Postgrex.Error, DBConnection.ConnectionError] -> write_failed(listed, error)
+  end
+
+  defp record_locked(nil, listed, _result, _checked_at) do
+    Logger.info("TlsObserver: #{listed.fqdn} was deleted while it was being checked")
+    {:deleted, false}
+  end
+
+  defp record_locked(current, _listed, result, checked_at) do
+    if later_check_recorded?(current, checked_at) do
+      Logger.info("TlsObserver: #{current.fqdn} has a later check recorded; this one is not")
+      {:superseded, false}
+    else
+      write(current, result, checked_at)
+    end
+  end
+
+  defp later_check_recorded?(%Domain{tls_checked_at: nil}, _checked_at), do: false
+
+  defp later_check_recorded?(%Domain{tls_checked_at: recorded_at}, checked_at),
+    do: DateTime.compare(recorded_at, checked_at) == :gt
+
+  # `current` is the row locked for this write, so the status, the renewal and their
+  # logs are decided from what is stored now.
+  defp write(current, result, checked_at) do
+    certificate = certificate(current, result)
 
     attrs =
       result
       |> observation()
       |> Map.merge(certificate)
-      |> Map.put(:tls_checked_at, DateTime.utc_now() |> DateTime.truncate(:second))
+      |> Map.put(:tls_checked_at, checked_at)
 
-    domain
+    current
     |> Domain.observation_changeset(attrs)
-    |> Homelab.Repo.update()
+    |> Repo.update()
     |> case do
-      {:ok, _updated} ->
-        renewed?(domain, certificate)
-
-      {:error, changeset} ->
-        Logger.error("TlsObserver: could not record #{domain.fqdn}: #{inspect(changeset.errors)}")
-
-        false
+      {:ok, _updated} -> {:ok, renewed?(current, certificate)}
+      {:error, changeset} -> write_failed(current, changeset)
     end
+  end
+
+  defp write_failed(domain, reason) do
+    Logger.error("TlsObserver: could not record #{domain.fqdn}: #{describe_write_error(reason)}")
+    {{:error, reason}, false}
+  end
+
+  defp describe_write_error(%Ecto.Changeset{} = changeset) do
+    changeset
+    |> Ecto.Changeset.traverse_errors(&interpolate/1)
+    |> Enum.flat_map(fn {field, messages} -> Enum.map(messages, &"#{field} #{&1}") end)
+    |> Enum.join(", ")
+  end
+
+  defp describe_write_error(exception) when is_exception(exception),
+    do: Exception.message(exception)
+
+  # Only the keys the message names are interpolated: a cast error's options include
+  # its type, which has no string form.
+  defp interpolate({message, opts}) do
+    Enum.reduce(opts, message, fn {key, value}, acc ->
+      String.replace(acc, "%{#{key}}", fn _ -> to_string(value) end)
+    end)
   end
 
   # Serving a certificate a browser accepts. A wildcard `*.<base>` covers every
@@ -137,10 +228,11 @@ defmodule Homelab.Networking.TlsObserver do
   end
 
   # Never served a valid certificate: ACME has not issued one for it yet, or is held
-  # back. The observation written with it says what it serves instead.
+  # back. The observation written with it says what it serves instead, and an expired
+  # certificate when it expired.
   defp certificate(%{tls_status: :pending} = domain, result) do
     Logger.info("#{domain.fqdn} has not served a valid certificate yet: #{describe(result)}")
-    %{}
+    expired_at(result)
   end
 
   # Served a valid certificate before and does not now.

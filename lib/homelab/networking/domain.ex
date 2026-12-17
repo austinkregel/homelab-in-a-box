@@ -27,7 +27,9 @@ defmodule Homelab.Networking.Domain do
 
     field :tls_matched_name, :string
     field :tls_issuer, :string
-    field :tls_checked_at, :utc_datetime
+    # When the handshake started, to the microsecond: `TlsObserver` orders two checks of
+    # one domain by it.
+    field :tls_checked_at, :utc_datetime_usec
 
     belongs_to :deployment, Homelab.Deployments.Deployment
     belongs_to :dns_zone, Homelab.Networking.DnsZone
