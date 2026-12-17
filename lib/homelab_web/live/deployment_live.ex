@@ -17,6 +17,8 @@ defmodule HomelabWeb.DeploymentLive do
   alias Homelab.Telemetry
   alias HomelabWeb.SecretReveal
 
+  import HomelabWeb.DeploymentLive.Components, only: [format_status: 1]
+
   alias HomelabWeb.DeploymentLive.{
     BackupsTab,
     EnvironmentTab,
@@ -990,41 +992,29 @@ defmodule HomelabWeb.DeploymentLive do
       notification_count={@notification_count}
       notifications={@notifications}
     >
-      <div :if={@deployment}>
-        <div class="flex items-center gap-2 text-sm text-base-content/40 mb-4">
-          <.link navigate={~p"/"} class="hover:text-base-content/70 transition-colors">
-            Dashboard
-          </.link>
-          <.icon name="hero-chevron-right-mini" class="size-3.5" />
-          <.link
-            navigate={~p"/spaces/#{@deployment.tenant.id}"}
-            class="hover:text-base-content/70 transition-colors"
-          >
+      <:context :if={@deployment}>
+        <.context_bar id="deployment-context" title={@deployment.app_template.name}>
+          <:crumb id="deployment-crumb-apps" navigate={~p"/apps"}>Apps</:crumb>
+          <:crumb id="deployment-crumb-space" navigate={~p"/spaces/#{@deployment.tenant.id}"}>
             {@deployment.tenant.name}
-          </.link>
-          <.icon name="hero-chevron-right-mini" class="size-3.5" />
-          <span class="text-base-content/60">{@deployment.app_template.name}</span>
-        </div>
-
-        <%!-- Tabs --%>
-        <div class="flex gap-6 border-b border-base-content/10 mb-5">
-          <button
+          </:crumb>
+          <:status>
+            <.pill id="deployment-status" tone={status_tone(@deployment.status)}>
+              {format_status(@deployment.status)}
+            </.pill>
+          </:status>
+          <:tab
             :for={tab <- @tabs}
-            type="button"
+            id={"deployment-tab-#{tab}"}
+            current={@active_tab == tab}
             phx-click="switch_tab"
             phx-value-tab={tab}
-            class={[
-              "pb-2.5 text-sm font-medium capitalize -mb-px",
-              if(@active_tab == tab,
-                do: "border-b-2 border-primary text-base-content",
-                else: "text-base-content/50 hover:text-base-content/70"
-              )
-            ]}
           >
-            {tab}
-          </button>
-        </div>
-
+            {String.capitalize(tab)}
+          </:tab>
+        </.context_bar>
+      </:context>
+      <div :if={@deployment}>
         <OverviewTab.tab
           :if={@active_tab == "overview"}
           deployment={@deployment}
@@ -1103,6 +1093,14 @@ defmodule HomelabWeb.DeploymentLive do
     </Layouts.app>
     """
   end
+
+  # The tones `status_pill/1` colours each deployment status with.
+  defp status_tone(:running), do: "success"
+  defp status_tone(:pending), do: "warning"
+  defp status_tone(:deploying), do: "info"
+  defp status_tone(:failed), do: "error"
+  defp status_tone(:stopped), do: "neutral"
+  defp status_tone(:removing), do: "error"
 
   # Everything computed FROM the deployment rather than stored on it. Called from every
   # site that (re)assigns `:deployment`, so a save can never leave the page showing one

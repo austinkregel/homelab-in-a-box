@@ -383,8 +383,8 @@ defmodule HomelabWeb.DeploymentLiveTest do
 
     test "switch to topology tab", %{conn: conn, deployment: dep} do
       {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}")
-      html = render_click(view, "switch_tab", %{"tab" => "topology"})
-      assert html =~ "Infrastructure Topology"
+      render_click(view, "switch_tab", %{"tab" => "topology"})
+      assert has_element?(view, "#topology-header")
     end
 
     test "switch to traffic tab", %{conn: conn, deployment: dep} do
@@ -1590,11 +1590,11 @@ defmodule HomelabWeb.DeploymentLiveTest do
   end
 
   describe "topology tab" do
-    test "shows sibling deployment count", %{conn: conn, deployment: dep} do
+    test "shows sibling deployment count", %{conn: conn, deployment: dep, tenant: tenant} do
       {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}")
-      html = render_click(view, "switch_tab", %{"tab" => "topology"})
-      assert html =~ "Infrastructure Topology"
-      assert html =~ "deployment(s)"
+      render_click(view, "switch_tab", %{"tab" => "topology"})
+      assert has_element?(view, "#topology-header")
+      assert has_element?(view, "#topology-app-count", "1 app in #{tenant.name}")
     end
   end
 

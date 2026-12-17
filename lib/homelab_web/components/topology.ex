@@ -10,6 +10,7 @@ defmodule HomelabWeb.Topology do
   use Phoenix.Component
 
   import HomelabWeb.CoreComponents, only: [icon: 1]
+  import HomelabWeb.DesignComponents, only: [tile: 1]
 
   alias Homelab.Deployments.Access
 
@@ -17,6 +18,7 @@ defmodule HomelabWeb.Topology do
   # Readonly topology
   # ============================================================
 
+  attr :id, :string, default: nil
   attr :nodes, :list, required: true
   attr :edges, :list, default: []
   attr :highlight, :string, default: nil
@@ -26,32 +28,29 @@ defmodule HomelabWeb.Topology do
     assigns = assign(assigns, :grouped, grouped)
 
     ~H"""
-    <div class="grid grid-cols-1 lg:grid-cols-3 gap-0 rounded-lg border border-base-content/[0.06] bg-base-200/30 overflow-hidden">
+    <div id={@id} class="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
       <.topology_column
+        id={@id}
         label="Gateway"
-        icon="hero-shield-check"
         nodes={@grouped.gateway}
         edges={@edges}
         highlight={@highlight}
-        color="info"
         mode={:readonly}
       />
       <.topology_column
+        id={@id}
         label="Services"
-        icon="hero-cube"
         nodes={@grouped.services}
         edges={@edges}
         highlight={@highlight}
-        color="primary"
         mode={:readonly}
       />
       <.topology_column
+        id={@id}
         label="Infrastructure"
-        icon="hero-circle-stack"
         nodes={@grouped.infra}
         edges={@edges}
         highlight={@highlight}
-        color="secondary"
         mode={:readonly}
       />
     </div>
@@ -73,13 +72,11 @@ defmodule HomelabWeb.Topology do
     assigns = assign(assigns, :grouped, grouped)
 
     ~H"""
-    <div class="grid grid-cols-1 lg:grid-cols-3 gap-0 rounded-lg border border-base-content/[0.06] bg-base-200/30 overflow-hidden">
+    <div class="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
       <.topology_column
         label="Gateway"
-        icon="hero-shield-check"
         nodes={@grouped.gateway}
         edges={@edges}
-        color="info"
         mode={:editable}
         on_change={@on_change}
         on_add={@on_add}
@@ -88,10 +85,8 @@ defmodule HomelabWeb.Topology do
       />
       <.topology_column
         label="Services"
-        icon="hero-cube"
         nodes={@grouped.services}
         edges={@edges}
-        color="primary"
         mode={:editable}
         on_change={@on_change}
         on_add={@on_add}
@@ -100,10 +95,8 @@ defmodule HomelabWeb.Topology do
       />
       <.topology_column
         label="Infrastructure"
-        icon="hero-circle-stack"
         nodes={@grouped.infra}
         edges={@edges}
-        color="secondary"
         mode={:editable}
         on_change={@on_change}
         on_add={@on_add}
@@ -118,12 +111,11 @@ defmodule HomelabWeb.Topology do
   # Column
   # ============================================================
 
+  attr :id, :string, default: nil, doc: "the topology's id; columns and nodes are named under it"
   attr :label, :string, required: true
-  attr :icon, :string, required: true
   attr :nodes, :list, required: true
   attr :edges, :list, default: []
   attr :highlight, :string, default: nil
-  attr :color, :string, required: true
   attr :mode, :atom, required: true
   attr :on_change, :string, default: nil
   attr :on_add, :string, default: nil
@@ -131,48 +123,45 @@ defmodule HomelabWeb.Topology do
   attr :add_label, :string, default: "Add"
 
   defp topology_column(assigns) do
+    key = String.downcase(assigns.label)
+    assigns = assign(assigns, key: key, column_id: assigns.id && "#{assigns.id}-#{key}")
+
     ~H"""
-    <div class="flex flex-col border-r border-base-content/[0.06] last:border-r-0">
-      <div class="flex items-center gap-2 px-4 py-2 border-b border-base-content/[0.06] bg-base-100/50">
-        <.icon name={@icon} class={"size-4 text-#{@color}"} />
-        <span class="text-xs font-semibold text-base-content/60 uppercase tracking-wider">
-          {@label}
-        </span>
-        <span :if={@nodes != []} class="text-[10px] text-base-content/30 ml-auto">
-          {length(@nodes)}
-        </span>
+    <section id={@column_id} class="flex flex-col gap-3 min-w-0">
+      <div class="flex items-center justify-between">
+        <span class="hl-caps">{@label}</span>
+        <span class="hl-subtle">{length(@nodes)}</span>
       </div>
 
-      <div class="flex-1 p-3 space-y-2">
-        <%= if @nodes == [] do %>
-          <div class="flex items-center justify-center py-8">
-            <p class="text-xs text-base-content/20 italic">No {@label |> String.downcase()}</p>
-          </div>
-        <% else %>
-          <%= for node <- @nodes do %>
-            <.topology_node
-              node={node}
-              highlight={@highlight}
-              mode={@mode}
-              on_change={@on_change}
-              on_remove={@on_remove}
-              edges={Enum.filter(@edges, fn e -> e.from == node.id or e.to == node.id end)}
-            />
-          <% end %>
-        <% end %>
-      </div>
+      <p
+        :if={@nodes == []}
+        id={@column_id && "#{@column_id}-empty"}
+        class="hl-subtle rounded-[var(--radius-md)] border border-dashed border-[color:var(--line)] px-4 py-6 text-center"
+      >
+        No {@key}
+      </p>
 
-      <div :if={@mode == :editable} class="px-4 pb-4">
-        <button
-          type="button"
-          phx-click={@on_add}
-          phx-value-column={@label |> String.downcase()}
-          class="w-full py-2.5 rounded-lg border-2 border-dashed border-base-content/10 text-xs font-medium text-base-content/30 hover:border-base-content/20 hover:text-base-content/50 transition-colors cursor-pointer flex items-center justify-center gap-1.5"
-        >
-          <.icon name="hero-plus-mini" class="size-3.5" /> {@add_label}
-        </button>
-      </div>
-    </div>
+      <.topology_node
+        :for={node <- @nodes}
+        id={@id && "#{@id}-node-#{node.id}"}
+        node={node}
+        highlight={@highlight}
+        mode={@mode}
+        on_change={@on_change}
+        on_remove={@on_remove}
+        edges={Enum.filter(@edges, fn e -> e.from == node.id or e.to == node.id end)}
+      />
+
+      <button
+        :if={@mode == :editable}
+        type="button"
+        phx-click={@on_add}
+        phx-value-column={@key}
+        class="hl-btn hl-btn-secondary w-full justify-center border-dashed"
+      >
+        <.icon name="hero-plus-mini" class="size-4" />{@add_label}
+      </button>
+    </section>
     """
   end
 
@@ -180,6 +169,7 @@ defmodule HomelabWeb.Topology do
   # Node card
   # ============================================================
 
+  attr :id, :string, default: nil
   attr :node, :map, required: true
   attr :highlight, :string, default: nil
   attr :mode, :atom, required: true
@@ -189,42 +179,33 @@ defmodule HomelabWeb.Topology do
 
   defp topology_node(assigns) do
     faded? = assigns.highlight != nil and assigns.highlight != assigns.node.id
-    assigns = assign(assigns, :faded?, faded?)
+    navigates? = assigns.node[:navigate] != nil and assigns.mode == :readonly
+    assigns = assign(assigns, faded?: faded?, navigates?: navigates?)
 
     ~H"""
-    <div class={[
-      "rounded-lg border bg-base-100 overflow-hidden transition-all",
-      type_border_color(@node.type),
-      if(@faded?, do: "opacity-40", else: "")
-    ]}>
-      <%!-- Header --%>
+    <article
+      id={@id}
+      class={[
+        "hl-card border-l-4 transition-opacity",
+        type_border_color(@node.type),
+        @faded? && "opacity-40 hover:opacity-100"
+      ]}
+    >
       <div
         class={[
-          "flex items-center gap-3 px-3 py-2",
-          if(@node[:navigate] && @mode == :readonly,
-            do: "cursor-pointer hover:bg-base-200/50 transition-colors",
-            else: ""
-          )
+          "flex items-center gap-3 px-4 py-3",
+          @navigates? && "cursor-pointer transition-colors hover:bg-[var(--wash)]"
         ]}
-        phx-click={if(@node[:navigate] && @mode == :readonly, do: "navigate", else: nil)}
-        phx-value-to={if(@node[:navigate] && @mode == :readonly, do: @node.navigate, else: nil)}
+        phx-click={@navigates? && "navigate"}
+        phx-value-to={@navigates? && @node.navigate}
       >
-        <div class={"w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0 #{type_bg(@node.type)}"}>
-          <.icon name={@node.icon} class={"size-4 #{type_icon_color(@node.type)}"} />
-        </div>
+        <.tile icon={@node.icon} tone={type_tone(@node.type)} />
         <div class="flex-1 min-w-0">
-          <div class="flex items-center gap-2">
-            <span class="text-sm font-semibold text-base-content truncate">{@node.label}</span>
-            <span
-              :if={@node[:badge]}
-              class={"inline-flex px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wide #{badge_classes(@node.type)}"}
-            >
-              {@node.badge}
-            </span>
+          <div class="flex items-center gap-1.5 min-w-0">
+            <span class="truncate font-semibold text-[color:var(--ink)]">{@node.label}</span>
+            <span :if={@node[:badge]} class="hl-tag">{@node.badge}</span>
           </div>
-          <p :if={@node[:subtitle]} class="text-[11px] text-base-content/40 font-mono truncate">
-            {@node.subtitle}
-          </p>
+          <div :if={@node[:subtitle]} class="hl-mono hl-subtle truncate">{@node.subtitle}</div>
         </div>
         <.status_dot :if={@node[:status]} status={@node.status} />
         <button
@@ -232,42 +213,32 @@ defmodule HomelabWeb.Topology do
           type="button"
           phx-click={@on_remove}
           phx-value-node-id={@node.id}
-          class="text-base-content/20 hover:text-error transition-colors cursor-pointer ml-1"
+          aria-label={"Remove #{@node.label}"}
+          class="hl-btn hl-btn-sm hl-btn-icon"
         >
           <.icon name="hero-x-mark-mini" class="size-4" />
         </button>
       </div>
 
-      <%!-- Properties --%>
       <div
-        :if={@node[:properties] && @node.properties != []}
-        class="border-t border-base-content/[0.04]"
+        :for={prop <- @node[:properties] || []}
+        class="flex items-center justify-between gap-3 border-t border-[color:var(--line)] px-4 py-2"
       >
-        <%= for prop <- @node.properties do %>
-          <div class="flex items-center justify-between px-3 py-1.5 border-b border-base-content/[0.03] last:border-b-0">
-            <span class="text-[11px] text-base-content/40 flex items-center gap-1.5">
-              <.icon :if={prop[:icon]} name={prop.icon} class="size-3 text-base-content/25" />
-              {prop.label}
-            </span>
-            <%= if @mode == :editable && prop[:editable] && prop[:options] do %>
-              <.property_select node_id={@node.id} prop={prop} on_change={@on_change} />
-            <% else %>
-              <span class="text-[11px] font-medium text-base-content/60">{prop.value}</span>
-            <% end %>
-          </div>
+        <span class="hl-subtle">{prop.label}</span>
+        <%= if @mode == :editable && prop[:editable] && prop[:options] do %>
+          <.property_select node_id={@node.id} prop={prop} on_change={@on_change} />
+        <% else %>
+          <span class="hl-subtle text-[color:var(--ink-muted)]">{prop.value}</span>
         <% end %>
       </div>
 
-      <%!-- Edge labels --%>
-      <div :if={@edges != []} class="px-4 py-1.5 bg-base-200/30 border-t border-base-content/[0.04]">
-        <div class="flex flex-wrap gap-2">
-          <span :for={edge <- @edges} class="text-[9px] text-base-content/30 flex items-center gap-1">
-            <.icon name="hero-arrows-right-left-mini" class="size-2.5" />
-            {edge[:label] || "connected"}
-          </span>
-        </div>
+      <div
+        :if={@edges != []}
+        class="flex flex-wrap gap-x-4 gap-y-1 border-t border-[color:var(--line)] bg-[var(--base-200)] px-4 py-2"
+      >
+        <span :for={edge <- @edges} class="hl-subtle">{edge[:label] || "connected"}</span>
       </div>
-    </div>
+    </article>
     """
   end
 
@@ -292,16 +263,16 @@ defmodule HomelabWeb.Topology do
     >
       <button
         type="button"
-        class="search-select-trigger flex items-center gap-1 px-2 py-0.5 rounded bg-base-200/80 text-[11px] font-medium text-base-content/60 hover:bg-base-200 transition-colors cursor-pointer"
+        class="search-select-trigger hl-btn hl-btn-sm hl-btn-secondary"
       >
         <span class="search-select-value">{display_option(@prop.options, @prop.value)}</span>
-        <.icon name="hero-chevron-up-down-mini" class="size-3 text-base-content/30" />
+        <.icon name="hero-chevron-up-down-mini" class="size-3.5" />
       </button>
-      <div class="search-select-dropdown hidden absolute right-0 top-full mt-1 z-50 w-48 rounded-lg bg-base-100 border border-base-content/10 shadow-xl overflow-hidden">
+      <div class="search-select-dropdown hidden absolute right-0 top-full mt-1 z-50 w-48 overflow-hidden rounded-[var(--radius-md)] border border-[color:var(--line-strong)] bg-[var(--base-100)] shadow-[var(--shadow-overlay)]">
         <input
           type="text"
           placeholder="Search..."
-          class="search-select-input w-full border-0 border-b border-base-content/[0.06] bg-transparent text-xs text-base-content px-3 py-2 focus:ring-0 focus:outline-none"
+          class="search-select-input w-full border-0 border-b border-[color:var(--line)] bg-transparent px-3 py-2 text-xs text-[color:var(--ink)] focus:outline-none focus:ring-0"
         />
         <div class="search-select-list max-h-40 overflow-y-auto py-1">
           <button
@@ -309,8 +280,11 @@ defmodule HomelabWeb.Topology do
             type="button"
             data-value={value}
             class={[
-              "search-select-option w-full text-left px-3 py-1.5 text-xs hover:bg-base-200/80 transition-colors cursor-pointer",
-              if(value == @prop.value, do: "text-primary font-semibold", else: "text-base-content/60")
+              "search-select-option w-full cursor-pointer px-3 py-1.5 text-left text-xs transition-colors hover:bg-[var(--wash)]",
+              if(value == @prop.value,
+                do: "font-semibold text-[color:var(--primary-text)]",
+                else: "text-[color:var(--ink-muted)]"
+              )
             ]}
           >
             {label}
@@ -383,12 +357,9 @@ defmodule HomelabWeb.Topology do
 
   defp status_dot(assigns) do
     ~H"""
-    <span class="relative flex items-center gap-1.5">
-      <span class={[
-        "w-2 h-2 rounded-full flex-shrink-0",
-        status_color(@status)
-      ]} />
-      <span class="text-[10px] text-base-content/30 capitalize">{@status}</span>
+    <span class="flex flex-none items-center gap-1.5">
+      <span class={["hl-dot", status_color(@status)]}></span>
+      <span class="hl-subtle">{status_label(@status)}</span>
     </span>
     """
   end
@@ -431,7 +402,7 @@ defmodule HomelabWeb.Topology do
               options: [
                 {"Public", "public"},
                 {"SSO Protected", "sso_protected"},
-                {"Private", "private"},
+                {"LAN only", "private"},
                 {"Service", "service"}
               ]
             },
@@ -544,32 +515,25 @@ defmodule HomelabWeb.Topology do
     all = [deployment | Enum.reject(siblings, &(&1.id == deployment.id))]
     nodes = Enum.map(all, &deployment_to_node/1)
 
-    has_domain? = Enum.any?(all, fn d -> d.domain && d.domain != "" end)
+    routed = Enum.filter(all, fn d -> d.domain && d.domain != "" end)
 
+    # The gateway has no health of its own to report, so its node carries no status.
     gateway_nodes =
-      if has_domain? do
-        domains =
-          all
-          |> Enum.map(& &1.domain)
-          |> Enum.filter(& &1)
-          |> Enum.filter(&(&1 != ""))
-          |> Enum.join(", ")
-
+      if routed != [] do
         [
           %{
             id: "gateway",
             label: "Traefik",
             type: :gateway,
-            status: :active,
+            status: nil,
             icon: "hero-shield-check",
-            subtitle: domains,
+            subtitle: Enum.map_join(routed, ", ", & &1.domain),
             badge: "Gateway",
             properties: [
               %{
                 key: "routing",
                 label: "Routing",
-                value:
-                  "#{length(Enum.filter(all, fn d -> d.domain && d.domain != "" end))} routes",
+                value: route_count(length(routed)),
                 icon: "hero-arrows-right-left-mini"
               }
             ]
@@ -615,12 +579,13 @@ defmodule HomelabWeb.Topology do
       if has_domain? do
         domain_count = Enum.count(deployments, fn d -> d.domain && d.domain != "" end)
 
+        # The gateway has no health of its own to report, so its node carries no status.
         [
           %{
             id: "gateway",
             label: "Traefik",
             type: :gateway,
-            status: :active,
+            status: nil,
             icon: "hero-shield-check",
             subtitle: "Reverse proxy",
             badge: "Gateway",
@@ -725,27 +690,14 @@ defmodule HomelabWeb.Topology do
         true -> :service
       end
 
-    props = [
-      %{
-        key: "image",
-        label: "Image",
-        value: image_short(image),
-        icon: "hero-cube-mini"
-      }
-    ]
-
+    # The image is the node's subtitle and the domain labels its gateway edge, so the
+    # only property row is the exposure.
     props =
-      if d.domain && d.domain != "" do
-        props ++ [%{key: "domain", label: "Domain", value: d.domain, icon: "hero-globe-alt-mini"}]
-      else
-        props
-      end
+      case Access.effective_exposure(d) do
+        nil ->
+          []
 
-    exposure = Access.effective_exposure(d)
-
-    props =
-      if exposure do
-        props ++
+        exposure ->
           [
             %{
               key: "exposure",
@@ -754,8 +706,6 @@ defmodule HomelabWeb.Topology do
               icon: "hero-lock-closed-mini"
             }
           ]
-      else
-        props
       end
 
     %{
@@ -779,54 +729,31 @@ defmodule HomelabWeb.Topology do
   defp map_status(:removing), do: :stopped
   defp map_status(_), do: nil
 
-  defp status_color(:active), do: "bg-success"
-  defp status_color(:pending), do: "bg-warning"
-  defp status_color(:failed), do: "bg-error"
-  defp status_color(:stopped), do: "bg-base-content/30"
-  defp status_color(_), do: "bg-base-content/10"
+  # The dot is `currentColor`, so its colour is the text colour.
+  defp status_color(:active), do: "text-[color:var(--success)]"
+  defp status_color(:pending), do: "text-[color:var(--warning)]"
+  defp status_color(:failed), do: "text-[color:var(--error)]"
+  defp status_color(_), do: "text-[color:var(--ink-faint)]"
 
-  defp type_border_color(:gateway),
-    do:
-      "border-l-4 border-l-info border-t-base-content/[0.06] border-r-base-content/[0.06] border-b-base-content/[0.06]"
+  defp status_label(:active), do: "Active"
+  defp status_label(:pending), do: "Pending"
+  defp status_label(:failed), do: "Failed"
+  defp status_label(:stopped), do: "Stopped"
+  defp status_label(status), do: status |> to_string() |> String.capitalize()
 
-  defp type_border_color(:service),
-    do:
-      "border-l-4 border-l-primary border-t-base-content/[0.06] border-r-base-content/[0.06] border-b-base-content/[0.06]"
+  # Each column has one accent: the gateway info, services primary, infrastructure warning.
+  defp type_border_color(:gateway), do: "border-l-[color:var(--info)]"
+  defp type_border_color(:service), do: "border-l-[color:var(--primary)]"
 
-  defp type_border_color(:database),
-    do:
-      "border-l-4 border-l-secondary border-t-base-content/[0.06] border-r-base-content/[0.06] border-b-base-content/[0.06]"
+  defp type_border_color(type) when type in [:database, :cache, :storage],
+    do: "border-l-[color:var(--warning)]"
 
-  defp type_border_color(:cache),
-    do:
-      "border-l-4 border-l-accent border-t-base-content/[0.06] border-r-base-content/[0.06] border-b-base-content/[0.06]"
+  defp type_border_color(_), do: "border-l-[color:var(--line-strong)]"
 
-  defp type_border_color(:storage),
-    do:
-      "border-l-4 border-l-warning border-t-base-content/[0.06] border-r-base-content/[0.06] border-b-base-content/[0.06]"
-
-  defp type_border_color(_), do: "border border-base-content/[0.06]"
-
-  defp type_bg(:gateway), do: "bg-info/10"
-  defp type_bg(:service), do: "bg-primary/10"
-  defp type_bg(:database), do: "bg-secondary/10"
-  defp type_bg(:cache), do: "bg-accent/10"
-  defp type_bg(:storage), do: "bg-warning/10"
-  defp type_bg(_), do: "bg-base-200"
-
-  defp type_icon_color(:gateway), do: "text-info"
-  defp type_icon_color(:service), do: "text-primary"
-  defp type_icon_color(:database), do: "text-secondary"
-  defp type_icon_color(:cache), do: "text-accent"
-  defp type_icon_color(:storage), do: "text-warning"
-  defp type_icon_color(_), do: "text-base-content/40"
-
-  defp badge_classes(:gateway), do: "bg-info/10 text-info"
-  defp badge_classes(:service), do: "bg-primary/10 text-primary"
-  defp badge_classes(:database), do: "bg-secondary/10 text-secondary"
-  defp badge_classes(:cache), do: "bg-accent/10 text-accent"
-  defp badge_classes(:storage), do: "bg-warning/10 text-warning"
-  defp badge_classes(_), do: "bg-base-200 text-base-content/40"
+  defp type_tone(:gateway), do: "info"
+  defp type_tone(:service), do: "primary"
+  defp type_tone(type) when type in [:database, :cache, :storage], do: "warning"
+  defp type_tone(_), do: nil
 
   defp type_icon(:gateway), do: "hero-shield-check"
   defp type_icon(:service), do: "hero-cube"
@@ -844,11 +771,14 @@ defmodule HomelabWeb.Topology do
 
   defp format_exposure("public"), do: "Public"
   defp format_exposure("sso_protected"), do: "SSO Protected"
-  defp format_exposure("private"), do: "Private"
+  defp format_exposure("private"), do: "LAN only"
   defp format_exposure("service"), do: "Service"
   defp format_exposure("host"), do: "Host ports"
   defp format_exposure("host_network"), do: "Host network"
   defp format_exposure(other), do: to_string(other)
+
+  defp route_count(1), do: "1 route"
+  defp route_count(n), do: "#{n} routes"
 
   defp image_short(nil), do: ""
 
