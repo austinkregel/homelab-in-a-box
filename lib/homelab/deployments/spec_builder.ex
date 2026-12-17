@@ -61,7 +61,7 @@ defmodule Homelab.Deployments.SpecBuilder do
   alias Homelab.Deployments.GpuSpec
   alias Homelab.Deployments.Netns
 
-  @type image_source :: :registry | :local
+  @type image_source :: Homelab.Deployments.ImageOrigin.source()
 
   @type service_spec :: %{
           service_name: String.t(),
@@ -333,26 +333,22 @@ defmodule Homelab.Deployments.SpecBuilder do
     end)
   end
 
-  # Whether the image MUST be pulled, which is what a failed pull means.
+  # Whether the image MUST be pulled, which is what a failed pull means. See
+  # `Homelab.Deployments.ImageOrigin`.
   #
-  # `:local` is not a convenience — it is a statement that the image has no registry
-  # behind it. An ADOPTED container is by definition already running its image, and a
-  # Workbench build exists only in the daemon's local store. Failing those rolls a
-  # cutover back on an image the daemon was holding the whole time.
+  # Read from the template's recorded `image_origin`, never from its `source`. An adopted
+  # or Workbench-built image used to be treated as host-only by label, so when it was in
+  # fact pullable (an adopted `nginx:latest`, a build pushed to the self-hosted registry)
+  # a failed pull deployed the host's older copy and reported it as done.
   #
-  # Everything else is `:registry`, and a failed pull is fatal. This used to be decided
-  # on the error path instead — any pull failure was survivable if the daemon happened
-  # to hold *something* under that ref — so a version change could report success while
-  # running exactly the image it was meant to replace.
-  #
-  # An explicit image_override forces `:registry` whatever the source. An operator who
-  # names a ref wants THAT ref; silently running a stale local image is never the right
-  # answer, including when upgrading an adopted app off its adopted image.
+  # An explicit image_override forces `:registry` whatever the template says. An
+  # operator who names a ref wants THAT ref; silently running a stale local image is
+  # never the right answer, including when upgrading an adopted app off its adopted image.
   defp image_source(deployment, template) do
     cond do
       Access.image_overridden?(deployment) -> :registry
-      template.source in ["adopted", "built"] -> :local
-      true -> :registry
+      template.image_origin in [:registry, :host_only] -> template.image_origin
+      true -> {:undetermined, template.id}
     end
   end
 

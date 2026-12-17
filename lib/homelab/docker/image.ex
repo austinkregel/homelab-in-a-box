@@ -14,8 +14,8 @@ defmodule Homelab.Docker.Image do
 
   ## When the drivers consult this
 
-  Only for a spec whose `image_source` is `:local` — which `SpecBuilder` sets for
-  adopted and Workbench-built deployments, and for nothing else.
+  Only after a failed pull of an image no registry has — a template whose
+  `image_origin` is `:host_only`. See `Homelab.Deployments.ImageOrigin`.
 
   It used to be consulted on *every* pull failure, which made the question "did the
   daemon happen to already hold something under this ref?" rather than "is this image
