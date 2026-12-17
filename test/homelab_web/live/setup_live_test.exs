@@ -29,7 +29,7 @@ defmodule HomelabWeb.SetupLiveTest do
   describe "step 1 - welcome" do
     test "renders step 1 on mount", %{conn: conn} do
       {:ok, _view, html} = live(conn, ~p"/setup")
-      assert html =~ "Instance Name" or html =~ "Base Domain" or html =~ "Welcome"
+      assert html =~ "Instance name" or html =~ "Base domain" or html =~ "Welcome"
     end
 
     test "validates step 1 form", %{conn: conn} do
@@ -45,7 +45,7 @@ defmodule HomelabWeb.SetupLiveTest do
         })
         |> render_change()
 
-      assert html =~ "Instance Name" or html =~ "Base Domain"
+      assert html =~ "Instance name" or html =~ "Base domain"
     end
 
     test "saves step 1 and advances to step 2", %{conn: conn} do
@@ -77,7 +77,7 @@ defmodule HomelabWeb.SetupLiveTest do
       {:ok, view, _html} = live(conn, ~p"/setup?step=2")
       render_click(view, "back", %{})
       html = render(view)
-      assert html =~ "Instance Name" or html =~ "Base Domain"
+      assert html =~ "Instance name" or html =~ "Base domain"
     end
   end
 
@@ -85,7 +85,7 @@ defmodule HomelabWeb.SetupLiveTest do
     test "renders OIDC form", %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/setup?step=2")
       html = render(view)
-      assert html =~ "OIDC Issuer URL" or html =~ "Issuer"
+      assert html =~ "OIDC issuer URL" or html =~ "Issuer"
       assert has_element?(view, "#step2-form")
     end
 
@@ -141,7 +141,7 @@ defmodule HomelabWeb.SetupLiveTest do
     test "renders orchestrator and gateway selection", %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/setup?step=3")
       html = render(view)
-      assert html =~ "Container Orchestrator" or html =~ "Orchestrator" or html =~ "Docker"
+      assert html =~ "Container orchestrator" or html =~ "Orchestrator" or html =~ "Docker"
     end
 
     test "select_orchestrator selects an orchestrator", %{conn: conn} do
@@ -220,7 +220,7 @@ defmodule HomelabWeb.SetupLiveTest do
       send(view.pid, :check_docker)
       _ = :sys.get_state(view.pid)
       html = render(view)
-      assert html =~ "Instance Name" or html =~ "Base Domain"
+      assert html =~ "Instance name" or html =~ "Base domain"
     end
   end
 
@@ -230,7 +230,7 @@ defmodule HomelabWeb.SetupLiveTest do
       send(view.pid, {:setting_changed, "some_key"})
       _ = :sys.get_state(view.pid)
       html = render(view)
-      assert html =~ "Instance Name" or html =~ "Base Domain" or html =~ "Setup"
+      assert html =~ "Instance name" or html =~ "Base domain" or html =~ "Setup"
     end
 
     test "setting_changed re-renders without error on step 2", %{conn: conn} do
@@ -289,7 +289,7 @@ defmodule HomelabWeb.SetupLiveTest do
       html = render_click(view, "select_orchestrator", %{"driver" => "docker"})
 
       assert html =~ "Docker"
-      assert html =~ "Container Orchestrator"
+      assert html =~ "Container orchestrator"
     end
 
     test "selecting a different orchestrator updates the selection", %{conn: conn} do
@@ -297,7 +297,7 @@ defmodule HomelabWeb.SetupLiveTest do
       render_click(view, "select_orchestrator", %{"driver" => "docker"})
       html = render_click(view, "select_orchestrator", %{"driver" => "docker_swarm"})
 
-      assert html =~ "Container Orchestrator"
+      assert html =~ "Container orchestrator"
     end
 
     test "orchestrator selection persists after gateway selection", %{conn: conn} do
@@ -316,12 +316,12 @@ defmodule HomelabWeb.SetupLiveTest do
       html = render_click(view, "select_gateway", %{"driver" => "traefik"})
 
       assert html =~ "Traefik"
-      assert html =~ "Reverse Proxy"
+      assert html =~ "Reverse proxy"
     end
 
     test "gateway section shows description text", %{conn: conn} do
       {:ok, _view, html} = live(conn, ~p"/setup?step=3")
-      assert html =~ "Reverse Proxy"
+      assert html =~ "Reverse proxy"
       assert html =~ "Routes traffic"
     end
   end
@@ -450,7 +450,7 @@ defmodule HomelabWeb.SetupLiveTest do
 
       html = render_click(view, "discover_oidc", %{})
       assert html =~ "OIDC discovery successful"
-      assert html =~ "Authorization Code"
+      assert html =~ "Authorization code and refresh token are supported."
     end
 
     test "discover_oidc with unreachable issuer shows error", %{conn: conn} do
