@@ -17,7 +17,11 @@ defmodule HomelabWeb.DeploymentLive.SettingsTab do
   attr :settings_base, :any, required: true
   attr :settings_review, :any, required: true
   attr :netns_candidates, :list, required: true
-  attr :gpu_advertised_kinds, :list, required: true
+
+  attr :gpu_advertised_kinds, :any,
+    required: true,
+    doc: "see `HomelabWeb.DeploymentSettings.settings_tab/1`'s `gpu_kinds`"
+
   attr :available_tags, :any, required: true
   attr :show_prereleases, :boolean, required: true
   attr :netns_donor, :any, required: true
