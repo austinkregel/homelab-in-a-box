@@ -15,7 +15,10 @@ defmodule Homelab.InfrastructureTest do
 
   describe "self_ingress_yaml/2" do
     test "builds a websecure router requesting the wildcard cert, and a service" do
-      yaml = Infrastructure.self_ingress_yaml("homelab.example.com", "http://homelab-iab:4000")
+      yaml =
+        Infrastructure.self_ingress_yaml("homelab.example.com", "http://homelab-iab:4000",
+          tls?: true
+        )
 
       assert yaml =~ "rule: \"Host(`homelab.example.com`)\""
       assert yaml =~ "entryPoints:"

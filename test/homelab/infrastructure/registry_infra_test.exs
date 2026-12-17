@@ -124,6 +124,7 @@ defmodule Homelab.Infrastructure.RegistryInfraTest do
 
     test "injects DNS-01 provider flags and the CF token env when creating Traefik" do
       System.put_env("TRAEFIK_DNS_API_TOKEN", "cf-token-xyz")
+      {:ok, _} = Infrastructure.put_acme_email("ops@example.com")
       test_pid = self()
 
       # No existing Traefik container and no existing network (both 404).

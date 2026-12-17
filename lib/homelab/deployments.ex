@@ -995,6 +995,11 @@ defmodule Homelab.Deployments do
     end
   end
 
+  # One stack member's image, pulled in the prepare stage. See `ReleaseSteps.PullImage`.
+  defp pull_image_step(%Deployment{} = member) do
+    %{stage: :prepare, type: :pull_image, resource_handle: %{"deployment_id" => member.id}}
+  end
+
   # One container living in the donor's namespace, created after the donor exists
   # because the donor's container id is part of the child's create payload.
   defp namespace_steps(%Deployment{} = child) do
@@ -1098,8 +1103,8 @@ defmodule Homelab.Deployments do
   end
 
   @doc """
-  Re-drives a whole network-namespace stack: the donor first, then every container
-  living in its namespace.
+  Re-drives a whole network-namespace stack: every member's image is pulled, then the
+  donor is re-created, then every container living in its namespace.
 
   This is the cascade sharing a namespace costs. Re-creating the donor mints a NEW
   container id, and each child's `NetworkMode` still names the old one — Docker will not
@@ -1147,8 +1152,14 @@ defmodule Homelab.Deployments do
     # yet, so the window between "donor healthy" and "last child healthy" served 502s on
     # names that had been working a moment earlier. The proxy still goes first: it is a
     # precondition, not an advertisement.
+    # Every member's image is pulled before the donor is touched. Re-creating the donor
+    # cuts the running children off from its namespace, so a child image that cannot be
+    # pulled has to fail the release while the old donor and children still run.
+    pull_steps = Enum.map([donor | children], &pull_image_step/1)
+
     steps =
       prepare_steps() ++
+        pull_steps ++
         workload_steps() ++
         Enum.flat_map(children, &namespace_steps/1) ++
         name_steps() ++

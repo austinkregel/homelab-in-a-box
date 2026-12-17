@@ -8,6 +8,8 @@ defmodule Homelab.Infrastructure do
   alias Homelab.Deployments.SpecBuilder
   alias Homelab.Docker.Client
   alias Homelab.Networking.DnsReadiness
+  alias Homelab.Networking.Hostname
+  alias Homelab.Services.ActivityLog
 
   @system_label "homelab.system"
   # The plane's own backbone (system services + the Traefik<->deployment routing
@@ -19,6 +21,10 @@ defmodule Homelab.Infrastructure do
   # Traefik namespaces the three separately, so one name is not a collision; it is what
   # makes the `hiab-hold@file` reference in the static config below read unambiguously.
   @hold_router "hiab-hold"
+
+  # Where Traefik keeps the `letsencrypt` resolver's account and certificates, inside its
+  # container (the `homelab-traefik-certs` volume is mounted at /letsencrypt).
+  @acme_storage "/letsencrypt/acme.json"
 
   @system_templates %{
     "traefik" => %{
@@ -96,7 +102,7 @@ defmodule Homelab.Infrastructure do
         "--entryPoints.websecure.http.middlewares=#{@hold_router}@file",
         # ACME challenge flags (DNS-01 + provider) are injected at provision time
         # by `ensure_traefik/0` from the operator-supplied DNS API token.
-        "--certificatesresolvers.letsencrypt.acme.storage=/letsencrypt/acme.json",
+        "--certificatesresolvers.letsencrypt.acme.storage=#{@acme_storage}",
         "--metrics.prometheus=true",
         "--metrics.prometheus.addRoutersLabels=true",
         "--metrics.prometheus.addServicesLabels=true"
@@ -631,9 +637,9 @@ defmodule Homelab.Infrastructure do
   @dns_token_env "TRAEFIK_DNS_API_TOKEN"
   @dns_provider "cloudflare"
 
-  # The DNS-01 credential, in precedence order. `acme_email` two functions down is
-  # already read from Settings, so ACME config living in the database is the existing
-  # shape here rather than a new one.
+  # The DNS-01 credential, in precedence order. `acme_email/0` below is also read from
+  # Settings, so ACME config living in the database is the existing shape here rather
+  # than a new one.
   #
   #   1. #{@dns_token_env} — an env var set at boot still wins, so an instance that
   #      supplies it from a Docker/Swarm secret is unaffected by anything below.
@@ -763,41 +769,220 @@ defmodule Homelab.Infrastructure do
     end
   end
 
+  @acme_email_setting "acme_email"
+
+  @doc "The settings key holding the address Traefik registers with Let's Encrypt."
+  def acme_email_setting, do: @acme_email_setting
+
+  @doc """
+  The address Traefik registers its Let's Encrypt account with, or `nil` while none is
+  set. Only the operator sets it (Settings -> DNS & Domains -> TLS certificates); there
+  is no derived default, so ACME never registers an address nobody gave.
+
+  `get_cached/2` for the same reason as `dns_token_source/0`: it is read on the way to
+  deciding whether Traefik can be provisioned, and `set/3` writes through the cache.
+  """
+  @spec acme_email() :: String.t() | nil
+  def acme_email, do: presence(Homelab.Settings.get_cached(@acme_email_setting))
+
+  @doc """
+  Saves the ACME email after checking it is one address Let's Encrypt can accept as a
+  `mailto:` contact (RFC 8555 §7.3 refuses the account with `invalidContact` otherwise):
+  a local part with no whitespace or separators, one `@`, and a domain that is a
+  hostname with at least two labels.
+  """
+  @spec put_acme_email(String.t()) :: {:ok, String.t()} | {:error, :invalid_email | term()}
+  def put_acme_email(value) when is_binary(value) do
+    email = String.trim(value)
+
+    if valid_acme_email?(email) do
+      case Homelab.Settings.set(@acme_email_setting, email, category: "tls") do
+        {:ok, _setting} -> {:ok, email}
+        {:error, reason} -> {:error, reason}
+      end
+    else
+      {:error, :invalid_email}
+    end
+  end
+
+  @doc """
+  Saves, as the ACME email, the address of the Let's Encrypt account Traefik already
+  holds, when no ACME email is set. A no-op once one is set, so an address the operator
+  saves is never replaced.
+
+  An install from before the setting existed registered its account as whatever HIAB
+  passed in `acme.email` at the time — `admin@<base domain>` unless the setting had been
+  written by hand. Traefik keeps using that stored account whatever the flag says later:
+  it builds a new account only when the stored one has no email
+  (`pkg/provider/acme/provider.go`, `initAccount`). So the stored account, not the flag,
+  is what such an install is registered as, and adopting it keeps the install requesting
+  and renewing certificates across the upgrade instead of holding them back.
+
+  An install with no stored account, or one Traefik registered with no contact, has
+  nothing to adopt and stays held back until the operator sets an address.
+
+  The adoption is logged and put on the activity feed. Returns `:ok`, or `{:error, reason}`
+  when the account exists but cannot be read (`registered_acme_email/0`) or the adopted
+  address cannot be saved.
+  """
+  @spec adopt_registered_acme_email() :: :ok | {:error, term()}
+  def adopt_registered_acme_email do
+    if acme_email(), do: :ok, else: adopt(registered_acme_email())
+  end
+
+  defp adopt({:ok, nil}), do: :ok
+
+  defp adopt({:ok, email}) do
+    case put_acme_email(email) do
+      {:ok, saved} ->
+        message =
+          "Adopted #{saved} as the ACME email: Traefik's existing Let's Encrypt account " <>
+            "is registered with it (#{@acme_storage})"
+
+        Logger.info("Infrastructure: #{message}")
+        ActivityLog.info("infrastructure", message, %{email: saved})
+        :ok
+
+      {:error, reason} ->
+        {:error, {:acme_email_adoption_failed, email, reason}}
+    end
+  end
+
+  defp adopt({:error, _reason} = error), do: error
+
+  @doc """
+  The email of the Let's Encrypt account Traefik holds for the `letsencrypt` resolver,
+  read from `#{@acme_storage}` in the `homelab-traefik` container. Traefik's store is a
+  JSON object keyed by resolver name, each `{"Account": {"Email": ...}, "Certificates":
+  [...]}` (`pkg/provider/acme/local_store.go`, `account.go`).
+
+    * `{:ok, email}` — an account registered with that address.
+    * `{:ok, nil}` — no account to adopt: no Traefik container, no file, an empty file,
+      no `letsencrypt` entry, or an account with no email.
+    * `{:error, {:acme_account_unreadable, reason}}` — Docker could not hand the file over.
+    * `{:error, {:acme_account_unparseable, reason}}` — the file is not a tar of one
+      JSON object in Traefik's shape.
+    * `{:error, {:acme_account_email_invalid, email}}` — the account's address is not one
+      `put_acme_email/1` would accept.
+  """
+  @spec registered_acme_email() :: {:ok, String.t() | nil} | {:error, term()}
+  def registered_acme_email do
+    path = "/containers/homelab-traefik/archive?path=#{URI.encode_www_form(@acme_storage)}"
+
+    case Client.get(path) do
+      {:ok, tar} when is_binary(tar) -> account_email(tar)
+      {:ok, other} -> {:error, {:acme_account_unparseable, {:not_a_tar, other}}}
+      {:error, {:not_found, _body}} -> {:ok, nil}
+      {:error, reason} -> {:error, {:acme_account_unreadable, reason}}
+    end
+  end
+
+  defp account_email(tar) do
+    with {:ok, json} <- untar_one(tar),
+         {:ok, store} <- decode_store(json) do
+      store |> Map.get("letsencrypt") |> stored_email() |> checked_email(store)
+    end
+  end
+
+  defp checked_email({:ok, nil}, _store), do: {:ok, nil}
+
+  defp checked_email({:ok, email}, _store) do
+    if valid_acme_email?(email),
+      do: {:ok, email},
+      else: {:error, {:acme_account_email_invalid, email}}
+  end
+
+  defp checked_email(:error, store),
+    do: {:error, {:acme_account_unparseable, {:unexpected_shape, store}}}
+
+  defp untar_one(tar) do
+    case :erl_tar.extract({:binary, tar}, [:memory]) do
+      {:ok, [{_name, contents}]} -> {:ok, contents}
+      {:ok, entries} -> {:error, {:acme_account_unparseable, {:entries, length(entries)}}}
+      {:error, reason} -> {:error, {:acme_account_unparseable, reason}}
+    end
+  end
+
+  # Traefik leaves the file empty until it first saves something.
+  defp decode_store(json) do
+    if String.trim(json) == "" do
+      {:ok, %{}}
+    else
+      case Jason.decode(json) do
+        {:ok, store} when is_map(store) -> {:ok, store}
+        {:ok, other} -> {:error, {:acme_account_unparseable, {:unexpected_shape, other}}}
+        {:error, error} -> {:error, {:acme_account_unparseable, error}}
+      end
+    end
+  end
+
+  defp stored_email(nil), do: {:ok, nil}
+  defp stored_email(%{"Account" => nil}), do: {:ok, nil}
+  defp stored_email(%{"Account" => %{"Email" => email}}) when email in [nil, ""], do: {:ok, nil}
+  defp stored_email(%{"Account" => %{"Email" => email}}) when is_binary(email), do: {:ok, email}
+
+  defp stored_email(%{"Account" => %{} = account}) when not is_map_key(account, "Email"),
+    do: {:ok, nil}
+
+  defp stored_email(%{} = resolver) when not is_map_key(resolver, "Account"), do: {:ok, nil}
+  defp stored_email(_other), do: :error
+
+  @email_local_part ~r/^[^\s@,;:<>()\[\]"\\]+$/
+
+  defp valid_acme_email?(email) do
+    case String.split(email, "@") do
+      [local, domain] ->
+        Regex.match?(@email_local_part, local) and
+          Hostname.normalize(domain) == String.downcase(domain) and
+          Hostname.valid?(domain)
+
+      _ ->
+        false
+    end
+  end
+
   @doc """
   Whether to hand Traefik an ACME resolver at all.
 
-  Gated on the base domain resolving, because Let's Encrypt rate-limits *failures*
-  (5/hour/hostname) and a domain that is still propagating cannot be validated by any
-  challenge type. Attempting anyway spends the budget that the successful attempt will
-  need. See `Homelab.Networking.DnsReadiness`, which fails open.
+  Held back until both hold:
+
+    * an ACME email is set (`acme_email/0`). Let's Encrypt is never given an address the
+      operator did not give.
+    * the base domain resolves, because Let's Encrypt rate-limits *failures*
+      (5/hour/hostname) and a domain that is still propagating cannot be validated by
+      any challenge type. Attempting anyway spends the budget that the successful
+      attempt will need. See `Homelab.Networking.DnsReadiness`, which fails open.
   """
   @spec acme_ready?() :: boolean()
   def acme_ready? do
     base = Homelab.Config.base_domain()
 
-    if DnsReadiness.resolves?(base) do
-      true
-    else
-      Logger.info(
-        "Infrastructure: #{inspect(base)} does not resolve yet — holding ACME back so a " <>
-          "propagating domain does not spend the Let's Encrypt failure budget. Serving " <>
-          "plain HTTP until it does."
-      )
+    cond do
+      is_nil(acme_email()) ->
+        Logger.info(
+          "Infrastructure: no ACME email is set — holding ACME back until one is saved in " <>
+            "Settings -> DNS & Domains -> TLS certificates. Serving plain HTTP until then."
+        )
 
-      false
+        false
+
+      DnsReadiness.resolves?(base) ->
+        true
+
+      true ->
+        Logger.info(
+          "Infrastructure: #{inspect(base)} does not resolve yet — holding ACME back so a " <>
+            "propagating domain does not spend the Let's Encrypt failure budget. Serving " <>
+            "plain HTTP until it does."
+        )
+
+        false
     end
   end
 
-  # The DNS-01 resolver flags, appended only when `acme_ready?/0` says the domain can
-  # actually be validated.
-  defp acme_cmd do
-    # Let's Encrypt rejects a malformed contact, so this must be a real email.
-    # Prefer the operator-set `acme_email`; otherwise default to admin@<domain>
-    # (NOT the bare domain, which isn't an email and fails account registration).
-    acme_email =
-      Homelab.Settings.get("acme_email") ||
-        "admin@#{Homelab.Config.base_domain()}"
-
+  # The DNS-01 resolver flags, appended only when `acme_ready?/0` says an email is set and
+  # the domain can actually be validated.
+  defp acme_cmd(acme_email) when is_binary(acme_email) do
     # The recursive resolver(s) lego uses for its DNS-01 propagation pre-check.
     # On a DNSSEC-signed zone (e.g. any Cloudflare zone) the provider returns a
     # SIGNED "no-TXT" NSEC for the challenge name, which validating resolvers
@@ -853,21 +1038,30 @@ defmodule Homelab.Infrastructure do
   defp build_traefik_template do
     case dns_api_token() do
       token when is_binary(token) and token != "" ->
-        # Both of these are additive, and that is load-bearing. `traefik_config_drifted?/2`
-        # is `desired ⊄ actual`, so a template that GAINS flags forces the recreate that
-        # applies them, while one that loses them is still a subset and leaves the running
-        # proxy alone. Every transition here is therefore one-way — ACME off→on, redirect
-        # off→on — and an install that already enforces HTTPS is never walked backwards
-        # into plain HTTP by this code.
-        acme_cmd = if acme_ready?(), do: acme_cmd(), else: []
+        # Before `acme_ready?/0` reads the email, so an install whose Traefik already
+        # holds a Let's Encrypt account keeps its resolver instead of being held back.
+        # An account that cannot be read stops the build here, leaving the running proxy
+        # as it is.
+        with :ok <- adopt_registered_acme_email() do
+          # Both of these are additive, and that is load-bearing.
+          # `traefik_config_drifted?/2` is `desired ⊄ actual`, so a template that GAINS
+          # flags forces the recreate that applies them, while one that loses them is
+          # still a subset and leaves the running proxy alone. Every transition here is
+          # therefore one-way — ACME off→on, redirect off→on — and an install that
+          # already enforces HTTPS is never walked backwards into plain HTTP by this code.
+          acme_cmd = if acme_ready?(), do: acme_cmd(acme_email()), else: []
 
-        template =
-          @system_templates
-          |> Map.fetch!("traefik")
-          |> Map.update!(:command, &(&1 ++ acme_cmd ++ redirect_cmd() ++ swarm_provider_cmd()))
-          |> Map.put(:env, ["CF_DNS_API_TOKEN=#{token}"])
+          template =
+            @system_templates
+            |> Map.fetch!("traefik")
+            |> Map.update!(
+              :command,
+              &(&1 ++ acme_cmd ++ redirect_cmd() ++ swarm_provider_cmd())
+            )
+            |> Map.put(:env, ["CF_DNS_API_TOKEN=#{token}"])
 
-        {:ok, template}
+          {:ok, template}
+        end
 
       _ ->
         # WARN, not error. A LAN-only install with no DNS token is a supported

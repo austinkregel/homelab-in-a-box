@@ -86,6 +86,27 @@ defmodule Homelab.Deployments.SpecBuilder do
           deployment_id: String.t()
         }
 
+  @type image_spec :: %{image: String.t(), image_source: image_source()}
+
+  @doc """
+  The image a deployment runs and whether it must come from a registry: the part of
+  `build/1`'s spec that `orchestrator.pull/1` reads, and the values `build/1` puts in
+  it.
+
+  It needs nothing to be running. `build/1` refuses a netns child whose donor has no
+  container yet, but that child's image is known, and a stack release pulls it before
+  the donor is (re)created.
+  """
+  @spec image_spec(Deployment.t()) :: image_spec()
+  def image_spec(%Deployment{} = deployment) do
+    %{
+      image: Access.effective_image(deployment),
+      # Whether this image MUST come from a registry. Decides what a failed pull
+      # means -- see image_source/2.
+      image_source: image_source(deployment, deployment.app_template)
+    }
+  end
+
   @spec build(Deployment.t()) :: {:ok, service_spec()} | {:error, term()}
   def build(%Deployment{} = deployment) do
     template = deployment.app_template
@@ -148,13 +169,12 @@ defmodule Homelab.Deployments.SpecBuilder do
         end
 
       gpu = GpuSpec.parse(Access.effective_resource_limits(deployment))
+      %{image: image, image_source: source} = image_spec(deployment)
 
       spec = %{
         service_name: service_name(tenant, template),
-        image: Access.effective_image(deployment),
-        # Whether this image MUST come from a registry. Decides what a failed pull
-        # means -- see image_source/1.
-        image_source: image_source(deployment, template),
+        image: image,
+        image_source: source,
         # Preserve the adopted container's uid:gid (never chown adopted data). nil
         # for greenfield deploys, which run as the image's default user.
         user: template.user,
