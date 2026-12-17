@@ -4,14 +4,22 @@ defmodule HomelabWeb.DashboardLive do
   alias Homelab.Tenants
   alias Homelab.Tenants.Tenant
   alias Homelab.Deployments
+  alias Homelab.Deployments.Access
   alias Homelab.Catalog
   alias Homelab.Telemetry
   alias Homelab.Services.ActivityLog
+  alias HomelabWeb.DeploymentLive.Components, as: DeploymentComponents
 
-  # Trend window for the overview sparklines: seeded from persisted samples on
-  # mount, then appended live from the "metrics:update" broadcast.
+  # Trend window for the host charts: seeded from persisted samples on mount, then
+  # appended live from the "metrics:update" broadcast and trimmed to the same window.
   @series_window_minutes 30
-  @series_cap 120
+
+  # The order the header states its deployment counts in.
+  @count_order [:running, :failed, :removing, :pending, :deploying, :stopped]
+
+  # Plot geometry of a host chart in viewBox units, taken from the board: the chart in
+  # a third-width metric card.
+  @chart %{width: 340, height: 96, left: 34, top: 8, bottom: 88}
 
   @impl true
   def mount(_params, _session, socket) do
@@ -129,6 +137,8 @@ defmodule HomelabWeb.DashboardLive do
     |> assign(:tenants, tenants)
     |> assign(:sidebar_tenants, Enum.filter(tenants, &(&1.status == :active)))
     |> assign(:deployments, deployments)
+    |> assign(:failed_deployments, Enum.filter(deployments, &(&1.status == :failed)))
+    |> assign(:apps_per_space, Enum.frequencies_by(deployments, & &1.tenant_id))
     |> assign(:templates_count, length(templates))
     |> assign(:deployment_counts, deployment_counts)
     |> assign(:total_deployments, length(deployments))
@@ -150,12 +160,12 @@ defmodule HomelabWeb.DashboardLive do
     assign(socket, :metrics, metrics)
   end
 
-  # Seeds the three overview sparklines from persisted samples. Disk tracks the
-  # busiest mount at load time (stored in :disk_mount so live appends stay on the
+  # Seeds the three host charts with every persisted sample in the window. Disk tracks
+  # the busiest mount at load time (stored in :disk_mount so live appends stay on the
   # same series).
   defp load_metric_series(socket) do
     mount = busiest_mount(socket.assigns.metrics)
-    opts = [minutes: @series_window_minutes, limit: @series_cap]
+    opts = [minutes: @series_window_minutes]
 
     disk =
       if mount,
@@ -175,27 +185,49 @@ defmodule HomelabWeb.DashboardLive do
     _ -> socket
   end
 
-  # Appends the latest broadcast values to the in-memory sparkline buffers. The
-  # first tick that carries disk data (when we had none at mount) re-seeds from
-  # the DB so the chart starts with history rather than a single point.
+  # Appends the latest broadcast values to the in-memory chart series, stamped with the
+  # time they arrived, and drops points that have left the window. The first tick that
+  # carries disk data (when we had none at mount) re-seeds from the DB so the chart
+  # starts with history rather than a single point.
   defp append_series(socket, metrics) do
     if is_nil(socket.assigns.disk_mount) and not is_nil(busiest_mount(metrics)) do
       load_metric_series(socket)
     else
+      now = DateTime.utc_now()
+
       socket
-      |> assign(:cpu_series, push_point(socket.assigns.cpu_series, num(metrics[:cpu_percent])))
-      |> assign(:mem_series, push_point(socket.assigns.mem_series, num(metrics[:memory_percent])))
+      |> assign(
+        :cpu_series,
+        push_point(socket.assigns.cpu_series, num(metrics[:cpu_percent]), now)
+      )
+      |> assign(
+        :mem_series,
+        push_point(socket.assigns.mem_series, num(metrics[:memory_percent]), now)
+      )
       |> assign(
         :disk_series,
-        push_point(socket.assigns.disk_series, mount_percent(metrics, socket.assigns.disk_mount))
+        push_point(
+          socket.assigns.disk_series,
+          mount_percent(metrics, socket.assigns.disk_mount),
+          now
+        )
       )
     end
   end
 
-  defp push_point(series, nil), do: series
+  defp push_point(series, nil, now), do: trim_to_window(series, now)
 
-  defp push_point(series, value) do
-    (series ++ [%{value: value}]) |> Enum.take(-@series_cap)
+  defp push_point(series, value, now) do
+    trim_to_window(series ++ [%{value: value, recorded_at: now}], now)
+  end
+
+  @doc """
+  Drops the points of a chart series recorded before the host charts' window, which
+  ends at `now`. Points are `%{value:, recorded_at:}`, oldest first.
+  """
+  def trim_to_window(series, %DateTime{} = now) do
+    cutoff = DateTime.add(now, -@series_window_minutes * 60, :second)
+    Enum.drop_while(series, &(DateTime.compare(&1.recorded_at, cutoff) == :lt))
   end
 
   # The mount under the most pressure — the one worth surfacing in the overview.
@@ -228,392 +260,542 @@ defmodule HomelabWeb.DashboardLive do
       notification_count={@notification_count}
       notifications={@notifications}
     >
-      <div class="space-y-5">
-        <%!-- Hero header --%>
-        <div class="flex items-center justify-between">
-          <div>
-            <h1 class="text-xl font-semibold text-base-content tracking-tight">Dashboard</h1>
-            <p class="text-sm text-base-content/50 mt-0.5">
-              Your self-hosted infrastructure at a glance.
-            </p>
-          </div>
-          <div class="flex items-center gap-2">
-            <.link
-              navigate={~p"/telemetry"}
-              class="flex items-center gap-2 px-4 py-2 rounded-lg border border-base-content/[0.1] text-base-content/70 text-sm font-medium hover:bg-base-200 transition-colors"
-            >
-              <.icon name="hero-chart-bar-mini" class="size-4" />
-              <span>Telemetry</span>
-            </.link>
-            <.link
-              navigate={~p"/catalog"}
-              class="flex items-center gap-2 px-4 py-2 rounded-lg bg-primary text-primary-content text-sm font-medium hover:bg-primary/90 transition-colors"
-            >
-              <.icon name="hero-plus-mini" class="size-4" />
-              <span>Deploy App</span>
-            </.link>
-          </div>
-        </div>
+      <.page_header id="dashboard-header" title="Dashboard">
+        <:fact>
+          <span id="dashboard-count">{apps_in_spaces(@total_deployments, length(@tenants))}</span>
+        </:fact>
+        <:fact :for={{status, count} <- status_counts(@deployment_counts)}>
+          <.state id={"dashboard-count-#{status}"} tone={state_tone(status)}>
+            {count} {String.downcase(DeploymentComponents.format_status(status))}
+          </.state>
+        </:fact>
+        <:actions>
+          <.link id="dashboard-telemetry" navigate={~p"/telemetry"} class="hl-btn hl-btn-secondary">
+            <.icon name="hero-signal" class="hl-icon size-4" />Telemetry
+          </.link>
+          <.link
+            id="dashboard-deploy"
+            navigate={~p"/deploy/new"}
+            class="hl-btn hl-btn-primary hl-btn-lifted"
+          >
+            <.icon name="hero-plus" class="hl-icon size-4" />Deploy app
+          </.link>
+        </:actions>
+      </.page_header>
 
-        <%!-- System health --%>
-        <%= if @metrics do %>
-          <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
-            <.resource_gauge
-              label="CPU"
-              percent={@metrics[:cpu_percent] || 0}
-              detail={"#{docker_containers_running(@metrics)} containers · last 30m"}
-              color="primary"
-              points={@cpu_series}
-            />
-            <.resource_gauge
-              label="Memory"
-              percent={@metrics[:memory_percent] || 0}
-              detail={"#{format_bytes(@metrics[:memory_used] || 0)} / #{format_bytes(@metrics[:memory_total] || 0)}"}
-              color="info"
-              points={@mem_series}
-            />
-            <.resource_gauge
-              label="Disk"
-              percent={disk_gauge_percent(@metrics)}
-              detail={disk_gauge_detail(@metrics)}
-              color="warning"
-              points={@disk_series}
-            />
-          </div>
-        <% end %>
-
-        <%!-- Stat cards --%>
-        <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
-          <.stat_card
-            label="Spaces"
-            value={length(@tenants)}
-            icon="hero-user-group"
-            color="primary"
-            description="Active environments"
-          />
-          <.stat_card
-            label="Deployments"
-            value={@total_deployments}
-            icon="hero-cube"
-            color="info"
-            description="Total apps deployed"
-          />
-          <.stat_card
-            label="Running"
-            value={Map.get(@deployment_counts, :running, 0)}
-            icon="hero-check-circle"
-            color="success"
-            description="Healthy and online"
-          />
-          <.stat_card
-            label="Pending"
-            value={
-              Map.get(@deployment_counts, :pending, 0) + Map.get(@deployment_counts, :deploying, 0)
-            }
-            icon="hero-clock"
-            color="warning"
-            description="Awaiting deployment"
-          />
-        </div>
-
-        <%!-- Traffic overview --%>
-        <.traffic_overview metrics={@metrics} deployments={@deployments} />
-
-        <%!-- System activity --%>
-        <.activity_panel events={@activity_events} />
-
-        <%!-- Content panels --%>
-        <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
-          <%!-- Spaces panel --%>
-          <div class="rounded-lg border border-base-content/[0.06] bg-base-100 overflow-hidden">
-            <div class="px-4 py-3 border-b border-base-content/[0.06] flex items-center justify-between">
-              <div class="flex items-center gap-2.5">
-                <div class="w-7 h-7 rounded-lg bg-primary/10 flex items-center justify-center">
-                  <.icon name="hero-user-group-mini" class="size-3.5 text-primary" />
-                </div>
-                <h2 class="text-sm font-semibold text-base-content">Spaces</h2>
-              </div>
-              <button
-                type="button"
-                phx-click="open_create_space"
-                class="flex items-center gap-1 text-xs font-medium text-primary hover:text-primary/80 transition-colors cursor-pointer"
+      <section :if={@failed_deployments != []} id="dashboard-attention">
+        <.section_heading id="dashboard-attention-heading" title="Needs attention">
+          <:actions>
+            <span id="dashboard-attention-count" class="hl-subtle">
+              {app_count(length(@failed_deployments))}
+            </span>
+          </:actions>
+        </.section_heading>
+        <.item_list id="dashboard-attention-list">
+          <.link_item
+            :for={deployment <- @failed_deployments}
+            id={"dashboard-attention-#{deployment.id}"}
+            navigate={~p"/deployments/#{deployment.id}"}
+            tone="error"
+            status="Failed"
+            icon="hero-x-circle-mini"
+          >
+            <:title>{deployment.app_template.name}</:title>
+            <:sub :if={deployment.error_message not in [nil, ""]}>
+              <span
+                id={"dashboard-attention-#{deployment.id}-reason"}
+                title={deployment.error_message}
               >
-                <.icon name="hero-plus-mini" class="size-3.5" /> New
-              </button>
-            </div>
-
-            <div :if={@tenants == []} class="px-4 py-8 text-center">
-              <div class="mx-auto w-14 h-14 rounded-lg bg-base-200/80 flex items-center justify-center mb-3">
-                <.icon name="hero-folder-plus" class="size-6 text-base-content/20" />
-              </div>
-              <p class="text-sm font-medium text-base-content/60 mb-1">No spaces yet</p>
-              <p class="text-xs text-base-content/35 leading-relaxed max-w-[200px] mx-auto mb-3">
-                Spaces group your deployments into isolated environments.
-              </p>
-              <button
-                type="button"
-                phx-click="open_create_space"
-                class="inline-flex items-center gap-1.5 text-xs font-semibold text-primary hover:text-primary/80 transition-colors cursor-pointer"
-              >
-                <.icon name="hero-plus-mini" class="size-3.5" /> Create your first space
-              </button>
-            </div>
-
-            <div :if={@tenants != []} class="divide-y divide-base-content/[0.06]">
-              <.link
-                :for={tenant <- @tenants}
-                navigate={~p"/spaces/#{tenant.id}"}
-                class="flex items-center justify-between px-4 py-3 hover:bg-base-content/[0.02] transition-colors"
-              >
-                <div class="flex items-center gap-3.5 min-w-0">
-                  <div class="w-9 h-9 rounded-lg bg-primary/10 flex items-center justify-center flex-shrink-0">
-                    <.icon name="hero-folder-solid" class="size-4 text-primary" />
-                  </div>
-                  <div class="min-w-0">
-                    <p class="text-sm font-medium text-base-content truncate">{tenant.name}</p>
-                    <p class="text-xs text-base-content/35 font-mono">{tenant.slug}</p>
-                  </div>
-                </div>
-                <.status_pill status={tenant.status} />
-              </.link>
-            </div>
-          </div>
-
-          <%!-- Deployments panel --%>
-          <div class="lg:col-span-2 rounded-lg border border-base-content/[0.06] bg-base-100 overflow-hidden">
-            <div class="px-4 py-3 border-b border-base-content/[0.06] flex items-center justify-between">
-              <div class="flex items-center gap-2.5">
-                <div class="w-7 h-7 rounded-lg bg-info/10 flex items-center justify-center">
-                  <.icon name="hero-cube-mini" class="size-3.5 text-info" />
-                </div>
-                <h2 class="text-sm font-semibold text-base-content">Recent Deployments</h2>
-              </div>
-              <span class="text-xs font-medium text-base-content/30">
-                {length(@deployments)} total
+                {deployment.error_message}
               </span>
-            </div>
+            </:sub>
+            <:meta width="180px">{deployment.tenant.name}</:meta>
+            <:trailing>
+              <span class="hl-ink-faint inline-flex flex-none">
+                <.icon name="hero-chevron-right" class="hl-icon size-4" />
+              </span>
+            </:trailing>
+          </.link_item>
+        </.item_list>
+      </section>
 
-            <div :if={@deployments == []} class="px-4 py-8 text-center">
-              <div class="mx-auto w-14 h-14 rounded-lg bg-base-200/80 flex items-center justify-center mb-3">
-                <.icon name="hero-rocket-launch" class="size-6 text-base-content/20" />
-              </div>
-              <p class="text-sm font-medium text-base-content/60 mb-1">No deployments yet</p>
-              <p class="text-xs text-base-content/35 leading-relaxed max-w-[260px] mx-auto mb-3">
-                Deploy your first app from the catalog and it will appear here.
-              </p>
+      <section :if={@metrics} id="dashboard-host">
+        <.section_heading id="dashboard-host-heading" title="Host">
+          <:actions><span class="hl-subtle">Last 30 minutes</span></:actions>
+        </.section_heading>
+        <div class="grid grid-cols-1 items-start gap-4 md:grid-cols-3">
+          <.percent_card
+            id="dashboard-cpu"
+            title="CPU"
+            value={num(@metrics[:cpu_percent])}
+            series={@cpu_series}
+            stroke="primary-text"
+            full_scale={false}
+            foot_icon="hero-cpu-chip"
+            foot={containers_line(@metrics)}
+          />
+          <.percent_card
+            id="dashboard-memory"
+            title="Memory"
+            value={num(@metrics[:memory_percent])}
+            series={@mem_series}
+            stroke="info"
+            full_scale={true}
+            foot_icon="hero-server"
+            foot={in_use_line(@metrics[:memory_used], @metrics[:memory_total])}
+          />
+          <%= if @disk_mount do %>
+            <.percent_card
+              id="dashboard-disk"
+              title={"Disk #{@disk_mount}"}
+              value={mount_percent(@metrics, @disk_mount)}
+              series={@disk_series}
+              stroke="info"
+              full_scale={true}
+              foot_icon="hero-circle-stack"
+              foot={disk_line(@metrics, @disk_mount)}
+            />
+          <% else %>
+            <.metric_card id="dashboard-disk" title="Disk">
+              <:chart>
+                <p id="dashboard-disk-none" class="hl-subtle py-8 text-center">No disk data</p>
+              </:chart>
+            </.metric_card>
+          <% end %>
+        </div>
+      </section>
+
+      <div class="grid grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+        <section id="dashboard-deployments" class="min-w-0">
+          <.section_heading id="dashboard-deployments-heading" title="Recent deployments">
+            <:actions>
               <.link
-                navigate={~p"/catalog"}
-                class="inline-flex items-center gap-1.5 text-xs font-semibold text-primary hover:text-primary/80 transition-colors"
+                :if={@deployments != []}
+                id="dashboard-all-apps"
+                navigate={~p"/apps"}
+                class="hl-subtle text-ink-muted underline"
               >
-                <.icon name="hero-arrow-right-mini" class="size-3.5" /> Browse the catalog
+                All {app_count(@total_deployments)}
+              </.link>
+            </:actions>
+          </.section_heading>
+          <.empty_state
+            :if={@deployments == []}
+            id="dashboard-deployments-empty"
+            icon="hero-rocket-launch"
+            title="No deployments yet"
+          >
+            Deploy your first app from the catalog and it will appear here.
+            <.link id="dashboard-browse-catalog" navigate={~p"/catalog"}>Browse the catalog</.link>
+          </.empty_state>
+          <.item_list :if={@deployments != []} id="dashboard-deployments-list">
+            <.list_item
+              :for={deployment <- Enum.take(@deployments, 10)}
+              id={"dashboard-deployment-#{deployment.id}"}
+              tone={item_tone(deployment.status)}
+              status={DeploymentComponents.format_status(deployment.status)}
+              status_icon={item_icon(deployment.status)}
+              phx-click="navigate_deployment"
+              phx-value-id={deployment.id}
+              style="cursor: pointer"
+            >
+              <:title>{deployment.app_template.name}</:title>
+              <:sub>
+                <span
+                  :if={deployment.domain not in [nil, ""]}
+                  id={"dashboard-deployment-#{deployment.id}-domain"}
+                  class="hl-mono"
+                >
+                  {deployment.domain}
+                </span>
+                <span
+                  :if={deployment.domain in [nil, ""]}
+                  id={"dashboard-deployment-#{deployment.id}-reach"}
+                >
+                  {no_domain_label(deployment)}
+                </span>
+              </:sub>
+              <:meta width="180px">{deployment.tenant.name}</:meta>
+            </.list_item>
+          </.item_list>
+        </section>
+
+        <section id="dashboard-spaces" class="min-w-0">
+          <.section_heading id="dashboard-spaces-heading" title="Spaces">
+            <:actions>
+              <button
+                id="dashboard-new-space"
+                type="button"
+                class="hl-btn hl-btn-sm hl-btn-secondary"
+                phx-click="open_create_space"
+              >
+                <.icon name="hero-plus" class="hl-icon size-4" />New
+              </button>
+            </:actions>
+          </.section_heading>
+          <.empty_state
+            :if={@tenants == []}
+            id="dashboard-spaces-empty"
+            icon="hero-folder-plus"
+            title="No spaces yet"
+          >
+            Spaces group your deployments into isolated environments.
+            <.link id="dashboard-first-space" phx-click="open_create_space">
+              Create your first space
+            </.link>
+          </.empty_state>
+          <.item_list :if={@tenants != []} id="dashboard-spaces-list">
+            <.link_item
+              :for={tenant <- @tenants}
+              id={"dashboard-space-#{tenant.id}"}
+              navigate={~p"/spaces/#{tenant.id}"}
+              tone="faint"
+              icon="hero-folder-solid"
+            >
+              <:title>{tenant.name}</:title>
+              <:sub>
+                {app_count(Map.get(@apps_per_space, tenant.id, 0))} ·
+                <span class="hl-mono">{tenant.slug}</span>
+              </:sub>
+              <:trailing :if={tenant.status != :active}>
+                <.pill id={"dashboard-space-#{tenant.id}-status"} tone={space_tone(tenant.status)}>
+                  {space_status(tenant.status)}
+                </.pill>
+              </:trailing>
+            </.link_item>
+          </.item_list>
+        </section>
+      </div>
+
+      <.traffic_overview metrics={@metrics} deployments={@deployments} />
+
+      <section id="dashboard-activity">
+        <.section_heading id="dashboard-activity-heading" title="Activity">
+          <:actions>
+            <div class="hl-row gap-4">
+              <.state id="dashboard-activity-live" tone="success">Live</.state>
+              <.link
+                id="dashboard-all-activity"
+                navigate={~p"/activity"}
+                class="hl-subtle text-ink-muted underline"
+              >
+                All activity
               </.link>
             </div>
-
-            <div :if={@deployments != []}>
-              <table class="w-full">
-                <thead>
-                  <tr class="border-b border-base-content/[0.06]">
-                    <th class="text-left text-[11px] font-semibold uppercase tracking-wider text-base-content/35 px-4 py-2.5">
-                      App
-                    </th>
-                    <th class="text-left text-[11px] font-semibold uppercase tracking-wider text-base-content/35 px-4 py-2.5">
-                      Space
-                    </th>
-                    <th class="text-left text-[11px] font-semibold uppercase tracking-wider text-base-content/35 px-4 py-2.5">
-                      Status
-                    </th>
-                    <th class="text-left text-[11px] font-semibold uppercase tracking-wider text-base-content/35 px-4 py-2.5">
-                      Domain
-                    </th>
-                  </tr>
-                </thead>
-                <tbody class="divide-y divide-base-content/[0.04]">
-                  <tr
-                    :for={deployment <- Enum.take(@deployments, 10)}
-                    phx-click="navigate_deployment"
-                    phx-value-id={deployment.id}
-                    class="hover:bg-base-content/[0.02] transition-colors cursor-pointer"
-                  >
-                    <td class="px-4 py-3">
-                      <span class="text-sm font-medium text-base-content">
-                        {deployment.app_template.name}
-                      </span>
-                    </td>
-                    <td class="px-4 py-3">
-                      <span class="text-sm text-base-content/50">{deployment.tenant.name}</span>
-                    </td>
-                    <td class="px-4 py-3">
-                      <.status_pill status={deployment.status} />
-                      <p
-                        :if={deployment.status == :failed && deployment.error_message}
-                        class="text-[11px] text-error/70 mt-1 max-w-[220px] truncate"
-                        title={deployment.error_message}
-                      >
-                        {deployment.error_message}
-                      </p>
-                    </td>
-                    <td class="px-4 py-3">
-                      <span :if={deployment.domain} class="text-sm text-base-content/50 font-mono">
-                        {deployment.domain}
-                      </span>
-                      <span :if={!deployment.domain} class="text-sm text-base-content/15">
-                        &mdash;
-                      </span>
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-        <%!-- Create Space Modal --%>
-        <div
-          :if={@show_create_space}
-          id="create-space-modal"
-          class="fixed inset-0 z-50 flex items-center justify-center p-4"
-          phx-window-keydown="close_create_space"
-          phx-key="escape"
+          </:actions>
+        </.section_heading>
+        <.empty_state
+          :if={@activity_events == []}
+          id="dashboard-activity-empty"
+          icon="hero-bolt"
+          title="No activity yet"
         >
-          <div class="absolute inset-0 bg-black/50 backdrop-blur-sm" phx-click="close_create_space">
-          </div>
-          <div class="relative bg-base-100 rounded-lg shadow-2xl border border-base-content/[0.08] w-full max-w-md overflow-hidden">
-            <div class="px-6 pt-6 pb-0">
-              <div class="flex items-center gap-4 mb-1">
-                <div class="w-11 h-11 rounded-xl bg-primary/10 flex items-center justify-center">
-                  <.icon name="hero-folder-plus" class="size-5 text-primary" />
-                </div>
-                <div>
-                  <h3 class="text-lg font-bold text-base-content">Create a Space</h3>
-                  <p class="text-xs text-base-content/40">Isolated environment for your apps</p>
-                </div>
-              </div>
-            </div>
+          Events will appear here as the system operates.
+        </.empty_state>
+        <.item_list :if={@activity_events != []} id="dashboard-activity-list">
+          <.list_item
+            :for={{event, index} <- Enum.with_index(@activity_events)}
+            id={"dashboard-activity-#{index}"}
+            tone={activity_tone(event.level)}
+            status={activity_status(event.level)}
+            status_icon={activity_icon(event.level)}
+          >
+            <:title><span class="font-medium">{event.message}</span></:title>
+            <:meta><span class="hl-caps">{event.source}</span></:meta>
+            <:meta width="72px">{relative_time(event.timestamp)}</:meta>
+          </.list_item>
+        </.item_list>
+      </section>
 
-            <.form
-              for={@space_form}
-              id="create-space-form"
-              phx-change="validate_space"
-              phx-submit="save_space"
-              class="px-6 py-5 space-y-4"
-            >
-              <div>
-                <.input
-                  field={@space_form[:name]}
-                  type="text"
-                  label="Name"
-                  placeholder="My Production Apps"
-                  phx-blur="generate_slug"
-                />
-              </div>
-              <div>
-                <.input
-                  field={@space_form[:slug]}
-                  type="text"
-                  label="Slug"
-                  placeholder="my-production-apps"
-                />
-                <p class="text-[11px] text-base-content/30 mt-1.5">
-                  Lowercase letters, numbers, and hyphens only.
-                </p>
-              </div>
-
-              <div class="flex justify-end gap-3 pt-3 border-t border-base-content/[0.06]">
-                <button
-                  type="button"
-                  phx-click="close_create_space"
-                  class="px-4 py-2 rounded-xl text-sm font-medium text-base-content/60 hover:text-base-content hover:bg-base-content/5 transition-colors cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <.button
-                  type="submit"
-                  label="Create Space"
-                  class="px-5 py-2 rounded-xl bg-primary text-primary-content text-sm font-semibold shadow-md shadow-primary/25 hover:shadow-lg hover:shadow-primary/30 transition-all cursor-pointer"
-                />
-              </div>
-            </.form>
-          </div>
-        </div>
-      </div>
+      <.dialog
+        :if={@show_create_space}
+        id="create-space-modal"
+        icon="hero-folder-plus"
+        title="Create a space"
+        sub="Isolated environment for your apps"
+        on_cancel="close_create_space"
+      >
+        <.form
+          for={@space_form}
+          id="create-space-form"
+          phx-change="validate_space"
+          phx-submit="save_space"
+        >
+          <.input
+            field={@space_form[:name]}
+            type="text"
+            label="Name"
+            placeholder="My Production Apps"
+            phx-blur="generate_slug"
+          />
+          <.input
+            field={@space_form[:slug]}
+            type="text"
+            label="Slug"
+            placeholder="my-production-apps"
+          />
+          <p id="create-space-slug-help" class="hl-help text-xs">
+            Lowercase letters, numbers, and hyphens only.
+          </p>
+        </.form>
+        <:actions>
+          <button
+            id="create-space-cancel"
+            type="button"
+            class="hl-btn"
+            phx-click="close_create_space"
+          >
+            Cancel
+          </button>
+          <.button
+            id="create-space-submit"
+            type="submit"
+            form="create-space-form"
+            label="Create space"
+            class="hl-btn hl-btn-primary"
+          />
+        </:actions>
+      </.dialog>
     </Layouts.app>
     """
   end
 
-  attr :events, :list, required: true
+  # A list row that is a link as a whole, for rows that open the thing they name.
+  attr :id, :string, required: true
+  attr :navigate, :string, required: true
+  attr :tone, :string, required: true
+  attr :icon, :string, required: true
+  attr :status, :string, default: nil, doc: "the state word; decorative icon when nil"
+  slot :title, required: true
+  slot :sub
 
-  defp activity_panel(assigns) do
+  slot :meta do
+    attr :width, :string
+  end
+
+  slot :trailing
+
+  defp link_item(assigns) do
     ~H"""
-    <div class="rounded-lg border border-base-content/[0.06] bg-base-100 overflow-hidden">
-      <div class="px-4 py-3 border-b border-base-content/[0.06] flex items-center justify-between">
-        <div class="flex items-center gap-2.5">
-          <div class="w-7 h-7 rounded-lg bg-warning/10 flex items-center justify-center">
-            <.icon name="hero-bolt-mini" class="size-3.5 text-warning" />
-          </div>
-          <h2 class="text-sm font-semibold text-base-content">System Activity</h2>
-        </div>
-        <span class="inline-flex items-center gap-1.5 text-[11px] font-medium px-2.5 py-1 rounded-full bg-success/10 text-success">
-          <span class="w-1.5 h-1.5 rounded-full bg-success"></span> Live
-        </span>
+    <.link id={@id} navigate={@navigate} class="hl-item text-inherit no-underline">
+      <span
+        class={["hl-item-status", "hl-ink-#{@tone}"]}
+        role={@status && "img"}
+        aria-label={@status}
+        aria-hidden={is_nil(@status) && "true"}
+      >
+        <.icon name={@icon} class="hl-icon size-5" />
+      </span>
+      <div class="hl-item-text">
+        <div class="hl-item-title">{render_slot(@title)}</div>
+        <div :if={@sub != []} class="hl-item-sub">{render_slot(@sub)}</div>
       </div>
-
-      <%= if @events == [] do %>
-        <div class="px-4 py-6 text-center">
-          <p class="text-sm text-base-content/30">No activity yet</p>
-          <p class="text-xs text-base-content/20 mt-1">
-            Events will appear here as the system operates.
-          </p>
-        </div>
-      <% else %>
-        <div class="divide-y divide-base-content/[0.04] max-h-80 overflow-y-auto">
-          <div :for={event <- @events} class="px-4 py-2.5 flex items-start gap-3">
-            <div class={[
-              "mt-0.5 w-5 h-5 rounded-md flex items-center justify-center flex-shrink-0",
-              activity_icon_bg(event.level)
-            ]}>
-              <.icon
-                name={activity_icon(event.level)}
-                class={["size-3", activity_icon_color(event.level)]}
-              />
-            </div>
-            <div class="min-w-0 flex-1">
-              <p class="text-sm text-base-content leading-snug">{event.message}</p>
-              <div class="flex items-center gap-2 mt-0.5">
-                <span class={[
-                  "text-[10px] font-semibold uppercase tracking-wider",
-                  activity_source_color(event.source)
-                ]}>
-                  {event.source}
-                </span>
-                <span class="text-[10px] text-base-content/25">
-                  {relative_time(event.timestamp)}
-                </span>
-              </div>
-            </div>
-          </div>
-        </div>
-      <% end %>
-    </div>
+      <div :for={meta <- @meta} class="hl-item-meta" style={meta[:width] && "width: #{meta[:width]}"}>
+        {render_slot(meta)}
+      </div>
+      {render_slot(@trailing)}
+    </.link>
     """
   end
 
-  defp activity_icon(:error), do: "hero-x-circle-mini"
+  # A metric card for one percentage series: the newest reading, the window's max and
+  # min, the trend as a line, and what was measured.
+  attr :id, :string, required: true
+  attr :title, :string, required: true
+  attr :value, :any, required: true, doc: "the newest reading, or nil"
+  attr :series, :list, required: true
+  attr :stroke, :string, required: true, values: ~w(primary-text info)
+  attr :full_scale, :boolean, required: true, doc: "plot 0–100% rather than fit the peak"
+  attr :foot_icon, :string, required: true
+  attr :foot, :string, default: nil
+
+  defp percent_card(assigns) do
+    values = Enum.map(assigns.series, & &1.value)
+
+    assigns =
+      assigns
+      |> assign(:values, values)
+      |> assign(:current, assigns.value && format_percent(assigns.value))
+
+    ~H"""
+    <.metric_card id={@id} title={@title} value={@current}>
+      <:figure :if={@values != []} label="Max">{format_percent(Enum.max(@values))}</:figure>
+      <:figure :if={@values != []} label="Min">{format_percent(Enum.min(@values))}</:figure>
+      <:chart>
+        <.line_chart
+          id={"#{@id}-chart"}
+          values={@values}
+          stroke={@stroke}
+          full_scale={@full_scale}
+          label={"#{@title} over the last 30 minutes"}
+        />
+      </:chart>
+      <:foot :if={@foot} icon={@foot_icon}>
+        <span id={"#{@id}-foot"}>{@foot}</span>
+      </:foot>
+    </.metric_card>
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :values, :list, required: true
+  attr :stroke, :string, required: true
+  attr :full_scale, :boolean, required: true
+  attr :label, :string, required: true
+
+  defp line_chart(%{values: []} = assigns) do
+    ~H"""
+    <p id={@id} class="hl-subtle py-8 text-center">No samples yet</p>
+    """
+  end
+
+  defp line_chart(assigns) do
+    %{values: values} = assigns
+    g = @chart
+    max = if assigns.full_scale, do: 100, else: values |> Enum.max() |> nice_max()
+    n = length(values)
+
+    points =
+      values
+      |> Enum.with_index()
+      |> Enum.map(fn {value, index} ->
+        x = if n == 1, do: g.width, else: g.left + index / (n - 1) * (g.width - g.left)
+        {Float.round(x * 1.0, 1), y_of(value, max, g)}
+      end)
+
+    assigns =
+      assigns
+      |> assign(:g, g)
+      |> assign(:ticks, Enum.map([0, max / 2, max], &{y_of(&1, max, g), "#{trim_number(&1)}%"}))
+      |> assign(:path, "M" <> Enum.map_join(points, " L", fn {x, y} -> "#{x} #{y}" end))
+      |> assign(:single, if(n == 1, do: List.first(points)))
+
+    ~H"""
+    <svg
+      id={@id}
+      width={@g.width}
+      height={@g.height}
+      viewBox={"0 0 #{@g.width} #{@g.height}"}
+      role="img"
+      aria-label={@label}
+    >
+      <%= for {y, label} <- @ticks do %>
+        <line class="hl-gridline" x1={@g.left} x2={@g.width} y1={y} y2={y} />
+        <text class="hl-axis" x={@g.left - 6} y={y + 4} text-anchor="end">{label}</text>
+      <% end %>
+      <path
+        :if={!@single}
+        d={@path}
+        fill="none"
+        style={"stroke: var(--#{@stroke})"}
+        stroke-width="2"
+        stroke-linejoin="round"
+        stroke-linecap="round"
+      />
+      <circle
+        :if={@single}
+        cx={elem(@single, 0)}
+        cy={elem(@single, 1)}
+        r="3"
+        style={"fill: var(--#{@stroke})"}
+      />
+    </svg>
+    """
+  end
+
+  defp y_of(value, max, g), do: Float.round(g.bottom - value / max * (g.bottom - g.top), 1)
+
+  # The smallest of 1, 2, 2.5 or 5 times a power of ten that holds the peak, so the
+  # gridlines land on round numbers.
+  defp nice_max(peak) when peak <= 0, do: 1
+
+  defp nice_max(peak) do
+    magnitude = :math.pow(10, Float.floor(:math.log10(peak)))
+    step = Enum.find([1, 2, 2.5, 5, 10], &(&1 * magnitude >= peak))
+    step * magnitude
+  end
+
+  defp trim_number(value) do
+    rounded = Float.round(value * 1.0, 1)
+    if rounded == Float.round(rounded), do: to_string(trunc(rounded)), else: to_string(rounded)
+  end
+
+  defp containers_line(%{docker: %{"Containers" => total, "ContainersRunning" => running}})
+       when is_integer(total) and is_integer(running),
+       do: "#{running} of #{total} containers running"
+
+  defp containers_line(_metrics), do: nil
+
+  defp in_use_line(used, total) when is_number(used) and is_number(total),
+    do: "#{format_bytes(used)} of #{format_bytes(total)} in use"
+
+  defp in_use_line(_used, _total), do: nil
+
+  defp disk_line(%{disk: disk}, mount) when is_list(disk) do
+    case Enum.find(disk, &(&1.mount == mount)) do
+      %{used: used, total: total} -> in_use_line(used, total)
+      _ -> nil
+    end
+  end
+
+  defp disk_line(_metrics, _mount), do: nil
+
+  defp status_counts(counts) do
+    for status <- @count_order, Map.get(counts, status, 0) > 0 do
+      {status, Map.fetch!(counts, status)}
+    end
+  end
+
+  defp apps_in_spaces(apps, spaces),
+    do: "#{app_count(apps)} in #{spaces} #{if spaces == 1, do: "space", else: "spaces"}"
+
+  defp app_count(1), do: "1 app"
+  defp app_count(n), do: "#{n} apps"
+
+  defp state_tone(:running), do: "success"
+  defp state_tone(:stopped), do: "subtle"
+  defp state_tone(:pending), do: "warning"
+  defp state_tone(:deploying), do: "info"
+  defp state_tone(status) when status in [:failed, :removing], do: "error"
+
+  defp item_tone(:running), do: "success"
+  defp item_tone(:stopped), do: "faint"
+  defp item_tone(:pending), do: "warning"
+  defp item_tone(:deploying), do: "info"
+  defp item_tone(status) when status in [:failed, :removing], do: "error"
+
+  defp item_icon(:pending), do: "hero-clock-mini"
+  defp item_icon(:stopped), do: "hero-stop-mini"
+  defp item_icon(:deploying), do: "hero-arrow-path-mini"
+  defp item_icon(:removing), do: "hero-minus-circle-mini"
+  defp item_icon(_status), do: nil
+
+  # How a deployment without a domain is reached, from its effective exposure.
+  defp no_domain_label(deployment) do
+    case Access.effective_exposure(deployment) do
+      :service -> "Internal only"
+      :host -> "Host ports"
+      :host_network -> "Host network"
+      _proxied -> "No domain"
+    end
+  end
+
+  defp space_tone(:suspended), do: "warning"
+  defp space_tone(:archived), do: "neutral"
+
+  defp space_status(:suspended), do: "Suspended"
+  defp space_status(:archived), do: "Archived"
+
+  defp activity_tone(:error), do: "error"
+  defp activity_tone(:warn), do: "warning"
+  defp activity_tone(_), do: "success"
+
+  defp activity_status(:error), do: "Error"
+  defp activity_status(:warn), do: "Warning"
+  defp activity_status(_), do: "Info"
+
   defp activity_icon(:warn), do: "hero-exclamation-triangle-mini"
-  defp activity_icon(_), do: "hero-check-circle-mini"
-
-  defp activity_icon_bg(:error), do: "bg-error/10"
-  defp activity_icon_bg(:warn), do: "bg-warning/10"
-  defp activity_icon_bg(_), do: "bg-success/10"
-
-  defp activity_icon_color(:error), do: "text-error"
-  defp activity_icon_color(:warn), do: "text-warning"
-  defp activity_icon_color(_), do: "text-success"
-
-  defp activity_source_color("deploy"), do: "text-info/60"
-  defp activity_source_color("docker"), do: "text-primary/60"
-  defp activity_source_color("infrastructure"), do: "text-warning/60"
-  defp activity_source_color("domain"), do: "text-accent/60"
-  defp activity_source_color("dns"), do: "text-cyan-400/60"
-  defp activity_source_color(_), do: "text-base-content/30"
+  defp activity_icon(_), do: nil
 
   defp relative_time(nil), do: "—"
 
@@ -638,126 +820,85 @@ defmodule HomelabWeb.DashboardLive do
     traefik = get_in(assigns.metrics || %{}, [:traefik]) || %{}
     has_traffic = map_size(traefik) > 0
 
-    summary =
-      if has_traffic do
-        Enum.reduce(traefik, %{requests: 0, bytes_in: 0, bytes_out: 0, errors: 0}, fn {_svc,
-                                                                                       stats},
-                                                                                      acc ->
-          %{
-            requests: acc.requests + (stats.requests_total || 0),
-            bytes_in: acc.bytes_in + (stats.requests_bytes_total || 0),
-            bytes_out: acc.bytes_out + (stats.responses_bytes_total || 0),
-            errors: acc.errors + (stats.error_count || 0)
-          }
-        end)
-      else
-        nil
-      end
-
-    per_deployment =
-      if has_traffic do
-        assigns.deployments
-        |> Enum.filter(&(&1.domain && &1.domain != ""))
-        |> Enum.map(fn d ->
-          svc_key = sanitize_domain_key(d.domain)
-          stats = find_service_stats(traefik, svc_key)
-          %{name: d.app_template.name, domain: d.domain, stats: stats}
-        end)
-        |> Enum.filter(fn d -> d.stats.requests_total > 0 end)
-      else
-        []
-      end
+    rows =
+      if has_traffic,
+        do: deployment_traffic_rows(traefik, assigns.deployments) ++ [traffic_total(traefik)],
+        else: []
 
     assigns =
       assigns
       |> assign(:has_traffic, has_traffic)
-      |> assign(:summary, summary)
-      |> assign(:per_deployment, per_deployment)
+      |> assign(:rows, rows)
 
     ~H"""
-    <div
-      :if={@has_traffic}
-      class="rounded-lg border border-base-content/[0.06] bg-base-100 overflow-hidden"
-    >
-      <div class="px-4 py-3 border-b border-base-content/[0.06] flex items-center gap-2.5">
-        <div class="w-7 h-7 rounded-lg bg-accent/10 flex items-center justify-center">
-          <.icon name="hero-arrow-trending-up-mini" class="size-3.5 text-accent" />
-        </div>
-        <h2 class="text-sm font-semibold text-base-content">Traffic</h2>
-      </div>
-
-      <div class="px-4 py-3">
-        <div :if={@summary} class="grid grid-cols-2 md:grid-cols-4 gap-4 mb-3">
-          <div>
-            <p class="text-xs text-base-content/40 uppercase tracking-wider">Requests</p>
-            <p class="text-lg font-bold text-base-content">{format_number(@summary.requests)}</p>
-          </div>
-          <div>
-            <p class="text-xs text-base-content/40 uppercase tracking-wider">Bandwidth In</p>
-            <p class="text-lg font-bold text-base-content">{format_bytes(@summary.bytes_in)}</p>
-          </div>
-          <div>
-            <p class="text-xs text-base-content/40 uppercase tracking-wider">Bandwidth Out</p>
-            <p class="text-lg font-bold text-base-content">{format_bytes(@summary.bytes_out)}</p>
-          </div>
-          <div>
-            <p class="text-xs text-base-content/40 uppercase tracking-wider">Errors</p>
-            <p class={[
-              "text-lg font-bold",
-              if(@summary.errors > 0, do: "text-error", else: "text-base-content")
-            ]}>
-              {format_number(@summary.errors)}
-            </p>
-          </div>
-        </div>
-
-        <table :if={@per_deployment != []} class="w-full text-sm">
-          <thead>
-            <tr class="border-b border-base-content/[0.06]">
-              <th class="text-left text-[11px] font-semibold uppercase tracking-wider text-base-content/35 py-2">
-                App
-              </th>
-              <th class="text-right text-[11px] font-semibold uppercase tracking-wider text-base-content/35 py-2">
-                Requests
-              </th>
-              <th class="text-right text-[11px] font-semibold uppercase tracking-wider text-base-content/35 py-2">
-                In
-              </th>
-              <th class="text-right text-[11px] font-semibold uppercase tracking-wider text-base-content/35 py-2">
-                Out
-              </th>
-              <th class="text-right text-[11px] font-semibold uppercase tracking-wider text-base-content/35 py-2">
-                Errors
-              </th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-base-content/[0.04]">
-            <tr :for={d <- @per_deployment}>
-              <td class="py-2">
-                <p class="font-medium text-base-content">{d.name}</p>
-                <p class="text-xs text-base-content/30 font-mono">{d.domain}</p>
-              </td>
-              <td class="py-2 text-right text-base-content/70">
-                {format_number(d.stats.requests_total)}
-              </td>
-              <td class="py-2 text-right text-base-content/70">
-                {format_bytes(d.stats.requests_bytes_total)}
-              </td>
-              <td class="py-2 text-right text-base-content/70">
-                {format_bytes(d.stats.responses_bytes_total)}
-              </td>
-              <td class={[
-                "py-2 text-right",
-                if(d.stats.error_count > 0, do: "text-error", else: "text-base-content/70")
-              ]}>
-                {format_number(d.stats.error_count)}
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </div>
+    <section :if={@has_traffic} id="dashboard-traffic">
+      <.section_heading id="dashboard-traffic-heading" title="Traffic">
+        <:actions><span class="hl-subtle">Since Traefik last restarted</span></:actions>
+      </.section_heading>
+      <.table_well id="dashboard-traffic-rows" rows={@rows} row_id={& &1.id}>
+        <:col :let={row} label="App">
+          <div class={row.total? && "font-semibold"}>{row.name}</div>
+          <div :if={row.domain} class="hl-mono hl-subtle">{row.domain}</div>
+        </:col>
+        <:col :let={row} label="Requests" num>
+          <span class={row.total? && "font-semibold"}>{format_number(row.requests)}</span>
+        </:col>
+        <:col :let={row} label="In" num>
+          <span class={row.total? && "font-semibold"}>{format_bytes(row.bytes_in)}</span>
+        </:col>
+        <:col :let={row} label="Out" num>
+          <span class={row.total? && "font-semibold"}>{format_bytes(row.bytes_out)}</span>
+        </:col>
+        <:col :let={row} label="Errors" num>
+          <span class={[row.total? && "font-semibold", row.errors > 0 && "text-error-text"]}>
+            {format_number(row.errors)}
+          </span>
+        </:col>
+      </.table_well>
+    </section>
     """
+  end
+
+  # One row per deployment with a domain that Traefik has counted requests for.
+  defp deployment_traffic_rows(traefik, deployments) do
+    deployments
+    |> Enum.filter(&(&1.domain && &1.domain != ""))
+    |> Enum.map(fn d -> {d, find_service_stats(traefik, sanitize_domain_key(d.domain))} end)
+    |> Enum.filter(fn {_d, stats} -> stats.requests_total > 0 end)
+    |> Enum.map(fn {d, stats} ->
+      %{
+        id: "dashboard-traffic-#{d.id}",
+        total?: false,
+        name: d.app_template.name,
+        domain: d.domain,
+        requests: stats.requests_total,
+        bytes_in: stats.requests_bytes_total,
+        bytes_out: stats.responses_bytes_total,
+        errors: stats.error_count
+      }
+    end)
+  end
+
+  # The total sums every service Traefik meters, including routes that are not
+  # deployments (such as this app's own), so it is not a total of the deployment rows.
+  defp traffic_total(traefik) do
+    summary =
+      Enum.reduce(traefik, %{requests: 0, bytes_in: 0, bytes_out: 0, errors: 0}, fn {_svc, stats},
+                                                                                    acc ->
+        %{
+          requests: acc.requests + (stats.requests_total || 0),
+          bytes_in: acc.bytes_in + (stats.requests_bytes_total || 0),
+          bytes_out: acc.bytes_out + (stats.responses_bytes_total || 0),
+          errors: acc.errors + (stats.error_count || 0)
+        }
+      end)
+
+    Map.merge(summary, %{
+      id: "dashboard-traffic-total",
+      total?: true,
+      name: "All services",
+      domain: nil
+    })
   end
 
   defp sanitize_domain_key(domain) do
@@ -790,134 +931,6 @@ defmodule HomelabWeb.DashboardLive do
   defp format_number(n) when is_number(n), do: to_string(n)
   defp format_number(_), do: "0"
 
-  attr :label, :string, required: true
-  attr :percent, :any, required: true
-  attr :detail, :string, required: true
-  attr :color, :string, required: true
-  attr :points, :list, default: nil
-
-  defp resource_gauge(assigns) do
-    clamped = min(max(assigns.percent, 0), 100)
-    assigns = assign(assigns, :clamped, clamped)
-
-    ~H"""
-    <div class="rounded-lg border border-base-content/[0.06] bg-base-100 p-4">
-      <div class="flex items-center justify-between mb-3">
-        <p class="text-xs font-semibold text-base-content/40 uppercase tracking-wider">{@label}</p>
-        <span class={"text-sm font-bold #{value_color(@color)}"}>{format_percent(@clamped)}</span>
-      </div>
-      <div class="w-full h-2 rounded-full bg-base-200 overflow-hidden">
-        <div
-          class={[
-            "h-full rounded-full transition-all duration-500",
-            gauge_color(@color)
-          ]}
-          style={"width: #{@clamped}%"}
-        >
-        </div>
-      </div>
-      <.sparkline
-        :if={@points not in [nil, []]}
-        points={@points}
-        color={@color}
-        class="w-full h-8 mt-2"
-      />
-      <p class="text-xs text-base-content/30 mt-2">{@detail}</p>
-    </div>
-    """
-  end
-
-  defp gauge_color("primary"), do: "bg-primary"
-  defp gauge_color("info"), do: "bg-info"
-  defp gauge_color("success"), do: "bg-success"
-  defp gauge_color("warning"), do: "bg-warning"
-  defp gauge_color("error"), do: "bg-error"
-  defp gauge_color(_), do: "bg-base-content/30"
-
-  attr :label, :string, required: true
-  attr :value, :integer, required: true
-  attr :icon, :string, required: true
-  attr :color, :string, required: true
-  attr :description, :string, default: nil
-
-  defp stat_card(assigns) do
-    ~H"""
-    <div class="group rounded-lg border border-base-content/[0.06] bg-base-100 p-4 hover:border-base-content/[0.1] transition-colors duration-200">
-      <div class="flex items-center justify-between mb-3">
-        <p class="text-xs font-semibold text-base-content/40 uppercase tracking-wider">
-          {@label}
-        </p>
-        <div class={"w-9 h-9 rounded-xl #{icon_bg(@color)} flex items-center justify-center"}>
-          <.icon name={@icon} class={"size-4 #{icon_color(@color)}"} />
-        </div>
-      </div>
-      <p class={"text-3xl font-extrabold tracking-tight #{value_color(@color)}"}>{@value}</p>
-      <p :if={@description} class="text-xs text-base-content/30 mt-1">{@description}</p>
-    </div>
-    """
-  end
-
-  defp value_color("primary"), do: "text-base-content"
-  defp value_color("info"), do: "text-base-content"
-  defp value_color("success"), do: "text-success"
-  defp value_color("warning"), do: "text-warning"
-  defp value_color("error"), do: "text-error"
-  defp value_color(_), do: "text-base-content"
-
-  defp icon_bg("primary"), do: "bg-primary/10"
-  defp icon_bg("info"), do: "bg-info/10"
-  defp icon_bg("success"), do: "bg-success/10"
-  defp icon_bg("error"), do: "bg-error/10"
-  defp icon_bg(_), do: "bg-base-200"
-
-  defp icon_color("primary"), do: "text-primary"
-  defp icon_color("info"), do: "text-info"
-  defp icon_color("success"), do: "text-success"
-  defp icon_color("error"), do: "text-error"
-  defp icon_color(_), do: "text-base-content/40"
-
-  defp status_pill(assigns) do
-    ~H"""
-    <span class={[
-      "inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1 rounded-full",
-      pill_classes(@status)
-    ]}>
-      <span class={["w-1.5 h-1.5 rounded-full", dot_color(@status)]}></span>
-      {format_status(@status)}
-    </span>
-    """
-  end
-
-  defp pill_classes(:active), do: "bg-success/10 text-success"
-  defp pill_classes(:running), do: "bg-success/10 text-success"
-  defp pill_classes(:pending), do: "bg-warning/10 text-warning"
-  defp pill_classes(:deploying), do: "bg-info/10 text-info"
-  defp pill_classes(:failed), do: "bg-error/10 text-error"
-  defp pill_classes(:stopped), do: "bg-base-200 text-base-content/50"
-  defp pill_classes(:suspended), do: "bg-warning/10 text-warning"
-  defp pill_classes(:archived), do: "bg-base-200 text-base-content/40"
-  defp pill_classes(:removing), do: "bg-error/10 text-error"
-  defp pill_classes(_), do: "bg-base-200 text-base-content/50"
-
-  defp dot_color(:active), do: "bg-success"
-  defp dot_color(:running), do: "bg-success"
-  defp dot_color(:pending), do: "bg-warning"
-  defp dot_color(:deploying), do: "bg-info"
-  defp dot_color(:failed), do: "bg-error"
-  defp dot_color(_), do: "bg-base-content/30"
-
-  defp format_status(:active), do: "Active"
-  defp format_status(:running), do: "Running"
-  defp format_status(:pending), do: "Pending"
-  defp format_status(:deploying), do: "Deploying"
-  defp format_status(:failed), do: "Failed"
-  defp format_status(:stopped), do: "Stopped"
-  defp format_status(:suspended), do: "Suspended"
-  defp format_status(:archived), do: "Archived"
-  defp format_status(:removing), do: "Removing"
-  defp format_status(status), do: to_string(status)
-
-  defp format_percent(nil), do: "—"
   defp format_percent(n) when is_number(n), do: "#{Float.round(n * 1.0, 1)}%"
 
   defp format_bytes(bytes) when is_number(bytes) do
@@ -930,31 +943,6 @@ defmodule HomelabWeb.DashboardLive do
   end
 
   defp format_bytes(_), do: "—"
-
-  defp docker_containers_running(metrics) do
-    case metrics do
-      %{docker: %{"Containers" => c, "ContainersRunning" => r}} ->
-        "#{r}/#{c}"
-
-      _ ->
-        "—"
-    end
-  end
-
-  # Overview disk gauge tracks the busiest mount so the most-at-risk volume is
-  # what's on screen.
-  defp disk_gauge_percent(%{disk: disk}) when is_list(disk) and disk != [] do
-    disk |> Enum.map(& &1.percent) |> Enum.max()
-  end
-
-  defp disk_gauge_percent(_), do: 0
-
-  defp disk_gauge_detail(%{disk: disk}) when is_list(disk) and disk != [] do
-    busiest = Enum.max_by(disk, & &1.percent)
-    "#{format_bytes(busiest.used)} / #{format_bytes(busiest.total)} · #{busiest.mount}"
-  end
-
-  defp disk_gauge_detail(_), do: "No disk data"
 
   defp slugify(name) do
     name
