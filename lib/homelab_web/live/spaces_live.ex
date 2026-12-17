@@ -12,6 +12,14 @@ defmodule HomelabWeb.SpacesLive do
   alias Homelab.Deployments
   alias Homelab.Tenants
   alias Homelab.Tenants.Tenant
+  alias HomelabWeb.DeploymentLive.Components, as: DeploymentComponents
+
+  # The order a space's sub-line states its counts in.
+  @count_order [:running, :stopped, :failed, :pending, :deploying, :removing]
+
+  # A space's row takes the state of its app that most needs attention; stopped apps only
+  # set it when nothing in the space is running.
+  @state_precedence [:failed, :removing, :pending, :deploying, :running, :stopped]
 
   @impl true
   def mount(_params, _session, socket) do
@@ -59,21 +67,14 @@ defmodule HomelabWeb.SpacesLive do
   end
 
   defp load_spaces(socket) do
-    spaces = Tenants.list_tenants()
-    by_space = Enum.group_by(Deployments.list_deployments(), & &1.tenant_id)
+    spaces = Enum.sort_by(Tenants.list_tenants(), &String.downcase(&1.name))
+    deployments = Deployments.list_deployments()
 
     socket
     |> assign(:spaces, spaces)
     |> assign(:tenants, Enum.filter(spaces, &(&1.status == :active)))
-    |> assign(:by_space, by_space)
-  end
-
-  defp counts(deployments) do
-    %{
-      total: length(deployments),
-      running: Enum.count(deployments, &(&1.status == :running)),
-      failed: Enum.count(deployments, &(&1.status == :failed))
-    }
+    |> assign(:by_space, Enum.group_by(deployments, & &1.tenant_id))
+    |> assign(:app_total, length(deployments))
   end
 
   @impl true
@@ -87,115 +88,165 @@ defmodule HomelabWeb.SpacesLive do
       notification_count={@notification_count}
       notifications={@notifications}
     >
-      <div class="space-y-5">
-        <div class="flex items-start justify-between gap-6">
-          <div>
-            <h1 class="text-2xl font-bold text-base-content tracking-tight">Spaces</h1>
-            <p class="text-sm text-base-content/50 mt-1">
-              How deployments are grouped. A space is organizational — every signed-in user sees all of them.
-            </p>
-          </div>
+      <.page_header id="spaces-header" title="Spaces">
+        <:fact><span id="spaces-count">{count_of(length(@spaces), "space")}</span></:fact>
+        <:fact><span id="spaces-app-count">{count_of(@app_total, "app")}</span></:fact>
+        <:actions>
           <button
+            id="new-space-button"
             type="button"
             phx-click="open_create"
-            class="shrink-0 flex items-center gap-2 px-4 py-2 rounded-lg bg-primary text-primary-content text-sm font-medium hover:bg-primary/90 transition-colors cursor-pointer"
+            class="hl-btn hl-btn-primary hl-btn-lifted"
           >
-            <.icon name="hero-plus-mini" class="size-4" /> New space
+            <.icon name="hero-plus" class="hl-icon size-4" />New space
           </button>
-        </div>
+        </:actions>
+      </.page_header>
 
-        <div
-          :if={@spaces == []}
-          class="rounded-lg border border-base-content/[0.06] bg-base-100 px-6 py-16 text-center"
-        >
-          <div class="mx-auto w-14 h-14 rounded-lg bg-base-200/80 flex items-center justify-center mb-4">
-            <.icon name="hero-folder" class="size-6 text-base-content/20" />
-          </div>
-          <p class="text-sm font-medium text-base-content/60 mb-1">No spaces yet</p>
-          <p class="text-xs text-base-content/35">Create one to group your deployments.</p>
-        </div>
+      <.empty_state :if={@spaces == []} id="spaces-empty" icon="hero-folder" title="No spaces yet">
+        Create one to group your deployments.
+        <.link id="spaces-empty-create" phx-click="open_create">New space</.link>
+      </.empty_state>
 
-        <div :if={@spaces != []} class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-          <.link
-            :for={space <- @spaces}
-            navigate={~p"/spaces/#{space.id}"}
-            class="rounded-lg bg-base-100 border border-base-content/[0.06] p-4 hover:border-base-content/[0.14] transition-colors"
-          >
-            <% c = counts(Map.get(@by_space, space.id, [])) %>
-            <div class="flex items-start justify-between gap-3 mb-3">
-              <div class="flex items-center gap-3 min-w-0">
-                <div class="w-10 h-10 rounded-lg bg-primary/10 flex items-center justify-center flex-shrink-0">
-                  <.icon name="hero-folder-solid" class="size-5 text-primary" />
-                </div>
-                <div class="min-w-0">
-                  <p class="text-sm font-semibold text-base-content truncate">{space.name}</p>
-                  <p class="text-xs text-base-content/35 font-mono truncate">{space.slug}</p>
-                </div>
-              </div>
-              <span
-                :if={space.status != :active}
-                class="text-[10px] font-medium px-2 py-0.5 rounded-full bg-warning/10 text-warning flex-shrink-0"
-              >
-                {space.status}
-              </span>
-            </div>
+      <.item_list :if={@spaces != []} id="spaces-list">
+        <.space_row
+          :for={space <- @spaces}
+          space={space}
+          deployments={Map.get(@by_space, space.id, [])}
+        />
+      </.item_list>
 
-            <div class="flex items-center gap-4 text-xs">
-              <span class="text-base-content/60">
-                <span class="font-semibold text-base-content">{c.total}</span>
-                {if c.total == 1, do: "app", else: "apps"}
-              </span>
-              <span :if={c.running > 0} class="flex items-center gap-1.5 text-success">
-                <span class="w-1.5 h-1.5 rounded-full bg-success"></span>{c.running} running
-              </span>
-              <span :if={c.failed > 0} class="flex items-center gap-1.5 text-error">
-                <span class="w-1.5 h-1.5 rounded-full bg-error"></span>{c.failed} failed
-              </span>
-            </div>
-          </.link>
-        </div>
-      </div>
-
-      <div
+      <.dialog
         :if={@show_create}
-        class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-        phx-click="close_create"
+        id="new-space-dialog"
+        icon="hero-folder-plus"
+        title="New space"
+        on_cancel="close_create"
       >
-        <div class="w-full max-w-md rounded-lg bg-base-100 p-6" phx-click-away="close_create">
-          <h2 class="text-lg font-semibold text-base-content mb-4">New space</h2>
-          <.form
-            for={@space_form}
-            phx-change="validate_space"
-            phx-submit="save_space"
-            class="space-y-4"
+        <.form
+          for={@space_form}
+          id="new-space-form"
+          phx-change="validate_space"
+          phx-submit="save_space"
+        >
+          <.input field={@space_form[:name]} type="text" label="Name" placeholder="Media" />
+          <.input field={@space_form[:slug]} type="text" label="Slug" placeholder="media" />
+        </.form>
+        <:actions>
+          <button id="new-space-cancel" type="button" class="hl-btn" phx-click="close_create">
+            Cancel
+          </button>
+          <button
+            id="new-space-submit"
+            type="submit"
+            form="new-space-form"
+            class="hl-btn hl-btn-primary"
           >
-            <div>
-              <label class="block text-xs font-medium text-base-content/60 mb-1.5">Name</label>
-              <.input field={@space_form[:name]} type="text" placeholder="Media" />
-            </div>
-            <div>
-              <label class="block text-xs font-medium text-base-content/60 mb-1.5">Slug</label>
-              <.input field={@space_form[:slug]} type="text" placeholder="media" />
-            </div>
-            <div class="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                phx-click="close_create"
-                class="px-4 py-2 rounded-lg text-sm font-medium text-base-content/60 hover:bg-base-content/5 cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                class="px-4 py-2 rounded-lg bg-primary text-primary-content text-sm font-medium hover:bg-primary/90 cursor-pointer"
-              >
-                Create space
-              </button>
-            </div>
-          </.form>
-        </div>
-      </div>
+            Create space
+          </button>
+        </:actions>
+      </.dialog>
     </Layouts.app>
     """
   end
+
+  attr :space, Tenant, required: true
+  attr :deployments, :list, required: true
+
+  defp space_row(assigns) do
+    {tone, word, icon} = row_state(assigns.space, assigns.deployments)
+
+    assigns =
+      assign(assigns,
+        tone: tone,
+        word: word,
+        icon: icon,
+        sub: row_sub(assigns.space, status_counts(assigns.deployments))
+      )
+
+    ~H"""
+    <.list_item id={"space-#{@space.id}"} tone={@tone} status={@word} status_icon={@icon}>
+      <:title><.link navigate={~p"/spaces/#{@space.id}"}>{@space.name}</.link></:title>
+      <:sub :if={@sub != ""}><span id={"space-#{@space.id}-sub"}>{@sub}</span></:sub>
+      <:mono>{@space.slug}</:mono>
+      <:meta width="220px">
+        {if @deployments == [], do: "No apps", else: count_of(length(@deployments), "app")}
+      </:meta>
+      <:actions>
+        <.overflow_menu
+          id={"space-#{@space.id}-menu"}
+          label={"Actions for #{@space.name}"}
+          menu_label={@space.name}
+        >
+          <:item
+            id={"space-#{@space.id}-open"}
+            icon="hero-folder-open-mini"
+            on_click={JS.navigate(~p"/spaces/#{@space.id}")}
+          >
+            Open {@space.name}
+          </:item>
+          <:item
+            :if={@deployments != []}
+            id={"space-#{@space.id}-apps"}
+            icon="hero-squares-2x2-mini"
+            on_click={JS.navigate(~p"/apps?#{%{space: @space.id}}")}
+          >
+            Show its apps in Apps
+          </:item>
+        </.overflow_menu>
+      </:actions>
+    </.list_item>
+    """
+  end
+
+  defp status_counts(deployments) do
+    counts = Enum.frequencies_by(deployments, & &1.status)
+
+    for status <- @count_order, Map.get(counts, status, 0) > 0 do
+      {status, Map.fetch!(counts, status)}
+    end
+  end
+
+  # A space that is not active says so; an active one takes the state of its apps.
+  defp row_state(%Tenant{status: :active}, deployments) do
+    statuses = MapSet.new(deployments, & &1.status)
+
+    case Enum.find(@state_precedence, &MapSet.member?(statuses, &1)) do
+      nil -> {"success", "Active", nil}
+      status -> {item_tone(status), DeploymentComponents.format_status(status), item_icon(status)}
+    end
+  end
+
+  defp row_state(%Tenant{status: status}, _deployments),
+    do: {"faint", space_status(status), nil}
+
+  defp row_sub(%Tenant{status: :active}, counts), do: counts_line(counts)
+
+  defp row_sub(%Tenant{status: status}, counts) do
+    [space_status(status), counts_line(counts)]
+    |> Enum.reject(&(&1 == ""))
+    |> Enum.join(" · ")
+  end
+
+  defp counts_line(counts) do
+    Enum.map_join(counts, " · ", fn {status, count} ->
+      "#{count} #{String.downcase(DeploymentComponents.format_status(status))}"
+    end)
+  end
+
+  defp space_status(:suspended), do: "Suspended"
+  defp space_status(:archived), do: "Archived"
+
+  defp count_of(1, noun), do: "1 #{noun}"
+  defp count_of(n, noun), do: "#{n} #{noun}s"
+
+  defp item_tone(:running), do: "success"
+  defp item_tone(:stopped), do: "faint"
+  defp item_tone(:pending), do: "warning"
+  defp item_tone(:deploying), do: "info"
+  defp item_tone(status) when status in [:failed, :removing], do: "error"
+
+  defp item_icon(:deploying), do: "hero-arrow-path-mini"
+  defp item_icon(:removing), do: "hero-minus-circle-mini"
+  defp item_icon(_status), do: nil
 end

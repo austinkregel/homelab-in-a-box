@@ -34,22 +34,19 @@ defmodule HomelabWeb.SpaceLiveTest do
     end
 
     test "shows breadcrumb navigation", %{conn: conn, tenant: tenant} do
-      {:ok, _view, html} = live(conn, ~p"/spaces/#{tenant.id}")
-      assert html =~ "Dashboard"
-      assert html =~ tenant.name
+      {:ok, view, _html} = live(conn, ~p"/spaces/#{tenant.id}")
+      assert has_element?(view, "#space-context a#space-crumb-spaces[href='/spaces']", "Spaces")
+      assert has_element?(view, "#space-context strong", tenant.name)
     end
 
     test "shows deploy app button", %{conn: conn, tenant: tenant} do
       {:ok, view, _html} = live(conn, ~p"/spaces/#{tenant.id}")
-      assert has_element?(view, "a", "Deploy App")
+      assert has_element?(view, "a#space-deploy-app[href='/catalog']", "Deploy app")
     end
 
-    test "shows summary cards", %{conn: conn, tenant: tenant} do
-      {:ok, _view, html} = live(conn, ~p"/spaces/#{tenant.id}")
-      assert html =~ "Total"
-      assert html =~ "Running"
-      assert html =~ "Pending"
-      assert html =~ "Failed"
+    test "shows the app count in the header", %{conn: conn, tenant: tenant} do
+      {:ok, view, _html} = live(conn, ~p"/spaces/#{tenant.id}")
+      assert has_element?(view, "#space-header #space-app-count", "No apps")
     end
 
     test "redirects for non-existent tenant", %{conn: conn} do
@@ -543,13 +540,14 @@ defmodule HomelabWeb.SpaceLiveTest do
         external_id: "topo_container"
       )
 
-      {:ok, _view, html} = live(conn, ~p"/spaces/#{tenant.id}")
-      assert html =~ "Infrastructure Topology"
+      {:ok, view, _html} = live(conn, ~p"/spaces/#{tenant.id}")
+      assert has_element?(view, "#space-topology", "Infrastructure topology")
+      assert has_element?(view, "#space-topology #space-topology-graph")
     end
 
     test "does not render topology section when no deployments", %{conn: conn, tenant: tenant} do
-      {:ok, _view, html} = live(conn, ~p"/spaces/#{tenant.id}")
-      refute html =~ "Infrastructure Topology"
+      {:ok, view, _html} = live(conn, ~p"/spaces/#{tenant.id}")
+      refute has_element?(view, "#space-topology")
     end
   end
 end
