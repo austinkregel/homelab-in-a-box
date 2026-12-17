@@ -17,6 +17,7 @@ defmodule HomelabWeb.DeploymentLive do
   alias Homelab.Storage
   alias Homelab.System.TraefikMetrics
   alias Homelab.Telemetry
+  alias HomelabWeb.RouteAccess
   alias HomelabWeb.SecretReveal
 
   import HomelabWeb.DeploymentLive.Components, only: [format_status: 1]
@@ -1077,8 +1078,13 @@ defmodule HomelabWeb.DeploymentLive do
     >
       <:context :if={@deployment}>
         <.context_bar id="deployment-context" title={@deployment.app_template.name}>
-          <:crumb id="deployment-crumb-apps" navigate={~p"/apps"}>Apps</:crumb>
-          <:crumb id="deployment-crumb-space" navigate={~p"/spaces/#{@deployment.tenant.id}"}>
+          <:crumb id="deployment-crumb-apps" navigate={openable(@current_user, ~p"/apps")}>
+            Apps
+          </:crumb>
+          <:crumb
+            id="deployment-crumb-space"
+            navigate={openable(@current_user, ~p"/spaces/#{@deployment.tenant.id}")}
+          >
             {@deployment.tenant.name}
           </:crumb>
           <:status>
@@ -1194,6 +1200,10 @@ defmodule HomelabWeb.DeploymentLive do
   defp status_tone(:failed), do: "error"
   defp status_tone(:stopped), do: "neutral"
   defp status_tone(:removing), do: "error"
+
+  # A crumb's destination, or false (the crumb is text) when the router would refuse
+  # this viewer that page.
+  defp openable(user, path), do: RouteAccess.can_open?(user, path) && path
 
   # Everything computed FROM the deployment rather than stored on it. Called from every
   # site that (re)assigns `:deployment`, so a save can never leave the page showing one
