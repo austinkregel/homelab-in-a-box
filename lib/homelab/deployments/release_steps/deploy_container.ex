@@ -83,7 +83,7 @@ defmodule Homelab.Deployments.ReleaseSteps.DeployContainer do
         {:error, reason} ->
           mark_failed(deployment, reason)
 
-          case restore_status_if_running(deployment, previous) do
+          case restore_after_failure(deployment, previous, reason) do
             :ok ->
               {:error, {:deploy_failed, deployment.id, reason}}
 
@@ -149,13 +149,13 @@ defmodule Homelab.Deployments.ReleaseSteps.DeployContainer do
 
   def mark_failed(_deployment, _reason), do: :ok
 
-  # A failed replace stops the previous container and, on DockerEngine, starts it
-  # again before the deploy returns. The stop reaches the Docker event listener, which
-  # marks the row stopped or failed, and nothing else moves it back: the listener's
-  # `start` only moves a `:pending` row, and the reconciler promotes only `:pending` and
-  # `:deploying` rows to `:running`. Without this the previous version would be running
-  # while its row said otherwise, and the ingress invariant, which follows the row, would
-  # keep its route cut.
+  # A failed replace stops the previous container and starts it again before the deploy
+  # returns: DockerEngine restarts the container, Docker Swarm rolls the service back to
+  # its previous spec. The stop reaches the Docker event listener, which marks the row
+  # stopped or failed, and nothing else moves it back: the listener's `start` only moves
+  # a `:pending` row, and the reconciler promotes only `:pending` and `:deploying` rows
+  # to `:running`. Without this the previous version would be running while its row said
+  # otherwise, and the ingress invariant, which follows the row, would keep its route cut.
   #
   # Only once the orchestrator reports the previous container running. One it could not
   # bring back keeps whatever the listener wrote, which is then true.
@@ -183,6 +183,15 @@ defmodule Homelab.Deployments.ReleaseSteps.DeployContainer do
   end
 
   defp restore_status_if_running(_deployment, _previous), do: :ok
+
+  # When the deploy's own failure says the previous container did not come back, that
+  # answer stands and nothing is restored. On Swarm, a service whose restart policy has
+  # given up on the previous version has no task left to report, and reads as running.
+  defp restore_after_failure(_deployment, _previous, {:previous_not_restored, _, _, _}),
+    do: :ok
+
+  defp restore_after_failure(deployment, previous, _reason),
+    do: restore_status_if_running(deployment, previous)
 
   @doc """
   Gives the deployment back the container it had before this step ran.
