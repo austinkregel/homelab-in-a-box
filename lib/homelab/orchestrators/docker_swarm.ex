@@ -25,9 +25,10 @@ defmodule Homelab.Orchestrators.DockerSwarm do
   # would turn a slow-starting app into a rolled-back deploy.
   @starting_states ~w(new pending assigned accepted preparing ready starting)
 
-  # Terminal-unhappy. `complete` is absent deliberately: it is how a one-shot task ends
-  # successfully, and calling that unhealthy would fail every job-shaped workload.
-  @failed_states ~w(failed rejected shutdown orphaned remove)
+  # How a task fails on its own. `complete` is absent deliberately: it is how a one-shot
+  # task ends successfully. `shutdown` and `remove` are absent too: that is Swarm
+  # stopping a task.
+  @failed_states ~w(failed rejected orphaned)
 
   # Desired states up to `running`: the tasks Swarm still means to run, which its
   # orchestrator groups into slots. A task asked to shut down is on its way out.
@@ -136,13 +137,16 @@ defmodule Homelab.Orchestrators.DockerSwarm do
   # is enough to find it.
   #
   # The deploy returns Swarm's verdict on the update, not just its acceptance: see
-  # `await_update/1`.
+  # `await_update/2`.
   defp converge_existing(spec) do
     require Logger
     Logger.info("[DockerSwarm] Service #{spec.service_name} exists — updating it in place")
 
     with :ok <- update(spec.service_name, spec) do
-      await_update(spec.service_name)
+      wait = waiting(Map.get(spec, :on_wait))
+      verdict = await_update(spec.service_name, wait)
+      done_waiting(wait)
+      verdict
     end
   end
 
@@ -156,7 +160,7 @@ defmodule Homelab.Orchestrators.DockerSwarm do
   #   * `rollback_completed`: a new task failed, and Swarm put the previous spec back.
   #     Swarm can write this before the task it put back is running (on docker 27.5.1
   #     that task was still `preparing`), so the deploy waits for that task too
-  #     (`await_previous/2`), then fails with why the new one failed.
+  #     (`await_previous/3`), then fails with why the new one failed.
   #   * `rollback_paused`: the previous spec failed too. Swarm stops there.
   #
   # Any other state ends the deploy with Swarm's state and message, `paused` included.
@@ -168,28 +172,36 @@ defmodule Homelab.Orchestrators.DockerSwarm do
   # the task fails. A task that reaches `running` and then fails counts while the
   # update's Monitor lasts (5s, Swarm's default). The release runner renews its lease
   # while this step waits.
-  defp await_update(service) do
+  #
+  # Nor does Swarm give up on a task it cannot place. One no node can take (a constraint
+  # no node meets, a reservation no node has free) stays `pending` with its `Err` set to
+  # "no suitable node (...)", and swarmkit's scheduler queues it again on purpose
+  # (manager/scheduler/scheduler.go, noSuitableNode), so the update stays `updating`.
+  # Under stop-first the old task is already stopped by then. The deploy keeps waiting,
+  # and hands what Swarm says about such a task to the caller's `:on_wait` (see
+  # `waiting_note/1`), so the wait is visible while it lasts.
+  defp await_update(service, wait) do
     case read_service(service) do
-      {:ok, current} -> update_verdict(current, current["UpdateStatus"])
+      {:ok, current} -> update_verdict(current, current["UpdateStatus"], wait)
       {:error, reason} -> {:error, {:update_verdict_unknown, service, reason}}
     end
   end
 
-  defp update_verdict(%{"ID" => id}, %{"State" => "completed"}), do: {:ok, id}
+  defp update_verdict(%{"ID" => id}, %{"State" => "completed"}, _wait), do: {:ok, id}
 
-  defp update_verdict(%{"ID" => id}, %{"State" => state})
+  defp update_verdict(%{"ID" => id}, %{"State" => state}, wait)
        when state in ["updating", "rollback_started"],
-       do: await_update_again(id)
+       do: await_update_again(id, wait)
 
-  defp update_verdict(%{"ID" => id}, %{"State" => "rollback_completed"} = status),
-    do: await_previous(id, status)
+  defp update_verdict(%{"ID" => id}, %{"State" => "rollback_completed"} = status, wait),
+    do: await_previous(id, status, wait)
 
-  defp update_verdict(%{"ID" => id}, %{"State" => state} = status),
+  defp update_verdict(%{"ID" => id}, %{"State" => state} = status, _wait),
     do: {:error, {:update_not_completed, id, state, status["Message"]}}
 
-  defp update_verdict(%{"ID" => id} = before, nil), do: await_unstarted(id, before)
+  defp update_verdict(%{"ID" => id} = before, nil, wait), do: await_unstarted(id, before, wait)
 
-  defp update_verdict(%{"ID" => id}, status),
+  defp update_verdict(%{"ID" => id}, status, _wait),
     do: {:error, {:update_not_completed, id, nil, inspect(status)}}
 
   # No status yet. Either Swarm's updater has not started, or it never will: it sets a
@@ -204,19 +216,19 @@ defmodule Homelab.Orchestrators.DockerSwarm do
   # The tasks are read before the service is read again. The updater sets the status
   # before it touches any task, so a status still unset on the second read means the
   # tasks were read before the update began.
-  defp await_unstarted(id, before) do
+  defp await_unstarted(id, before, wait) do
     with {:ok, tasks} <- list_tasks(%{"service" => [id]}),
          {:ok, current} <- list_tasks(%{"service" => [id], "_up-to-date" => ["true"]}),
          {:ok, again} <- read_service(id) do
       cond do
         again["UpdateStatus"] != nil or again["Version"] != before["Version"] ->
-          update_verdict(again, again["UpdateStatus"])
+          update_verdict(again, again["UpdateStatus"], wait)
 
         nothing_to_replace?(tasks, current) ->
           {:ok, id}
 
         true ->
-          await_update_again(id)
+          await_update_again(id, wait)
       end
     else
       {:error, reason} -> {:error, {:update_verdict_unknown, id, reason}}
@@ -238,7 +250,7 @@ defmodule Homelab.Orchestrators.DockerSwarm do
   # Of those, the ones on the current spec are the previous version's; the others are
   # the update's, and the ones that ended are why Swarm rolled back. Swarm replaces the
   # rollback message with "rollback completed", so the reason is read off the tasks.
-  defp await_previous(id, status) do
+  defp await_previous(id, status, wait) do
     with {:ok, started_at} <- parse_time(status["StartedAt"]),
          {:ok, tasks} <- list_tasks(%{"service" => [id]}),
          {:ok, current} <- list_tasks(%{"service" => [id], "_up-to-date" => ["true"]}),
@@ -248,23 +260,25 @@ defmodule Homelab.Orchestrators.DockerSwarm do
       {previous, replacement} =
         Enum.split_with(this_update, &MapSet.member?(current_ids, &1["ID"]))
 
-      rolled_back = {:update_rolled_back, id, ended(replacement)}
       previous_running = Enum.filter(current, &(&1["DesiredState"] == "running"))
 
       cond do
-        ended(previous) != [] ->
+        ended?(previous) ->
+          rolled_back = {:update_rolled_back, id, ended(replacement)}
           {:error, {:previous_not_restored, id, ended(previous), rolled_back}}
 
         previous_running != [] and Enum.all?(previous_running, &(task_state(&1) == "running")) ->
-          {:error, rolled_back}
+          {:error, {:update_rolled_back, id, ended(replacement)}}
 
         true ->
-          await_update_again(id)
+          await_update_again(id, wait)
       end
     else
       {:error, reason} -> {:error, {:update_verdict_unknown, id, reason}}
     end
   end
+
+  defp ended?(tasks), do: Enum.any?(tasks, &(task_state(&1) in @ended_states))
 
   # Tasks that stopped on their own, each with what Swarm says about why. `shutdown` is
   # absent: that is Swarm stopping a task, which is how the update and the rollback
@@ -272,9 +286,48 @@ defmodule Homelab.Orchestrators.DockerSwarm do
   defp ended(tasks) do
     for task <- tasks, task_state(task) in @ended_states do
       status = task["Status"] || %{}
-      "#{task["ID"]}: #{task_state(task)}: #{status["Err"] || status["Message"]}"
+      "#{task["ID"]}: #{task_state(task)}: #{status["Err"] || status["Message"]}" <> health(task)
     end
   end
+
+  # A task that Swarm stopped because its container went unhealthy, and whose process
+  # then exited 0, ends `complete` with the message "finished" and no error: the daemon's
+  # executor attaches the health failure only to a non-zero exit (moby
+  # daemon/cluster/executor/container/controller.go, Start and Wait). The container
+  # keeps its health record, so the reason is read from there.
+  defp health(%{"Status" => %{"State" => "complete"} = status}) do
+    case get_in(status, ["ContainerStatus", "ContainerID"]) do
+      id when is_binary(id) and id != "" -> container_health(id)
+      _ -> "; health not readable: the task names no container"
+    end
+  end
+
+  defp health(_task), do: ""
+
+  defp container_health(container_id) do
+    case Client.get("/containers/#{container_id}/json") do
+      {:ok, %{"State" => %{"Health" => %{"Status" => "unhealthy"} = health}}} ->
+        "; container unhealthy: " <> last_check(health)
+
+      {:ok, %{"State" => _}} ->
+        ""
+
+      {:ok, other} ->
+        "; health not readable: #{inspect(other)}"
+
+      {:error, reason} ->
+        "; health not readable: #{inspect(reason)}"
+    end
+  end
+
+  defp last_check(%{"FailingStreak" => streak, "Log" => [_ | _] = log}) do
+    last = List.last(log)
+    output = String.trim(last["Output"] || "")
+    tail = if output == "", do: "", else: ": #{output}"
+    "#{streak} failed checks in a row, the last exited #{last["ExitCode"]}#{tail}"
+  end
+
+  defp last_check(health), do: inspect(health)
 
   # Both times come from the manager's clock.
   defp created_since(tasks, started_at) do
@@ -316,9 +369,57 @@ defmodule Homelab.Orchestrators.DockerSwarm do
   end
 
   # Reads the service again after the interval the release's AwaitHealth step polls at.
-  defp await_update_again(id) do
-    Process.sleep(Application.get_env(:homelab, :await_health_interval_ms, 3_000))
-    await_update(id)
+  defp await_update_again(id, wait) do
+    case report_waiting(id, wait) do
+      {:ok, wait} ->
+        Process.sleep(Application.get_env(:homelab, :await_health_interval_ms, 3_000))
+        await_update(id, wait)
+
+      {:error, reason} ->
+        {:error, {:update_verdict_unknown, id, reason}}
+    end
+  end
+
+  # `on_wait` is called with what Swarm says is holding the update up, each time that
+  # changes, and with nil once nothing is; `done_waiting/1` calls it with nil when the
+  # wait ends.
+  defp waiting(on_wait) when is_function(on_wait, 1), do: %{report: on_wait, note: nil}
+  defp waiting(nil), do: %{report: nil, note: nil}
+
+  defp done_waiting(%{report: nil}), do: :ok
+  defp done_waiting(%{report: report}), do: report.(nil)
+
+  defp report_waiting(_id, %{report: nil} = wait), do: {:ok, wait}
+
+  defp report_waiting(id, %{report: report, note: last} = wait) do
+    with {:ok, tasks} <- list_tasks(%{"service" => [id]}) do
+      note = waiting_note(tasks)
+      if note != last, do: report.(note)
+      {:ok, %{wait | note: note}}
+    end
+  end
+
+  # A task Swarm means to run that is still `pending` with an error has not been placed
+  # on any node, and Swarm says why in `Err`.
+  defp waiting_note(tasks) do
+    active = Enum.filter(tasks, &(&1["DesiredState"] in @active_desired_states))
+
+    unplaced =
+      for %{"Status" => %{"State" => "pending", "Err" => err}} = task <- active,
+          is_binary(err) and err != "",
+          do: "#{task["ID"]}: #{err}"
+
+    cond do
+      unplaced == [] ->
+        nil
+
+      Enum.any?(active, &(task_state(&1) == "running")) ->
+        "Docker Swarm cannot place a task yet (#{Enum.join(unplaced, "; ")})."
+
+      true ->
+        "Docker Swarm cannot place a task yet (#{Enum.join(unplaced, "; ")}). " <>
+          "No task of this app is running until a node can take it."
+    end
   end
 
   # Every network named in the service payload must already exist as an overlay:
@@ -426,126 +527,168 @@ defmodule Homelab.Orchestrators.DockerSwarm do
 
   def unpublish(_service_id, _network), do: :ok
 
+  # Swarm stores a service's networks by ID, whatever name they were posted under, so the
+  # network is looked up by name and its ID compared. A service already in the wanted
+  # state gets no update: every update replaces its task, stopping the running one first.
+  #
+  # An attachment listed more than once (posted under its name while already attached by
+  # ID) is folded into one, so the next publish or unpublish of an affected service
+  # cleans it up.
+  #
+  # Returns Swarm's verdict on the update, like a deploy (`await_update/2`).
   defp set_routing_network(service_id, network, attached?) do
-    with {:ok, service} <- Client.get("/services/#{service_id}"),
-         version <- get_in(service, ["Version", "Index"]),
-         spec when is_map(spec) <- service["Spec"] do
+    with {:ok, service} <- read_service(service_id),
+         {:ok, spec} <- service_spec(service),
+         {:ok, network_id} <- network_id(network, attached?) do
       networks = get_in(spec, ["TaskTemplate", "Networks"]) || []
-      present? = Enum.any?(networks, &(&1["Target"] == network))
+      wanted = wanted_networks(networks, network_id, attached?)
 
-      cond do
-        attached? == present? ->
-          :ok
-
-        attached? ->
-          apply_networks(service_id, spec, version, networks ++ [%{"Target" => network}])
-
-        true ->
-          apply_networks(
-            service_id,
-            spec,
-            version,
-            Enum.reject(networks, &(&1["Target"] == network))
-          )
-      end
+      if wanted == networks,
+        do: :ok,
+        else: apply_networks(service, spec, wanted)
     else
       {:error, {:not_found, _}} -> :ok
+      :not_attachable -> :ok
       {:error, reason} -> {:error, {:ingress_update_failed, service_id, reason}}
-      _ -> {:error, {:ingress_update_failed, service_id, :malformed_service}}
     end
   end
 
-  defp apply_networks(service_id, spec, version, networks) do
-    body = put_in(spec, ["TaskTemplate", "Networks"], networks)
+  defp service_spec(%{"Spec" => spec}) when is_map(spec), do: {:ok, spec}
+  defp service_spec(service), do: {:error, {:malformed_service, service}}
 
-    case Client.post("/services/#{service_id}/update?version=#{version}", body) do
+  # A network that does not exist has nothing attached to it, so there is nothing to
+  # detach from it. Attaching to one is an error.
+  defp network_id(network, attached?) do
+    case Client.get("/networks/#{URI.encode(network)}") do
+      {:ok, %{"Id" => id}} when is_binary(id) -> {:ok, id}
+      {:ok, other} -> {:error, {:unexpected_network_body, network, other}}
+      {:error, {:not_found, _}} when not attached? -> :not_attachable
+      {:error, {:not_found, _}} -> {:error, {:network_not_found, network}}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp wanted_networks(networks, network_id, attached?) do
+    others =
+      networks
+      |> Enum.uniq_by(& &1["Target"])
+      |> Enum.reject(&(&1["Target"] == network_id))
+
+    cond do
+      not attached? -> others
+      Enum.any?(networks, &(&1["Target"] == network_id)) -> Enum.uniq_by(networks, & &1["Target"])
+      true -> others ++ [%{"Target" => network_id}]
+    end
+  end
+
+  defp apply_networks(%{"ID" => id} = service, spec, networks) do
+    spec
+    |> put_in(["TaskTemplate", "Networks"], networks)
+    |> post_update(service)
+    |> case do
+      :ok -> await_update(id, waiting(nil))
+      {:error, reason} -> {:error, reason}
+    end
+    |> case do
+      {:ok, _id} -> :ok
+      {:error, reason} -> {:error, {:ingress_update_failed, id, reason}}
+    end
+  end
+
+  # Every update this driver posts carries the current update and rollback settings, so
+  # a service created before them is brought onto them by its next update of any kind.
+  defp post_update(spec, %{"ID" => id} = service, opts \\ []) do
+    body =
+      spec
+      |> Map.put("UpdateConfig", build_update_config())
+      |> Map.put("RollbackConfig", build_rollback_config())
+
+    case Client.post(
+           "/services/#{id}/update?version=#{get_in(service, ["Version", "Index"])}",
+           body,
+           opts
+         ) do
       {:ok, _} -> :ok
-      {:error, reason} -> {:error, {:ingress_update_failed, service_id, reason}}
+      {:error, reason} -> {:error, reason}
     end
   end
 
   @impl true
   def update(service_id, spec) do
     with :ok <- preflight_entrypoint(spec),
-         {:ok, existing} <- Client.get("/services/#{service_id}"),
-         version <- get_in(existing, ["Version", "Index"]) do
-      body = build_service_update_payload(spec)
-
-      case Client.post(
-             "/services/#{service_id}/update?version=#{version}",
-             body,
-             registry_auth_opts(spec.image)
-           ) do
-        {:ok, _} -> :ok
-        {:error, reason} -> {:error, reason}
-      end
+         {:ok, existing} <- read_service(service_id) do
+      spec
+      |> build_service_update_payload()
+      |> post_update(existing, registry_auth_opts(spec.image))
     end
   end
 
+  # A restart is an update that changes only `ForceUpdate`, which makes Swarm replace the
+  # task. It returns Swarm's verdict on that update, like a deploy (`await_update/2`).
   @impl true
   def restart(service_id) do
-    with {:ok, existing} <- Client.get("/services/#{service_id}"),
-         version <- get_in(existing, ["Version", "Index"]) do
-      # Force update by toggling the ForceUpdate counter
-      force_update =
-        get_in(existing, ["Spec", "TaskTemplate", "ForceUpdate"]) || 0
+    with {:ok, existing} <- read_service(service_id),
+         {:ok, spec} <- service_spec(existing) do
+      force_update = get_in(spec, ["TaskTemplate", "ForceUpdate"]) || 0
 
-      body =
-        existing["Spec"]
-        |> put_in(["TaskTemplate", "ForceUpdate"], force_update + 1)
-
-      case Client.post("/services/#{service_id}/update?version=#{version}", body) do
-        {:ok, _} -> :ok
-        {:error, reason} -> {:error, reason}
+      with :ok <-
+             spec
+             |> put_in(["TaskTemplate", "ForceUpdate"], force_update + 1)
+             |> post_update(existing),
+           {:ok, _id} <- await_update(existing["ID"], waiting(nil)) do
+        :ok
       end
     end
   end
 
+  # A service's state is read off its tasks, so the services are listed with theirs: one
+  # `/tasks` call for all of them, not one per service.
   @impl true
   def list_services do
     filters = Jason.encode!(%{"label" => ["homelab.managed=true"]})
 
-    case Client.get("/services?filters=#{URI.encode(filters)}") do
-      {:ok, services} when is_list(services) ->
-        {:ok, Enum.map(services, &parse_service_status/1)}
+    with {:ok, services} <- list_managed_services(filters),
+         {:ok, tasks} <- tasks_of(services) do
+      by_service = Enum.group_by(tasks, & &1["ServiceID"])
 
-      {:error, reason} ->
-        {:error, reason}
+      Enum.reduce_while(services, {:ok, []}, fn service, {:ok, acc} ->
+        case parse_service_status(service, Map.get(by_service, service["ID"], [])) do
+          {:ok, status} -> {:cont, {:ok, acc ++ [status]}}
+          {:error, reason} -> {:halt, {:error, reason}}
+        end
+      end)
     end
   end
 
-  # Fetches the service AND its tasks, because tasks are the only place Swarm reports
-  # health. Deliberately NOT done in `list_services/0`: that runs every reconciler tick
-  # over every service, and a per-service `/tasks` call there is an N+1 against the
-  # daemon. The reconciler already has a fallback for unknown health; a single deployment
-  # being awaited does not.
-  #
-  # A tasks call that fails leaves health `:none` rather than failing the lookup — the
-  # service record is still true and useful, and "we could not ask" must not read as
-  # "unhealthy" to a caller that would tear the deploy down over it.
+  defp list_managed_services(filters) do
+    case Client.get("/services?filters=#{URI.encode(filters)}") do
+      {:ok, services} when is_list(services) -> {:ok, services}
+      {:ok, other} -> {:error, {:unexpected_services_body, other}}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp tasks_of([]), do: {:ok, []}
+  defp tasks_of(services), do: list_tasks(%{"service" => Enum.map(services, & &1["ID"])})
+
+  # The service and every task Swarm keeps for it. The tasks are the only place Swarm
+  # says what is running, so a lookup whose tasks cannot be read fails with the reason.
   @impl true
   def get_service(service_id) do
     case Client.get("/services/#{service_id}") do
-      {:ok, service} when is_map(service) ->
-        {:ok, parse_service_status(service, running_tasks(service_id))}
+      {:ok, %{"ID" => id} = service} when is_binary(id) ->
+        with {:ok, tasks} <- list_tasks(%{"service" => [id]}) do
+          parse_service_status(service, tasks)
+        end
+
+      {:ok, other} ->
+        {:error, {:unexpected_inspect_body, other}}
 
       {:error, {:not_found, _}} ->
         {:error, :not_found}
 
       {:error, reason} ->
         {:error, reason}
-    end
-  end
-
-  # Tasks the daemon intends to be running. `desired-state` rather than the observed one:
-  # a task the operator scaled away is not evidence of ill health, and including it would
-  # report a healthy service as unhealthy for as long as Swarm took to reap it.
-  defp running_tasks(service_id) do
-    filter = Jason.encode!(%{"service" => [service_id], "desired-state" => ["running"]})
-
-    case Client.get("/tasks?filters=#{URI.encode(filter)}") do
-      {:ok, tasks} when is_list(tasks) -> tasks
-      _ -> []
     end
   end
 
@@ -917,12 +1060,13 @@ defmodule Homelab.Orchestrators.DockerSwarm do
   # one, and if the new one fails, put the previous spec back. The old and new task
   # mount the same data, so they never run at the same time.
   #
-  # `rollback` is safe only because a converge waits for Swarm's verdict
-  # (`await_update/1`) and fails the deploy on `rollback_completed`. Without that wait,
-  # the previous version would come back healthy and the release's AwaitHealth step
-  # would report it as the new one.
+  # `rollback` is safe only because every update this driver posts waits for Swarm's
+  # verdict (`await_update/2`) and fails on `rollback_completed`: a converge, a restart,
+  # a publish and an unpublish. Without that wait, the previous version would come back
+  # healthy and the caller would take it for the change it asked for. `update/2` alone
+  # returns once Swarm accepts the update; nothing in the app calls it.
   #
-  # Monitor is left at Swarm's default (5s); see `await_update/1` for what it counts.
+  # Monitor is left at Swarm's default (5s); see `await_update/2` for what it counts.
   defp build_update_config do
     %{"Order" => "stop-first", "Parallelism" => 1, "FailureAction" => "rollback"}
   end
@@ -961,79 +1105,86 @@ defmodule Homelab.Orchestrators.DockerSwarm do
 
   # --- Response Parsers ---
 
-  defp parse_service_status(service, tasks \\ []) do
+  defp parse_service_status(service, tasks) do
     spec = service["Spec"] || %{}
     container_spec = get_in(spec, ["TaskTemplate", "ContainerSpec"]) || %{}
-    mode = spec["Mode"] || %{}
+    replicas = replicas(spec)
 
-    replicas =
-      case mode do
-        %{"Replicated" => %{"Replicas" => n}} -> n
-        _ -> 1
-      end
-
-    %{
-      id: service["ID"],
-      name: spec["Name"],
-      state: infer_service_state(service, tasks),
-      health: task_health(tasks),
-      replicas: replicas,
-      image: container_spec["Image"] || "",
-      labels: spec["Labels"] || %{}
-    }
-  end
-
-  # Swarm reports health in exactly one place: the state of a service's TASKS.
-  #
-  # This was hardcoded `:none`, and `AwaitHealth.ready?/2` requires `:healthy` whenever
-  # the template declares a healthcheck — so on Swarm that gate could never pass. Every
-  # healthchecked deploy timed out after 120s and rolled back. The reconciler carried a
-  # `:none -> stable?/1` fallback with the comment "Swarm doesn't surface it", which is
-  # the belief this corrects: it does, on `/tasks`.
-  #
-  # The mapping is sound because Swarm holds a task in `starting` until the container's
-  # own healthcheck passes and only promotes it to `running` after. So "a task is
-  # running" IS the healthcheck result, not a proxy for it.
-  #
-  # `:none` for no tasks is deliberate — unknown, not a claim. A service scaled to zero
-  # and one whose tasks the daemon would not report are both "we cannot say", and the
-  # consumers treat that as "fall back to another signal" rather than as failure.
-  defp task_health([]), do: :none
-
-  defp task_health(tasks) when is_list(tasks) do
-    states = Enum.map(tasks, &task_state/1)
-
-    cond do
-      Enum.any?(states, &(&1 == "running")) -> :healthy
-      Enum.any?(states, &(&1 in @starting_states)) -> :starting
-      Enum.any?(states, &(&1 in @failed_states)) -> :unhealthy
-      true -> :none
+    with {:ok, {state, health}} <- observed(service, replicas, tasks) do
+      {:ok,
+       %{
+         id: service["ID"],
+         name: spec["Name"],
+         state: state,
+         health: health,
+         replicas: replicas,
+         image: container_spec["Image"] || "",
+         labels: spec["Labels"] || %{}
+       }}
     end
   end
 
-  defp task_health(_), do: :none
+  defp replicas(%{"Mode" => %{"Replicated" => %{"Replicas" => n}}}), do: n
+  defp replicas(_spec), do: 1
+
+  # What the service's tasks show, as `{state, health}`. Swarm reports health in one
+  # place, the state of a service's tasks: it holds a task in `starting` until the
+  # container's own healthcheck passes and only then moves it to `running`, so a running
+  # task IS the healthcheck result.
+  #
+  # Only the tasks Swarm still means to run say what is up. Swarm keeps the tasks that
+  # ended too, and when it means to run none (a restart policy that gave up, a task it
+  # has not created yet), the newest task says why:
+  #
+  #   * a task Swarm means to run is `running`: `:running`, `:healthy`.
+  #   * one is still coming up (`pending` through `starting`, or a restart waiting out
+  #     its delay, whose desired state is `ready`): `:pending`, `:starting`.
+  #   * none, and the newest task ended on its own as a failure: `:failed`.
+  #   * none, and the newest task completed or was shut down: `:stopped`.
+  #   * no task at all: `:stopped` for a service scaled to zero, otherwise `:pending`:
+  #     Swarm has not created its tasks yet.
+  #
+  # While Swarm is updating the service, it is `:pending` whatever its tasks show.
+  defp observed(service, replicas, tasks) do
+    active = Enum.filter(tasks, &(&1["DesiredState"] in @active_desired_states))
+    states = Enum.map(active, &task_state/1)
+
+    status =
+      cond do
+        "running" in states -> {:ok, {:running, :healthy}}
+        Enum.any?(states, &(&1 in @starting_states)) -> {:ok, {:pending, :starting}}
+        tasks == [] and replicas == 0 -> {:ok, {:stopped, :none}}
+        tasks == [] -> {:ok, {:pending, :none}}
+        true -> newest_ended(tasks)
+      end
+
+    case {status, service["UpdateStatus"]} do
+      {{:ok, {_state, health}}, %{"State" => "updating"}} -> {:ok, {:pending, health}}
+      _ -> status
+    end
+  end
+
+  defp newest_ended(tasks) do
+    with {:ok, dated} <- dated(tasks) do
+      {_created_at, newest} = Enum.max_by(dated, &elem(&1, 0), DateTime)
+
+      if task_state(newest) in @failed_states,
+        do: {:ok, {:failed, :unhealthy}},
+        else: {:ok, {:stopped, :none}}
+    end
+  end
+
+  defp dated(tasks) do
+    Enum.reduce_while(tasks, {:ok, []}, fn task, {:ok, acc} ->
+      case parse_time(task["CreatedAt"]) do
+        {:ok, created_at} -> {:cont, {:ok, [{created_at, task} | acc]}}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+  end
 
   defp task_state(%{"Status" => %{"State" => state}}) when is_binary(state), do: state
   defp task_state(_), do: nil
-
-  # `UpdateStatus` describes the last DEPLOYMENT, not whether anything is serving, so on
-  # its own this returned `:running` for a service whose tasks were all crash-looping —
-  # `:stopped` and `:failed` were unreachable, and the reconciler's convergence saw a
-  # healthy workload where there was none. Tasks are consulted first for exactly the
-  # reason they are the health source: they describe what is actually up.
-  #
-  # `rollback_completed` says nothing here: the update failed, and the previous spec is
-  # what Swarm runs again. Its tasks say whether that is up.
-  defp infer_service_state(service, tasks) do
-    update_status = service["UpdateStatus"]
-
-    cond do
-      update_status && update_status["State"] == "updating" -> :pending
-      task_health(tasks) == :unhealthy -> :failed
-      task_health(tasks) == :starting -> :pending
-      true -> :running
-    end
-  end
 
   defp task_healthy?(%{"Status" => %{"State" => "running"}}), do: true
   defp task_healthy?(_), do: false

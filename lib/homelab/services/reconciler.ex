@@ -206,7 +206,7 @@ defmodule Homelab.Services.Reconciler do
             converge(actual_by_id, leased)
             sweep_deploying_timeouts(leased)
             sweep_stale_netns(leased)
-            enforce_ingress_invariant()
+            enforce_ingress_invariant(leased)
 
             state
             |> sweep_orphans(orchestrator, managed, leased)
@@ -499,8 +499,13 @@ defmodule Homelab.Services.Reconciler do
       Releases.active_release_driving(child.network_parent_id) != nil
   end
 
-  defp enforce_ingress_invariant do
+  # A deployment a release holds is left to the release, as convergence leaves it. Its
+  # workload is being replaced: on Docker Swarm a route change is itself a service
+  # update, and one posted while the release's update runs replaces it, so the update a
+  # failed deploy rolls back to would be its own.
+  defp enforce_ingress_invariant(leased) do
     Deployments.list_ingress_deployments()
+    |> Enum.reject(&MapSet.member?(leased, &1.id))
     |> Enum.each(fn deployment ->
       if ingress_desired?(deployment) do
         Deployments.ensure_ingress_membership(deployment)
@@ -701,7 +706,8 @@ defmodule Homelab.Services.Reconciler do
       case Map.get(service, :health, :none) do
         :healthy -> true
         h when h in [:starting, :unhealthy] -> false
-        # Health unknown (e.g. Swarm doesn't surface it): fall back to stability.
+        # No health reported (a container without a healthcheck of its own): fall
+        # back to stability.
         :none -> stable?(deployment)
       end
     else
