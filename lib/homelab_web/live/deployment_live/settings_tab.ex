@@ -28,8 +28,20 @@ defmodule HomelabWeb.DeploymentLive.SettingsTab do
     <div id="settings-tab" class="flex flex-col gap-6">
       <.page_header id="settings-header" title="Settings">
         <:fact class="hl-mono">{@settings_base.image}</:fact>
-        <:actions :if={!@settings_edit_mode}>
+        <:actions>
+          <%!-- Ends editing whether or not anything changed: the save bar, and its
+                Discard, only appear once something has. --%>
           <button
+            :if={@settings_edit_mode}
+            id="settings-cancel"
+            type="button"
+            phx-click="cancel_settings_edit"
+            class="hl-btn hl-btn-secondary"
+          >
+            Cancel
+          </button>
+          <button
+            :if={!@settings_edit_mode}
             id="settings-edit"
             type="button"
             phx-click="start_settings_edit"

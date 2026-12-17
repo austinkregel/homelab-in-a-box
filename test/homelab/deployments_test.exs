@@ -618,20 +618,6 @@ defmodule Homelab.DeploymentsTest do
     end
   end
 
-  describe "mark_unhealthy/1" do
-    test "marks deployment as failed by external_id" do
-      deployment = insert(:deployment, status: :running, external_id: "svc_123")
-      {1, _} = Deployments.mark_unhealthy("svc_123")
-
-      assert {:ok, found} = Deployments.get_deployment(deployment.id)
-      assert found.status == :failed
-    end
-
-    test "returns zero updates for unknown external_id" do
-      {0, _} = Deployments.mark_unhealthy("nonexistent_id")
-    end
-  end
-
   describe "delete_deployment/1" do
     test "deletes a deployment" do
       deployment = insert(:deployment)

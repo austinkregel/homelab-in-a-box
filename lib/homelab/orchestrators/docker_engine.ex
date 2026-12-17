@@ -613,8 +613,11 @@ defmodule Homelab.Orchestrators.DockerEngine do
 
   # nil = let the image's own default apply. Adoption sets these to what the ORIGINAL
   # container ran, which a compose file routinely overrides.
+  #
+  # [] is sent, not dropped: it is the operator emptying the field (see
+  # `Access.effective_entrypoint/1`). The daemon fills in the image's entrypoint only
+  # when the key is absent, and keeps an empty one.
   defp maybe_put_list(payload, _key, nil), do: payload
-  defp maybe_put_list(payload, _key, []), do: payload
   defp maybe_put_list(payload, key, value) when is_list(value), do: Map.put(payload, key, value)
   defp maybe_put_list(payload, _key, _value), do: payload
 
