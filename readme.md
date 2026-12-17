@@ -370,7 +370,7 @@ Set in `.env`; compose loads the whole file into the container.
 | Variable | Notes |
 |---|---|
 | `PHX_HOST` | Public hostname. **The app refuses to boot in production without it** — this is what makes generated links and OIDC redirects correct instead of `localhost:4000`. |
-| `HOMELAB_BASE_DOMAIN` | Base domain for deployment hostnames, registry hostnames, and the wildcard certificate, used until one is saved in Settings › General (the setup wizard saves one). A saved base domain wins over this variable. It must be a hostname with at least two labels, such as `homelab.example.com`; a set value that is not one stops the boot. |
+| `HOMELAB_BASE_DOMAIN` | Base domain for deployment hostnames, registry hostnames, and the wildcard certificate, used until one is saved in Settings › General (the setup wizard saves one). A saved base domain wins over this variable. It must be a hostname with at least two labels, such as `homelab.example.com`; a set value that is not one stops the boot. With neither this variable nor a saved base domain, the app does not start and its log says how to set one. |
 | `HOMELAB_OIDC_CLIENT_SECRET` | From your IdP. |
 
 ### TLS

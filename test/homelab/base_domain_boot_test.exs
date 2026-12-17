@@ -1,7 +1,7 @@
 defmodule Homelab.BaseDomainBootTest do
   # The base domain the self and hold-page ingresses are written for is always a hostname:
-  # an HOMELAB_BASE_DOMAIN that is not one stops the boot, and a blank saved setting is not
-  # a value.
+  # an HOMELAB_BASE_DOMAIN that is not one stops the boot, the app does not start with no
+  # base domain at all, and a blank saved setting is not a value.
   use Homelab.DataCase, async: false
 
   import ExUnit.CaptureLog
@@ -55,6 +55,61 @@ defmodule Homelab.BaseDomainBootTest do
       System.delete_env("HOMELAB_BASE_DOMAIN")
 
       refute Keyword.has_key?(read_runtime_config()[:homelab], :env_base_domain)
+    end
+  end
+
+  describe "starting the app" do
+    setup do
+      prev = Application.get_env(:homelab, :env_base_domain)
+
+      on_exit(fn ->
+        Settings.evict("base_domain")
+        restore(:env_base_domain, prev)
+      end)
+
+      :ok
+    end
+
+    test "starts with HOMELAB_BASE_DOMAIN set and nothing saved" do
+      Application.put_env(:homelab, :env_base_domain, "env.example.test")
+
+      assert Homelab.BaseDomainCheck.start_link([]) == :ignore
+    end
+
+    test "starts with a saved base domain and no HOMELAB_BASE_DOMAIN" do
+      Application.delete_env(:homelab, :env_base_domain)
+      Settings.set("base_domain", "saved.example.test")
+      Settings.evict("base_domain")
+
+      assert Homelab.BaseDomainCheck.start_link([]) == :ignore
+      assert Homelab.Config.base_domain() == "saved.example.test"
+    end
+
+    test "refuses to start with neither, saying how to set HOMELAB_BASE_DOMAIN" do
+      Application.delete_env(:homelab, :env_base_domain)
+
+      log =
+        capture_log(fn ->
+          assert {:error, {:base_domain_unconfigured, message}} =
+                   Homelab.BaseDomainCheck.start_link([])
+
+          assert message =~ "HOMELAB_BASE_DOMAIN=homelab.example.com"
+          assert message =~ "docker-compose.prod.yml"
+          assert message =~ "build_from_scratch.sh"
+        end)
+
+      assert log =~ "No base domain is configured"
+      assert log =~ "HOMELAB_BASE_DOMAIN=homelab.example.com"
+    end
+
+    test "runs once settings are migrated, before anything that routes under it" do
+      ids = Enum.map(Homelab.Application.children(), &Supervisor.child_spec(&1, []).id)
+      position = fn id -> Enum.find_index(ids, &(&1 == id)) end
+      check = position.(Homelab.BaseDomainCheck)
+
+      assert check > position.(Homelab.MigrationRunner)
+      assert check < position.(Homelab.ServicesSupervisor)
+      assert check < position.(HomelabWeb.Endpoint)
     end
   end
 

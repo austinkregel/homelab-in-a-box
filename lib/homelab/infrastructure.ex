@@ -796,7 +796,7 @@ defmodule Homelab.Infrastructure do
     # (NOT the bare domain, which isn't an email and fails account registration).
     acme_email =
       Homelab.Settings.get("acme_email") ||
-        "admin@#{Homelab.Settings.get("base_domain", "homelab.local")}"
+        "admin@#{Homelab.Config.base_domain()}"
 
     # The recursive resolver(s) lego uses for its DNS-01 propagation pre-check.
     # On a DNSSEC-signed zone (e.g. any Cloudflare zone) the provider returns a

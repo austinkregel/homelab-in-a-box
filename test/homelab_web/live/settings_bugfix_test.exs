@@ -61,10 +61,11 @@ defmodule HomelabWeb.SettingsBugfixTest do
       assert Config.base_domain() == "env.example.test"
     end
 
-    test "with neither, it is the placeholder default" do
+    test "with neither, there is no base domain" do
       put_env_base_domain(nil)
 
-      assert Config.base_domain() == "homelab.local"
+      assert Config.fetch_base_domain() == {:error, :base_domain_unconfigured}
+      assert_raise ArgumentError, ~r/HOMELAB_BASE_DOMAIN/, fn -> Config.base_domain() end
     end
 
     test "clearing the saved one falls back to HOMELAB_BASE_DOMAIN" do

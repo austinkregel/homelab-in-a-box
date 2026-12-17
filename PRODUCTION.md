@@ -37,7 +37,9 @@ Required:
   `HOMELAB_BASE_DOMAIN` is the base domain only until one is saved in
   Settings › General (the setup wizard saves one); a saved base domain wins.
   It must be a hostname with at least two labels: a set value that is not one
-  (empty, `lab`, `https://`) stops the boot with an error naming it.
+  (empty, `lab`, `https://`) stops the boot with an error naming it. With
+  neither this variable nor a saved base domain, the app does not start, and
+  its log says how to set `HOMELAB_BASE_DOMAIN`.
 
 Optional but recommended:
 
