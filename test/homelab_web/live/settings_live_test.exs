@@ -1095,7 +1095,7 @@ defmodule HomelabWeb.SettingsLiveTest do
       assert html =~ "preserve"
 
       html = render_click(view, "preview_plan", %{})
-      assert html =~ "Phase 1"
+      assert has_element?(view, "#import-plan-steps td", "1 · Copy, stack stays up")
       assert html =~ "backup_verify"
       assert html =~ "adopt_container"
     end
@@ -1254,7 +1254,8 @@ defmodule HomelabWeb.SettingsLiveTest do
       assert html =~ "#{deployment.id}"
       assert html =~ "retry"
       # And it is NOT pre-selected: applying a retry must be a decision, not the default.
-      refute html =~ ~s(phx-value-name="homelab-postgres" class="mt-1 rounded" checked)
+      assert has_element?(view, "#import-service-homelab-postgres[aria-checked='false']")
+      refute has_element?(view, "#import-service-homelab-postgres[aria-checked='true']")
     end
 
     test "a service with no deployment stays an ordinary candidate", %{conn: conn} do
