@@ -6,8 +6,9 @@ defmodule HomelabWeb.BreakGlassController do
   When it is configured, `GET /auth/break-glass` renders a standalone token form
   and `POST` verifies it, logging a loud audit entry either way.
 
-  The page is rendered as raw HTML (no app layout) on purpose: break-glass must
-  work even when the rest of the app's assigns/session state can't be assumed.
+  The page (`HomelabWeb.BreakGlassHTML.page/1`) is a whole document of its own,
+  sent without the app's layouts, on purpose: break-glass must work even when the
+  rest of the app's assigns/session state can't be assumed.
   """
   use HomelabWeb, :controller
 
@@ -16,6 +17,7 @@ defmodule HomelabWeb.BreakGlassController do
   alias Homelab.Accounts
   alias Homelab.Audit
   alias Homelab.Auth.BreakGlass
+  alias HomelabWeb.BreakGlassHTML
 
   plug :ensure_enabled
 
@@ -92,62 +94,14 @@ defmodule HomelabWeb.BreakGlassController do
   end
 
   defp render_form(conn, error) do
-    csrf = Plug.CSRFProtection.get_csrf_token()
-    conn |> put_resp_content_type("text/html") |> send_resp(status_for(error), page(csrf, error))
+    page =
+      %{csrf_token: Plug.CSRFProtection.get_csrf_token(), error: error}
+      |> BreakGlassHTML.page()
+      |> Phoenix.HTML.Safe.to_iodata()
+
+    conn |> put_resp_content_type("text/html") |> send_resp(status_for(error), page)
   end
 
   defp status_for(nil), do: 200
   defp status_for(_error), do: 401
-
-  defp page(csrf, error) do
-    error_html =
-      case error do
-        nil ->
-          ""
-
-        msg ->
-          ~s(<p class="err">#{Phoenix.HTML.html_escape(msg) |> Phoenix.HTML.safe_to_string()}</p>)
-      end
-
-    """
-    <!doctype html>
-    <html lang="en">
-    <head>
-      <meta charset="utf-8">
-      <meta name="viewport" content="width=device-width, initial-scale=1">
-      <title>Break-glass sign in</title>
-      <style>
-        :root { color-scheme: light dark; }
-        body { font-family: system-ui, sans-serif; display: grid; place-items: center;
-               min-height: 100vh; margin: 0; background: #0f172a; color: #e2e8f0; }
-        .card { width: min(90vw, 22rem); padding: 2rem; border-radius: 12px;
-                background: #1e293b; box-shadow: 0 10px 30px rgba(0,0,0,.4); }
-        h1 { font-size: 1.15rem; margin: 0 0 .25rem; }
-        p.sub { margin: 0 0 1.25rem; font-size: .85rem; color: #94a3b8; }
-        label { display: block; font-size: .8rem; margin-bottom: .35rem; color: #cbd5e1; }
-        input { width: 100%; box-sizing: border-box; padding: .6rem .7rem; border-radius: 8px;
-                border: 1px solid #334155; background: #0f172a; color: #e2e8f0; font-size: 1rem; }
-        button { width: 100%; margin-top: 1rem; padding: .65rem; border: 0; border-radius: 8px;
-                 background: #ef4444; color: white; font-size: .95rem; font-weight: 600; cursor: pointer; }
-        .err { color: #fca5a5; font-size: .85rem; margin: 0 0 1rem; }
-        .warn { margin-top: 1.25rem; font-size: .75rem; color: #fbbf24; }
-      </style>
-    </head>
-    <body>
-      <main class="card">
-        <h1>Break-glass sign in</h1>
-        <p class="sub">Emergency access for when OIDC is unavailable.</p>
-        #{error_html}
-        <form method="post" action="/auth/break-glass">
-          <input type="hidden" name="_csrf_token" value="#{csrf}">
-          <label for="token">Break-glass token</label>
-          <input id="token" name="token" type="password" autocomplete="off" autofocus required>
-          <button type="submit">Sign in</button>
-        </form>
-        <p class="warn">This bypasses your identity provider. Every use is audited. Rotate the token after use.</p>
-      </main>
-    </body>
-    </html>
-    """
-  end
 end

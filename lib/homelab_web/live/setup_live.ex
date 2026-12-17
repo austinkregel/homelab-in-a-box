@@ -344,66 +344,26 @@ defmodule HomelabWeb.SetupLive do
     |> String.trim("-")
   end
 
+  @steps ["Instance", "Authentication", "Infrastructure", "First space", "Done"]
+
   @impl true
   def render(assigns) do
+    assigns = assign(assigns, :steps, @steps)
+
     ~H"""
-    <Layouts.setup flash={@flash} page_title={@page_title}>
-      <div class="flex flex-col items-center min-h-[80vh] py-12">
-        <div class="w-full max-w-xl">
-          <%!-- Step indicator --%>
-          <div class="flex items-center justify-center gap-2 mb-10">
-            <div :for={n <- 1..5} class="flex items-center">
-              <div class={[
-                "w-9 h-9 rounded-full flex items-center justify-center text-sm font-semibold transition-colors",
-                @step == n && "bg-primary text-primary-content",
-                @step > n && "bg-primary/20 text-primary",
-                @step < n && "bg-base-300 text-base-content/40"
-              ]}>
-                {n}
-              </div>
-              <div
-                :if={n < 5}
-                class={["w-8 h-0.5 mx-0.5", @step > n && "bg-primary/30", @step <= n && "bg-base-300"]}
-              >
-              </div>
-            </div>
-          </div>
-
-          <%!-- Gradient header --%>
-          <div class="relative overflow-hidden rounded-lg bg-gradient-to-br from-primary/15 via-primary/5 to-transparent border border-primary/10 px-8 py-6 mb-5">
-            <div class="absolute -top-20 -right-20 w-64 h-64 bg-primary/5 rounded-full blur-3xl">
-            </div>
-            <div class="absolute -bottom-16 -left-16 w-48 h-48 bg-accent/5 rounded-full blur-3xl">
-            </div>
-            <div class="relative">
-              <div class="flex items-center gap-3 mb-2">
-                <div class="w-10 h-10 rounded-lg bg-primary/20 flex items-center justify-center">
-                  <.icon name="hero-cog-6-tooth-solid" class="size-5 text-primary" />
-                </div>
-                <h1 class="text-2xl font-bold text-base-content tracking-tight">Setup Wizard</h1>
-              </div>
-              <p class="text-sm text-base-content/50 leading-relaxed">
-                {step_subtitle(@step)}
-              </p>
-            </div>
-          </div>
-
-          <%!-- Step content --%>
-          <div class="rounded-lg border border-base-content/[0.06] bg-base-100 p-8">
-            {step_content(assigns)}
-          </div>
-        </div>
-      </div>
+    <Layouts.setup flash={@flash} page_title={@page_title} steps={@steps} current={@step}>
+      <:title>{step_title(@step)}</:title>
+      {step_content(assigns)}
+      <:actions>{step_actions(assigns)}</:actions>
     </Layouts.setup>
     """
   end
 
-  defp step_subtitle(1), do: "Configure your Homelab instance"
-  defp step_subtitle(2), do: "Connect your authentication provider"
-  defp step_subtitle(3), do: "Verify infrastructure connectivity"
-  defp step_subtitle(4), do: "Create your first space"
-  defp step_subtitle(5), do: "You're all set!"
-  defp step_subtitle(_), do: ""
+  defp step_title(1), do: "Configure your Homelab instance"
+  defp step_title(2), do: "Connect your authentication provider"
+  defp step_title(3), do: "Verify infrastructure connectivity"
+  defp step_title(4), do: "Create your first space"
+  defp step_title(5), do: "You’re all set"
 
   defp step_content(assigns) do
     case assigns.step do
@@ -412,44 +372,109 @@ defmodule HomelabWeb.SetupLive do
       3 -> render_step3(assigns)
       4 -> render_step4(assigns)
       5 -> render_step5(assigns)
-      _ -> render_step1(assigns)
     end
+  end
+
+  # Each step's forward button sits under its cards, outside the step's form, so a submit
+  # button names its form with the `form` attribute.
+  defp step_actions(%{step: 1} = assigns) do
+    ~H"""
+    <button
+      id="setup-next"
+      type="submit"
+      form="step1-form"
+      class="hl-btn hl-btn-primary hl-btn-lifted"
+    >
+      Next
+    </button>
+    """
+  end
+
+  defp step_actions(%{step: 2} = assigns) do
+    ~H"""
+    <.back_button />
+    <div class="hl-row">
+      <button id="setup-test-oidc" type="button" phx-click="test_oidc" class="hl-btn hl-btn-secondary">
+        Test connection
+      </button>
+      <button
+        id="setup-next"
+        type="submit"
+        form="step2-form"
+        class="hl-btn hl-btn-primary hl-btn-lifted"
+      >
+        Next
+      </button>
+    </div>
+    """
+  end
+
+  defp step_actions(%{step: 3} = assigns) do
+    ~H"""
+    <.back_button />
+    <button
+      id="setup-next"
+      type="button"
+      phx-click="save_step_3"
+      class="hl-btn hl-btn-primary hl-btn-lifted"
+    >
+      Next
+    </button>
+    """
+  end
+
+  defp step_actions(%{step: 4} = assigns) do
+    ~H"""
+    <.back_button />
+    <.button
+      id="setup-create-space"
+      type="submit"
+      form="step4-form"
+      label="Create space"
+      class="hl-btn hl-btn-primary hl-btn-lifted"
+    />
+    """
+  end
+
+  defp step_actions(%{step: 5} = assigns) do
+    ~H"""
+    <.link id="setup-go-to-dashboard" navigate={~p"/"} class="hl-btn hl-btn-primary hl-btn-lifted">
+      Go to dashboard <.icon name="hero-arrow-right" class="hl-icon size-4" />
+    </.link>
+    """
+  end
+
+  defp back_button(assigns) do
+    ~H"""
+    <button id="setup-back" type="button" phx-click="back" class="hl-btn">Back</button>
+    """
   end
 
   defp render_step1(assigns) do
     ~H"""
-    <.form
-      for={@step1_form}
-      id="step1-form"
-      phx-change="validate_step_1"
-      phx-submit="save_step_1"
-      class="space-y-4"
-    >
-      <div>
+    <section class="hl-card">
+      <.form
+        for={@step1_form}
+        id="step1-form"
+        phx-change="validate_step_1"
+        phx-submit="save_step_1"
+        class="hl-auth-body"
+      >
         <.input
           field={@step1_form["instance_name"]}
           type="text"
-          label="Instance Name"
+          label="Instance name"
           placeholder="My Homelab"
         />
-      </div>
-      <div>
         <.input
           field={@step1_form["base_domain"]}
           type="text"
-          label="Base Domain"
+          label="Base domain"
           placeholder="lab.example.com"
+          class="hl-input hl-mono"
         />
-      </div>
-      <div class="flex justify-end pt-4">
-        <button
-          type="submit"
-          class="px-5 py-2.5 rounded-lg bg-primary text-primary-content text-sm font-semibold shadow-md shadow-primary/25 hover:shadow-lg hover:shadow-primary/30 transition-all cursor-pointer"
-        >
-          Next
-        </button>
-      </div>
-    </.form>
+      </.form>
+    </section>
     """
   end
 
@@ -459,178 +484,153 @@ defmodule HomelabWeb.SetupLive do
     assigns = assign(assigns, :callback_url, callback_url)
 
     ~H"""
-    <%!-- Provider configuration reference --%>
-    <div class="rounded-lg border border-info/20 bg-info/5 p-4 mb-4 space-y-3">
-      <div class="flex items-center gap-2 text-info font-medium text-sm">
-        <.icon name="hero-information-circle" class="size-5" />
-        <span>OIDC provider configuration</span>
-      </div>
-      <p class="text-xs text-base-content/60 leading-relaxed">
-        When creating a new client/application in your OIDC provider (Authentik, Keycloak, etc.), use the values below.
-      </p>
-      <div class="space-y-2.5">
-        <.copiable_field label="Redirect / Callback URL" value={@callback_url} />
-        <.copiable_field label="Sign-out / Post-logout URL" value={build_logout_url(@base_domain)} />
-        <div>
-          <p class="text-[11px] font-semibold text-base-content/50 uppercase tracking-wider mb-1">
-            Required Scopes
-          </p>
-          <div class="flex flex-wrap gap-1.5">
-            <span class="px-2 py-0.5 rounded-md bg-base-200 text-xs font-mono text-base-content/70">
-              openid
-            </span>
-            <span class="px-2 py-0.5 rounded-md bg-base-200 text-xs font-mono text-base-content/70">
-              email
-            </span>
-            <span class="px-2 py-0.5 rounded-md bg-base-200 text-xs font-mono text-base-content/70">
-              profile
-            </span>
-          </div>
-        </div>
-        <div>
-          <p class="text-[11px] font-semibold text-base-content/50 uppercase tracking-wider mb-1">
-            Grant Type
-          </p>
-          <span class="px-2 py-0.5 rounded-md bg-base-200 text-xs font-mono text-base-content/70">
-            Authorization Code
-          </span>
-        </div>
-        <div>
-          <p class="text-[11px] font-semibold text-base-content/50 uppercase tracking-wider mb-1">
-            Client Type
-          </p>
-          <span class="text-xs text-base-content/60">
-            Confidential (with a client secret)
-          </span>
-        </div>
-      </div>
-    </div>
-
-    <.form
-      for={@oidc_form}
-      id="step2-form"
-      phx-change="validate_oidc"
-      phx-submit="save_step_2"
-      class="space-y-4"
+    <.kv_card
+      id="setup-provider-values"
+      title="Provider values"
+      aside="Enter these when you create the client"
     >
-      <div>
+      <.copiable_field
+        label="Redirect / callback URL"
+        copy_label="Copy redirect URL"
+        value={@callback_url}
+      />
+      <.copiable_field
+        label="Sign-out / post-logout URL"
+        copy_label="Copy sign-out URL"
+        value={build_logout_url(@base_domain)}
+      />
+      <.kv_row label="Required scopes">
+        <span class="inline-flex gap-1">
+          <span class="hl-tag">openid</span>
+          <span class="hl-tag">email</span>
+          <span class="hl-tag">profile</span>
+        </span>
+      </.kv_row>
+      <.kv_row label="Grant type">Authorization code</.kv_row>
+      <.kv_row label="Client type">Confidential, with a client secret</.kv_row>
+    </.kv_card>
+
+    <section class="hl-card">
+      <.form
+        for={@oidc_form}
+        id="step2-form"
+        phx-change="validate_oidc"
+        phx-submit="save_step_2"
+        class="hl-auth-body"
+      >
         <.input
           field={@oidc_form["oidc_issuer"]}
           type="url"
-          label="OIDC Issuer URL"
+          label="OIDC issuer URL"
           placeholder="https://accounts.google.com"
           phx-blur="discover_oidc"
+          class="hl-input hl-mono"
         />
-      </div>
 
-      <%!-- OIDC Discovery result --%>
-      <div :if={@oidc_discovery != nil}>
-        <%= case @oidc_discovery do %>
-          <% {:ok, discovery} -> %>
-            <div class="rounded-lg border border-success/20 bg-success/5 p-4 space-y-3">
-              <div class="flex items-center gap-2 text-success font-medium">
-                <.icon name="hero-check-circle" class="size-5" />
-                <span>OIDC discovery successful</span>
-              </div>
-              <div class="grid grid-cols-1 gap-2 text-sm">
-                <div class="flex items-center gap-2">
-                  <%= if OidcDiscovery.supports_authorization_code?(discovery) do %>
-                    <.icon name="hero-check-circle" class="size-4 text-success" />
-                  <% else %>
-                    <.icon name="hero-x-mark" class="size-4 text-error" />
-                  <% end %>
-                  <span>Authorization Code</span>
-                </div>
-                <div class="flex items-center gap-2">
-                  <%= if OidcDiscovery.supports_device_flow?(discovery) do %>
-                    <.icon name="hero-check-circle" class="size-4 text-success" />
-                  <% else %>
-                    <.icon name="hero-x-mark" class="size-4 text-error" />
-                  <% end %>
-                  <span>Device Code</span>
-                </div>
-                <div class="flex items-center gap-2">
-                  <%= if OidcDiscovery.supports_refresh?(discovery) do %>
-                    <.icon name="hero-check-circle" class="size-4 text-success" />
-                  <% else %>
-                    <.icon name="hero-x-mark" class="size-4 text-error" />
-                  <% end %>
-                  <span>Refresh Token</span>
-                </div>
-              </div>
-            </div>
-            <div class="space-y-4">
-              <div>
-                <.input
-                  field={@oidc_form["oidc_client_id"]}
-                  type="text"
-                  label="Client ID"
-                />
-              </div>
-              <div>
-                <.input
-                  field={@oidc_form["oidc_client_secret"]}
-                  type="password"
-                  label="Client Secret"
-                />
-              </div>
-            </div>
-          <% {:error, _} -> %>
-            <div class="rounded-lg border border-error/20 bg-error/5 p-4 flex items-center gap-2 text-error">
-              <.icon name="hero-x-mark" class="size-5 shrink-0" />
-              <span>Failed to discover OIDC configuration. Check the issuer URL.</span>
-            </div>
-          <% nil -> %>
-            <div class="rounded-lg border border-base-content/10 bg-base-200/50 p-4 text-sm text-base-content/50">
-              Enter an OIDC Issuer URL and blur the field to discover capabilities.
-            </div>
-        <% end %>
-      </div>
+        <div :if={@oidc_discovery != nil} id="setup-oidc-discovery" class="contents">
+          <%= case @oidc_discovery do %>
+            <% {:ok, discovery} -> %>
+              <.notice
+                id="setup-oidc-discovered"
+                tone="success"
+                icon="hero-check-circle"
+                title="OIDC discovery successful"
+              >
+                {capability_summary(discovery)}
+              </.notice>
+              <.input
+                field={@oidc_form["oidc_client_id"]}
+                type="text"
+                label="Client ID"
+                class="hl-input hl-mono"
+              />
+              <.input
+                field={@oidc_form["oidc_client_secret"]}
+                type="password"
+                label="Client secret"
+              />
+            <% {:error, _} -> %>
+              <.notice
+                id="setup-oidc-discovery-failed"
+                tone="error"
+                title="Failed to discover OIDC configuration"
+              >
+                Check the issuer URL.
+              </.notice>
+            <% nil -> %>
+              <p class="hl-help">
+                Enter an OIDC Issuer URL and blur the field to discover capabilities.
+              </p>
+          <% end %>
+        </div>
 
-      <div :if={@oidc_discovery == nil} class="text-sm text-base-content/40">
-        Enter your OIDC provider URL (e.g. Keycloak, Authentik, Google) and tab out to discover.
-      </div>
+        <p :if={@oidc_discovery == nil} id="setup-oidc-discovery-hint" class="hl-help">
+          Enter your OIDC provider URL (e.g. Keycloak, Authentik, Google) and tab out to discover.
+        </p>
 
-      <div :if={@oidc_test_result != nil} class="rounded-lg p-4 border border-base-content/10">
         <%= case @oidc_test_result do %>
           <% {:ok, msg} -> %>
-            <div class="flex items-center gap-2 text-success">
-              <.icon name="hero-check-circle" class="size-5" />
-              <span>{msg}</span>
-            </div>
+            <.result_notice id="setup-oidc-test-result" tone="success" title={msg} />
           <% {:error, msg} -> %>
-            <div class="flex items-center gap-2 text-error">
-              <.icon name="hero-x-mark" class="size-5" />
-              <span>{msg}</span>
-            </div>
+            <.result_notice id="setup-oidc-test-result" tone="error" title={msg} />
+          <% nil -> %>
         <% end %>
-      </div>
+      </.form>
+    </section>
+    """
+  end
 
-      <div class="flex justify-between pt-4">
-        <button
-          type="button"
-          phx-click="back"
-          class="px-4 py-2.5 rounded-lg text-sm font-medium text-base-content/60 hover:text-base-content hover:bg-base-content/5 transition-colors cursor-pointer"
-        >
-          Back
-        </button>
-        <div class="flex gap-3">
-          <button
-            type="button"
-            phx-click="test_oidc"
-            class="px-4 py-2.5 rounded-lg text-sm font-medium text-base-content/60 hover:text-base-content hover:bg-base-content/5 transition-colors cursor-pointer"
-          >
-            Test Connection
-          </button>
-          <button
-            type="submit"
-            class="px-5 py-2.5 rounded-lg bg-primary text-primary-content text-sm font-semibold shadow-md shadow-primary/25 hover:shadow-lg hover:shadow-primary/30 transition-all cursor-pointer"
-          >
-            Next
-          </button>
-        </div>
-      </div>
-    </.form>
+  # Names the capabilities discovery found, and the ones it did not, as one or two sentences:
+  # "Authorization code, device code and refresh token are supported."
+  defp capability_summary(discovery) do
+    {supported, missing} =
+      Enum.split_with(
+        [
+          {"authorization code", OidcDiscovery.supports_authorization_code?(discovery)},
+          {"device code", OidcDiscovery.supports_device_flow?(discovery)},
+          {"refresh token", OidcDiscovery.supports_refresh?(discovery)}
+        ],
+        fn {_name, supported?} -> supported? end
+      )
+
+    [capability_sentence(supported, "supported"), capability_sentence(missing, "not supported")]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.join(" ")
+  end
+
+  defp capability_sentence([], _state), do: nil
+
+  defp capability_sentence(capabilities, state) do
+    names = Enum.map(capabilities, fn {name, _supported?} -> name end)
+    verb = if length(names) == 1, do: "is", else: "are"
+    String.capitalize(join_names(names)) <> " #{verb} #{state}."
+  end
+
+  defp join_names([name]), do: name
+
+  defp join_names(names) do
+    {init, [last]} = Enum.split(names, -1)
+    Enum.join(init, ", ") <> " and " <> last
+  end
+
+  attr :id, :string, required: true
+  attr :tone, :string, required: true, values: ~w(success error)
+  attr :title, :string, required: true
+
+  # A notice that is only its title: what the connection test found.
+  defp result_notice(assigns) do
+    ~H"""
+    <div
+      id={@id}
+      class={["hl-notice", "hl-#{@tone}"]}
+      role={if @tone == "error", do: "alert", else: "status"}
+    >
+      <.icon
+        name={if @tone == "error", do: "hero-exclamation-triangle", else: "hero-check-circle"}
+        class="hl-icon size-4"
+      />
+      <div><strong>{@title}</strong></div>
+    </div>
     """
   end
 
@@ -644,156 +644,105 @@ defmodule HomelabWeb.SetupLive do
       |> assign(:gateways, gateways)
 
     ~H"""
-    <div class="space-y-4">
-      <div :if={@docker_info != nil}>
-        <%= case @docker_info do %>
-          <% {:ok, info} -> %>
-            <div class="rounded-lg border border-success/20 bg-success/5 p-4 space-y-4">
-              <div class="flex items-center gap-2 text-success font-medium">
-                <.icon name="hero-check-circle" class="size-5" />
-                <span>Docker connected</span>
-              </div>
-              <div class="grid grid-cols-2 gap-4 text-sm">
-                <div>
-                  <p class="text-base-content/50 text-xs uppercase tracking-wider">Version</p>
-                  <p class="font-mono font-medium">{info["ServerVersion"] || "—"}</p>
-                </div>
-                <div>
-                  <p class="text-base-content/50 text-xs uppercase tracking-wider">Containers</p>
-                  <p class="font-medium">{info["Containers"] || 0}</p>
-                </div>
-                <div>
-                  <p class="text-base-content/50 text-xs uppercase tracking-wider">Images</p>
-                  <p class="font-medium">{info["Images"] || 0}</p>
-                </div>
-                <div>
-                  <p class="text-base-content/50 text-xs uppercase tracking-wider">Swarm</p>
-                  <p class="font-medium">
-                    <%= if @swarm_available? do %>
-                      <span class="text-success">Active</span>
-                    <% else %>
-                      <span class="text-base-content/40">Inactive</span>
-                    <% end %>
-                  </p>
-                </div>
-              </div>
-            </div>
-          <% {:error, reason} -> %>
-            <div class="rounded-lg border border-error/20 bg-error/5 p-4">
-              <div class="flex items-center gap-2 text-error font-medium mb-2">
-                <.icon name="hero-x-mark" class="size-5" />
-                <span>Docker not connected</span>
-              </div>
-              <p class="text-sm text-base-content/70">{format_docker_error(reason)}</p>
-            </div>
-        <% end %>
-      </div>
-
-      <div :if={@docker_info == nil} class="flex items-center gap-3 text-base-content/50">
-        <.icon name="hero-arrow-path" class="size-5 animate-spin" />
-        <span>Checking Docker connection...</span>
-      </div>
-
-      <%!-- Orchestrator selection --%>
-      <div>
-        <p class="text-sm font-semibold text-base-content mb-3">Container Orchestrator</p>
-        <div class="space-y-2">
-          <button
-            :for={mod <- @orchestrators}
-            type="button"
-            phx-click="select_orchestrator"
-            phx-value-driver={mod.driver_id()}
-            class={[
-              "w-full text-left rounded-lg border p-4 transition-all cursor-pointer",
-              if(@selected_orchestrator == mod.driver_id(),
-                do: "border-primary bg-primary/5 ring-1 ring-primary/20",
-                else: "border-base-content/10 hover:border-base-content/20 bg-base-100"
-              )
-            ]}
-          >
-            <div class="flex items-center gap-3">
-              <div class={[
-                "w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0",
-                if(@selected_orchestrator == mod.driver_id(),
-                  do: "border-primary",
-                  else: "border-base-content/20"
-                )
-              ]}>
-                <div
-                  :if={@selected_orchestrator == mod.driver_id()}
-                  class="w-2 h-2 rounded-full bg-primary"
-                >
-                </div>
-              </div>
-              <div>
-                <p class="text-sm font-medium text-base-content">{mod.display_name()}</p>
-                <p class="text-xs text-base-content/50 mt-0.5">{mod.description()}</p>
-              </div>
-            </div>
-          </button>
+    <%= case @docker_info do %>
+      <% {:ok, info} -> %>
+        <div id="setup-docker" class="hl-kv">
+          <div class="hl-kv-head">
+            Docker<span class="hl-kv-aside"><.state tone="success">Connected</.state></span>
+          </div>
+          <.kv_row label="Version">
+            <span class="hl-mono">{info["ServerVersion"] || "—"}</span>
+          </.kv_row>
+          <.kv_row label="Containers">{info["Containers"] || 0}</.kv_row>
+          <.kv_row label="Images">{info["Images"] || 0}</.kv_row>
+          <.kv_row id="setup-docker-swarm" label="Swarm">
+            <%= if @swarm_available? do %>
+              <.state tone="success">Active</.state>
+            <% else %>
+              Inactive
+            <% end %>
+          </.kv_row>
         </div>
-      </div>
-
-      <%!-- Gateway / Reverse Proxy selection --%>
-      <div>
-        <p class="text-sm font-semibold text-base-content mb-1">Reverse Proxy</p>
-        <p class="text-xs text-base-content/50 mb-3">
-          Routes traffic to your apps via their domains on ports 80/443.
+      <% {:error, reason} -> %>
+        <.notice id="setup-docker-error" tone="error" title="Docker not connected">
+          {format_docker_error(reason)}
+        </.notice>
+      <% nil -> %>
+        <p id="setup-docker-checking" class="hl-row hl-subtle">
+          <.icon name="hero-arrow-path" class="hl-icon size-4 motion-safe:animate-spin" />
+          Checking Docker connection...
         </p>
-        <div class="space-y-2">
+    <% end %>
+
+    <section id="setup-orchestrators">
+      <.section_heading title="Container orchestrator" />
+      <.item_list>
+        <.driver_choice
+          :for={mod <- @orchestrators}
+          id={"orchestrator-#{mod.driver_id()}"}
+          driver={mod}
+          icon="hero-cube"
+          selected={@selected_orchestrator == mod.driver_id()}
+          event="select_orchestrator"
+        />
+      </.item_list>
+    </section>
+
+    <section id="setup-gateways">
+      <.section_heading title="Reverse proxy">
+        <:actions>
+          <span class="hl-subtle">Routes traffic to your apps via their domains on ports 80/443</span>
+        </:actions>
+      </.section_heading>
+      <.item_list>
+        <.driver_choice
+          :for={mod <- @gateways}
+          id={"gateway-#{mod.driver_id()}"}
+          driver={mod}
+          icon="hero-globe-alt"
+          selected={@selected_gateway == mod.driver_id()}
+          event="select_gateway"
+        />
+      </.item_list>
+    </section>
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :driver, :atom, required: true, doc: "the driver module"
+  attr :icon, :string, required: true
+  attr :selected, :boolean, required: true
+  attr :event, :string, required: true, doc: "pushed with the driver's id as `driver`"
+
+  # One driver to choose from: Selected when it is the choice, otherwise a Choose button.
+  defp driver_choice(assigns) do
+    ~H"""
+    <.list_item
+      id={@id}
+      tone="subtle"
+      status={@driver.display_name()}
+      status_icon={@icon}
+    >
+      <:title>{@driver.display_name()}</:title>
+      <:sub>{@driver.description()}</:sub>
+      <:actions>
+        <div class="flex w-24 flex-none justify-end">
+          <span :if={@selected} id={"#{@id}-selected"} class="hl-pill hl-primary">
+            <span class="hl-dot"></span>Selected
+          </span>
           <button
-            :for={mod <- @gateways}
+            :if={!@selected}
+            id={"#{@id}-choose"}
             type="button"
-            phx-click="select_gateway"
-            phx-value-driver={mod.driver_id()}
-            class={[
-              "w-full text-left rounded-lg border p-4 transition-all cursor-pointer",
-              if(@selected_gateway == mod.driver_id(),
-                do: "border-primary bg-primary/5 ring-1 ring-primary/20",
-                else: "border-base-content/10 hover:border-base-content/20 bg-base-100"
-              )
-            ]}
+            phx-click={@event}
+            phx-value-driver={@driver.driver_id()}
+            class="hl-btn hl-btn-sm hl-btn-secondary"
           >
-            <div class="flex items-center gap-3">
-              <div class={[
-                "w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0",
-                if(@selected_gateway == mod.driver_id(),
-                  do: "border-primary",
-                  else: "border-base-content/20"
-                )
-              ]}>
-                <div
-                  :if={@selected_gateway == mod.driver_id()}
-                  class="w-2 h-2 rounded-full bg-primary"
-                >
-                </div>
-              </div>
-              <div>
-                <p class="text-sm font-medium text-base-content">{mod.display_name()}</p>
-                <p class="text-xs text-base-content/50 mt-0.5">{mod.description()}</p>
-              </div>
-            </div>
+            Choose
           </button>
         </div>
-      </div>
-
-      <div class="flex justify-between pt-4">
-        <button
-          type="button"
-          phx-click="back"
-          class="px-4 py-2.5 rounded-lg text-sm font-medium text-base-content/60 hover:text-base-content hover:bg-base-content/5 transition-colors cursor-pointer"
-        >
-          Back
-        </button>
-        <button
-          type="button"
-          phx-click="save_step_3"
-          class="px-5 py-2.5 rounded-lg bg-primary text-primary-content text-sm font-semibold shadow-md shadow-primary/25 hover:shadow-lg hover:shadow-primary/30 transition-all cursor-pointer"
-        >
-          Next
-        </button>
-      </div>
-    </div>
+      </:actions>
+    </.list_item>
     """
   end
 
@@ -805,53 +754,40 @@ defmodule HomelabWeb.SetupLive do
 
   defp render_step4(assigns) do
     ~H"""
-    <.form
-      for={@space_form}
-      id="step4-form"
-      phx-change="validate_space"
-      phx-submit="create_space"
-      class="space-y-4"
-    >
-      <div>
+    <section class="hl-card">
+      <.form
+        for={@space_form}
+        id="step4-form"
+        phx-change="validate_space"
+        phx-submit="create_space"
+        class="hl-auth-body"
+      >
         <.input
           field={@space_form[:name]}
           type="text"
-          label="Space Name"
+          label="Space name"
           placeholder="My Production Apps"
           phx-blur="generate_slug"
         />
-      </div>
-      <div>
-        <.input
-          field={@space_form[:slug]}
-          type="text"
-          label="Slug"
-          placeholder="my-production-apps"
-        />
-        <p class="text-[11px] text-base-content/30 mt-1.5">
-          Lowercase letters, numbers, and hyphens only.
-        </p>
-      </div>
-
-      <div class="flex justify-between pt-4">
-        <button
-          type="button"
-          phx-click="back"
-          class="px-4 py-2.5 rounded-lg text-sm font-medium text-base-content/60 hover:text-base-content hover:bg-base-content/5 transition-colors cursor-pointer"
-        >
-          Back
-        </button>
-        <.button
-          type="submit"
-          label="Create Space"
-          class="px-5 py-2.5 rounded-lg bg-primary text-primary-content text-sm font-semibold shadow-md shadow-primary/25 hover:shadow-lg hover:shadow-primary/30 transition-all cursor-pointer"
-        />
-      </div>
-    </.form>
+        <div>
+          <.input
+            field={@space_form[:slug]}
+            type="text"
+            label="Slug"
+            placeholder="my-production-apps"
+            class="hl-input hl-mono"
+          />
+          <p id="setup-slug-help" class="hl-help -mt-0.5 text-xs">
+            Lowercase letters, numbers, and hyphens only.
+          </p>
+        </div>
+      </.form>
+    </section>
     """
   end
 
   attr :label, :string, required: true
+  attr :copy_label, :string, required: true, doc: "the copy button's accessible name"
   attr :value, :string, required: true
 
   defp copiable_field(assigns) do
@@ -859,25 +795,20 @@ defmodule HomelabWeb.SetupLive do
     assigns = assign(assigns, :id, id)
 
     ~H"""
-    <div>
-      <p class="text-[11px] font-semibold text-base-content/50 uppercase tracking-wider mb-1">
-        {@label}
-      </p>
-      <div class="flex items-center gap-2">
-        <code class="flex-1 px-3 py-1.5 rounded-lg bg-base-200 text-xs font-mono text-base-content/80 select-all break-all">
-          {@value}
-        </code>
-        <button
-          type="button"
-          id={@id}
-          phx-hook=".CopyButton"
-          data-copy-text={@value}
-          class="shrink-0 p-1.5 rounded-lg hover:bg-base-200 text-base-content/40 hover:text-base-content/70 transition-colors cursor-pointer"
-          title="Copy to clipboard"
-        >
-          <.icon name="hero-clipboard-document" class="size-4" />
-        </button>
-      </div>
+    <div class="hl-kv-row">
+      <span class="hl-kv-key">{@label}</span>
+      <span class="hl-kv-value"><span class="hl-mono select-all">{@value}</span></span>
+      <button
+        type="button"
+        id={@id}
+        phx-hook=".CopyButton"
+        data-copy-text={@value}
+        class="hl-btn hl-btn-icon"
+        aria-label={@copy_label}
+        title="Copy to clipboard"
+      >
+        <.icon name="hero-clipboard-document" class="hl-icon size-4" />
+      </button>
     </div>
     <script :type={Phoenix.LiveView.ColocatedHook} name=".CopyButton">
       export default {
@@ -886,7 +817,7 @@ defmodule HomelabWeb.SetupLive do
             const text = this.el.dataset.copyText
             navigator.clipboard.writeText(text).then(() => {
               const original = this.el.innerHTML
-              this.el.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" class="size-4 text-success"><path fill-rule="evenodd" d="M16.704 4.153a.75.75 0 0 1 .143 1.052l-8 10.5a.75.75 0 0 1-1.127.075l-4.5-4.5a.75.75 0 0 1 1.06-1.06l3.894 3.893 7.48-9.817a.75.75 0 0 1 1.05-.143Z" clip-rule="evenodd" /></svg>`
+              this.el.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" class="size-4 text-success-text"><path fill-rule="evenodd" d="M16.704 4.153a.75.75 0 0 1 .143 1.052l-8 10.5a.75.75 0 0 1-1.127.075l-4.5-4.5a.75.75 0 0 1 1.06-1.06l3.894 3.893 7.48-9.817a.75.75 0 0 1 1.05-.143Z" clip-rule="evenodd" /></svg>`
               setTimeout(() => { this.el.innerHTML = original }, 1500)
             })
           })
@@ -910,34 +841,15 @@ defmodule HomelabWeb.SetupLive do
 
   defp render_step5(assigns) do
     ~H"""
-    <div id="setup-complete" class="space-y-4 text-center">
-      <div class="flex justify-center">
-        <div class="w-16 h-16 rounded-lg bg-success/20 flex items-center justify-center">
-          <.icon name="hero-check-circle" class="size-8 text-success" />
-        </div>
-      </div>
-      <div>
-        <h2 class="text-xl font-bold text-base-content mb-2">Setup complete!</h2>
-        <p class="text-base-content/60 text-sm">
-          Your Homelab is ready. Here's what was configured:
-        </p>
-      </div>
-      <div class="rounded-lg border border-base-content/10 bg-base-200/50 p-4 text-left text-sm space-y-2">
-        <p><span class="font-medium text-base-content/60">Instance:</span> {@instance_name}</p>
-        <p><span class="font-medium text-base-content/60">Domain:</span> {@base_domain}</p>
-        <p :if={@created_space}>
-          <span class="font-medium text-base-content/60">First space:</span> {@created_space.name}
-        </p>
-      </div>
-      <div class="pt-4">
-        <.link
-          navigate={~p"/"}
-          class="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-primary text-primary-content text-sm font-semibold shadow-md shadow-primary/25 hover:shadow-lg hover:shadow-primary/30 transition-all"
-        >
-          <.icon name="hero-arrow-right" class="size-5" /> Go to Dashboard
-        </.link>
-      </div>
-    </div>
+    <.kv_card id="setup-complete" title="Setup complete" icon="hero-check">
+      <.kv_row id="setup-complete-instance" label="Instance">{@instance_name}</.kv_row>
+      <.kv_row id="setup-complete-domain" label="Domain">
+        <span class="hl-mono">{@base_domain}</span>
+      </.kv_row>
+      <.kv_row :if={@created_space} id="setup-complete-space" label="First space">
+        {@created_space.name}
+      </.kv_row>
+    </.kv_card>
     """
   end
 end
