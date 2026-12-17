@@ -86,6 +86,7 @@ defmodule HomelabWeb do
       import Phoenix.HTML
       # Core UI components
       import HomelabWeb.CoreComponents
+      import HomelabWeb.DesignComponents
       import HomelabWeb.ChartComponents
       import HomelabWeb.Topology
 

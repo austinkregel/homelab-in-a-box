@@ -6,11 +6,21 @@ defmodule HomelabWeb.Layouts do
 
   embed_templates "layouts/*"
 
-  defp notif_dot("error"), do: "bg-error"
-  defp notif_dot("warning"), do: "bg-warning"
-  defp notif_dot("success"), do: "bg-success"
-  defp notif_dot(_info), do: "bg-info"
+  defp notif_dot("error"), do: "bg-[var(--error)]"
+  defp notif_dot("warning"), do: "bg-[var(--warning)]"
+  defp notif_dot("success"), do: "bg-[var(--success)]"
+  defp notif_dot(_info), do: "bg-[var(--info)]"
 
+  @doc """
+  The app shell: the sidebar, then the page in one centred column.
+
+  The sidebar's top holds the mark, the main destinations and the spaces; its foot holds
+  Activity, Settings, the signed-in user with sign-out and notifications, the system status and
+  the theme switch.
+
+  A page about one object renders its `<.context_bar>` in `context`, above the column; a
+  settings page renders its `<.savebar>` in `footer`, under it.
+  """
   attr :flash, :map, required: true, doc: "the map of flash messages"
 
   attr :current_scope, :map,
@@ -23,31 +33,25 @@ defmodule HomelabWeb.Layouts do
   attr :notification_count, :integer, default: 0, doc: "unread notification count"
   attr :notifications, :list, default: [], doc: "recent notifications for the dropdown"
 
+  slot :context, doc: "the page's context bar, above the column"
   slot :inner_block, required: true
+  slot :footer, doc: "the page's save bar, under the column"
 
   def app(assigns) do
     ~H"""
-    <div class="flex h-screen overflow-hidden bg-base-200">
-      <aside class="flex flex-col w-64 shrink-0 bg-base-300">
-        <div class="px-4 py-4">
-          <a href="/" class="flex items-center gap-3">
-            <div class="w-8 h-8 rounded-lg bg-primary/90 flex items-center justify-center">
-              <.icon name="hero-server-stack-solid" class="size-4 text-primary-content" />
-            </div>
+    <div class="hl-frame h-screen overflow-hidden">
+      <aside id="app-sidebar" class="hl-rail flex flex-col gap-0.5 p-3 overflow-y-auto">
+        <div id="sidebar-top" class="flex flex-col gap-0.5">
+          <a href="/" class="hl-row flex-nowrap gap-3 px-1 pt-1 pb-3">
+            <.logo_mark size={32} />
             <div>
-              <span class="font-bold text-sm text-base-content tracking-tight">Homelab</span>
-              <span class="block text-[11px] text-base-content/40 font-medium">
-                Home-Lab-in-a-Box
-              </span>
+              <b>Homelab</b>
+              <div class="hl-subtle">Home-Lab-in-a-Box</div>
             </div>
           </a>
-        </div>
 
-        <nav class="flex-1 px-3 py-2 overflow-y-auto">
-          <p class="px-3 mb-2 text-[10px] font-semibold uppercase tracking-widest text-base-content/25">
-            Main
-          </p>
-          <div class="space-y-0.5">
+          <nav id="sidebar-nav" aria-label="Main" class="flex flex-col gap-0.5">
+            <div class="hl-caps px-3 pb-1">Main</div>
             <.sidebar_link
               path={~p"/"}
               icon="hero-squares-2x2"
@@ -108,53 +112,29 @@ defmodule HomelabWeb.Layouts do
               label="Telemetry"
               active={@page_title == "Telemetry"}
             />
-          </div>
 
-          <div class="mt-5">
-            <div class="flex items-center justify-between px-3 mb-2">
-              <.link
-                navigate={~p"/spaces"}
-                class="text-[10px] font-semibold uppercase tracking-widest text-base-content/25 hover:text-base-content/50 transition-colors"
-              >
-                Spaces
-              </.link>
-              <.link
-                navigate={~p"/spaces"}
-                aria-label="All spaces"
-                class="text-base-content/25 hover:text-base-content/60 transition-colors"
-              >
-                <.icon name="hero-plus-mini" class="size-3.5" />
-              </.link>
-            </div>
-            <div :if={@tenants == []} class="px-3 py-2">
-              <p class="text-xs text-base-content/30 italic">No spaces yet</p>
-            </div>
-            <div :if={@tenants != []} class="space-y-0.5">
-              <.link
-                :for={tenant <- @tenants}
-                navigate={~p"/spaces/#{tenant.id}"}
-                class={[
-                  "flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors",
-                  if(@page_title == tenant.name,
-                    do: "bg-primary/15 text-primary",
-                    else: "text-base-content/60 hover:text-base-content hover:bg-base-content/5"
-                  )
-                ]}
-              >
-                <.icon
-                  name="hero-folder-solid"
-                  class={[
-                    "size-4",
-                    if(@page_title == tenant.name, do: "text-primary", else: "opacity-50")
-                  ]}
-                />
-                <span class="truncate">{tenant.name}</span>
-              </.link>
-            </div>
-          </div>
-        </nav>
+            <.link
+              id="sidebar-spaces"
+              navigate={~p"/spaces"}
+              class="hl-caps px-3 pt-4 pb-1 hover:text-[color:var(--ink)] transition-colors"
+            >
+              Spaces
+            </.link>
+            <p :if={@tenants == []} class="hl-subtle px-3 py-2">No spaces yet</p>
+            <.sidebar_link
+              :for={tenant <- @tenants}
+              path={~p"/spaces/#{tenant.id}"}
+              icon="hero-folder-solid"
+              label={tenant.name}
+              active={@page_title == tenant.name}
+            />
+          </nav>
+        </div>
 
-        <div class="px-3 py-3 border-t border-base-content/5 space-y-1">
+        <div
+          id="sidebar-bottom"
+          class="mt-auto flex flex-col gap-0.5 border-t border-[color:var(--line)] pt-2"
+        >
           <.sidebar_link
             path={~p"/activity"}
             icon="hero-clock"
@@ -167,43 +147,39 @@ defmodule HomelabWeb.Layouts do
             label="Settings"
             active={@page_title == "Settings"}
           />
-          <div :if={@current_user} class="flex items-center gap-3 px-3 py-2">
-            <div class="w-8 h-8 rounded-full bg-primary/20 flex items-center justify-center flex-shrink-0">
-              <span class="text-xs font-bold text-primary">
-                {String.first(@current_user.name || @current_user.email || "?")}
-              </span>
-            </div>
+          <div :if={@current_user} id="sidebar-user" class="hl-row flex-nowrap gap-3 px-3 py-2">
+            <span class="flex size-8 flex-none items-center justify-center rounded-full bg-[var(--primary-soft)] text-xs font-bold text-[color:var(--primary-text)]">
+              {String.first(@current_user.name || @current_user.email || "?")}
+            </span>
             <div class="min-w-0 flex-1">
-              <p class="text-xs font-medium text-base-content truncate">
+              <div class="truncate text-xs font-medium">
                 {@current_user.name || @current_user.email}
-              </p>
+              </div>
               <.link
+                id="sidebar-sign-out"
                 href={~p"/auth/logout"}
-                class="text-[10px] text-base-content/40 hover:text-base-content/60 transition-colors"
+                class="hl-subtle text-[11px] hover:text-[color:var(--ink)] transition-colors"
               >
                 Sign out
               </.link>
             </div>
             <div class="relative" phx-click-away={JS.hide(to: "#notif-dropdown")}>
               <button
+                id="notif-button"
                 type="button"
                 phx-click={JS.toggle(to: "#notif-dropdown")}
-                class="relative flex items-center cursor-pointer"
-                aria-label="Notifications"
+                class="hl-btn hl-btn-icon relative"
+                aria-label={
+                  if @notification_count > 0,
+                    do: "Notifications, #{@notification_count} unread",
+                    else: "Notifications"
+                }
               >
-                <.icon
-                  name="hero-bell"
-                  class={[
-                    "size-5",
-                    if(@notification_count > 0,
-                      do: "text-base-content/70",
-                      else: "text-base-content/40"
-                    )
-                  ]}
-                />
+                <.icon name="hero-bell" class="hl-icon size-5" />
                 <span
                   :if={@notification_count > 0}
-                  class="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-error text-[10px] font-bold text-white flex items-center justify-center"
+                  id="notif-count"
+                  class="absolute top-0.5 right-0.5 h-4 min-w-4 rounded-full bg-[var(--error)] text-center text-[10px] font-bold leading-4 text-[color:var(--base-100)]"
                 >
                   {min(@notification_count, 9)}
                 </span>
@@ -212,23 +188,20 @@ defmodule HomelabWeb.Layouts do
                 id="notif-dropdown"
                 phx-window-keydown={JS.hide(to: "#notif-dropdown")}
                 phx-key="escape"
-                class="hidden absolute bottom-full left-0 mb-2 w-80 max-h-96 overflow-y-auto rounded-xl border border-base-content/10 bg-base-100 shadow-xl z-50"
+                class="hidden absolute bottom-full left-0 z-50 mb-2 max-h-96 w-80 overflow-y-auto rounded-[var(--radius-lg)] border border-[color:var(--line-strong)] bg-[var(--base-100)] shadow-[var(--shadow-overlay)]"
               >
-                <div class="flex items-center justify-between px-4 py-2.5 border-b border-base-content/[0.06]">
-                  <span class="text-sm font-semibold text-base-content">Notifications</span>
+                <div class="flex items-center justify-between border-b border-[color:var(--line)] px-4 py-2.5">
+                  <span class="text-sm font-semibold">Notifications</span>
                   <button
                     :if={@notifications != []}
                     type="button"
                     phx-click="notif-mark-all-read"
-                    class="text-xs text-primary hover:underline cursor-pointer"
+                    class="cursor-pointer text-xs text-[color:var(--primary-text)] hover:underline"
                   >
                     Mark all read
                   </button>
                 </div>
-                <div
-                  :if={@notifications == []}
-                  class="px-4 py-6 text-center text-xs text-base-content/40"
-                >
+                <div :if={@notifications == []} class="hl-subtle px-4 py-6 text-center">
                   No notifications yet.
                 </div>
                 <button
@@ -237,46 +210,41 @@ defmodule HomelabWeb.Layouts do
                   phx-click="notif-open"
                   phx-value-id={n.id}
                   class={[
-                    "w-full text-left px-4 py-3 border-b border-base-content/[0.04] hover:bg-base-content/[0.03] cursor-pointer",
-                    is_nil(n.read_at) && "bg-primary/[0.04]"
+                    "w-full cursor-pointer border-b border-[color:var(--line)] px-4 py-3 text-left hover:bg-[var(--wash)]",
+                    is_nil(n.read_at) && "bg-[var(--primary-soft)]"
                   ]}
                 >
                   <div class="flex items-start gap-2">
-                    <span class={[
-                      "mt-1 w-1.5 h-1.5 rounded-full shrink-0",
-                      notif_dot(n.severity)
-                    ]}>
-                    </span>
+                    <span class={["hl-dot mt-1.5", notif_dot(n.severity)]}></span>
                     <div class="min-w-0">
-                      <p class="text-xs font-semibold text-base-content truncate">{n.title}</p>
-                      <p :if={n.body} class="text-[11px] text-base-content/60 line-clamp-2">
-                        {n.body}
-                      </p>
+                      <p class="truncate text-xs font-semibold">{n.title}</p>
+                      <p :if={n.body} class="hl-muted line-clamp-2 text-[11px]">{n.body}</p>
                     </div>
                   </div>
                 </button>
                 <.link
                   navigate={~p"/activity"}
-                  class="block px-4 py-2.5 text-center text-xs text-primary hover:bg-base-content/[0.03]"
+                  class="block px-4 py-2.5 text-center text-xs text-[color:var(--primary-text)] hover:bg-[var(--wash)]"
                 >
                   View all activity
                 </.link>
               </div>
             </div>
           </div>
-          <div class="flex items-center gap-2.5 px-3 py-1.5">
-            <span class="w-2 h-2 rounded-full bg-success shadow-[0_0_6px_var(--color-success)]">
-            </span>
-            <span class="text-xs font-medium text-base-content/40">System ready</span>
+          <div id="sidebar-status" class="hl-row px-3 py-1">
+            <span class="hl-dot bg-[var(--success)]"></span>
+            <span class="hl-subtle">System ready</span>
           </div>
           <.theme_toggle />
         </div>
       </aside>
 
-      <main class="flex-1 overflow-y-auto min-w-0">
-        <div class="px-6 py-6 lg:px-8 lg:py-6 max-w-7xl mx-auto">
+      <main id="app-main" class="hl-main overflow-y-auto">
+        {render_slot(@context)}
+        <div class="hl-column">
           {render_slot(@inner_block)}
         </div>
+        {render_slot(@footer)}
       </main>
     </div>
 
@@ -329,16 +297,11 @@ defmodule HomelabWeb.Layouts do
     ~H"""
     <.link
       navigate={@path}
-      class={[
-        "flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-colors",
-        if(@active,
-          do: "bg-primary/15 text-primary",
-          else: "text-base-content/60 hover:text-base-content hover:bg-base-content/5"
-        )
-      ]}
+      class="hl-nav transition-colors"
+      aria-current={@active && "page"}
     >
-      <.icon name={@icon} class={["size-5", if(@active, do: "text-primary", else: "opacity-60")]} />
-      <span>{@label}</span>
+      <.icon name={@icon} class="hl-icon size-5" />
+      <span class="truncate">{@label}</span>
     </.link>
     """
   end
@@ -383,37 +346,65 @@ defmodule HomelabWeb.Layouts do
   end
 
   @doc """
-  Provides dark vs light theme toggle based on themes defined in app.css.
+  The theme switch: match the system, light or dark.
+
+  The choice lives in the browser (`localStorage` and the `data-theme` attribute, set by the
+  script in the root layout), so the selected button is marked by CSS on that attribute rather
+  than by server state.
   """
   def theme_toggle(assigns) do
     ~H"""
-    <div class="relative flex flex-row items-center bg-base-content/5 rounded-full">
-      <div class="absolute w-1/3 h-full rounded-full bg-base-content/10 left-0 [[data-theme=light]_&]:left-1/3 [[data-theme=dark]_&]:left-2/3 transition-[left]" />
-
+    <div
+      id="theme-switch"
+      role="group"
+      aria-label="Theme"
+      class="mt-1 flex rounded-full bg-[var(--wash)] p-0.5"
+    >
       <button
-        class="flex items-center justify-center p-2 cursor-pointer w-1/3"
+        id="theme-system"
+        type="button"
+        aria-label="Match the system"
+        class={[
+          theme_button_class(),
+          "[:root:not([data-theme])_&]:bg-[var(--base-100)] [:root:not([data-theme])_&]:text-[color:var(--ink)]"
+        ]}
         phx-click={JS.dispatch("phx:set-theme")}
         data-phx-theme="system"
       >
-        <.icon name="hero-computer-desktop-micro" class="size-3.5 opacity-50 hover:opacity-100" />
+        <.icon name="hero-computer-desktop" class="hl-icon size-3.5" />
       </button>
-
       <button
-        class="flex items-center justify-center p-2 cursor-pointer w-1/3"
+        id="theme-light"
+        type="button"
+        aria-label="Light"
+        class={[
+          theme_button_class(),
+          "[[data-theme=light]_&]:bg-[var(--base-100)] [[data-theme=light]_&]:text-[color:var(--ink)]"
+        ]}
         phx-click={JS.dispatch("phx:set-theme")}
         data-phx-theme="light"
       >
-        <.icon name="hero-sun-micro" class="size-3.5 opacity-50 hover:opacity-100" />
+        <.icon name="hero-sun" class="hl-icon size-3.5" />
       </button>
-
       <button
-        class="flex items-center justify-center p-2 cursor-pointer w-1/3"
+        id="theme-dark"
+        type="button"
+        aria-label="Dark"
+        class={[
+          theme_button_class(),
+          "[[data-theme=dark]_&]:bg-[var(--base-100)] [[data-theme=dark]_&]:text-[color:var(--ink)]"
+        ]}
         phx-click={JS.dispatch("phx:set-theme")}
         data-phx-theme="dark"
       >
-        <.icon name="hero-moon-micro" class="size-3.5 opacity-50 hover:opacity-100" />
+        <.icon name="hero-moon" class="hl-icon size-3.5" />
       </button>
     </div>
     """
+  end
+
+  defp theme_button_class do
+    "flex h-7 flex-1 cursor-pointer items-center justify-center rounded-full " <>
+      "text-[color:var(--ink-subtle)] transition-colors hover:text-[color:var(--ink)]"
   end
 end

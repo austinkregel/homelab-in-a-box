@@ -42,6 +42,7 @@ custom classes must fully style the input
 - Implement **subtle micro-interactions** (e.g., button hover effects, and smooth transitions)
 - Ensure **clean typography, spacing, and layout balance** for a refined, premium look
 - Focus on **delightful details** like hover effects, loading states, and smooth page transitions
+- Pages are built from the HIAB design system: the function components in `HomelabWeb.DesignComponents` (imported everywhere) and the `hl-` classes in `assets/css/hiab.css`. A page about one object passes its `<.context_bar>` in the `context` slot of `Layouts.app` and a settings page its `<.savebar>` in the `footer` slot
 
 
 <!-- usage-rules-start -->
