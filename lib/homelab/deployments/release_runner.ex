@@ -28,7 +28,11 @@ defmodule Homelab.Deployments.ReleaseRunner do
       node back to `:pending` so it re-runs from scratch — which is safe because
       handlers are required to be idempotent.
     * All step/release transitions are compare-and-set, so a duplicate or raced
-      runner no-ops instead of corrupting state.
+      runner no-ops instead of corrupting state. A forward step's transitions are
+      also written only under the lease, so a runner that has lost it records
+      nothing for a step another runner is now running.
+    * A release resumed with a failed step rolls back: the step's failure is
+      written before the rollback starts, and a run can end between the two.
 
   Handler registry: `config :homelab, :release_step_handlers, %{type => module}`.
   Unregistered types fall back to `:default`, then to
@@ -203,6 +207,34 @@ defmodule Homelab.Deployments.ReleaseRunner do
 
   defp drive(release, owner) do
     reclaim_running_steps(release)
+
+    case failed_step(release) do
+      nil -> drive_forward(release, owner)
+      failed -> resume_failed(release, owner, failed)
+    end
+  end
+
+  # A release resumed with a step that failed. The step's `:failed` is written before the
+  # rollback starts (`fail_step/5`, then `roll_back/3`), so a run that raised or died
+  # between the two leaves the release `:provisioning` with that step behind it. Driven
+  # forward, `next_pending_step/1` skips the failed step and runs the one after it. The
+  # failure decides the direction, as it would have in the run that recorded it.
+  defp resume_failed(release, owner, failed) do
+    Logger.warning(
+      "[release] #{release.id} resumed with step #{failed.position} (#{failed.type}) failed; " <>
+        "rolling back"
+    )
+
+    roll_back(release, owner, failed.reason_message)
+  end
+
+  # The first step whose failure rolls the release back. An advisory step's failure does
+  # not, and the release carries on past it.
+  defp failed_step(release) do
+    Enum.find(release.steps, &(&1.status == :failed and not advisory?(&1)))
+  end
+
+  defp drive_forward(release, owner) do
     # planning -> provisioning; no-ops cleanly on resume (already provisioning).
     case Releases.transition_release(release, :provisioning, [:planning]) do
       {:ok, _} ->
@@ -249,14 +281,22 @@ defmodule Homelab.Deployments.ReleaseRunner do
       give_back_stack(release, owner)
     else
       Logger.info(
-        "[release] #{release.id} stood down as #{release.status}; " <>
-          "leaving its work in place for the release that replaced it"
+        "[release] #{release.id} stood down as #{release.status}; #{left_in_place(release)}"
       )
     end
 
     hand_back_lease(release.id, owner)
     :ok
   end
+
+  # `abandon_release/2` is the only writer of a release's `:failed`.
+  defp left_in_place(%Release{status: :superseded}),
+    do: "leaving its work in place for the release that replaced it"
+
+  defp left_in_place(%Release{status: :failed}),
+    do: "it was abandoned, so its work is left in place and nothing is undone"
+
+  defp left_in_place(%Release{}), do: "leaving its work in place"
 
   # The one piece of work a successor cannot converge over: a netns stack this release
   # set aside and has not finished replacing. The previous donor and children are
@@ -332,7 +372,7 @@ defmodule Homelab.Deployments.ReleaseRunner do
             case run_step(step, build_ctx(release), release_id, owner) do
               :ok -> loop(release_id, owner)
               {:error, reason} -> rollback(release_id, owner, reason)
-              {:lease_lost, holder} -> lost_lease(release_id, owner, holder, :step)
+              {:lease_lost, holder, moment} -> lost_lease(release_id, owner, holder, moment)
             end
         end
     end
@@ -350,14 +390,21 @@ defmodule Homelab.Deployments.ReleaseRunner do
     hand_back_lease(release.id, owner)
   end
 
+  # Every step write here is made under the lease (`transition_step/4`'s `:lease`): only
+  # the runner that holds it records anything for a step. Another runner that has taken
+  # the lease has put this step back and is running it itself, so a write from this one
+  # would land on that run. A refused write comes back as `{:lease_lost, holder, moment}`.
   defp run_step(step, ctx, release_id, owner) do
-    case Releases.transition_step(step, :running, [:pending]) do
+    case Releases.transition_step(step, :running, [:pending], lease: owner) do
       # Another writer already advanced this step; let the loop re-read.
       {:noop, _step} ->
         :ok
 
       {:ok, step} ->
         dispatch(handler_for(step.type), step, ctx, release_id, owner)
+
+      {:lease_lost, holder} ->
+        {:lease_lost, holder, :before_step}
     end
   end
 
@@ -367,22 +414,30 @@ defmodule Homelab.Deployments.ReleaseRunner do
     step_ctx = Map.put(ctx, :facts, ReleaseFacts.for_step(step, ctx))
 
     case skip?(handler, step, step_ctx) do
-      {:skip, message} -> skip_step(step, message)
+      {:skip, message} -> skip_step(step, message, owner)
       :run -> execute_step(handler, step, step_ctx, release_id, owner)
     end
   rescue
-    e -> fail_step(step, ctx, e, Exception.message(e))
+    e -> fail_step(step, ctx, e, Exception.message(e), owner)
   end
 
   # A skipped step is never compensated: `compensate_step/2` advances from
   # `:completed` only.
-  defp skip_step(step, message) do
-    case Releases.transition_step(step, :skipped, [:running], reason: {"skipped", message}) do
-      {:ok, skipped} -> Logger.info("[release] skipped #{skipped.type}: #{message}")
-      {:noop, _} -> :ok
-    end
+  defp skip_step(step, message, owner) do
+    case Releases.transition_step(step, :skipped, [:running],
+           reason: {"skipped", message},
+           lease: owner
+         ) do
+      {:ok, skipped} ->
+        Logger.info("[release] skipped #{skipped.type}: #{message}")
+        :ok
 
-    :ok
+      {:noop, _} ->
+        :ok
+
+      {:lease_lost, holder} ->
+        {:lease_lost, holder, :step_result}
+    end
   end
 
   # `Code.ensure_loaded?/1` first: a handler module not yet loaded exports nothing, and
@@ -398,31 +453,37 @@ defmodule Homelab.Deployments.ReleaseRunner do
       {:ok, handle} when is_map(handle) ->
         # Activity entries hang off the compare-and-set, so a resumed or raced runner
         # re-running an idempotent handler writes no second entry.
-        case Releases.transition_step(step, :completed, [:running], handle: handle) do
-          {:ok, completed} -> log_step_completed(completed, ctx)
-          {:noop, _} -> :ok
+        case Releases.transition_step(step, :completed, [:running], handle: handle, lease: owner) do
+          {:ok, completed} ->
+            log_step_completed(completed, ctx)
+            :ok
+
+          {:noop, _} ->
+            :ok
+
+          {:lease_lost, holder} ->
+            {:lease_lost, holder, :step_result}
         end
 
-        :ok
-
       {:error, reason} ->
-        fail_step(step, ctx, reason, format_error(reason))
+        fail_step(step, ctx, reason, format_error(reason), owner)
 
-      {:lease_lost, _holder} = lost ->
-        lost
+      {:lease_lost, holder} ->
+        {:lease_lost, holder, :step}
     end
   end
 
-  # Another runner holds the lease, and that runner owns the release now: it re-runs the
-  # step, and settles or rolls back the release. So this runner records nothing and only
-  # says, loudly, where it was pushed out: inside a step (which was stopped), or as its
-  # step's failure was about to start a rollback (which was not started).
+  # The lease has gone from this runner: another runner holds it and owns the release now
+  # (it re-runs the step, and settles or rolls back the release), or it ran out and was
+  # cleared. So this runner records nothing and only says, loudly, where it was pushed
+  # out: before a step (which was not started), inside a step (which was stopped), as a
+  # step returned (whose result was not recorded), or as its step's failure was about to
+  # start a rollback (which was not started).
   defp lost_lease(release_id, owner, holder, moment) do
     {log, entry} = lost_lease_text(moment)
 
     Logger.error(
-      "[release] #{release_id} lost its lease to #{inspect(holder)} #{log}; " <>
-        "#{owner} stands down"
+      "[release] #{release_id} lost its lease #{log}; #{left_to(holder)}; #{owner} stands down"
     )
 
     release = Releases.get_release(release_id)
@@ -430,37 +491,60 @@ defmodule Homelab.Deployments.ReleaseRunner do
     activity(
       :error,
       "deploy",
-      "#{release_label(release)} release lost its lease #{entry}, and was left to the " <>
-        "lease's holder (#{inspect(holder)})",
+      "#{release_label(release)} release lost its lease #{entry}; #{left_to(holder)}",
       release && release.deployment_id
     )
 
     {:cancel, {:lease_lost, holder}}
   end
 
+  defp left_to(nil), do: "no runner holds the lease now, and the release is left as it is"
+  defp left_to(holder), do: "the release was left to the lease's holder (#{inspect(holder)})"
+
+  defp lost_lease_text(:before_step),
+    do:
+      {"before its next step started; the step was not started",
+       "before its next step started; that step was not started"}
+
   defp lost_lease_text(:step),
     do:
       {"while a step was running; the step was stopped",
        "while a step was running; that step was stopped"}
+
+  defp lost_lease_text(:step_result),
+    do:
+      {"while a step was running; the step's result was not recorded",
+       "while a step was running; that step's result was not recorded"}
 
   defp lost_lease_text(:before_rollback),
     do:
       {"before rolling back a failed step; the rollback was not started",
        "before rolling back a failed step; the rollback was not started"}
 
-  defp fail_step(step, ctx, reason, message) do
-    case Releases.transition_step(step, :failed, [:running], reason: {"error", message}) do
-      {:ok, failed} -> log_step_failed(failed, ctx, reason)
-      {:noop, _} -> :ok
-    end
+  defp fail_step(step, ctx, reason, message, owner) do
+    case Releases.transition_step(step, :failed, [:running],
+           reason: {"error", message},
+           lease: owner
+         ) do
+      {:ok, failed} ->
+        log_step_failed(failed, ctx, reason)
+        advisory_result(step, reason)
 
-    advisory_result(step, reason)
+      {:noop, _} ->
+        advisory_result(step, reason)
+
+      {:lease_lost, holder} ->
+        {:lease_lost, holder, :step_result}
+    end
   end
 
   # `:ok` continues the loop, `{:error, _}` rolls the release back. The step is already
   # recorded as failed either way — the choice here is only what the SAGA does about it.
-  defp advisory_result(%{type: type}, _reason) when type in @advisory_steps, do: :ok
-  defp advisory_result(_step, reason), do: {:error, reason}
+  defp advisory_result(step, reason) do
+    if advisory?(step), do: :ok, else: {:error, reason}
+  end
+
+  defp advisory?(%{type: type}), do: type in @advisory_steps
 
   # --- Lease heartbeat ------------------------------------------------------
 
