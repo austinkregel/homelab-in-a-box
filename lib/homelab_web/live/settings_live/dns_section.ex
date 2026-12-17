@@ -1,8 +1,8 @@
 defmodule HomelabWeb.SettingsLive.DnsSection do
   @moduledoc """
   The DNS & Domains section of Settings: the registrar, the public and internal DNS
-  providers with their credentials, the DNS-01 credential TLS issuance uses, and the
-  host address every record points at.
+  providers with their credentials, the ACME email and DNS-01 credential TLS issuance
+  uses, and the host address every record points at.
   """
   use HomelabWeb, :html
 
@@ -21,6 +21,9 @@ defmodule HomelabWeb.SettingsLive.DnsSection do
   attr :cloudflare_token_set?, :boolean, required: true
   attr :acme_token_set?, :boolean, required: true
   attr :acme_token_source, :atom, required: true
+  attr :acme_email, :string, required: true
+  attr :acme_email_saved?, :boolean, required: true
+  attr :acme_email_error, :string, default: nil
   attr :namecheap_api_user, :string, required: true
   attr :namecheap_api_key_set?, :boolean, required: true
   attr :namecheap_client_ip, :string, required: true
@@ -190,6 +193,30 @@ defmodule HomelabWeb.SettingsLive.DnsSection do
             "Wildcard *.#{Homelab.Config.base_domain()} from Let's Encrypt, issued over DNS-01."
           }
         >
+          <.setting_row
+            id="setting-dns-acme-email"
+            label="ACME email"
+            help="Let's Encrypt registers the certificate account with this address. An account Traefik already holds keeps the address it was registered with."
+          >
+            <input
+              type="email"
+              id="dns-acme-email"
+              name={"dns[#{Homelab.Infrastructure.acme_email_setting()}]"}
+              value={@acme_email}
+              placeholder="you@example.com"
+              aria-label="ACME email"
+              aria-invalid={@acme_email_error && "true"}
+              class="hl-input"
+            />
+            <:note :if={@acme_email_error}>
+              <span id="dns-acme-email-error" class="hl-ink-error">{@acme_email_error}</span>
+            </:note>
+            <:note :if={!@acme_email_error and !@acme_email_saved?}>
+              <.state id="dns-acme-email-missing" tone="warning">
+                Certificates are not requested until this is set.
+              </.state>
+            </:note>
+          </.setting_row>
           <.setting_row
             id="setting-dns-acme-source"
             label="DNS-01 credential"

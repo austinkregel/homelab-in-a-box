@@ -12,8 +12,7 @@ defmodule Homelab.Gateways.TraefikTest do
 
     Application.put_env(:homelab, Homelab.Gateways.Traefik,
       config_dir: tmp_dir,
-      api_url: "http://localhost:#{bypass.port}",
-      acme_email: "test@homelab.local"
+      api_url: "http://localhost:#{bypass.port}"
     )
 
     on_exit(fn ->
