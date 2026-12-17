@@ -83,7 +83,7 @@ defmodule Homelab.Deployments.ReleaseSteps.DeployContainer do
         {:error, reason} ->
           mark_failed(deployment, reason)
 
-          case restore_status_if_running(deployment, previous) do
+          case restore_status_if_running(deployment, previous, reason) do
             :ok ->
               {:error, {:deploy_failed, deployment.id, reason}}
 
@@ -136,7 +136,7 @@ defmodule Homelab.Deployments.ReleaseSteps.DeployContainer do
   # Only for a deployment with no container. One that has a container keeps naming it:
   # every failure here happens before the orchestrator replaces anything (a spec that
   # will not build, an image that will not pull), or else inside a replace, which brings
-  # the old container back before it returns (see `restore_status_if_running/2`). The
+  # the old container back before it returns (see `restore_status_if_running/3`). The
   # failure itself is on the release, the Activity log and the rollback notification.
   defp mark_failed(%{external_id: nil} = deployment, reason) do
     _ = Deployments.update_status(deployment, :failed, error: inspect(reason))
@@ -145,17 +145,23 @@ defmodule Homelab.Deployments.ReleaseSteps.DeployContainer do
 
   defp mark_failed(_deployment, _reason), do: :ok
 
-  # A failed replace stops the previous container and, on DockerEngine, starts it
-  # again before the deploy returns. The stop reaches the Docker event listener, which
-  # marks the row stopped or failed, and nothing else moves it back: the listener's
-  # `start` only moves a `:pending` row, and the reconciler promotes only `:pending` and
-  # `:deploying` rows to `:running`. Without this the previous version would be running
-  # while its row said otherwise, and the ingress invariant, which follows the row, would
-  # keep its route cut.
+  # A failed replace stops the previous container and starts it again before the deploy
+  # returns: DockerEngine restarts the container, Docker Swarm rolls the service back to
+  # its previous spec. The stop reaches the Docker event listener, which marks the row
+  # stopped or failed, and nothing else moves it back: the listener's `start` only moves
+  # a `:pending` row, and the reconciler promotes only `:pending` and `:deploying` rows
+  # to `:running`. Without this the previous version would be running while its row said
+  # otherwise, and the ingress invariant, which follows the row, would keep its route cut.
   #
   # Only once the orchestrator reports the previous container running. One it could not
-  # bring back keeps whatever the listener wrote, which is then true.
-  defp restore_status_if_running(deployment, %{"previous_external_id" => id} = previous)
+  # bring back keeps whatever the listener wrote, which is then true. When the deploy's
+  # own failure already says so, that answer stands: on Swarm, a service whose restart
+  # policy has given up on the previous version has no task left to report, and reads
+  # as running.
+  defp restore_status_if_running(_deployment, _previous, {:previous_not_restored, _, _, _}),
+    do: :ok
+
+  defp restore_status_if_running(deployment, %{"previous_external_id" => id} = previous, _reason)
        when is_binary(id) do
     case orchestrator().get_service(id) do
       {:ok, %{state: :running}} ->
@@ -178,7 +184,7 @@ defmodule Homelab.Deployments.ReleaseSteps.DeployContainer do
     end
   end
 
-  defp restore_status_if_running(_deployment, _previous), do: :ok
+  defp restore_status_if_running(_deployment, _previous, _reason), do: :ok
 
   @doc """
   Gives the deployment back the container it had before this step ran.

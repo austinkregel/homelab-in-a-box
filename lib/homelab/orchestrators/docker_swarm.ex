@@ -28,6 +28,14 @@ defmodule Homelab.Orchestrators.DockerSwarm do
   # successfully, and calling that unhealthy would fail every job-shaped workload.
   @failed_states ~w(failed rejected shutdown orphaned remove)
 
+  # Desired states up to `running`: the tasks Swarm still means to run, which its
+  # orchestrator groups into slots. A task asked to shut down is on its way out.
+  @active_desired_states @starting_states ++ ["running"]
+
+  # How a task ends on its own, as opposed to Swarm shutting it down. Swarm's updater
+  # counts each of these as a failed update when it happens to a task it started.
+  @ended_states ~w(complete failed rejected orphaned)
+
   @impl true
   def driver_id, do: "docker_swarm"
 
@@ -125,17 +133,191 @@ defmodule Homelab.Orchestrators.DockerSwarm do
   #
   # Docker accepts a service NAME anywhere it takes an id, so the name from the spec
   # is enough to find it.
+  #
+  # The deploy returns Swarm's verdict on the update, not just its acceptance: see
+  # `await_update/1`.
   defp converge_existing(spec) do
     require Logger
     Logger.info("[DockerSwarm] Service #{spec.service_name} exists — updating it in place")
 
-    with :ok <- update(spec.service_name, spec),
-         {:ok, service} <- Client.get("/services/#{spec.service_name}") do
-      {:ok, service["ID"] || service["id"]}
-    else
-      {:error, reason} -> {:error, reason}
-      _ -> {:error, :already_exists}
+    with :ok <- update(spec.service_name, spec) do
+      await_update(spec.service_name)
     end
+  end
+
+  # --- Waiting for Swarm's verdict on an update ---
+  #
+  # Posting an update resets the service's `UpdateStatus` (swarmkit
+  # manager/controlapi/service.go, UpdateService). Swarm's updater then sets it to
+  # `updating` and, under `build_update_config/0`, ends it in one of:
+  #
+  #   * `completed`: every task runs the new spec. The deploy succeeded.
+  #   * `rollback_completed`: a new task failed, and Swarm put the previous spec back.
+  #     Swarm can write this before the task it put back is running (on docker 27.5.1
+  #     that task was still `preparing`), so the deploy waits for that task too
+  #     (`await_previous/2`), then fails with why the new one failed.
+  #   * `rollback_paused`: the previous spec failed too. Swarm stops there.
+  #
+  # Any other state ends the deploy with Swarm's state and message, `paused` included.
+  #
+  # No timer of ours: Swarm's updater waits without a limit for each new task to reach
+  # `running` or fail, and counts a task that fails before it ever ran as a failure
+  # whatever its age. A healthchecked task stays `starting` until healthy, so a check
+  # that never passes ends the update when Docker reports the container unhealthy and
+  # the task fails. A task that reaches `running` and then fails counts while the
+  # update's Monitor lasts (5s, Swarm's default). The release runner renews its lease
+  # while this step waits.
+  defp await_update(service) do
+    case read_service(service) do
+      {:ok, current} -> update_verdict(current, current["UpdateStatus"])
+      {:error, reason} -> {:error, {:update_verdict_unknown, service, reason}}
+    end
+  end
+
+  defp update_verdict(%{"ID" => id}, %{"State" => "completed"}), do: {:ok, id}
+
+  defp update_verdict(%{"ID" => id}, %{"State" => state})
+       when state in ["updating", "rollback_started"],
+       do: await_update_again(id)
+
+  defp update_verdict(%{"ID" => id}, %{"State" => "rollback_completed"} = status),
+    do: await_previous(id, status)
+
+  defp update_verdict(%{"ID" => id}, %{"State" => state} = status),
+    do: {:error, {:update_not_completed, id, state, status["Message"]}}
+
+  defp update_verdict(%{"ID" => id} = before, nil), do: await_unstarted(id, before)
+
+  defp update_verdict(%{"ID" => id}, status),
+    do: {:error, {:update_not_completed, id, nil, inspect(status)}}
+
+  # No status yet. Either Swarm's updater has not started, or it never will: it sets a
+  # status only when some task needs replacing, so a change to the service alone (its
+  # labels, or the same spec again) leaves none, for good.
+  #
+  # The tasks say which: a task needs replacing when it does not run the current spec,
+  # or shares its slot with another (swarmkit's isSlotDirty). `_up-to-date` is the
+  # filter Docker's CLI uses to follow an update (cli/command/service/progress); it
+  # applies the updater's own test, `orchestrator.IsTaskDirty`.
+  #
+  # The tasks are read before the service is read again. The updater sets the status
+  # before it touches any task, so a status still unset on the second read means the
+  # tasks were read before the update began.
+  defp await_unstarted(id, before) do
+    with {:ok, tasks} <- list_tasks(%{"service" => [id]}),
+         {:ok, current} <- list_tasks(%{"service" => [id], "_up-to-date" => ["true"]}),
+         {:ok, again} <- read_service(id) do
+      cond do
+        again["UpdateStatus"] != nil or again["Version"] != before["Version"] ->
+          update_verdict(again, again["UpdateStatus"])
+
+        nothing_to_replace?(tasks, current) ->
+          {:ok, id}
+
+        true ->
+          await_update_again(id)
+      end
+    else
+      {:error, reason} -> {:error, {:update_verdict_unknown, id, reason}}
+    end
+  end
+
+  defp nothing_to_replace?(tasks, current) do
+    current_ids = MapSet.new(current, & &1["ID"])
+    active = Enum.filter(tasks, &(&1["DesiredState"] in @active_desired_states))
+
+    Enum.all?(active, &MapSet.member?(current_ids, &1["ID"])) and
+      Enum.all?(Enum.frequencies_by(active, & &1["Slot"]), fn {_slot, n} -> n == 1 end)
+  end
+
+  # Swarm has put the previous spec back. The deploy fails either way; what it reports
+  # depends on whether the previous version is running again.
+  #
+  # Only tasks created since the update started count: task history keeps older ones.
+  # Of those, the ones on the current spec are the previous version's; the others are
+  # the update's, and the ones that ended are why Swarm rolled back. Swarm replaces the
+  # rollback message with "rollback completed", so the reason is read off the tasks.
+  defp await_previous(id, status) do
+    with {:ok, started_at} <- parse_time(status["StartedAt"]),
+         {:ok, tasks} <- list_tasks(%{"service" => [id]}),
+         {:ok, current} <- list_tasks(%{"service" => [id], "_up-to-date" => ["true"]}),
+         {:ok, this_update} <- created_since(tasks, started_at) do
+      current_ids = MapSet.new(current, & &1["ID"])
+
+      {previous, replacement} =
+        Enum.split_with(this_update, &MapSet.member?(current_ids, &1["ID"]))
+
+      rolled_back = {:update_rolled_back, id, ended(replacement)}
+      previous_running = Enum.filter(current, &(&1["DesiredState"] == "running"))
+
+      cond do
+        ended(previous) != [] ->
+          {:error, {:previous_not_restored, id, ended(previous), rolled_back}}
+
+        previous_running != [] and Enum.all?(previous_running, &(task_state(&1) == "running")) ->
+          {:error, rolled_back}
+
+        true ->
+          await_update_again(id)
+      end
+    else
+      {:error, reason} -> {:error, {:update_verdict_unknown, id, reason}}
+    end
+  end
+
+  # Tasks that stopped on their own, each with what Swarm says about why. `shutdown` is
+  # absent: that is Swarm stopping a task, which is how the update and the rollback
+  # retire one.
+  defp ended(tasks) do
+    for task <- tasks, task_state(task) in @ended_states do
+      status = task["Status"] || %{}
+      "#{task["ID"]}: #{task_state(task)}: #{status["Err"] || status["Message"]}"
+    end
+  end
+
+  # Both times come from the manager's clock.
+  defp created_since(tasks, started_at) do
+    Enum.reduce_while(tasks, {:ok, []}, fn task, {:ok, acc} ->
+      case parse_time(task["CreatedAt"]) do
+        {:ok, created_at} -> {:cont, {:ok, acc ++ since(task, created_at, started_at)}}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+  end
+
+  defp since(task, created_at, started_at) do
+    if DateTime.compare(created_at, started_at) == :lt, do: [], else: [task]
+  end
+
+  defp parse_time(value) when is_binary(value) do
+    case DateTime.from_iso8601(value) do
+      {:ok, time, _offset} -> {:ok, time}
+      {:error, reason} -> {:error, {:unreadable_time, value, reason}}
+    end
+  end
+
+  defp parse_time(value), do: {:error, {:unreadable_time, value, :missing}}
+
+  defp read_service(service) do
+    case Client.get("/services/#{service}") do
+      {:ok, %{"ID" => id} = current} when is_binary(id) -> {:ok, current}
+      {:ok, other} -> {:error, {:unexpected_inspect_body, other}}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp list_tasks(filters) do
+    case Client.get("/tasks?filters=#{URI.encode(Jason.encode!(filters))}") do
+      {:ok, tasks} when is_list(tasks) -> {:ok, tasks}
+      {:ok, other} -> {:error, {:unexpected_tasks_body, other}}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # Reads the service again after the interval the release's AwaitHealth step polls at.
+  defp await_update_again(id) do
+    Process.sleep(Application.get_env(:homelab, :await_health_interval_ms, 3_000))
+    await_update(id)
   end
 
   # Every network named in the service payload must already exist as an overlay:
@@ -526,7 +708,8 @@ defmodule Homelab.Orchestrators.DockerSwarm do
     %{
       "Name" => spec.service_name,
       "Labels" => spec.labels,
-      "UpdateConfig" => build_update_config(spec),
+      "UpdateConfig" => build_update_config(),
+      "RollbackConfig" => build_rollback_config(),
       "TaskTemplate" => %{
         "ContainerSpec" => build_container_spec(spec),
         "Resources" => build_resources(spec),
@@ -725,43 +908,24 @@ defmodule Homelab.Orchestrators.DockerSwarm do
     build_service_create_payload(spec)
   end
 
-  @doc false
-  # How Swarm swaps tasks when a service is converged. Docker's default is
-  # `stop-first`: kill the old task, then start the new one — so every config save
-  # costs a gap even when the image is already pulled.
+  # How Swarm swaps tasks when a service is updated: stop the old task, start the new
+  # one, and if the new one fails, put the previous spec back. The old and new task
+  # mount the same data, so they never run at the same time.
   #
-  # `start-first` runs the new task alongside the old and only retires the old once
-  # the new one is up, which with Traefik in front is genuinely zero-downtime. It is
-  # NOT a safe blanket default, for two reasons:
+  # `rollback` is safe only because a converge waits for Swarm's verdict
+  # (`await_update/1`) and fails the deploy on `rollback_completed`. Without that wait,
+  # the previous version would come back healthy and the release's AwaitHealth step
+  # would report it as the new one.
   #
-  #   * WITHOUT A HEALTHCHECK it is worse than stop-first. Swarm treats a task as
-  #     up the moment its process starts, so it would retire the old container while
-  #     the new one is still booting, and Traefik would route to something that
-  #     cannot serve yet. A short honest gap beats a burst of 502s.
-  #
-  #   * A DATASTORE must never overlap. Two MariaDB tasks briefly sharing one volume
-  #     is corruption, not a rolling update. `:service` deployments always stop first.
-  #
-  # FailureAction is left at Docker's `pause` deliberately. `rollback` sounds
-  # appealing, but Swarm would silently revert to the PREVIOUS spec, the service
-  # would go healthy again, and the release saga's AwaitHealth step would see health
-  # and report success — a "successful" deploy still running the old code. A paused,
-  # visibly-failed update is the honest outcome, and the saga's own compensation is
-  # what should decide to roll back.
-  def build_update_config(spec) do
-    %{
-      "Order" => update_order(spec),
-      "Parallelism" => 1,
-      "FailureAction" => "pause"
-    }
+  # Monitor is left at Swarm's default (5s); see `await_update/1` for what it counts.
+  defp build_update_config do
+    %{"Order" => "stop-first", "Parallelism" => 1, "FailureAction" => "rollback"}
   end
 
-  defp update_order(spec) do
-    cond do
-      Map.get(spec, :service_mode, false) -> "stop-first"
-      is_map(Map.get(spec, :health_check)) -> "start-first"
-      true -> "stop-first"
-    end
+  # The rollback stops the failed task before starting the previous one, for the same
+  # reason. Swarm never rolls a rollback back: a rollback that fails pauses.
+  defp build_rollback_config do
+    %{"Order" => "stop-first", "Parallelism" => 1, "FailureAction" => "pause"}
   end
 
   defp maybe_add_mounts(payload, spec) do
@@ -852,11 +1016,13 @@ defmodule Homelab.Orchestrators.DockerSwarm do
   # `:stopped` and `:failed` were unreachable, and the reconciler's convergence saw a
   # healthy workload where there was none. Tasks are consulted first for exactly the
   # reason they are the health source: they describe what is actually up.
+  #
+  # `rollback_completed` says nothing here: the update failed, and the previous spec is
+  # what Swarm runs again. Its tasks say whether that is up.
   defp infer_service_state(service, tasks) do
     update_status = service["UpdateStatus"]
 
     cond do
-      update_status && update_status["State"] == "rollback_completed" -> :failed
       update_status && update_status["State"] == "updating" -> :pending
       task_health(tasks) == :unhealthy -> :failed
       task_health(tasks) == :starting -> :pending
