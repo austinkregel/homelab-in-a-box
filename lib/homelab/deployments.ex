@@ -15,6 +15,7 @@ defmodule Homelab.Deployments do
   alias Homelab.Deployments.Netns
   alias Homelab.Deployments.SpecBuilder
   alias Homelab.Deployments.{Access, Release, ReleaseRunner, Releases}
+  alias Homelab.Deployments.ReleaseSteps.RemovePreviousStack
   alias Homelab.Networking.Hostname
   alias Homelab.Services.ActivityLog
 
@@ -561,38 +562,62 @@ defmodule Homelab.Deployments do
     update_deployment(deployment, %{status: :stopped, external_id: nil})
   end
 
+  @doc """
+  Deploys a deployment's container from its row, replacing the one it has.
+
+  A netns donor with containers living in its namespace is not replaced on its own: that
+  cuts every one of them off (see `Netns`). Its whole stack goes round in a release
+  instead (`redeploy_netns_stack/2`), and this returns once the release is planned.
+
+  A container that an earlier stack swap of this deployment left behind is removed
+  first (`RemovePreviousStack.remove_left_behind/1`), so the deploy cannot take it for
+  an interrupted replace and put it back.
+  """
   @spec start_deployment(Deployment.t()) :: {:ok, Deployment.t()} | {:error, term()}
   def start_deployment(%Deployment{} = deployment) do
     deployment = Repo.preload(deployment, [:tenant, :app_template])
+
+    if hosts_containers?(deployment) do
+      with {:ok, _release} <- redeploy_netns_stack(deployment) do
+        {:ok, get_deployment!(deployment.id)}
+      end
+    else
+      deploy_alone(deployment)
+    end
+  end
+
+  # True when a container lives in this deployment's network namespace: a child whose
+  # row names one.
+  defp hosts_containers?(%Deployment{} = deployment) do
+    deployment
+    |> Netns.children()
+    |> Enum.any?(&is_binary(&1.external_id))
+  end
+
+  defp deploy_alone(deployment) do
     orchestrator = Homelab.Config.orchestrator()
 
-    case SpecBuilder.build(deployment) do
-      {:ok, spec} ->
-        case orchestrator.deploy(spec) do
-          {:ok, external_id} ->
-            case transition_status(
-                   deployment,
-                   :deploying,
-                   [:pending, :deploying, :stopped, :failed],
-                   external_id: external_id
-                 ) do
-              {:ok, _} ->
-                :ok
+    with {:ok, spec} <- SpecBuilder.build(deployment),
+         :ok <- RemovePreviousStack.remove_left_behind([deployment.id]),
+         {:ok, external_id} <- orchestrator.deploy(spec) do
+      case transition_status(
+             deployment,
+             :deploying,
+             [:pending, :deploying, :stopped, :failed],
+             external_id: external_id
+           ) do
+        {:ok, _} ->
+          :ok
 
-              # Already :running — this was a converge, not a cold start. The workload
-              # never stopped, so the status is right as it is; only the id may have
-              # moved (DockerEngine recreates the container on converge).
-              {:noop, _} ->
-                record_external_id(deployment, external_id)
-            end
+        # Already :running — this was a converge, not a cold start. The workload
+        # never stopped, so the status is right as it is; only the id may have
+        # moved (DockerEngine recreates the container on converge).
+        {:noop, _} ->
+          record_external_id(deployment, external_id)
+      end
 
-            {:ok, get_deployment!(deployment.id)}
-
-          {:error, reason} ->
-            update_status(deployment, :failed, error: inspect(reason))
-            {:error, reason}
-        end
-
+      {:ok, get_deployment!(deployment.id)}
+    else
       {:error, reason} ->
         update_status(deployment, :failed, error: inspect(reason))
         {:error, reason}
@@ -673,6 +698,10 @@ defmodule Homelab.Deployments do
   config save (editing one env var blacked the app out for a download).
 
   Safe when stopped/failed: there is simply no existing workload to converge onto.
+
+  Not imperative for a netns donor with containers in its namespace: like
+  `start_deployment/1`, it plans the whole stack's release and returns once it is
+  planned.
   """
   def recreate_deployment(%Deployment{} = deployment) do
     start_deployment(deployment)
