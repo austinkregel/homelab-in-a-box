@@ -8,6 +8,9 @@ defmodule HomelabWeb.DeploymentLive.VolumesTab do
   alias Homelab.Deployments.Access
   alias Homelab.Deployments.SpecBuilder
   alias Homelab.Deployments.VolumeSpec
+  alias Phoenix.LiveView.JS
+
+  @kinds [{"managed", "Managed"}, {"shared", "Shared volume"}, {"bind", "Folder"}]
 
   attr :deployment, :map, required: true
   attr :volumes_edit_mode, :boolean, required: true
@@ -15,288 +18,496 @@ defmodule HomelabWeb.DeploymentLive.VolumesTab do
   attr :known_volumes, :list, required: true
 
   def tab(assigns) do
+    mounts = Access.effective_volumes(assigns.deployment)
+
+    # Each mount keeps its position in the effective list, because that is the index
+    # `start_volumes_edit` gives its editor row and `remove_volume` deletes by.
+    indexed = Enum.with_index(mounts)
+    {folders, named} = Enum.split_with(indexed, fn {vol, _idx} -> VolumeSpec.bind?(vol) end)
+
+    assigns =
+      assign(assigns,
+        app: assigns.deployment.app_template.name,
+        mount_count: length(mounts),
+        named: named,
+        folders: folders,
+        changes: unsaved_changes(assigns.volumes_rows, mounts),
+        kinds: @kinds
+      )
+
     ~H"""
-    <div id="volumes-tab" class="rounded-lg bg-base-100 border border-base-content/5 overflow-hidden">
-      <div class="px-4 py-3 border-b border-base-content/5 flex items-center justify-between">
-        <h3 class="text-sm font-semibold text-base-content">Volumes</h3>
-        <button
-          :if={!@volumes_edit_mode}
-          id="volumes-edit"
-          type="button"
-          phx-click="start_volumes_edit"
-          class="text-xs text-primary hover:underline cursor-pointer"
-        >
-          Edit
-        </button>
-        <button
-          :if={@volumes_edit_mode}
-          id="volumes-cancel"
-          type="button"
-          phx-click="cancel_volumes_edit"
-          class="text-xs text-base-content/50 hover:underline cursor-pointer"
-        >
-          Cancel
-        </button>
-      </div>
-      <div class="p-4">
-        <.form
-          :if={@volumes_edit_mode}
-          for={%{}}
-          as={:volumes}
-          id="volumes-form"
-          phx-change="volumes_changed"
-          phx-submit="save_volumes"
-          class="space-y-3"
-        >
-          <div
-            :for={{vol, idx} <- Enum.with_index(@volumes_rows)}
-            id={"volume-row-#{idx}"}
-            class="flex items-center gap-2"
-          >
-            <%!-- The row posts its KIND, not its Docker mount type. Docker has two
-                  kinds of mount and the operator has three choices, because the two
-                  named-volume rows differ only in whether `source` is set — an
-                  absence, which no control can post. Whichever kind is chosen decides
-                  `type` and `source` together, in `VolumeSpec.apply_kind/1`. --%>
-            <select
-              name={"volumes[#{idx}][kind]"}
-              class="w-36 rounded-lg bg-base-200 border-0 text-xs py-1.5 px-2"
-            >
-              <option value="managed" selected={VolumeSpec.kind(vol) == "managed"}>
-                Managed
-              </option>
-              <option value="shared" selected={VolumeSpec.kind(vol) == "shared"}>
-                Shared volume
-              </option>
-              <option value="bind" selected={VolumeSpec.kind(vol) == "bind"}>Folder</option>
-            </select>
-            <%!-- MANAGED rows name nothing. The name is derived from the mount path,
-                  so the row shows the name it will actually get instead of an empty
-                  box: a free text field here read as an invitation to type one, and
-                  typing one turned the row into a different kind of mount without
-                  saying so. --%>
-            <div
-              :if={VolumeSpec.kind(vol) == "managed"}
-              class="flex-1 min-w-0 truncate rounded-lg bg-base-200/60 text-xs font-mono py-1.5 px-2 text-base-content/50"
-              title="Docker owns this volume and it is named after the mount path"
-            >
-              {managed_volume_name(vol, @deployment)}
-            </div>
-            <%!-- SHARED rows pick an existing volume rather than spelling its name,
-                  because a name that does not match one on this host is not a shared
-                  volume at all — Docker creates an empty one under that name and the
-                  app comes up with no data. The row's own source is always an option,
-                  so a volume the daemon does not list (or did not answer for) is not
-                  dropped by rendering the form. --%>
-            <%!-- Required, so the browser refuses a shared row with nothing picked.
-                  Such a row is indistinguishable from a managed one by the time it
-                  reaches the server — no name means the name is derived — so it would
-                  save as a new empty volume of this deployment's own rather than the
-                  shared one the operator was reaching for. --%>
-            <select
-              :if={VolumeSpec.kind(vol) == "shared"}
-              name={"volumes[#{idx}][source]"}
-              required
-              class="flex-1 min-w-0 rounded-lg bg-base-200 border-0 text-xs font-mono py-1.5 px-2"
-            >
-              <option value="" selected={vol["source"] in [nil, ""]}>
-                Choose a volume…
-              </option>
-              <option
-                :for={name <- shared_volume_options(vol, @known_volumes)}
-                value={name}
-                selected={vol["source"] == name}
-              >
-                {name}
-              </option>
-            </select>
-            <input
-              :if={VolumeSpec.kind(vol) == "bind"}
-              type="text"
-              name={"volumes[#{idx}][source]"}
-              value={vol["source"]}
-              placeholder="/home/you/.homelab/app/data"
-              class="flex-1 min-w-0 rounded-lg bg-base-200 border-0 text-xs font-mono py-1.5 px-2"
-            />
-            <%!-- Carried rather than re-derived: a row is only re-decided when its
-                  name changes, and a form that posted nothing here would hand `save`
-                  a row that looks brand new. --%>
-            <input
-              type="hidden"
-              name={"volumes[#{idx}][borrowed]"}
-              value={to_string(vol["borrowed"] == true)}
-            />
-            <span class="text-[10px] text-base-content/40">→</span>
-            <input
-              type="text"
-              name={"volumes[#{idx}][container_path]"}
-              value={vol["container_path"]}
-              placeholder="/var/www/html/storage"
-              class="flex-1 rounded-lg bg-base-200 border-0 text-xs font-mono py-1.5 px-2"
-            />
-            <input
-              :if={VolumeSpec.kind(vol) != "bind"}
-              type="text"
-              name={"volumes[#{idx}][description]"}
-              value={vol["description"]}
-              placeholder="what it holds (optional)"
-              class="w-40 rounded-lg bg-base-200 border-0 text-xs py-1.5 px-2 text-base-content/60"
-            />
-            <%!-- The hidden input is what makes UNCHECKING work: an unchecked box
-                  posts nothing at all, which is indistinguishable from the field not
-                  being rendered. --%>
-            <label
-              class="flex items-center gap-1.5 text-[11px] text-base-content/60 whitespace-nowrap"
-              title="Mount read-only — the container cannot write through it"
-            >
-              <input type="hidden" name={"volumes[#{idx}][read_only]"} value="false" />
-              <input
-                type="checkbox"
-                name={"volumes[#{idx}][read_only]"}
-                value="true"
-                checked={vol["read_only"] == true}
-                class="rounded border-base-content/20"
-              /> read-only
-            </label>
+    <div id="volumes-tab" class="flex flex-col gap-6">
+      <.page_header id="volumes-header" title="Volumes">
+        <:fact>{@mount_count} {if @mount_count == 1, do: "mount", else: "mounts"}</:fact>
+        <:actions>
+          <%= if @volumes_edit_mode do %>
             <button
+              id="volumes-cancel"
               type="button"
-              phx-click="remove_volume"
-              phx-value-index={idx}
-              class="p-1.5 text-base-content/40 hover:text-error cursor-pointer"
-              aria-label={"Remove volume #{vol["container_path"]}"}
+              class="hl-btn hl-btn-secondary"
+              phx-click="cancel_volumes_edit"
             >
-              <.icon name="hero-trash" class="size-3.5" />
+              Cancel
             </button>
-          </div>
-
-          <p
-            :if={
-              @known_volumes == [] and
-                Enum.any?(@volumes_rows, &(VolumeSpec.kind(&1) == "shared"))
-            }
-            class="text-[11px] text-base-content/50"
-          >
-            This host reported no volumes, so a shared row can only keep the volume it
-            already names.
-          </p>
-
-          <button
-            id="volumes-add"
-            type="button"
-            phx-click="add_volume"
-            class="text-xs text-primary hover:underline cursor-pointer"
-          >
-            + Add volume
-          </button>
-
-          <div class="rounded-lg bg-warning/10 border border-warning/20 px-3 py-2">
-            <p class="text-[11px] text-base-content/70 leading-snug">
-              <strong>Managed</strong>
-              — Docker owns the data in a volume of this deployment's own, named after the
-              mount path. That name is shown, not typed, so <strong>changing the mount path
-              does not move the data</strong>: it mounts a new, empty volume under the new
-              name and leaves the old one behind.
-            </p>
-            <p class="text-[11px] text-base-content/70 leading-snug">
-              <strong>Shared volume</strong>
-              — an existing volume on this host, picked from the list. Any volume can go into
-              any deployment, which is how one media library serves several apps. Switching a
-              row to a different volume does not copy anything; it mounts the other one.
-            </p>
-            <p class="text-[11px] text-base-content/70 leading-snug">
-              <strong>Folder</strong>
-              — mounts a host directory you already have; this is how the pre-homelab stack
-              works. The path is on the <em>host</em>, not inside this container.
-            </p>
-            <p class="text-[11px] text-base-content/70 leading-snug">
-              Saving recreates the container. Removing a row detaches the volume; it does
-              not delete it.
-            </p>
-            <p
-              :if={Enum.any?(@volumes_rows, &(&1["borrowed"] == true))}
-              class="text-[11px] text-base-content/70 leading-snug"
+            <button
+              id="volumes-add"
+              type="button"
+              class="hl-btn hl-btn-secondary"
+              phx-click="add_volume"
             >
-              <strong>Borrowed</strong>
-              — a volume another deployment owns. Pointing the row somewhere else leaves
-              that data untouched, and so does removing the row.
-            </p>
-          </div>
-
-          <.button
-            id="volumes-save"
-            type="submit"
-            label="Save"
-            class="px-4 py-2 rounded-lg bg-primary text-primary-content text-sm font-medium"
-          />
-        </.form>
-
-        <table :if={!@volumes_edit_mode} id="volumes-table" class="w-full text-sm">
-          <thead>
-            <tr class="border-b border-base-content/10">
-              <th class="text-left py-2 font-medium text-base-content/70">Name</th>
-              <th class="text-left py-2 font-medium text-base-content/70">Mount path</th>
-            </tr>
-          </thead>
-          <tbody>
-            <%!-- The name column read `description || container_path`, and a volume
-                  whose description is "" — which is every volume the wizard and the
-                  storage page write — took the empty string, since "" is truthy. The
-                  column was blank for every row on the page. It now says what is
-                  actually mounted: the volume's name, or the host path for a folder
-                  mount, deriving the name the same way SpecBuilder will when the row
-                  does not carry one. --%>
-            <tr
-              :for={vol <- Access.effective_volumes(@deployment)}
-              class="border-b border-base-content/5"
+              <.icon name="hero-plus" class="hl-icon size-4" />Add mount
+            </button>
+          <% else %>
+            <button
+              id="volumes-edit"
+              type="button"
+              class="hl-btn hl-btn-secondary"
+              phx-click="start_volumes_edit"
             >
-              <td class="py-2 font-mono text-base-content/70">
-                {volume_source_name(vol, @deployment)}
-                <span
-                  :if={vol["borrowed"] == true}
-                  class="ml-2 font-sans text-xs text-warning/70"
-                  title="This deployment does not own this data — removing the row detaches it, it does not delete it"
-                >
-                  borrowed
-                </span>
-                <span
-                  :if={vol["description"] not in [nil, ""]}
-                  class="ml-2 font-sans text-xs text-base-content/40"
-                >
-                  {vol["description"]}
-                </span>
-              </td>
-              <td class="py-2 font-mono text-base-content">
-                {vol["container_path"] || vol["target"] || "—"}
-                <span
-                  :if={vol["read_only"] == true}
-                  class="ml-2 font-sans text-xs text-base-content/40"
-                  title="The container cannot write through this mount"
-                >
-                  read-only
-                </span>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-        <p
-          :if={!@volumes_edit_mode and Access.effective_volumes(@deployment) == []}
-          id="volumes-empty"
-          class="text-sm text-base-content/50 py-4"
+              <.icon name="hero-pencil-square" class="hl-icon size-4" />Edit
+            </button>
+            <%!-- Adding happens in the editor, so this opens it with one new row. --%>
+            <button
+              id="volumes-add"
+              type="button"
+              class="hl-btn hl-btn-secondary"
+              phx-click={JS.push("start_volumes_edit") |> JS.push("add_volume")}
+            >
+              <.icon name="hero-plus" class="hl-icon size-4" />Add mount
+            </button>
+          <% end %>
+        </:actions>
+      </.page_header>
+
+      <div
+        :if={!@volumes_edit_mode and @mount_count > 0}
+        id="volumes-table"
+        class="flex flex-col gap-6"
+      >
+        <section :if={@named != []} id="volumes-named">
+          <.section_heading title="Volumes" />
+          <.item_list id="volumes-named-list">
+            <.mount_row
+              :for={{vol, idx} <- @named}
+              vol={vol}
+              idx={idx}
+              deployment={@deployment}
+              app={@app}
+            />
+          </.item_list>
+        </section>
+
+        <section :if={@folders != []} id="volumes-folders">
+          <.section_heading title="Host folders" />
+          <.item_list id="volumes-folders-list">
+            <.mount_row
+              :for={{vol, idx} <- @folders}
+              vol={vol}
+              idx={idx}
+              deployment={@deployment}
+              app={@app}
+            />
+          </.item_list>
+        </section>
+      </div>
+
+      <.empty_state
+        :if={!@volumes_edit_mode and @mount_count == 0}
+        id="volumes-empty"
+        icon="hero-circle-stack"
+        title="No volumes configured"
+      >
+        Files {@app} writes are lost each time its container is recreated.
+      </.empty_state>
+
+      <.form
+        :if={@volumes_edit_mode}
+        for={%{}}
+        as={:volumes}
+        id="volumes-form"
+        phx-change="volumes_changed"
+        phx-submit="save_volumes"
+        class="flex flex-col gap-4"
+      >
+        <.notice
+          :if={
+            @known_volumes == [] and
+              Enum.any?(@volumes_rows, &(VolumeSpec.kind(&1) == "shared"))
+          }
+          id="volumes-none-reported"
+          tone="warning"
+          title="This host reported no volumes"
         >
-          No volumes configured.
-        </p>
+          A shared volume can only keep the volume it already names.
+        </.notice>
+
+        <.item_list :if={@volumes_rows != []} id="volumes-edit-list">
+          <.editor_row
+            :for={{vol, idx} <- Enum.with_index(@volumes_rows)}
+            vol={vol}
+            idx={idx}
+            deployment={@deployment}
+            app={@app}
+            rows={@volumes_rows}
+            known_volumes={@known_volumes}
+            kinds={@kinds}
+          />
+        </.item_list>
+
+        <.empty_state
+          :if={@volumes_rows == []}
+          id="volumes-edit-empty"
+          icon="hero-circle-stack"
+          title="No mounts"
+        >
+          Saving detaches every mount from {@app}. The data stays on this host.
+        </.empty_state>
+
+        <%!-- Rendered here rather than in `Layouts.app`'s footer slot: this component is
+              called inside the page's inner block, which cannot fill the layout's slots.
+              The Save button sits inside the form, so it submits every row. --%>
+        <.savebar id="volumes-savebar" changes={@changes}>
+          <:consequence>
+            <.pill tone="warning">Recreates the container</.pill>
+          </:consequence>
+          <:actions>
+            <button
+              id="volumes-discard"
+              type="button"
+              class="hl-btn"
+              phx-click="cancel_volumes_edit"
+            >
+              Discard
+            </button>
+            <.button
+              id="volumes-save"
+              type="submit"
+              label="Save"
+              class="hl-btn hl-btn-primary"
+            />
+          </:actions>
+        </.savebar>
+      </.form>
+    </div>
+    """
+  end
+
+  attr :vol, :map, required: true
+  attr :idx, :integer, required: true
+  attr :deployment, :map, required: true
+  attr :app, :string, required: true
+
+  defp mount_row(assigns) do
+    bind? = VolumeSpec.bind?(assigns.vol)
+    path = VolumeSpec.normalize(assigns.vol)["container_path"]
+
+    assigns =
+      assign(assigns,
+        bind?: bind?,
+        path: path,
+        sub: mount_sub(assigns.vol, assigns.deployment)
+      )
+
+    ~H"""
+    <.list_item
+      id={"volume-mount-#{@idx}"}
+      tone="subtle"
+      status={if(@bind?, do: "Folder", else: "Volume")}
+      status_icon={if(@bind?, do: "hero-folder-mini", else: "hero-circle-stack-mini")}
+    >
+      <:title><span class="hl-mono">{@path || "—"}</span></:title>
+      <:sub>{@sub}</:sub>
+      <:actions>
+        <.overflow_menu
+          id={"volume-mount-#{@idx}-menu"}
+          label={"Actions for #{@path}"}
+          menu_label={@path}
+        >
+          <:item
+            id={"volume-mount-#{@idx}-edit"}
+            icon="hero-pencil-square"
+            on_click="start_volumes_edit"
+          >
+            Edit mount…
+          </:item>
+          <%!-- Detaching is an edit: it opens the editor without this row, and the
+                save bar confirms it. Removing a mount never deletes its data. --%>
+          <:item
+            id={"volume-mount-#{@idx}-detach"}
+            icon="hero-link-slash"
+            danger
+            on_click={
+              JS.push("start_volumes_edit")
+              |> JS.push("remove_volume", value: %{index: to_string(@idx)})
+            }
+          >
+            Detach from {@app}…
+          </:item>
+        </.overflow_menu>
+      </:actions>
+    </.list_item>
+    """
+  end
+
+  attr :vol, :map, required: true
+  attr :idx, :integer, required: true
+  attr :deployment, :map, required: true
+  attr :app, :string, required: true
+  attr :rows, :list, required: true
+  attr :known_volumes, :list, required: true
+  attr :kinds, :list, required: true
+
+  defp editor_row(assigns) do
+    kind = VolumeSpec.kind(assigns.vol)
+    mounts = Access.effective_volumes(assigns.deployment)
+
+    assigns =
+      assign(assigns,
+        kind: kind,
+        path: assigns.vol["container_path"],
+        new_volume: new_volume_name(assigns.vol, kind, mounts, assigns.deployment),
+        left_behind: left_behind(assigns.rows, mounts, assigns.deployment)
+      )
+
+    ~H"""
+    <div id={"volume-row-#{@idx}"} class="border-t border-[color:var(--line)] first:border-t-0">
+      <.list_item
+        id={"volume-row-#{@idx}-head"}
+        tone="subtle"
+        status={kind_label(@kind)}
+        status_icon={if(@kind == "bind", do: "hero-folder-mini", else: "hero-circle-stack-mini")}
+      >
+        <:title>
+          <span class="hl-mono">{if(blank?(@path), do: "New mount", else: @path)}</span>
+        </:title>
+        <:sub>{kind_label(@kind)}</:sub>
+        <:actions>
+          <.overflow_menu
+            id={"volume-row-#{@idx}-menu"}
+            label={"Actions for #{if(blank?(@path), do: "the new mount", else: @path)}"}
+          >
+            <:item
+              id={"volume-row-#{@idx}-detach"}
+              icon="hero-link-slash"
+              danger
+              on_click="remove_volume"
+              phx-value-index={@idx}
+            >
+              Detach from {@app}…
+            </:item>
+          </.overflow_menu>
+        </:actions>
+      </.list_item>
+
+      <div class="flex max-w-2xl flex-col gap-4 px-4 pb-4 pl-12">
+        <%!-- The row posts its KIND, not its Docker mount type. Docker has two kinds of
+              mount and the operator has three choices, because the two named-volume rows
+              differ only in whether `source` is set — an absence, which no control can
+              post. Whichever kind is chosen decides `type` and `source` together, in
+              `VolumeSpec.apply_kind/1`. --%>
+        <div class="hl-field">
+          <span id={"volume-row-#{@idx}-kind-label"}>Kind</span>
+          <div
+            id={"volume-row-#{@idx}-kind"}
+            class="hl-row flex-nowrap"
+            role="radiogroup"
+            aria-labelledby={"volume-row-#{@idx}-kind-label"}
+          >
+            <label
+              :for={{value, label} <- @kinds}
+              id={"volume-row-#{@idx}-kind-#{value}"}
+              class={[
+                "hl-btn hl-btn-sm hl-btn-secondary",
+                @kind == value && "hl-primary",
+                "has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2",
+                "has-[:focus-visible]:outline-[color:var(--primary-text)]"
+              ]}
+            >
+              <input
+                type="radio"
+                class="sr-only"
+                name={"volumes[#{@idx}][kind]"}
+                value={value}
+                checked={@kind == value}
+              />
+              {label}
+            </label>
+          </div>
+          <span class="hl-subtle">{kind_help(@kind, @app)}</span>
+        </div>
+
+        <%!-- MANAGED rows name nothing. The name is derived from the mount path, so the
+              row shows the name it will actually get instead of an empty box: a free text
+              field here read as an invitation to type one, and typing one turned the row
+              into a different kind of mount without saying so. --%>
+        <div :if={@kind == "managed"} class="hl-field">
+          Volume
+          <span id={"volume-row-#{@idx}-name"} class="hl-mono text-[color:var(--ink)]">
+            {managed_volume_name(@vol, @deployment)}
+          </span>
+        </div>
+
+        <%!-- SHARED rows pick an existing volume rather than spelling its name, because a
+              name that does not match one on this host is not a shared volume at all —
+              Docker creates an empty one under that name and the app comes up with no
+              data. The row's own source is always an option, so a volume the daemon does
+              not list (or did not answer for) is not dropped by rendering the form.
+
+              Required, so the browser refuses a shared row with nothing picked. Such a
+              row is indistinguishable from a managed one by the time it reaches the
+              server — no name means the name is derived — so it would save as a new empty
+              volume of this deployment's own rather than the shared one the operator was
+              reaching for. --%>
+        <label :if={@kind == "shared"} class="hl-field">
+          Volume
+          <select
+            id={"volume-row-#{@idx}-source"}
+            name={"volumes[#{@idx}][source]"}
+            required
+            class="hl-input hl-mono"
+          >
+            <option value="" selected={@vol["source"] in [nil, ""]}>Choose a volume…</option>
+            <option
+              :for={name <- shared_volume_options(@vol, @known_volumes)}
+              value={name}
+              selected={@vol["source"] == name}
+            >
+              {name}
+            </option>
+          </select>
+          <span :if={@vol["borrowed"] == true} class="hl-subtle">
+            Owned by another app. Detaching or re-pointing this mount leaves its data alone.
+          </span>
+        </label>
+
+        <label :if={@kind == "bind"} class="hl-field">
+          Host folder
+          <input
+            id={"volume-row-#{@idx}-source"}
+            type="text"
+            name={"volumes[#{@idx}][source]"}
+            value={@vol["source"]}
+            placeholder="/home/you/.homelab/app/data"
+            class="hl-input hl-mono"
+          />
+        </label>
+
+        <%!-- Carried rather than re-derived: a row is only re-decided when its name
+              changes, and a form that posted nothing here would hand `save` a row that
+              looks brand new. --%>
+        <input
+          type="hidden"
+          name={"volumes[#{@idx}][borrowed]"}
+          value={to_string(@vol["borrowed"] == true)}
+        />
+
+        <label class="hl-field">
+          Mount path
+          <input
+            id={"volume-row-#{@idx}-path"}
+            type="text"
+            name={"volumes[#{@idx}][container_path]"}
+            value={@vol["container_path"]}
+            placeholder="/var/www/html/storage"
+            class="hl-input hl-mono"
+          />
+        </label>
+
+        <.notice
+          :if={@new_volume}
+          id={"volume-row-#{@idx}-new-volume"}
+          tone="warning"
+          title={"#{@app} gets a new, empty volume"}
+        >
+          {@new_volume} is created for {@path}.
+          <%= if @left_behind != [] do %>
+            {Enum.join(@left_behind, ", ")} keeps its data and is no longer mounted.
+          <% end %>
+        </.notice>
+
+        <label :if={@kind != "bind"} class="hl-field">
+          Description
+          <input
+            id={"volume-row-#{@idx}-description"}
+            type="text"
+            name={"volumes[#{@idx}][description]"}
+            value={@vol["description"]}
+            placeholder="What it holds"
+            class="hl-input"
+          />
+        </label>
+
+        <%!-- The hidden input is what makes UNCHECKING work: an unchecked box posts
+              nothing at all, which is indistinguishable from the field not being
+              rendered. The checkbox is the control; the switch beside it is drawn from
+              the row's saved state, which each change event re-renders. --%>
+        <label class="flex items-center justify-between gap-4 cursor-pointer">
+          <span class="hl-field">
+            Read-only <span class="hl-subtle">The container can't write through it.</span>
+          </span>
+          <input type="hidden" name={"volumes[#{@idx}][read_only]"} value="false" />
+          <input
+            id={"volume-row-#{@idx}-read-only"}
+            type="checkbox"
+            role="switch"
+            name={"volumes[#{@idx}][read_only]"}
+            value="true"
+            checked={@vol["read_only"] == true}
+            class="peer sr-only"
+          />
+          <span
+            class={[
+              "hl-switch peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2",
+              "peer-focus-visible:outline-[color:var(--primary-text)]"
+            ]}
+            aria-checked={to_string(@vol["read_only"] == true)}
+            aria-hidden="true"
+          >
+          </span>
+        </label>
       </div>
     </div>
     """
   end
 
+  defp kind_label(kind) do
+    {_value, label} = List.keyfind(@kinds, kind, 0)
+    label
+  end
+
+  defp kind_help("managed", app), do: "A volume of #{app}'s own, named after its mount path."
+
+  defp kind_help("shared", _app),
+    do: "A volume already on this host, which other apps can mount too. Nothing is copied."
+
+  defp kind_help("bind", _app),
+    do: "A folder already on the host. The path is the host's, not the container's."
+
+  # The line under a mount in the list: what is mounted (the volume's name, or the host
+  # path for a folder), then what the stored row says about it.
+  defp mount_sub(vol, deployment) do
+    [
+      if(VolumeSpec.bind?(vol),
+        do: vol["source"] || "—",
+        else: volume_source_name(vol, deployment)
+      ),
+      vol["borrowed"] == true && "Owned by another app",
+      vol["read_only"] == true && "read-only",
+      vol["description"] not in [nil, ""] && vol["description"]
+    ]
+    |> Enum.filter(&is_binary/1)
+    |> Enum.join(" · ")
+  end
+
   # What is actually mounted at a row: the name it carries, or — for a managed row that
   # carries none — the name SpecBuilder will derive, through SpecBuilder itself so the
   # page cannot show a name the deployment does not use.
-  defp volume_source_name(vol, deployment) do
+  defp volume_source_name(vol, deployment), do: volume_name(vol, deployment) || "—"
+
+  defp volume_name(vol, deployment) do
     case vol["source"] do
       source when is_binary(source) and source != "" -> source
-      _ -> derived_volume_name(deployment, vol["container_path"] || vol["path"]) || "—"
+      _ -> derived_volume_name(deployment, vol["container_path"] || vol["path"])
     end
   end
 
@@ -306,6 +517,68 @@ defmodule HomelabWeb.DeploymentLive.VolumesTab do
   # to get wrong.
   defp managed_volume_name(vol, deployment) do
     derived_volume_name(deployment, vol["container_path"]) || "named after the mount path"
+  end
+
+  # The names of the named volumes the deployment mounts now, before this edit is saved.
+  defp mounted_names(mounts, deployment) do
+    mounts
+    |> Enum.reject(&VolumeSpec.bind?/1)
+    |> Enum.map(&volume_name(&1, deployment))
+    |> Enum.reject(&is_nil/1)
+  end
+
+  # A managed row whose derived name is not among the volumes mounted now gets a volume
+  # created for it on save — empty, because the name follows the mount path and nothing
+  # moves the data of the old path into it.
+  defp new_volume_name(vol, "managed", mounts, deployment) do
+    path = vol["container_path"]
+
+    with true <- absolute_path?(path),
+         name when is_binary(name) <- derived_volume_name(deployment, path),
+         false <- name in mounted_names(mounts, deployment) do
+      name
+    else
+      _ -> nil
+    end
+  end
+
+  defp new_volume_name(_vol, _kind, _mounts, _deployment), do: nil
+
+  # Named volumes mounted now that no row of the edit names: saving detaches them, and
+  # their data stays on the host.
+  defp left_behind(rows, mounts, deployment) do
+    named_by_rows =
+      rows
+      |> Enum.reject(&(VolumeSpec.kind(&1) == "bind"))
+      |> Enum.map(&volume_name(&1, deployment))
+
+    Enum.uniq(mounted_names(mounts, deployment) -- named_by_rows)
+  end
+
+  # One name per mount path whose rows differ from what is mounted now, in the order the
+  # paths appear. Rows are compared as `VolumeSpec.normalize/1` stores them, so a field
+  # the editor only displays differently (a kind with no volume picked yet) is not a change.
+  defp unsaved_changes(rows, mounts) do
+    before =
+      Enum.group_by(mounts, &VolumeSpec.normalize(&1)["container_path"], &VolumeSpec.normalize/1)
+
+    now =
+      Enum.group_by(rows, &VolumeSpec.normalize(&1)["container_path"], &VolumeSpec.normalize/1)
+
+    paths =
+      Enum.uniq(
+        Enum.map(mounts, &VolumeSpec.normalize(&1)["container_path"]) ++
+          Enum.map(rows, &VolumeSpec.normalize(&1)["container_path"])
+      )
+
+    for path <- paths, Map.get(before, path) != Map.get(now, path) do
+      cond do
+        not Map.has_key?(now, path) -> "Detach #{path}"
+        is_nil(path) -> "New mount"
+        not Map.has_key?(before, path) -> "Mount #{path}"
+        true -> "Edit #{path}"
+      end
+    end
   end
 
   # The host's volumes plus the one this row already names. A row whose volume the daemon
@@ -328,4 +601,11 @@ defmodule HomelabWeb.DeploymentLive.VolumesTab do
   end
 
   defp derived_volume_name(_deployment, _path), do: nil
+
+  defp absolute_path?(path) when is_binary(path),
+    do: String.starts_with?(path, "/") and String.trim(path) != "/"
+
+  defp absolute_path?(_path), do: false
+
+  defp blank?(value), do: value in [nil, ""]
 end

@@ -325,11 +325,11 @@ defmodule HomelabWeb.DeploymentTabsTest do
 
       assert has_element?(view, "#volumes-form #volume-row-0")
       assert has_element?(view, "#volumes-add")
-      assert has_element?(view, "#volumes-save")
       refute has_element?(view, "#volumes-table")
 
       view |> element("#volumes-add") |> render_click()
       assert has_element?(view, "#volume-row-1")
+      assert has_element?(view, "#volumes-save")
 
       view |> element("#volumes-cancel") |> render_click()
       assert has_element?(view, "#volumes-table")
