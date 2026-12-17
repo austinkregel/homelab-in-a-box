@@ -16,6 +16,8 @@ defmodule HomelabWeb.ActivityLive do
       |> assign(:tenants, tenants)
       |> assign(:activities, activities)
       |> assign(:subjects, subjects_for(activities))
+      |> assign(:warning_count, level_count(activities, :warn))
+      |> assign(:error_count, level_count(activities, :error))
 
     {:ok, socket}
   end
@@ -69,9 +71,18 @@ defmodule HomelabWeb.ActivityLive do
 
   defp level(_activity), do: :info
 
-  defp level_classes(:error), do: {"bg-error/10", "text-error"}
-  defp level_classes(:warn), do: {"bg-warning/10", "text-warning"}
-  defp level_classes(:info), do: {"bg-primary/10", "text-primary"}
+  defp tone(:error), do: "error"
+  defp tone(:warn), do: "warning"
+  defp tone(:info), do: "info"
+
+  defp status_word(:error), do: "Error"
+  defp status_word(:warn), do: "Warning"
+  defp status_word(:info), do: "Info"
+
+  defp level_count(activities, level), do: Enum.count(activities, &(level(&1) == level))
+
+  defp count_label(1, word), do: "1 #{word}"
+  defp count_label(count, word), do: "#{count} #{word}s"
 
   defp action_icon(%{action: action} = activity) when is_binary(action) do
     case level(activity) do
@@ -93,12 +104,16 @@ defmodule HomelabWeb.ActivityLive do
 
   # The trail under the message: where it came from, and which deployment it is about by
   # NAME. Falls back to the raw resource only when the id resolves to nothing — a row
-  # about a deployment that has since been deleted still says what it can.
+  # about a deployment that has since been deleted still says what it can. Then who did it,
+  # when a user did.
   defp context_line(activity, subjects) do
-    [source_label(activity), subject_label(activity, subjects)]
+    [source_label(activity), subject_label(activity, subjects), actor_label(activity)]
     |> Enum.reject(&is_nil/1)
     |> Enum.join(" · ")
   end
+
+  defp actor_label(%{user: %{email: email}}) when is_binary(email), do: email
+  defp actor_label(_activity), do: nil
 
   defp source_label(%{action: action}) when is_binary(action),
     do: action |> String.split(".") |> List.first() |> format_action()
@@ -139,64 +154,41 @@ defmodule HomelabWeb.ActivityLive do
       notification_count={@notification_count}
       notifications={@notifications}
     >
-      <div class="space-y-10">
-        <%!-- Page header --%>
-        <div class="relative overflow-hidden rounded-lg bg-gradient-to-br from-primary/15 via-primary/5 to-transparent border border-primary/10 px-8 py-8">
-          <div class="absolute -top-20 -right-20 w-64 h-64 bg-primary/5 rounded-full blur-3xl"></div>
-          <div class="relative">
-            <div class="flex items-center gap-3 mb-2">
-              <div class="w-10 h-10 rounded-lg bg-primary/20 flex items-center justify-center">
-                <.icon name="hero-clock-solid" class="size-5 text-primary" />
-              </div>
-              <h1 class="text-2xl font-bold text-base-content tracking-tight">Activity Log</h1>
-            </div>
-            <p class="text-sm text-base-content/50 max-w-lg leading-relaxed mt-1">
-              Recent activity across your homelab. Track deployments, backups, and system changes.
-            </p>
-          </div>
-        </div>
+      <div id="activity-page" class="flex flex-col gap-6">
+        <.page_header id="activity-header" title="Activity Log">
+          <:fact><span id="activity-count">{count_label(length(@activities), "event")}</span></:fact>
+          <:fact :if={@warning_count > 0}>
+            <.state id="activity-warnings" tone="warning">
+              {count_label(@warning_count, "warning")}
+            </.state>
+          </:fact>
+          <:fact :if={@error_count > 0}>
+            <.state id="activity-errors" tone="error">{count_label(@error_count, "error")}</.state>
+          </:fact>
+        </.page_header>
 
-        <%!-- Activity timeline --%>
-        <div class="rounded-lg border border-base-content/[0.06] bg-base-100 overflow-hidden">
-          <div :if={@activities == []} class="px-6 py-16 text-center">
-            <div class="mx-auto w-14 h-14 rounded-lg bg-base-200/80 flex items-center justify-center mb-4">
-              <.icon name="hero-bolt" class="size-6 text-base-content/20" />
-            </div>
-            <p class="text-sm font-medium text-base-content/60 mb-1">No activity yet</p>
-            <p class="text-xs text-base-content/35 leading-relaxed max-w-[280px] mx-auto">
-              Activity will appear here as you deploy apps and perform actions.
-            </p>
-          </div>
+        <.empty_state
+          :if={@activities == []}
+          id="activity-empty"
+          icon="hero-clock"
+          title="No activity yet"
+        >
+          Activity will appear here as you deploy apps and perform actions.
+        </.empty_state>
 
-          <div :if={@activities != []} class="divide-y divide-base-content/[0.04]">
-            <div
-              :for={activity <- @activities}
-              class="flex items-start gap-4 px-4 py-3 hover:bg-base-content/[0.02] transition-colors"
-            >
-              <% {icon_bg, icon_fg} = level_classes(level(activity)) %>
-              <div class={[
-                "w-9 h-9 rounded-lg flex items-center justify-center flex-shrink-0 mt-0.5",
-                icon_bg
-              ]}>
-                <.icon name={action_icon(activity)} class={["size-4", icon_fg]} />
-              </div>
-              <div class="min-w-0 flex-1">
-                <p class="text-sm font-medium text-base-content break-words">
-                  {message(activity)}
-                </p>
-                <p class="text-xs text-base-content/50 mt-0.5">
-                  {context_line(activity, @subjects)}
-                  <span :if={activity.user}>
-                    &middot; {activity.user.email}
-                  </span>
-                </p>
-              </div>
-              <span class="text-xs text-base-content/35 flex-shrink-0">
-                {format_relative_time(activity.inserted_at)}
-              </span>
-            </div>
-          </div>
-        </div>
+        <.item_list :if={@activities != []} id="activity-list">
+          <.list_item
+            :for={activity <- @activities}
+            id={"activity-#{activity.id}"}
+            tone={tone(level(activity))}
+            status={status_word(level(activity))}
+            status_icon={action_icon(activity)}
+          >
+            <:title><span class="break-words">{message(activity)}</span></:title>
+            <:sub>{context_line(activity, @subjects)}</:sub>
+            <:meta width="220px">{format_relative_time(activity.inserted_at)}</:meta>
+          </.list_item>
+        </.item_list>
       </div>
     </Layouts.app>
     """

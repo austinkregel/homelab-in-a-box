@@ -18,6 +18,11 @@ defmodule HomelabWeb.TelemetryLive do
   @windows [{"30m", 30}, {"3h", 180}, {"24h", 1440}]
   @point_cap 240
 
+  # Plot geometry in viewBox units: a chart in a half-width card (CPU, Memory) and one in
+  # a third-width card (a disk mount).
+  @half %{width: 518, height: 122, left: 40, top: 8, bottom: 102}
+  @third %{width: 320, height: 110, left: 36, top: 8, bottom: 90}
+
   @impl true
   def mount(_params, _session, socket) do
     if connected?(socket) do
@@ -153,6 +158,16 @@ defmodule HomelabWeb.TelemetryLive do
 
   @impl true
   def render(assigns) do
+    assigns =
+      assign(
+        assigns,
+        :range,
+        range_text([
+          assigns.cpu_series,
+          assigns.mem_series | Enum.map(assigns.disk_series, & &1.series)
+        ])
+      )
+
     ~H"""
     <Layouts.app
       flash={@flash}
@@ -162,227 +177,490 @@ defmodule HomelabWeb.TelemetryLive do
       notification_count={@notification_count}
       notifications={@notifications}
     >
-      <div class="space-y-5">
-        <%!-- Header + window selector --%>
-        <div class="flex items-center justify-between">
-          <div>
-            <h1 class="text-xl font-semibold text-base-content tracking-tight">Telemetry</h1>
-            <p class="text-sm text-base-content/50 mt-0.5">
-              Host, container, and traffic metrics over time.
-            </p>
-          </div>
-          <div class="inline-flex rounded-lg border border-base-content/[0.1] overflow-hidden">
-            <button
+      <div id="telemetry-page" class="flex flex-col gap-6">
+        <.page_header id="telemetry-header" title="Telemetry">
+          <:fact :if={docker_version(@metrics)}>
+            <span id="telemetry-docker-version">Docker {docker_version(@metrics)}</span>
+          </:fact>
+          <:fact :if={containers_line(@metrics)}>
+            <span id="telemetry-containers">{containers_line(@metrics)}</span>
+          </:fact>
+        </.page_header>
+
+        <div class="hl-range">
+          <span id="telemetry-range" class="hl-range-text">
+            <.icon name="hero-calendar" class="hl-icon size-4" />{@range}
+          </span>
+          <.segmented id="telemetry-window" label="Time range">
+            <:option
               :for={{label, minutes} <- @windows}
+              id={"telemetry-window-#{minutes}"}
+              selected={@window_minutes == minutes}
               phx-click="set_window"
               phx-value-minutes={minutes}
-              class={[
-                "px-3 py-1.5 text-sm font-medium transition-colors",
-                if(@window_minutes == minutes,
-                  do: "bg-primary text-primary-content",
-                  else: "text-base-content/60 hover:bg-base-200"
-                )
-              ]}
             >
               {label}
-            </button>
-          </div>
+            </:option>
+          </.segmented>
         </div>
 
         <%= if @metrics do %>
-          <%!-- Host resource trends --%>
-          <div>
-            <h2 class="text-xs font-semibold text-base-content/40 uppercase tracking-wider mb-2">
-              Host resources
-            </h2>
-            <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
-              <.area_chart
-                label="CPU"
+          <section id="telemetry-host">
+            <.section_heading id="telemetry-host-heading" title="Host resources" />
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+              <.percent_card
+                id="telemetry-cpu"
+                title="CPU"
                 series={@cpu_series}
-                color="primary"
-                format={&format_percent/1}
+                geometry={half()}
+                fill="primary-text"
+                range={@range}
+                foot_icon="hero-cpu-chip"
+                foot="Share of host CPU in use"
               />
-              <.area_chart
-                label="Memory"
+              <.percent_card
+                id="telemetry-memory"
+                title="Memory"
                 series={@mem_series}
-                color="info"
-                format={&format_percent/1}
+                geometry={half()}
+                fill="info"
+                range={@range}
+                foot_icon="hero-cube"
+                foot="Share of host memory in use"
               />
             </div>
-          </div>
+          </section>
 
-          <%!-- Disk per mount --%>
-          <div :if={@disk_series != []}>
-            <h2 class="text-xs font-semibold text-base-content/40 uppercase tracking-wider mb-2">
-              Disk usage
-            </h2>
-            <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-              <.area_chart
-                :for={disk <- @disk_series}
-                label={disk.mount}
+          <section :if={@disk_series != []} id="telemetry-disks">
+            <.section_heading id="telemetry-disks-heading" title="Disk usage" />
+            <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 items-start">
+              <.percent_card
+                :for={{disk, index} <- Enum.with_index(@disk_series)}
+                id={"telemetry-disk-#{index}"}
+                title={disk.mount}
                 series={disk.series}
-                color="warning"
-                format={&format_percent/1}
-                height_class="h-24"
+                geometry={third()}
+                fill="info"
+                range={@range}
+                foot_icon="hero-cube"
+                foot="Share of disk in use"
               />
             </div>
-          </div>
-
-          <%!-- Docker host --%>
-          <div class="rounded-lg border border-base-content/[0.06] bg-base-100 p-4">
-            <div class="flex items-center justify-between mb-3">
-              <h2 class="text-xs font-semibold text-base-content/40 uppercase tracking-wider">
-                Docker host
-              </h2>
-              <span class="text-[11px] text-base-content/30">
-                {docker_field(@metrics, "ServerVersion")}
-              </span>
-            </div>
-            <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-3">
-              <.mini_stat label="Running" value={docker_field(@metrics, "ContainersRunning")} />
-              <.mini_stat label="Total" value={docker_field(@metrics, "Containers")} />
-              <.mini_stat label="Stopped" value={docker_field(@metrics, "ContainersStopped")} />
-              <.mini_stat label="Images" value={docker_field(@metrics, "Images")} />
-            </div>
-            <.sparkline
-              :if={@docker_series != []}
-              points={@docker_series}
-              color="success"
-              class="w-full h-10"
-            />
-          </div>
-
-          <%!-- Reverse-proxy traffic --%>
-          <div class="rounded-lg border border-base-content/[0.06] bg-base-100 overflow-hidden">
-            <div class="px-4 py-3 border-b border-base-content/[0.06]">
-              <h2 class="text-xs font-semibold text-base-content/40 uppercase tracking-wider">
-                Reverse-proxy traffic
-              </h2>
-            </div>
-            <%= if @traefik_series == [] do %>
-              <p class="px-4 py-6 text-sm text-base-content/40 text-center">
-                No traffic metrics yet. Traffic appears once Traefik is reachable and serving requests.
-              </p>
-            <% else %>
-              <div class="divide-y divide-base-content/[0.06]">
-                <div :for={svc <- @traefik_series} class="px-4 py-3 flex items-center gap-4">
-                  <div class="flex-1 min-w-0">
-                    <p class="text-sm font-medium text-base-content truncate">{svc.service}</p>
-                    <p class="text-xs text-base-content/40">
-                      {format_count(svc.requests_total)} requests · {format_count(svc.error_count)} errors
-                    </p>
-                  </div>
-                  <div class="w-32 shrink-0">
-                    <.sparkline points={svc.requests_series} color="primary" class="w-full h-8" />
-                  </div>
-                </div>
-              </div>
-            <% end %>
-          </div>
+          </section>
         <% else %>
-          <div class="rounded-lg border border-base-content/[0.06] bg-base-100 p-10 text-center">
-            <.icon name="hero-chart-bar" class="size-8 text-base-content/20 mx-auto mb-3" />
-            <p class="text-sm text-base-content/50">
-              Waiting for the metrics collector to report its first snapshot…
-            </p>
-          </div>
+          <.empty_state
+            id="telemetry-waiting"
+            icon="hero-chart-bar"
+            title="Waiting for the metrics collector to report its first snapshot"
+          >
+            Host, Docker and traffic metrics appear once it does.
+          </.empty_state>
         <% end %>
 
-        <%!-- Docker storage (volumes/images) — from the daemon, since managed
-             volumes aren't mounted into this container and df can't see them. --%>
-        <div class="rounded-lg border border-base-content/[0.06] bg-base-100 overflow-hidden">
-          <div class="px-4 py-3 border-b border-base-content/[0.06] flex items-center justify-between">
-            <div>
-              <h2 class="text-xs font-semibold text-base-content/40 uppercase tracking-wider">
-                Docker storage
-              </h2>
-              <p class="text-[11px] text-base-content/30 mt-0.5">
-                Volumes, images &amp; build cache reported by the Docker daemon.
-              </p>
-            </div>
-            <button
-              phx-click="refresh_docker_disk"
-              class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-base-content/[0.1] text-xs font-medium text-base-content/60 hover:bg-base-200 transition-colors"
-              disabled={@docker_disk == :loading}
+        <section id="telemetry-docker" class="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+          <.kv_card
+            :if={@metrics}
+            id="telemetry-docker-host"
+            title="Docker host"
+            icon="hero-cube"
+            aside={docker_version(@metrics)}
+          >
+            <.kv_row id="telemetry-docker-running" icon="hero-cube" label="Running">
+              {docker_field(@metrics, "ContainersRunning")}
+            </.kv_row>
+            <.kv_row id="telemetry-docker-total" icon="hero-cube" label="Total">
+              {docker_field(@metrics, "Containers")}
+            </.kv_row>
+            <.kv_row id="telemetry-docker-stopped" icon="hero-cube" label="Stopped">
+              {docker_field(@metrics, "ContainersStopped")}
+            </.kv_row>
+            <.kv_row id="telemetry-docker-images" icon="hero-cube" label="Images">
+              {docker_field(@metrics, "Images")}
+            </.kv_row>
+            <div
+              :if={@docker_series != []}
+              id="telemetry-docker-running-trend"
+              class="border-t border-line px-4 py-3"
             >
-              <.icon
-                name="hero-arrow-path"
-                class={["size-3.5", @docker_disk == :loading && "animate-spin"]}
-              /> Refresh
-            </button>
-          </div>
+              <.sparkline points={@docker_series} color="success" class="w-full h-10" />
+            </div>
+          </.kv_card>
 
-          <%= case @docker_disk do %>
-            <% :loading -> %>
-              <p class="px-4 py-6 text-sm text-base-content/40 text-center">
-                Reading Docker disk usage…
-              </p>
-            <% {:ok, df} -> %>
-              <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 p-4">
-                <.mini_stat label="Volumes" value={"#{format_bytes(df.volumes.size)}"} />
-                <.mini_stat label="Images" value={"#{format_bytes(df.images.size)}"} />
-                <.mini_stat label="Containers" value={"#{format_bytes(df.containers.size)}"} />
-                <.mini_stat label="Build cache" value={"#{format_bytes(df.build_cache.size)}"} />
-              </div>
-              <p class="px-4 -mt-1 pb-2 text-[11px] text-base-content/30">
-                {df.volumes.count} volumes · {df.volumes.active} in use · {format_bytes(
-                  df.volumes.reclaimable
-                )} reclaimable (unused)
-              </p>
-              <%= if df.volumes.items == [] do %>
-                <p class="px-4 py-4 text-sm text-base-content/40 text-center">No Docker volumes.</p>
-              <% else %>
-                <div class="max-h-80 overflow-y-auto border-t border-base-content/[0.06] divide-y divide-base-content/[0.06]">
-                  <div :for={vol <- df.volumes.items} class="px-4 py-2.5 flex items-center gap-3">
-                    <span class={[
-                      "w-1.5 h-1.5 rounded-full shrink-0",
-                      if(vol.in_use, do: "bg-success", else: "bg-base-content/20")
-                    ]}>
-                    </span>
-                    <p class="flex-1 min-w-0 text-sm text-base-content truncate" title={vol.name}>
-                      {vol.name}
-                    </p>
-                    <span
-                      :if={!vol.in_use}
-                      class="text-[10px] uppercase tracking-wider text-base-content/30"
-                    >
-                      unused
-                    </span>
-                    <span class="text-sm font-medium text-base-content/70 tabular-nums shrink-0">
-                      {format_bytes(vol.size)}
-                    </span>
-                  </div>
+          <%!-- Volume and image sizes come from the daemon: managed volumes aren't mounted
+                into this container, so df can't see them. --%>
+          <.kv_card id="telemetry-docker-storage" title="Docker storage" icon="hero-circle-stack">
+            <%= case @docker_disk do %>
+              <% :loading -> %>
+                <p id="telemetry-docker-storage-loading" class="hl-subtle px-4 py-3">
+                  Reading Docker disk usage…
+                </p>
+              <% {:ok, df} -> %>
+                <.kv_row id="telemetry-storage-volumes" icon="hero-circle-stack" label="Volumes">
+                  {format_bytes(df.volumes.size)}
+                </.kv_row>
+                <.kv_row id="telemetry-storage-images" icon="hero-circle-stack" label="Images">
+                  {format_bytes(df.images.size)}
+                </.kv_row>
+                <.kv_row
+                  id="telemetry-storage-containers"
+                  icon="hero-circle-stack"
+                  label="Containers"
+                >
+                  {format_bytes(df.containers.size)}
+                </.kv_row>
+                <.kv_row
+                  id="telemetry-storage-build-cache"
+                  icon="hero-circle-stack"
+                  label="Build cache"
+                >
+                  {format_bytes(df.build_cache.size)}
+                </.kv_row>
+              <% {:error, _reason} -> %>
+                <div class="p-3">
+                  <.notice
+                    id="telemetry-docker-storage-error"
+                    tone="error"
+                    title="Docker daemon unavailable"
+                  >
+                    Volume, image and build cache sizes can't be read right now. Refresh once the daemon is reachable.
+                  </.notice>
                 </div>
-              <% end %>
-            <% {:error, _reason} -> %>
-              <p class="px-4 py-6 text-sm text-base-content/40 text-center">
-                Docker daemon unavailable — can't read volume usage right now.
-              </p>
+            <% end %>
+          </.kv_card>
+        </section>
+
+        <section :if={@metrics} id="telemetry-traffic-section">
+          <.section_heading id="telemetry-traffic-heading" title="Reverse-proxy traffic">
+            <:actions>
+              <span :if={@traefik_series != []} id="telemetry-traffic-count" class="hl-subtle">
+                {services_count(@traefik_series)}
+              </span>
+            </:actions>
+          </.section_heading>
+          <%= if @traefik_series == [] do %>
+            <.empty_state
+              id="telemetry-traffic-empty"
+              icon="hero-globe-alt"
+              title="No traffic metrics yet"
+            >
+              Traffic appears once Traefik is reachable and serving requests.
+            </.empty_state>
+          <% else %>
+            <.table_well
+              id="telemetry-traffic"
+              rows={@traefik_series}
+              row_id={&"telemetry-traffic-#{&1.service}"}
+            >
+              <:col :let={svc} label="Service" mono>{svc.service}</:col>
+              <:col :let={svc} label="Trend">
+                <.sparkline points={svc.requests_series} color="info" class="w-32 h-8" />
+              </:col>
+              <:col :let={svc} label="Requests" num>{format_count(svc.requests_total)}</:col>
+              <:col :let={svc} label="Errors" num>{format_count(svc.error_count)}</:col>
+            </.table_well>
           <% end %>
-        </div>
+        </section>
+
+        <section id="telemetry-volumes-section">
+          <.section_heading id="telemetry-volumes-heading" title="Docker volumes">
+            <:actions>
+              <span class="hl-row flex-nowrap gap-3">
+                <span
+                  :if={volume_summary(@docker_disk)}
+                  id="telemetry-volumes-summary"
+                  class="hl-subtle"
+                >
+                  {volume_summary(@docker_disk)}
+                </span>
+                <button
+                  id="telemetry-volumes-refresh"
+                  type="button"
+                  class="hl-btn hl-btn-sm hl-btn-secondary"
+                  phx-click="refresh_docker_disk"
+                  disabled={@docker_disk == :loading}
+                >
+                  <.icon
+                    name="hero-arrow-path"
+                    class={["hl-icon size-3.5", @docker_disk == :loading && "animate-spin"]}
+                  />Refresh
+                </button>
+              </span>
+            </:actions>
+          </.section_heading>
+          <%= case volume_items(@docker_disk) do %>
+            <% [] -> %>
+              <.empty_state
+                id="telemetry-volumes-empty"
+                icon="hero-circle-stack"
+                title="No Docker volumes"
+              >
+                Volumes appear here once an app mounts one.
+              </.empty_state>
+            <% items when is_list(items) -> %>
+              <.table_well
+                id="telemetry-volumes"
+                rows={items}
+                row_id={&"telemetry-volume-#{&1.name}"}
+              >
+                <:col :let={vol} label="Volume">
+                  <span class="hl-row flex-nowrap gap-3">
+                    <span class="hl-mono">{vol.name}</span>
+                    <.state :if={!vol.in_use} tone="subtle">Unused</.state>
+                  </span>
+                </:col>
+                <:col :let={vol} label="Size" num>{format_bytes(vol.size)}</:col>
+              </.table_well>
+            <% nil -> %>
+          <% end %>
+        </section>
       </div>
     </Layouts.app>
     """
   end
 
-  attr :label, :string, required: true
-  attr :value, :any, required: true
+  # A metric card for one percentage series: the newest value, the window's max and min,
+  # and a bar per sample.
+  attr :id, :string, required: true
+  attr :title, :string, required: true
+  attr :series, :list, required: true
+  attr :geometry, :map, required: true
+  attr :fill, :string, required: true, values: ~w(primary-text info)
+  attr :range, :string, required: true
+  attr :foot_icon, :string, required: true
+  attr :foot, :string, required: true
 
-  defp mini_stat(assigns) do
-    # `@value` is already display-ready (a small count or a preformatted string);
-    # rendered verbatim so byte-formatted values aren't mangled by count logic.
+  defp percent_card(assigns) do
+    values = Enum.map(assigns.series, & &1.value)
+
+    assigns =
+      assigns
+      |> assign(:current, format_percent(List.last(values)))
+      |> assign(:max, format_percent(values != [] && Enum.max(values)))
+      |> assign(:min, format_percent(values != [] && Enum.min(values)))
+
     ~H"""
-    <div class="rounded-lg bg-base-200/50 p-3">
-      <p class="text-xs font-semibold text-base-content/40 uppercase tracking-wider">{@label}</p>
-      <p class="text-xl font-bold text-base-content mt-0.5">{@value}</p>
+    <.metric_card id={@id} title={@title} value={@current}>
+      <:figure label="Max">{@max}</:figure>
+      <:figure label="Min">{@min}</:figure>
+      <:chart>
+        <.bar_chart
+          id={"#{@id}-chart"}
+          series={@series}
+          geometry={@geometry}
+          fill={@fill}
+          label={"#{@title}, #{@range}"}
+          tip_label={@title}
+        />
+      </:chart>
+      <:foot icon={@foot_icon}>{@foot}</:foot>
+    </.metric_card>
+    """
+  end
+
+  # One bar per sample in the series' colour at 55%; the hovered bar is drawn at full
+  # strength with its value in a tip. Gridlines and axis labels are SVG; the bars are HTML
+  # laid over the SVG's plot area so each can carry its own hover tip without script. The
+  # SVG keeps its aspect ratio, so percentages of its box are plot units.
+  attr :id, :string, required: true
+  attr :series, :list, required: true
+  attr :geometry, :map, required: true
+  attr :fill, :string, required: true
+  attr :label, :string, required: true
+  attr :tip_label, :string, required: true
+
+  defp bar_chart(%{series: []} = assigns) do
+    ~H"""
+    <p id={@id} class="hl-subtle py-10 text-center">No samples in this window</p>
+    """
+  end
+
+  defp bar_chart(assigns) do
+    %{series: series, geometry: g} = assigns
+    max = series |> Enum.map(& &1.value) |> Enum.max() |> nice_max()
+    n = length(series)
+
+    bars =
+      series
+      |> Enum.with_index()
+      |> Enum.map(fn {point, index} ->
+        %{
+          point: point,
+          height: Float.round(point.value / max * 100, 2),
+          align: tip_align(index, n)
+        }
+      end)
+
+    assigns =
+      assigns
+      |> assign(:g, g)
+      |> assign(:y_ticks, y_ticks(max, g))
+      |> assign(:x_ticks, x_ticks(series, g))
+      |> assign(:bars, bars)
+      |> assign(:overlay, overlay_style(g))
+
+    ~H"""
+    <div id={@id} class="relative">
+      <svg
+        width={@g.width}
+        height={@g.height}
+        viewBox={"0 0 #{@g.width} #{@g.height}"}
+        class="h-auto"
+        role="img"
+        aria-label={@label}
+      >
+        <%= for {y, label} <- @y_ticks do %>
+          <line class="hl-gridline" x1={@g.left} x2={@g.width} y1={y} y2={y} />
+          <text class="hl-axis" x={@g.left - 6} y={y + 4} text-anchor="end">{label}</text>
+        <% end %>
+        <text
+          :for={{x, anchor, label} <- @x_ticks}
+          class="hl-axis"
+          x={x}
+          y={@g.height - 4}
+          text-anchor={anchor}
+        >
+          {label}
+        </text>
+      </svg>
+      <div class="absolute flex items-end gap-px" style={@overlay} aria-hidden="true">
+        <div :for={bar <- @bars} class="group relative h-full min-w-0 flex-1">
+          <div
+            class={[
+              "absolute inset-x-0 bottom-0 rounded-t-[2px] opacity-55 transition-opacity duration-150 group-hover:opacity-100",
+              bar_fill(@fill)
+            ]}
+            style={"height: #{bar.height}%"}
+          >
+          </div>
+          <div class={[
+            "hl-tip pointer-events-none bottom-full mb-2 hidden whitespace-nowrap group-hover:block",
+            bar.align
+          ]}>
+            <div class="mb-0.5 font-semibold text-ink">
+              {format_tip_time(bar.point.recorded_at)}
+            </div>
+            <div class="hl-tip-row">{@tip_label}<b>{format_percent(bar.point.value)}</b></div>
+          </div>
+        </div>
+      </div>
     </div>
     """
   end
+
+  defp half, do: @half
+  defp third, do: @third
+
+  defp bar_fill("primary-text"), do: "bg-[var(--primary-text)]"
+  defp bar_fill("info"), do: "bg-[var(--info)]"
+
+  defp plot_width(g), do: g.width - g.left
+
+  defp y_of(value, max, g), do: Float.round(g.bottom - value / max * (g.bottom - g.top), 1)
+
+  defp y_ticks(max, g) do
+    Enum.map([0, max / 2, max], fn value -> {y_of(value, max, g), "#{trim_number(value)}%"} end)
+  end
+
+  # Five labels spread across the samples, each under the bar it names; fewer samples than
+  # that get one label each. The first and last sit flush with the plot's edges.
+  defp x_ticks(series, g) do
+    n = length(series)
+
+    0..4
+    |> Enum.map(fn k -> round(k * (n - 1) / 4) end)
+    |> Enum.uniq()
+    |> Enum.map(fn index ->
+      {x, anchor} =
+        cond do
+          n > 1 and index == 0 -> {g.left, "start"}
+          n > 1 and index == n - 1 -> {g.width, "end"}
+          true -> {g.left + (index + 0.5) / n * plot_width(g), "middle"}
+        end
+
+      {Float.round(x * 1.0, 1), anchor, format_axis_time(Enum.at(series, index).recorded_at)}
+    end)
+  end
+
+  defp overlay_style(g) do
+    "left: #{pct(g.left, g.width)}%; right: 0; top: #{pct(g.top, g.height)}%; " <>
+      "bottom: #{pct(g.height - g.bottom, g.height)}%"
+  end
+
+  defp pct(part, whole), do: Float.round(part / whole * 100, 3)
+
+  # A tip centred on a bar near either edge would hang off the card, so those tips are
+  # pinned to the bar's own edge instead.
+  defp tip_align(index, n) do
+    cond do
+      index < n * 0.15 -> "left-0"
+      index >= n * 0.85 -> "right-0"
+      true -> "left-1/2 -translate-x-1/2"
+    end
+  end
+
+  # The smallest of 1, 2, 2.5 or 5 times a power of ten that holds the peak, so the
+  # gridlines land on round numbers.
+  defp nice_max(peak) when peak <= 0, do: 1
+
+  defp nice_max(peak) do
+    magnitude = :math.pow(10, Float.floor(:math.log10(peak)))
+    step = Enum.find([1, 2, 2.5, 5, 10], &(&1 * magnitude >= peak))
+    step * magnitude
+  end
+
+  defp trim_number(value) do
+    rounded = Float.round(value * 1.0, 1)
+    if rounded == Float.round(rounded), do: to_string(trunc(rounded)), else: to_string(rounded)
+  end
+
+  # The span from the oldest to the newest sample drawn in any chart. The `limit` on each
+  # series keeps the newest points, so this can be shorter than the selected window.
+  # Samples are stored in UTC, so the range says so.
+  defp range_text(series_list) do
+    case series_list |> Enum.concat() |> Enum.map(& &1.recorded_at) do
+      [] ->
+        "Waiting for the first samples"
+
+      times ->
+        first = Enum.min(times, DateTime)
+        last = Enum.max(times, DateTime)
+        "#{format_range_time(first)} – #{format_range_time(last)} UTC"
+    end
+  end
+
+  defp format_range_time(dt), do: Calendar.strftime(dt, "%b %-d, %H:%M")
+  defp format_tip_time(dt), do: Calendar.strftime(dt, "%b %-d, %H:%M:%S")
+  defp format_axis_time(dt), do: Calendar.strftime(dt, "%H:%M")
 
   # --- Formatting -----------------------------------------------------------
 
   defp docker_field(%{docker: docker}, key) when is_map(docker), do: Map.get(docker, key, "—")
   defp docker_field(_, _), do: "—"
+
+  defp docker_version(%{docker: %{"ServerVersion" => version}})
+       when is_binary(version) and version != "",
+       do: version
+
+  defp docker_version(_metrics), do: nil
+
+  defp containers_line(%{docker: %{"ContainersRunning" => running, "Containers" => total}})
+       when is_integer(running) and is_integer(total),
+       do: "#{running} of #{total} containers running"
+
+  defp containers_line(_metrics), do: nil
+
+  defp services_count([_one]), do: "1 service"
+  defp services_count(services), do: "#{length(services)} services"
+
+  defp volume_items({:ok, df}), do: df.volumes.items
+  defp volume_items(_docker_disk), do: nil
+
+  defp volume_summary({:ok, df}) do
+    "#{df.volumes.count} volumes · #{df.volumes.active} in use · " <>
+      "#{format_bytes(df.volumes.reclaimable)} reclaimable"
+  end
+
+  defp volume_summary(_docker_disk), do: nil
 
   defp format_percent(n) when is_number(n), do: "#{Float.round(n * 1.0, 1)}%"
   defp format_percent(_), do: "—"
