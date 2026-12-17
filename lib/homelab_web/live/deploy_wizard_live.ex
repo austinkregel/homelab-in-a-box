@@ -396,7 +396,7 @@ defmodule HomelabWeb.DeployWizardLive do
            put_flash(
              socket,
              :error,
-             "Couldn't save this image as an app: #{HomelabWeb.ChangesetErrors.to_sentence(changeset)}"
+             "Couldn't save this image as an app: #{Homelab.ChangesetErrors.to_sentence(changeset)}"
            )}
       end
     end
@@ -4561,11 +4561,11 @@ defmodule HomelabWeb.DeployWizardLive do
     end
   end
 
-  # One definition, shared with the deployment page — see `HomelabWeb.ChangesetErrors`.
+  # One definition, shared with the deployment page — see `Homelab.ChangesetErrors`.
   # The copy that lived here printed the raw field name in front of every message, which
   # reads as "network parent id Docker Swarm cannot share a network namespace".
   defp changeset_message(%Ecto.Changeset{} = changeset),
-    do: HomelabWeb.ChangesetErrors.to_sentence(changeset)
+    do: Homelab.ChangesetErrors.to_sentence(changeset)
 
   # The typed reasons `create_and_deploy_release/2` refuses with, in words. Anything
   # else keeps its shape via `inspect/1`.

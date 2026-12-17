@@ -1399,7 +1399,7 @@ defmodule HomelabWeb.DeploymentLive do
       # has ten — and collapsing them all to "Could not save the configuration." is why
       # choosing a network container read as a broken feature rather than a refused one.
       {:error, %Ecto.Changeset{} = changeset} ->
-        {:error, HomelabWeb.ChangesetErrors.to_sentence(changeset)}
+        {:error, Homelab.ChangesetErrors.to_sentence(changeset)}
 
       # The config IS saved — `update_deployment/2` committed before the plan was
       # refused — so this must not read as a failed save, or the operator retypes an

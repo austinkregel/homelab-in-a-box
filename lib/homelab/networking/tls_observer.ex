@@ -49,6 +49,7 @@ defmodule Homelab.Networking.TlsObserver do
 
   import Ecto.Query, only: [from: 2]
 
+  alias Homelab.ChangesetErrors
   alias Homelab.Networking
   alias Homelab.Networking.Domain
   alias Homelab.Repo
@@ -195,23 +196,11 @@ defmodule Homelab.Networking.TlsObserver do
     {{:error, reason}, false}
   end
 
-  defp describe_write_error(%Ecto.Changeset{} = changeset) do
-    changeset
-    |> Ecto.Changeset.traverse_errors(&interpolate/1)
-    |> Enum.flat_map(fn {field, messages} -> Enum.map(messages, &"#{field} #{&1}") end)
-    |> Enum.join(", ")
-  end
+  defp describe_write_error(%Ecto.Changeset{} = changeset),
+    do: ChangesetErrors.to_sentence(changeset)
 
   defp describe_write_error(exception) when is_exception(exception),
     do: Exception.message(exception)
-
-  # Only the keys the message names are interpolated: a cast error's options include
-  # its type, which has no string form.
-  defp interpolate({message, opts}) do
-    Enum.reduce(opts, message, fn {key, value}, acc ->
-      String.replace(acc, "%{#{key}}", fn _ -> to_string(value) end)
-    end)
-  end
 
   # Serving a certificate a browser accepts. A wildcard `*.<base>` covers every
   # subdomain the moment it is issued, so this is also how a subdomain that never had a
