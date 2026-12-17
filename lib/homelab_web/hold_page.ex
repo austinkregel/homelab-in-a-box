@@ -329,7 +329,7 @@ defmodule HomelabWeb.HoldPage do
     <style>#{styles()}#{accent_css(state)}</style>
     </head>
     <body>
-    <main class="card">
+    <main class="panel">
       <div class="mark" aria-hidden="true">#{mark(state)}</div>
       <p class="pill"><span class="dot#{if in_flight?, do: " live", else: ""}"></span>#{escape(title)}</p>
       <h1>#{escape(headline)}</h1>
@@ -354,10 +354,10 @@ defmodule HomelabWeb.HoldPage do
   defp styles do
     """
     :root{color-scheme:light dark;
-    --bg:#f5f7fb;--card:#fff;--ink:#0f131c;--muted:#5b6478;--line:#e5e9f2;--chip:#f8fafd;
+    --bg:#f5f7fb;--panel:#fff;--ink:#0f131c;--muted:#5b6478;--line:#e5e9f2;--chip:#f8fafd;
     --dot:rgba(15,19,28,.07);--shadow:0 24px 60px -32px rgba(16,24,40,.45)}
     @media (prefers-color-scheme:dark){:root{
-    --bg:#11141c;--card:#1a1e28;--ink:#eef1f8;--muted:#98a2b8;--line:#282e3b;--chip:#151922;
+    --bg:#11141c;--panel:#1a1e28;--ink:#eef1f8;--muted:#98a2b8;--line:#282e3b;--chip:#151922;
     --dot:rgba(255,255,255,.045);--shadow:0 24px 60px -28px rgba(0,0,0,.75)}}
     *{box-sizing:border-box}
     body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:28px;
@@ -367,11 +367,11 @@ defmodule HomelabWeb.HoldPage do
     background-size:auto,22px 22px;
     font:16px/1.55 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
     -webkit-font-smoothing:antialiased}
-    .card{position:relative;overflow:hidden;width:100%;max-width:33rem;padding:44px 36px 32px;text-align:center;
-    background:var(--card);border:1px solid var(--line);border-radius:20px;box-shadow:var(--shadow)}
+    .panel{position:relative;overflow:hidden;width:100%;max-width:33rem;padding:44px 36px 32px;text-align:center;
+    background:var(--panel);border:1px solid var(--line);border-radius:20px;box-shadow:var(--shadow)}
     /* A hairline of the state's own colour along the top edge: the first thing that says
        which kind of page this is, before a word has been read. */
-    .card::before{content:"";position:absolute;top:0;left:0;right:0;height:1px;
+    .panel::before{content:"";position:absolute;top:0;left:0;right:0;height:1px;
     background:linear-gradient(90deg,transparent,var(--accent),transparent);opacity:.9}
     .mark{position:relative;margin:0 auto 22px;width:84px;height:84px;color:var(--accent);
     animation:float 4.5s ease-in-out infinite}
@@ -411,7 +411,7 @@ defmodule HomelabWeb.HoldPage do
     .ring{transform-origin:50% 50%;animation:breathe 5.5s ease-in-out infinite;opacity:.45}
     .ring-2{animation-delay:.4s;opacity:.7}
     @keyframes breathe{0%,100%{transform:scale(.88)}50%{transform:scale(1.06)}}
-    @media (max-width:420px){.card{padding:34px 22px 26px}h1{font-size:1.5rem}}
+    @media (max-width:420px){.panel{padding:34px 22px 26px}h1{font-size:1.5rem}}
     @media (prefers-reduced-motion:reduce){
     .mark,.lid,.dot.live,.bar::after,.steam,.ring{animation:none}}
     """
