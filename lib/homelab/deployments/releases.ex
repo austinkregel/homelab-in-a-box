@@ -478,18 +478,39 @@ defmodule Homelab.Deployments.Releases do
   `resource_handle` and passes no `:reason` — `put_reason/2` skips a nil, so the note
   survives the step being completed.
 
+  Also for a step that is waiting on something outside the app, to say what while it
+  waits: `DeployContainer` hands it to the orchestrator as `:on_wait`. A nil note clears
+  the step's note, and only a note: a step's failure reason stays.
+
+  Broadcast on the release topics, so an open release card shows the note as it changes.
+
   Like `record_step_handle/2`: not a CAS (the step is `:running` and owned by this
   runner under a held lease), and a no-op on a bare struct so handlers stay callable in
   unit tests.
   """
   def record_step_note(%ReleaseStep{id: nil}, _note), do: :ok
 
-  def record_step_note(%ReleaseStep{id: id}, note) when is_binary(note) do
+  def record_step_note(%ReleaseStep{id: id} = step, note) when is_binary(note) do
     ReleaseStep
     |> where([s], s.id == ^id)
     |> Repo.update_all(set: [reason_type: "note", reason_message: note, updated_at: naive_now()])
 
-    :ok
+    broadcast_step_changed(step)
+  end
+
+  def record_step_note(%ReleaseStep{id: id} = step, nil) do
+    ReleaseStep
+    |> where([s], s.id == ^id and s.reason_type == "note")
+    |> Repo.update_all(set: [reason_type: nil, reason_message: nil, updated_at: naive_now()])
+
+    broadcast_step_changed(step)
+  end
+
+  defp broadcast_step_changed(%ReleaseStep{release_id: release_id}) do
+    case Repo.get(Release, release_id) do
+      %Release{deployment_id: deployment_id} -> broadcast_release_updated(deployment_id)
+      nil -> :ok
+    end
   end
 
   # --- Lease ----------------------------------------------------------------
