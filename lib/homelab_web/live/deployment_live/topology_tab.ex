@@ -9,21 +9,33 @@ defmodule HomelabWeb.DeploymentLive.TopologyTab do
   attr :siblings, :list, required: true
 
   def tab(assigns) do
+    assigns =
+      assign(assigns,
+        topo: HomelabWeb.Topology.from_deployment(assigns.deployment, assigns.siblings),
+        app_count: app_count(assigns.deployment, assigns.siblings)
+      )
+
     ~H"""
-    <div id="topology-tab" class="space-y-4">
-      <div id="topology-graph" class="rounded-lg bg-base-100 border border-base-content/5 p-4">
-        <h3 class="text-sm font-semibold text-base-content mb-4">Infrastructure Topology</h3>
-        <p class="text-xs text-base-content/40 mb-6">
-          Showing {@deployment.app_template.name} in context with {length(@siblings)} deployment(s) in this space.
-        </p>
-        <% topo = HomelabWeb.Topology.from_deployment(@deployment, @siblings) %>
-        <.topology
-          nodes={topo.nodes}
-          edges={topo.edges}
-          highlight={topo[:highlight]}
-        />
-      </div>
+    <div id="topology-tab" class="flex flex-col gap-6">
+      <.page_header id="topology-header" title="Topology">
+        <:fact>
+          <span id="topology-app-count">
+            {@app_count} {if(@app_count == 1, do: "app", else: "apps")} in {@deployment.tenant.name}
+          </span>
+        </:fact>
+      </.page_header>
+      <.topology
+        id="topology-graph"
+        nodes={@topo.nodes}
+        edges={@topo.edges}
+        highlight={@topo.highlight}
+      />
     </div>
     """
+  end
+
+  # The deployment and every other deployment in its space, counted once each.
+  defp app_count(deployment, siblings) do
+    length([deployment | Enum.reject(siblings, &(&1.id == deployment.id))])
   end
 end
