@@ -85,10 +85,24 @@ defmodule HomelabWeb.SettingsImagesTest do
     end
 
     test "while running: the Danger group disables it", %{conn: conn} do
+      prev_client = Application.get_env(:homelab, :docker_client)
+      Application.put_env(:homelab, :docker_client, Homelab.Mocks.DockerClient)
+
+      on_exit(fn ->
+        if prev_client,
+          do: Application.put_env(:homelab, :docker_client, prev_client),
+          else: Application.delete_env(:homelab, :docker_client)
+      end)
+
+      # No container yet, and removing one succeeds: disabling reports the registry stopped
+      # only when Docker confirms it.
+      stub(Homelab.Mocks.DockerClient, :get, fn _path, _opts -> {:error, {:not_found, %{}}} end)
+      stub(Homelab.Mocks.DockerClient, :delete, fn _path, _opts -> {:ok, %{}} end)
+
       Settings.set("registry_enabled", "true")
       view = open(conn, "registry")
 
-      # Docker is unreachable in this test: the setting alone never makes the pill Running.
+      # The setting alone never makes the pill Running.
       refute has_element?(view, "#registry-state", "Running")
       refute has_element?(view, "#registry-enable")
       assert has_element?(view, "#registry-danger.hl-group-danger #registry-disable")
