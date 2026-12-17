@@ -68,8 +68,8 @@ defmodule HomelabWeb.DomainsLiveTest do
     test "switch back to zones tab", %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/domains")
       render_click(view, "switch_tab", %{"tab" => "records"})
-      html = render_click(view, "switch_tab", %{"tab" => "zones"})
-      assert html =~ "zone(s)"
+      render_click(view, "switch_tab", %{"tab" => "zones"})
+      assert text_of(view, "#zones-count") == "0 zones"
     end
   end
 
@@ -169,8 +169,8 @@ defmodule HomelabWeb.DomainsLiveTest do
     end
 
     test "shows zone count", %{conn: conn} do
-      {:ok, _view, html} = live(conn, ~p"/domains")
-      assert html =~ "1 zone(s)"
+      {:ok, view, _html} = live(conn, ~p"/domains")
+      assert text_of(view, "#zones-count") == "1 zone"
     end
   end
 
@@ -494,14 +494,14 @@ defmodule HomelabWeb.DomainsLiveTest do
 
     test "shows correct record count", %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/domains")
-      html = render_click(view, "switch_tab", %{"tab" => "records"})
-      assert html =~ "2 record(s)"
+      render_click(view, "switch_tab", %{"tab" => "records"})
+      assert text_of(view, "#records-count") == "2 records"
     end
 
     test "delete button present for each record", %{conn: conn, record_a: record} do
       {:ok, view, _html} = live(conn, ~p"/domains")
       render_click(view, "switch_tab", %{"tab" => "records"})
-      assert has_element?(view, "button[phx-click='delete_record'][phx-value-id='#{record.id}']")
+      assert has_element?(view, "#record-#{record.id}-delete[phx-value-id='#{record.id}']")
     end
   end
 
@@ -546,8 +546,8 @@ defmodule HomelabWeb.DomainsLiveTest do
 
     test "shows domain count", %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/domains")
-      html = render_click(view, "switch_tab", %{"tab" => "domains"})
-      assert html =~ "domain(s)"
+      render_click(view, "switch_tab", %{"tab" => "domains"})
+      assert text_of(view, "#domains-count") == "1 domain"
     end
 
     test "shows zone name for linked domain", %{conn: conn} do
@@ -694,18 +694,15 @@ defmodule HomelabWeb.DomainsLiveTest do
     end
 
     test "shows correct zone count for multiple zones", %{conn: conn} do
-      {:ok, _view, html} = live(conn, ~p"/domains")
-      assert html =~ "3 zone(s)"
+      {:ok, view, _html} = live(conn, ~p"/domains")
+      assert text_of(view, "#zones-count") == "3 zones"
     end
 
     test "each zone has a delete button", %{conn: conn, zones: zones} do
       {:ok, view, _html} = live(conn, ~p"/domains")
 
       for zone <- zones do
-        assert has_element?(
-                 view,
-                 "button[phx-click='delete_zone'][phx-value-id='#{zone.id}']"
-               )
+        assert has_element?(view, "#zone-#{zone.id}-delete[phx-value-id='#{zone.id}']")
       end
     end
   end
@@ -773,8 +770,8 @@ defmodule HomelabWeb.DomainsLiveTest do
 
     test "shows 3 record count", %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/domains")
-      html = render_click(view, "switch_tab", %{"tab" => "records"})
-      assert html =~ "3 record(s)"
+      render_click(view, "switch_tab", %{"tab" => "records"})
+      assert text_of(view, "#records-count") == "3 records"
     end
   end
 
@@ -858,7 +855,7 @@ defmodule HomelabWeb.DomainsLiveTest do
     end
 
     test "says how old the reading is", %{conn: conn} do
-      assert render(mounted_on_domains_tab(conn)) =~ "checked just now"
+      assert render(mounted_on_domains_tab(conn)) =~ "Checked just now"
     end
 
     # A stored status with no age cannot be acted on, and "we have not looked" is not
@@ -874,7 +871,7 @@ defmodule HomelabWeb.DomainsLiveTest do
       view = mounted_on_domains_tab(conn)
 
       assert has_element?(view, "#domain-apex-example-org [data-tls-status='untracked']")
-      assert render(view) =~ "no domain record"
+      assert render(view) =~ "No domain record"
     end
 
     # The point of storing it. A page view is a read, and 19 rows must not become 19
@@ -929,13 +926,23 @@ defmodule HomelabWeb.DomainsLiveTest do
     end
 
     test "shows domain count for multiple domains", %{conn: conn} do
-      assert render(mounted_on_domains_tab(conn)) =~ "domain(s)"
+      assert text_of(mounted_on_domains_tab(conn), "#domains-count") == "3 domains"
     end
   end
 
   defp mounted_on_domains_tab(conn) do
     {:ok, view, _html} = live(conn, ~p"/domains?tab=domains")
     view
+  end
+
+  defp text_of(view, selector) do
+    view
+    |> element(selector)
+    |> render()
+    |> LazyHTML.from_fragment()
+    |> LazyHTML.text()
+    |> String.split()
+    |> Enum.join(" ")
   end
 
   # The probes run in a task off the LiveView process, so the first render can honestly

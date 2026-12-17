@@ -328,6 +328,7 @@ defmodule HomelabWeb.DomainsLive do
     socket
     |> assign(:zones, zones)
     |> assign(:domains, domains)
+    |> assign(:tls_tally, Enum.frequencies_by(domains, &tls_tone(tls_state(&1.tls))))
     |> assign(:dns_records, all_records)
     |> assign(:deployments_without_domain, deployments_without_domain)
   end
@@ -407,732 +408,445 @@ defmodule HomelabWeb.DomainsLive do
       notification_count={@notification_count}
       notifications={@notifications}
     >
-      <div class="space-y-8">
-        <%!-- Page header --%>
-        <div class="relative overflow-hidden rounded-2xl bg-gradient-to-br from-primary/15 via-primary/5 to-transparent border border-primary/10 px-8 py-8">
-          <div class="absolute -top-20 -right-20 w-64 h-64 bg-primary/5 rounded-full blur-3xl"></div>
-          <div class="relative flex items-start justify-between">
-            <div>
-              <div class="flex items-center gap-3 mb-2">
-                <div class="w-10 h-10 rounded-xl bg-primary/20 flex items-center justify-center">
-                  <.icon name="hero-globe-alt-solid" class="size-5 text-primary" />
-                </div>
-                <h1 class="text-2xl font-bold text-base-content tracking-tight">
-                  Domains & DNS
-                </h1>
-              </div>
-              <p class="text-sm text-base-content/50 max-w-lg leading-relaxed mt-1">
-                Manage DNS zones, domain assignments, and DNS records across public and internal providers.
-              </p>
-            </div>
+      <.page_header id="domains-header" title="Domains & DNS">
+        <:fact :if={@active_tab == "zones"}>
+          <span id="zones-count">{count_label(length(@zones), "zone")}</span>
+        </:fact>
+        <:fact :if={@active_tab == "domains"}>
+          <span id="domains-count">{count_label(length(@domains), "domain")}</span>
+        </:fact>
+        <:fact :if={@active_tab == "domains" and Map.get(@tls_tally, "success", 0) > 0}>
+          <.state id="domains-valid" tone="success">
+            {Map.get(@tls_tally, "success")} valid
+          </.state>
+        </:fact>
+        <:fact :if={@active_tab == "domains" and Map.get(@tls_tally, "warning", 0) > 0}>
+          <.state id="domains-expiring" tone="warning">
+            {Map.get(@tls_tally, "warning")} expiring
+          </.state>
+        </:fact>
+        <:fact :if={@active_tab == "domains" and Map.get(@tls_tally, "error", 0) > 0}>
+          <.state id="domains-failing" tone="error">
+            {Map.get(@tls_tally, "error")} failing
+          </.state>
+        </:fact>
+        <:fact :if={@active_tab == "records"}>
+          <span id="records-count">{count_label(length(@dns_records), "record")}</span>
+        </:fact>
+        <:actions>
+          <div class="hl-row flex-nowrap">
+            <%= case @active_tab do %>
+              <% "zones" -> %>
+                <button
+                  id="sync-registrar"
+                  type="button"
+                  phx-click="sync_registrar"
+                  disabled={@syncing}
+                  class="hl-btn hl-btn-secondary"
+                >
+                  <.icon
+                    name="hero-arrow-path"
+                    class={["hl-icon size-4", @syncing && "animate-spin"]}
+                  />{if @syncing, do: "Syncing…", else: "Sync from registrar"}
+                </button>
+                <button
+                  id="add-zone"
+                  type="button"
+                  phx-click="open_add_zone"
+                  class="hl-btn hl-btn-primary hl-btn-lifted"
+                >
+                  <.icon name="hero-plus" class="hl-icon size-4" />Add zone
+                </button>
+              <% "domains" -> %>
+                <button
+                  :if={@domains != []}
+                  id="recheck-tls"
+                  type="button"
+                  phx-click="recheck_tls"
+                  disabled={@rechecking}
+                  class="hl-btn hl-btn-secondary"
+                >
+                  <.icon
+                    name="hero-arrow-path"
+                    class={["hl-icon size-4", @rechecking && "animate-spin"]}
+                  />{if @rechecking, do: "Checking…", else: "Re-check TLS"}
+                </button>
+                <button
+                  id="add-domain"
+                  type="button"
+                  phx-click="open_add_domain"
+                  class="hl-btn hl-btn-primary hl-btn-lifted"
+                >
+                  <.icon name="hero-plus" class="hl-icon size-4" />Add domain
+                </button>
+              <% "records" -> %>
+                <button
+                  id="add-record"
+                  type="button"
+                  phx-click="open_add_record"
+                  class="hl-btn hl-btn-primary hl-btn-lifted"
+                >
+                  <.icon name="hero-plus" class="hl-icon size-4" />Add record
+                </button>
+            <% end %>
           </div>
-        </div>
+        </:actions>
+      </.page_header>
 
-        <%!-- Tab navigation --%>
-        <div class="flex items-center gap-1 rounded-xl bg-base-200/60 p-1 w-fit">
-          <button
+      <div>
+        <.segmented id="domains-sections" label="Section" hang>
+          <:option
             :for={tab <- ~w(zones domains records)}
-            type="button"
+            id={"tab-#{tab}"}
+            selected={@active_tab == tab}
             phx-click="switch_tab"
             phx-value-tab={tab}
-            class={[
-              "px-4 py-2 rounded-lg text-sm font-medium transition-all duration-200 cursor-pointer",
-              if(@active_tab == tab,
-                do: "bg-base-100 text-base-content shadow-sm",
-                else: "text-base-content/50 hover:text-base-content/70"
-              )
-            ]}
           >
             {tab_label(tab)}
-          </button>
-        </div>
-
-        <%!-- Tab content --%>
-        <div>
-          <%= case @active_tab do %>
-            <% "zones" -> %>
-              <.zones_tab
-                zones={@zones}
-                syncing={@syncing}
-              />
-            <% "domains" -> %>
-              <.domains_tab domains={@domains} rechecking={@rechecking} />
-            <% "records" -> %>
-              <.records_tab dns_records={@dns_records} />
-          <% end %>
-        </div>
-
-        <%!-- Modals --%>
-        <.modal
-          :if={@show_modal == :add_zone}
-          title={if @editing_zone_id, do: "Edit DNS Zone", else: "Add DNS Zone"}
-          subtitle={
-            if @editing_zone_id,
-              do: "Change who answers for this zone",
-              else: "Create a new DNS zone for domain management"
-          }
-          icon="hero-server-stack"
-          on_close="close_modal"
-        >
-          <.form for={@modal_form} id="add-zone-form" phx-submit="save_zone" class="space-y-4">
-            <div>
-              <label class="block text-sm font-medium text-base-content/70 mb-1.5">
-                Zone Name
-              </label>
-              <.input
-                field={@modal_form[:name]}
-                type="text"
-                placeholder="example.com"
-                required
-                disabled={@editing_zone_id != nil}
-                class="w-full rounded-lg bg-base-200 border-0 text-sm text-base-content py-2.5 px-3 focus:ring-2 focus:ring-primary/50 disabled:opacity-60"
-              />
-              <p :if={@editing_zone_id} class="mt-1.5 text-xs text-base-content/50">
-                Every record and domain in this zone is scoped to its name, so renaming it
-                means recreating them. Delete and re-add the zone to use a different name.
-              </p>
-            </div>
-            <div>
-              <label class="block text-sm font-medium text-base-content/70 mb-1.5">
-                Provider
-              </label>
-              <select
-                name="zone[provider]"
-                class="w-full rounded-lg bg-base-200 border-0 text-sm text-base-content py-2.5 px-3 focus:ring-2 focus:ring-primary/50"
-              >
-                <option value="manual" selected={@modal_form[:provider].value == "manual"}>
-                  Manual
-                </option>
-                <option value="cloudflare" selected={@modal_form[:provider].value == "cloudflare"}>
-                  Cloudflare
-                </option>
-              </select>
-              <p :if={@editing_zone_id} class="mt-1.5 text-xs text-base-content/50">
-                Changing the provider marks the zone unsynced — what the old provider had
-                published says nothing about the new one.
-              </p>
-            </div>
-            <div :if={@editing_zone_id}>
-              <label class="block text-sm font-medium text-base-content/70 mb-1.5">
-                Provider zone ID
-              </label>
-              <.input
-                field={@modal_form[:provider_zone_id]}
-                type="text"
-                placeholder="The provider's own identifier for this zone"
-                class="w-full rounded-lg bg-base-200 border-0 text-sm text-base-content py-2.5 px-3 focus:ring-2 focus:ring-primary/50"
-              />
-            </div>
-            <.modal_actions />
-          </.form>
-        </.modal>
-
-        <.modal
-          :if={@show_modal == :add_domain}
-          title="Add Domain"
-          subtitle="Assign a domain to a deployment"
-          icon="hero-globe-alt"
-          on_close="close_modal"
-        >
-          <.form
-            for={@modal_form}
-            id="add-domain-form"
-            phx-submit="save_domain"
-            class="space-y-4"
-          >
-            <div>
-              <label class="block text-sm font-medium text-base-content/70 mb-1.5">
-                Deployment
-              </label>
-              <select
-                name="add_domain[deployment_id]"
-                class="w-full rounded-lg bg-base-200 border-0 text-sm text-base-content py-2.5 px-3 focus:ring-2 focus:ring-primary/50"
-                required
-              >
-                <option value="" disabled selected>Select a deployment...</option>
-                <option :for={d <- @deployments_without_domain} value={d.id}>
-                  {d.app_template.name} ({d.tenant.name})
-                </option>
-              </select>
-            </div>
-            <div>
-              <label class="block text-sm font-medium text-base-content/70 mb-1.5">
-                DNS Zone (optional)
-              </label>
-              <select
-                name="add_domain[dns_zone_id]"
-                class="w-full rounded-lg bg-base-200 border-0 text-sm text-base-content py-2.5 px-3 focus:ring-2 focus:ring-primary/50"
-              >
-                <option value="">None (manual)</option>
-                <option :for={z <- @zones} value={z.id}>{z.name}</option>
-              </select>
-            </div>
-            <div>
-              <label class="block text-sm font-medium text-base-content/70 mb-1.5">
-                Domain
-              </label>
-              <.input
-                field={@modal_form[:domain]}
-                type="text"
-                placeholder="app.example.com"
-                required
-                class="w-full rounded-lg bg-base-200 border-0 text-sm text-base-content py-2.5 px-3 focus:ring-2 focus:ring-primary/50"
-              />
-            </div>
-            <.modal_actions />
-          </.form>
-        </.modal>
-
-        <.modal
-          :if={@show_modal == :add_record}
-          title="Add DNS Record"
-          subtitle="Create a DNS record in a zone"
-          icon="hero-document-text"
-          on_close="close_modal"
-        >
-          <.form
-            for={@modal_form}
-            id="add-record-form"
-            phx-submit="save_record"
-            class="space-y-4"
-          >
-            <div>
-              <label class="block text-sm font-medium text-base-content/70 mb-1.5">Zone</label>
-              <%!-- `selected` from the form, not from the browser's "first option wins".
-                    These three selects are raw <select>s with hand-written names rather
-                    than `.input field={...}`, so `@modal_form` never reached them: every
-                    option rendered unselected and editing an existing record submitted
-                    whatever happened to be first. --%>
-              <select
-                name="record[dns_zone_id]"
-                class="w-full rounded-lg bg-base-200 border-0 text-sm text-base-content py-2.5 px-3 focus:ring-2 focus:ring-primary/50"
-                required
-              >
-                <option value="" disabled selected={@modal_form[:dns_zone_id].value in [nil, ""]}>
-                  Select a zone...
-                </option>
-                <option
-                  :for={z <- @zones}
-                  value={z.id}
-                  selected={to_string(z.id) == to_string(@modal_form[:dns_zone_id].value)}
-                >
-                  {z.name}
-                </option>
-              </select>
-            </div>
-            <div class="grid grid-cols-2 gap-3">
-              <div>
-                <label class="block text-sm font-medium text-base-content/70 mb-1.5">
-                  Name
-                </label>
-                <.input
-                  field={@modal_form[:name]}
-                  type="text"
-                  placeholder="www"
-                  required
-                  class="w-full rounded-lg bg-base-200 border-0 text-sm text-base-content py-2.5 px-3 focus:ring-2 focus:ring-primary/50"
-                />
-              </div>
-              <div>
-                <label class="block text-sm font-medium text-base-content/70 mb-1.5">
-                  Type
-                </label>
-                <%!-- Without `selected`, opening a CNAME to change its TTL submitted
-                      type=A — and `push_record_to_provider/1` then overwrote the
-                      provider's copy with it. --%>
-                <select
-                  name="record[type]"
-                  class="w-full rounded-lg bg-base-200 border-0 text-sm text-base-content py-2.5 px-3 focus:ring-2 focus:ring-primary/50"
-                >
-                  <option
-                    :for={t <- ~w(A AAAA CNAME MX TXT SRV NS)}
-                    value={t}
-                    selected={t == to_string(@modal_form[:type].value || "A")}
-                  >
-                    {t}
-                  </option>
-                </select>
-              </div>
-            </div>
-            <div>
-              <label class="block text-sm font-medium text-base-content/70 mb-1.5">Value</label>
-              <.input
-                field={@modal_form[:value]}
-                type="text"
-                placeholder="192.168.1.10"
-                required
-                class="w-full rounded-lg bg-base-200 border-0 text-sm text-base-content py-2.5 px-3 focus:ring-2 focus:ring-primary/50"
-              />
-            </div>
-            <div class="grid grid-cols-2 gap-3">
-              <div>
-                <label class="block text-sm font-medium text-base-content/70 mb-1.5">
-                  TTL
-                </label>
-                <.input
-                  field={@modal_form[:ttl]}
-                  type="number"
-                  class="w-full rounded-lg bg-base-200 border-0 text-sm text-base-content py-2.5 px-3 focus:ring-2 focus:ring-primary/50"
-                />
-              </div>
-              <div>
-                <label class="block text-sm font-medium text-base-content/70 mb-1.5">
-                  Scope
-                </label>
-                <%!-- Same: an `internal`-scoped record silently became `public` on any
-                      edit, and was then pushed to the PUBLIC provider carrying whatever
-                      internal address it held. --%>
-                <select
-                  name="record[scope]"
-                  class="w-full rounded-lg bg-base-200 border-0 text-sm text-base-content py-2.5 px-3 focus:ring-2 focus:ring-primary/50"
-                >
-                  <option
-                    :for={
-                      {value, label} <- [
-                        {"public", "Public"},
-                        {"internal", "Internal"},
-                        {"both", "Both"}
-                      ]
-                    }
-                    value={value}
-                    selected={value == to_string(@modal_form[:scope].value || "public")}
-                  >
-                    {label}
-                  </option>
-                </select>
-              </div>
-            </div>
-            <.modal_actions />
-          </.form>
-        </.modal>
+          </:option>
+        </.segmented>
       </div>
+
+      <%= case @active_tab do %>
+        <% "zones" -> %>
+          <.zones_tab zones={@zones} />
+        <% "domains" -> %>
+          <.domains_tab domains={@domains} />
+        <% "records" -> %>
+          <.records_tab dns_records={@dns_records} />
+      <% end %>
+
+      <.dialog
+        :if={@show_modal == :add_zone}
+        id="zone-dialog"
+        icon="hero-server-stack"
+        title={if @editing_zone_id, do: "Edit DNS zone", else: "Add DNS zone"}
+        sub={
+          if @editing_zone_id,
+            do: "Change who answers for this zone",
+            else: "Create a new DNS zone for domain management"
+        }
+        on_cancel="close_modal"
+      >
+        <.form for={@modal_form} id="add-zone-form" phx-submit="save_zone" class="flex flex-col">
+          <.input
+            field={@modal_form[:name]}
+            type="text"
+            label="Zone name"
+            placeholder="example.com"
+            required
+            disabled={@editing_zone_id != nil}
+            class="hl-input hl-mono"
+          />
+          <p :if={@editing_zone_id} id="zone-name-locked" class="hl-subtle mb-3">
+            Every record and domain in this zone is scoped to its name, so renaming it
+            means recreating them. Delete and re-add the zone to use a different name.
+          </p>
+          <.input
+            field={@modal_form[:provider]}
+            type="select"
+            label="Provider"
+            options={[{"Manual", "manual"}, {"Cloudflare", "cloudflare"}]}
+          />
+          <p :if={@editing_zone_id} class="hl-subtle mb-3">
+            Changing the provider marks the zone unsynced — what the old provider had
+            published says nothing about the new one.
+          </p>
+          <.input
+            :if={@editing_zone_id}
+            field={@modal_form[:provider_zone_id]}
+            type="text"
+            label="Provider zone ID"
+            placeholder="The provider's own identifier for this zone"
+            class="hl-input hl-mono"
+          />
+        </.form>
+        <:actions>
+          <.dialog_actions form="add-zone-form" />
+        </:actions>
+      </.dialog>
+
+      <.dialog
+        :if={@show_modal == :add_domain}
+        id="domain-dialog"
+        icon="hero-globe-alt"
+        title="Add domain"
+        sub="Assign a domain to a deployment"
+        on_cancel="close_modal"
+      >
+        <.form for={@modal_form} id="add-domain-form" phx-submit="save_domain" class="flex flex-col">
+          <.input
+            field={@modal_form[:deployment_id]}
+            type="select"
+            label="Deployment"
+            prompt="Select a deployment…"
+            options={
+              Enum.map(
+                @deployments_without_domain,
+                &{"#{&1.app_template.name} (#{&1.tenant.name})", &1.id}
+              )
+            }
+            required
+          />
+          <.input
+            field={@modal_form[:dns_zone_id]}
+            type="select"
+            label="DNS zone (optional)"
+            prompt="None (manual)"
+            options={Enum.map(@zones, &{&1.name, &1.id})}
+          />
+          <.input
+            field={@modal_form[:domain]}
+            type="text"
+            label="Domain"
+            placeholder="app.example.com"
+            required
+            class="hl-input hl-mono"
+          />
+        </.form>
+        <:actions>
+          <.dialog_actions form="add-domain-form" />
+        </:actions>
+      </.dialog>
+
+      <.dialog
+        :if={@show_modal == :add_record}
+        id="record-dialog"
+        icon="hero-document-text"
+        title="Add DNS record"
+        sub="Create a DNS record in a zone"
+        on_cancel="close_modal"
+      >
+        <%!-- Every select takes its value from `@modal_form`, so editing a record opens
+              with its own zone, type and scope selected rather than each list's first
+              option, which is what the browser would otherwise post. --%>
+        <.form for={@modal_form} id="add-record-form" phx-submit="save_record" class="flex flex-col">
+          <.input
+            field={@modal_form[:dns_zone_id]}
+            type="select"
+            label="Zone"
+            prompt="Select a zone…"
+            options={Enum.map(@zones, &{&1.name, &1.id})}
+            required
+          />
+          <div class="grid grid-cols-2 gap-3">
+            <.input
+              field={@modal_form[:name]}
+              type="text"
+              label="Name"
+              placeholder="www"
+              required
+              class="hl-input hl-mono"
+            />
+            <.input
+              field={@modal_form[:type]}
+              type="select"
+              label="Type"
+              options={~w(A AAAA CNAME MX TXT SRV NS)}
+            />
+          </div>
+          <.input
+            field={@modal_form[:value]}
+            type="text"
+            label="Value"
+            placeholder="192.168.1.10"
+            required
+            class="hl-input hl-mono"
+          />
+          <div class="grid grid-cols-2 gap-3">
+            <.input field={@modal_form[:ttl]} type="number" label="TTL" />
+            <.input
+              field={@modal_form[:scope]}
+              type="select"
+              label="Scope"
+              options={[{"Public", "public"}, {"Internal", "internal"}, {"Both", "both"}]}
+            />
+          </div>
+        </.form>
+        <:actions>
+          <.dialog_actions form="add-record-form" />
+        </:actions>
+      </.dialog>
     </Layouts.app>
     """
   end
 
   # --- Tab Components ---
 
+  attr :zones, :list, required: true
+
   defp zones_tab(assigns) do
     ~H"""
-    <div class="space-y-4">
-      <div class="flex items-center justify-between">
-        <p class="text-sm text-base-content/40">
-          {length(@zones)} zone(s)
-        </p>
-        <div class="flex items-center gap-2">
-          <button
-            type="button"
-            phx-click="sync_registrar"
-            disabled={@syncing}
-            class={[
-              "flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium transition-all duration-200 cursor-pointer",
-              "border border-base-content/10 hover:border-primary/30 hover:bg-primary/5 text-base-content/60 hover:text-primary",
-              @syncing && "opacity-50 pointer-events-none"
-            ]}
+    <.table_well :if={@zones != []} id="zones-table" rows={@zones} row_id={&"zone-#{&1.id}"}>
+      <:col :let={zone} label="Zone" mono>{zone.name}</:col>
+      <:col :let={zone} label="Provider">{String.capitalize(zone.provider || "manual")}</:col>
+      <:col :let={zone} label="Records" num>{length(zone.dns_records)}</:col>
+      <:col :let={zone} label="Status">
+        <.pill tone={sync_tone(zone.sync_status)}>{format_sync_status(zone.sync_status)}</.pill>
+      </:col>
+      <:action :let={zone}>
+        <.overflow_menu id={"zone-#{zone.id}-menu"} label={"Actions for #{zone.name}"}>
+          <:item
+            id={"zone-#{zone.id}-edit"}
+            icon="hero-pencil-square"
+            on_click="open_edit_zone"
+            phx-value-id={zone.id}
           >
-            <.icon
-              name="hero-arrow-path-mini"
-              class={["size-4", @syncing && "animate-spin"]}
-            />
-            <span>{if @syncing, do: "Syncing...", else: "Sync from Registrar"}</span>
-          </button>
-          <button
-            type="button"
-            phx-click="open_add_zone"
-            class="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-primary text-primary-content text-sm font-semibold shadow-md shadow-primary/25 hover:shadow-lg hover:shadow-primary/30 hover:-translate-y-0.5 transition-all duration-200 cursor-pointer"
+            Edit zone…
+          </:item>
+          <:item
+            id={"zone-#{zone.id}-delete"}
+            icon="hero-trash"
+            danger
+            on_click="delete_zone"
+            phx-value-id={zone.id}
+            data-confirm="Delete this zone and all its records?"
           >
-            <.icon name="hero-plus-mini" class="size-4" />
-            <span>Add Zone</span>
-          </button>
-        </div>
-      </div>
+            Delete zone
+          </:item>
+        </.overflow_menu>
+      </:action>
+    </.table_well>
 
-      <div class="rounded-2xl border border-base-content/[0.06] bg-base-100 overflow-hidden">
-        <div :if={@zones == []} class="px-6 py-16 text-center">
-          <div class="mx-auto w-14 h-14 rounded-2xl bg-base-200/80 flex items-center justify-center mb-4">
-            <.icon name="hero-server-stack" class="size-6 text-base-content/20" />
-          </div>
-          <p class="text-sm font-medium text-base-content/60 mb-1">No DNS zones</p>
-          <p class="text-xs text-base-content/35 leading-relaxed max-w-[320px] mx-auto mb-4">
-            Add a zone manually or sync from your registrar to get started.
-          </p>
-        </div>
-
-        <table :if={@zones != []} class="w-full">
-          <thead>
-            <tr class="border-b border-base-content/[0.06]">
-              <th class="text-left text-[11px] font-semibold uppercase tracking-wider text-base-content/35 px-6 py-3">
-                Zone
-              </th>
-              <th class="text-left text-[11px] font-semibold uppercase tracking-wider text-base-content/35 px-6 py-3">
-                Provider
-              </th>
-              <th class="text-left text-[11px] font-semibold uppercase tracking-wider text-base-content/35 px-6 py-3">
-                Records
-              </th>
-              <th class="text-left text-[11px] font-semibold uppercase tracking-wider text-base-content/35 px-6 py-3">
-                Status
-              </th>
-              <th class="text-right text-[11px] font-semibold uppercase tracking-wider text-base-content/35 px-6 py-3">
-              </th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-base-content/[0.04]">
-            <tr :for={zone <- @zones} class="hover:bg-base-content/[0.02] transition-colors">
-              <td class="px-6 py-4">
-                <span class="text-sm font-medium text-base-content font-mono">{zone.name}</span>
-              </td>
-              <td class="px-6 py-4">
-                <.provider_badge provider={zone.provider} />
-              </td>
-              <td class="px-6 py-4">
-                <span class="text-sm text-base-content/50">
-                  {length(zone.dns_records)}
-                </span>
-              </td>
-              <td class="px-6 py-4">
-                <.sync_status_badge status={zone.sync_status} />
-              </td>
-              <td class="px-6 py-4 text-right">
-                <div class="flex items-center justify-end gap-3">
-                  <button
-                    type="button"
-                    phx-click="open_edit_zone"
-                    phx-value-id={zone.id}
-                    class="text-xs text-base-content/50 hover:text-base-content transition-colors cursor-pointer"
-                  >
-                    Edit
-                  </button>
-                  <button
-                    type="button"
-                    phx-click="delete_zone"
-                    phx-value-id={zone.id}
-                    data-confirm="Delete this zone and all its records?"
-                    class="text-xs text-error/60 hover:text-error transition-colors cursor-pointer"
-                  >
-                    Delete
-                  </button>
-                </div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </div>
+    <.empty_state :if={@zones == []} id="zones-empty" icon="hero-server-stack" title="No DNS zones">
+      Add a zone manually or sync from your registrar.
+    </.empty_state>
     """
   end
+
+  attr :domains, :list, required: true
 
   defp domains_tab(assigns) do
     ~H"""
-    <div class="space-y-4">
-      <div class="flex items-center justify-between">
-        <div class="flex items-center gap-3">
-          <p class="text-sm text-base-content/40">
-            {length(@domains)} domain(s)
-          </p>
-          <button
-            :if={@domains != []}
-            type="button"
-            id="recheck-tls"
-            phx-click="recheck_tls"
-            disabled={@rechecking}
-            class="flex items-center gap-1.5 text-xs font-medium text-base-content/50 hover:text-primary transition-colors cursor-pointer disabled:cursor-wait disabled:text-base-content/30"
-          >
-            <.icon
-              name="hero-arrow-path-mini"
-              class={["size-3.5", @rechecking && "animate-spin"]}
-            />
-            <span>{if @rechecking, do: "Checking…", else: "Re-check TLS"}</span>
-          </button>
-        </div>
-        <button
-          type="button"
-          phx-click="open_add_domain"
-          class="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-primary text-primary-content text-sm font-semibold shadow-md shadow-primary/25 hover:shadow-lg hover:shadow-primary/30 hover:-translate-y-0.5 transition-all duration-200 cursor-pointer"
-        >
-          <.icon name="hero-plus-mini" class="size-4" />
-          <span>Add Domain</span>
-        </button>
-      </div>
+    <.table_well
+      :if={@domains != []}
+      id="domains-table"
+      rows={@domains}
+      row_id={&("domain-" <> String.replace(&1.domain, ".", "-"))}
+    >
+      <:col :let={domain} label="Domain" mono>{domain.domain}</:col>
+      <:col :let={domain} label="App">
+        {domain.app_name} <span class="hl-subtle">{domain.tenant_name}</span>
+      </:col>
+      <:col :let={domain} label="Zone">
+        <span :if={domain.zone_name} class="hl-mono">{domain.zone_name}</span>
+        <span :if={is_nil(domain.zone_name)} class="text-ink-faint">Unlinked</span>
+      </:col>
+      <:col :let={domain} label="TLS"><.tls_cell tls={domain.tls} /></:col>
+      <:col :let={domain} label="Exposure">
+        <.pill tone={exposure_tone(domain.exposure_mode)}>
+          {format_exposure(domain.exposure_mode)}
+        </.pill>
+      </:col>
+    </.table_well>
 
-      <div class="rounded-2xl border border-base-content/[0.06] bg-base-100 overflow-hidden">
-        <div :if={@domains == []} class="px-6 py-16 text-center">
-          <div class="mx-auto w-14 h-14 rounded-2xl bg-base-200/80 flex items-center justify-center mb-4">
-            <.icon name="hero-globe-alt" class="size-6 text-base-content/20" />
-          </div>
-          <p class="text-sm font-medium text-base-content/60 mb-1">No domains configured</p>
-          <p class="text-xs text-base-content/35 leading-relaxed max-w-[280px] mx-auto mb-4">
-            Assign a domain to a deployment to expose it with a custom hostname.
-          </p>
-        </div>
-
-        <table :if={@domains != []} class="w-full">
-          <thead>
-            <tr class="border-b border-base-content/[0.06]">
-              <th class="text-left text-[11px] font-semibold uppercase tracking-wider text-base-content/35 px-6 py-3">
-                Domain
-              </th>
-              <th class="text-left text-[11px] font-semibold uppercase tracking-wider text-base-content/35 px-6 py-3">
-                App
-              </th>
-              <th class="text-left text-[11px] font-semibold uppercase tracking-wider text-base-content/35 px-6 py-3">
-                Zone
-              </th>
-              <th class="text-left text-[11px] font-semibold uppercase tracking-wider text-base-content/35 px-6 py-3">
-                TLS
-              </th>
-              <th class="text-left text-[11px] font-semibold uppercase tracking-wider text-base-content/35 px-6 py-3">
-                Exposure
-              </th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-base-content/[0.04]">
-            <tr
-              :for={domain <- @domains}
-              id={"domain-" <> String.replace(domain.domain, ".", "-")}
-              class="hover:bg-base-content/[0.02] transition-colors"
-            >
-              <td class="px-6 py-4">
-                <span class="text-sm font-medium text-base-content font-mono">{domain.domain}</span>
-              </td>
-              <td class="px-6 py-4">
-                <div>
-                  <span class="text-sm text-base-content">{domain.app_name}</span>
-                  <span class="text-xs text-base-content/35 ml-1">({domain.tenant_name})</span>
-                </div>
-              </td>
-              <td class="px-6 py-4">
-                <span class={[
-                  "text-sm",
-                  if(domain.zone_name,
-                    do: "text-base-content/70 font-mono",
-                    else: "text-base-content/25 italic"
-                  )
-                ]}>
-                  {domain.zone_name || "unlinked"}
-                </span>
-              </td>
-              <td class="px-6 py-4">
-                <.tls_cell tls={domain.tls} />
-              </td>
-              <td class="px-6 py-4">
-                <.exposure_pill mode={domain.exposure_mode} />
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </div>
+    <.empty_state
+      :if={@domains == []}
+      id="domains-empty"
+      icon="hero-globe-alt"
+      title="No domains configured"
+    >
+      Assign a domain to a deployment to expose it with a custom hostname.
+    </.empty_state>
     """
   end
 
+  attr :dns_records, :list, required: true
+
   defp records_tab(assigns) do
     ~H"""
-    <div class="space-y-4">
-      <div class="flex items-center justify-between">
-        <p class="text-sm text-base-content/40">
-          {length(@dns_records)} record(s)
-        </p>
-        <button
-          type="button"
-          phx-click="open_add_record"
-          class="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-primary text-primary-content text-sm font-semibold shadow-md shadow-primary/25 hover:shadow-lg hover:shadow-primary/30 hover:-translate-y-0.5 transition-all duration-200 cursor-pointer"
-        >
-          <.icon name="hero-plus-mini" class="size-4" />
-          <span>Add Record</span>
-        </button>
-      </div>
-
-      <div class="rounded-2xl border border-base-content/[0.06] bg-base-100 overflow-hidden">
-        <div :if={@dns_records == []} class="px-6 py-16 text-center">
-          <div class="mx-auto w-14 h-14 rounded-2xl bg-base-200/80 flex items-center justify-center mb-4">
-            <.icon name="hero-document-text" class="size-6 text-base-content/20" />
-          </div>
-          <p class="text-sm font-medium text-base-content/60 mb-1">No DNS records</p>
-          <p class="text-xs text-base-content/35 leading-relaxed max-w-[320px] mx-auto mb-4">
-            Records are created automatically when you deploy with a domain, or you can add them manually.
-          </p>
+    <.table_well
+      :if={@dns_records != []}
+      id="records-table"
+      rows={@dns_records}
+      row_id={&"record-#{&1.id}"}
+    >
+      <:col :let={record} label="Name" mono>{record.name}</:col>
+      <:col :let={record} label="Type"><span class="hl-tag hl-mono">{record.type}</span></:col>
+      <:col :let={record} label="Value" mono>
+        <span class="block max-w-[200px] truncate" title={record.value}>{record.value}</span>
+      </:col>
+      <:col :let={record} label="Zone" mono>{record.zone_name}</:col>
+      <:col :let={record} label="Scope">
+        <span class="inline-flex items-center gap-1.5 whitespace-nowrap">
+          <.icon name={scope_icon(record.scope)} class="hl-icon size-4 text-ink-subtle" />
+          {format_scope(record.scope)}
+        </span>
+      </:col>
+      <:col :let={record} label="Managed">
+        <span id={"record-#{record.id}-managed"}>
+          {if record.managed, do: "Auto", else: "Manual"}
+        </span>
+        <%!-- A record that never reached its provider used to look exactly like one
+              serving traffic: every failure was swallowed and the flash said success.
+              The flash is gone by the next page load; this is not. --%>
+        <div :if={record.last_sync_error} class="mt-1">
+          <.state
+            id={"record-#{record.id}-unpublished"}
+            tone="error"
+            title={record.last_sync_error}
+          >
+            Not published
+          </.state>
         </div>
+      </:col>
+      <:action :let={record}>
+        <.overflow_menu id={"record-#{record.id}-menu"} label={"Actions for #{record.name}"}>
+          <:item
+            id={"record-#{record.id}-edit"}
+            icon="hero-pencil-square"
+            on_click="open_edit_record"
+            phx-value-id={record.id}
+          >
+            Edit record…
+          </:item>
+          <:item
+            id={"record-#{record.id}-delete"}
+            icon="hero-trash"
+            danger
+            on_click="delete_record"
+            phx-value-id={record.id}
+            data-confirm="Delete this DNS record?"
+          >
+            Delete record
+          </:item>
+        </.overflow_menu>
+      </:action>
+    </.table_well>
 
-        <table :if={@dns_records != []} class="w-full">
-          <thead>
-            <tr class="border-b border-base-content/[0.06]">
-              <th class="text-left text-[11px] font-semibold uppercase tracking-wider text-base-content/35 px-6 py-3">
-                Name
-              </th>
-              <th class="text-left text-[11px] font-semibold uppercase tracking-wider text-base-content/35 px-6 py-3">
-                Type
-              </th>
-              <th class="text-left text-[11px] font-semibold uppercase tracking-wider text-base-content/35 px-6 py-3">
-                Value
-              </th>
-              <th class="text-left text-[11px] font-semibold uppercase tracking-wider text-base-content/35 px-6 py-3">
-                Zone
-              </th>
-              <th class="text-left text-[11px] font-semibold uppercase tracking-wider text-base-content/35 px-6 py-3">
-                Scope
-              </th>
-              <th class="text-left text-[11px] font-semibold uppercase tracking-wider text-base-content/35 px-6 py-3">
-                Managed
-              </th>
-              <th class="text-right text-[11px] font-semibold uppercase tracking-wider text-base-content/35 px-6 py-3">
-              </th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-base-content/[0.04]">
-            <tr
-              :for={record <- @dns_records}
-              class="hover:bg-base-content/[0.02] transition-colors"
-            >
-              <td class="px-6 py-4">
-                <span class="text-sm font-medium text-base-content font-mono">{record.name}</span>
-              </td>
-              <td class="px-6 py-4">
-                <.type_badge type={record.type} />
-              </td>
-              <td class="px-6 py-4">
-                <span class="text-sm text-base-content/60 font-mono truncate max-w-[200px] block">
-                  {record.value}
-                </span>
-              </td>
-              <td class="px-6 py-4">
-                <span class="text-sm text-base-content/50 font-mono">{record.zone_name}</span>
-              </td>
-              <td class="px-6 py-4">
-                <.scope_badge scope={record.scope} />
-              </td>
-              <td class="px-6 py-4">
-                <span :if={record.managed} class="text-[11px] font-medium text-success/70">
-                  Auto
-                </span>
-                <span :if={!record.managed} class="text-[11px] font-medium text-base-content/30">
-                  Manual
-                </span>
-                <%!-- A record that never reached its provider used to look exactly like
-                      one serving traffic: every failure was swallowed and the flash said
-                      success. The flash is gone by the next page load; this is not. --%>
-                <span
-                  :if={record.last_sync_error}
-                  class="flex items-center gap-1 text-[11px] font-medium text-error mt-0.5"
-                  title={record.last_sync_error}
-                >
-                  <.icon name="hero-exclamation-triangle-mini" class="size-3" /> Not published
-                </span>
-              </td>
-              <td class="px-6 py-4 text-right">
-                <button
-                  type="button"
-                  phx-click="open_edit_record"
-                  phx-value-id={record.id}
-                  class="text-xs text-base-content/50 hover:text-base-content transition-colors cursor-pointer mr-3"
-                >
-                  Edit
-                </button>
-                <button
-                  type="button"
-                  phx-click="delete_record"
-                  phx-value-id={record.id}
-                  data-confirm="Delete this DNS record?"
-                  class="text-xs text-error/60 hover:text-error transition-colors cursor-pointer"
-                >
-                  Delete
-                </button>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </div>
+    <.empty_state
+      :if={@dns_records == []}
+      id="records-empty"
+      icon="hero-document-text"
+      title="No DNS records"
+    >
+      Records are created automatically when you deploy with a domain, or you can add them manually.
+    </.empty_state>
     """
   end
 
   # --- Component Helpers ---
 
-  defp modal(assigns) do
+  # Cancel, then Save for the form in the dialog's body. The dialog's foot sits outside
+  # the <form>, so Save names its form.
+  attr :form, :string, required: true
+
+  defp dialog_actions(assigns) do
     ~H"""
-    <div
-      id={"modal-#{@title |> String.downcase() |> String.replace(~r/\s+/, "-")}"}
-      class="fixed inset-0 z-50 flex items-center justify-center p-4"
-      phx-window-keydown={@on_close}
-      phx-key="escape"
-    >
-      <div class="absolute inset-0 bg-black/50 backdrop-blur-sm" phx-click={@on_close}></div>
-      <div class="relative bg-base-100 rounded-2xl shadow-2xl border border-base-content/[0.08] w-full max-w-md overflow-hidden">
-        <div class="px-6 pt-6 pb-0">
-          <div class="flex items-center gap-4 mb-1">
-            <div class="w-11 h-11 rounded-xl bg-primary/10 flex items-center justify-center">
-              <.icon name={@icon} class="size-5 text-primary" />
-            </div>
-            <div>
-              <h3 class="text-lg font-bold text-base-content">{@title}</h3>
-              <p class="text-xs text-base-content/40">{@subtitle}</p>
-            </div>
-          </div>
-        </div>
-        <div class="px-6 py-5">
-          {render_slot(@inner_block)}
-        </div>
-      </div>
-    </div>
+    <button id={"#{@form}-cancel"} type="button" class="hl-btn" phx-click="close_modal">
+      Cancel
+    </button>
+    <.button id={"#{@form}-save"} type="submit" form={@form} variant="primary" label="Save" />
     """
   end
 
-  defp modal_actions(assigns) do
-    assigns = assign_new(assigns, :submit_label, fn -> "Save" end)
+  defp count_label(1, noun), do: "1 #{noun}"
+  defp count_label(count, noun), do: "#{count} #{noun}s"
 
-    ~H"""
-    <div class="flex justify-end gap-3 pt-3 border-t border-base-content/[0.06]">
-      <button
-        type="button"
-        phx-click="close_modal"
-        class="px-4 py-2 rounded-xl text-sm font-medium text-base-content/60 hover:text-base-content hover:bg-base-content/5 transition-colors cursor-pointer"
-      >
-        Cancel
-      </button>
-      <.button
-        type="submit"
-        label={@submit_label}
-        class="px-5 py-2 rounded-xl bg-primary text-primary-content text-sm font-semibold shadow-md shadow-primary/25 hover:shadow-lg hover:shadow-primary/30 transition-all cursor-pointer"
-      />
-    </div>
-    """
-  end
-
-  defp provider_badge(assigns) do
-    ~H"""
-    <span class={[
-      "inline-flex items-center gap-1 text-[11px] font-medium rounded-md px-2 py-0.5",
-      provider_classes(@provider)
-    ]}>
-      {String.capitalize(@provider || "manual")}
-    </span>
-    """
-  end
-
-  defp provider_classes("cloudflare"), do: "bg-orange-500/10 text-orange-600"
-  defp provider_classes(_), do: "bg-base-200 text-base-content/40"
-
-  defp sync_status_badge(assigns) do
-    ~H"""
-    <span class={[
-      "inline-flex items-center gap-1 text-[11px] font-medium rounded-md px-2 py-0.5",
-      sync_classes(@status)
-    ]}>
-      <span class={["w-1.5 h-1.5 rounded-full", sync_dot(@status)]}></span>
-      {format_sync_status(@status)}
-    </span>
-    """
-  end
-
-  defp sync_classes(:synced), do: "bg-success/10 text-success"
-  defp sync_classes(:pending), do: "bg-warning/10 text-warning"
-  defp sync_classes(:error), do: "bg-error/10 text-error"
-  defp sync_classes(_), do: "bg-base-200 text-base-content/40"
-
-  defp sync_dot(:synced), do: "bg-success"
-  defp sync_dot(:pending), do: "bg-warning"
-  defp sync_dot(:error), do: "bg-error"
-  defp sync_dot(_), do: "bg-base-content/30"
+  defp sync_tone(:synced), do: "success"
+  defp sync_tone(:pending), do: "warning"
+  defp sync_tone(:error), do: "error"
+  defp sync_tone(_), do: "neutral"
 
   defp format_sync_status(:synced), do: "Synced"
   defp format_sync_status(:pending), do: "Pending"
@@ -1146,27 +860,19 @@ defmodule HomelabWeb.DomainsLive do
   attr :tls, :any, required: true
 
   defp tls_cell(assigns) do
-    assigns = assign(assigns, :state, tls_state(assigns.tls))
+    assigns =
+      assign(assigns,
+        state: tls_state(assigns.tls),
+        detail: tls_detail(assigns.tls),
+        checked: tls_checked_ago(assigns.tls)
+      )
 
     ~H"""
-    <div class="flex flex-col items-start gap-1">
-      <span
-        data-tls-status={@state}
-        class={[
-          "inline-flex items-center gap-1 text-[11px] font-medium rounded-md px-2 py-0.5",
-          tls_classes(@state)
-        ]}
-      >
-        <.icon name={tls_icon(@state)} class="size-3" />
-        {format_tls(@state)}
-      </span>
-      <span :if={tls_detail(@tls)} class="text-[10px] text-base-content/35 font-mono">
-        {tls_detail(@tls)}
-      </span>
-      <span :if={tls_checked_ago(@tls)} class="text-[10px] text-base-content/25">
-        {tls_checked_ago(@tls)}
-      </span>
+    <.pill tone={tls_tone(@state)} data-tls-status={@state}>{format_tls(@state)}</.pill>
+    <div :if={@detail} class={["hl-subtle mt-1", certificate_detail?(@tls) && "hl-mono"]}>
+      {@detail}
     </div>
+    <div :if={@checked} class="hl-subtle mt-0.5">{@checked}</div>
     """
   end
 
@@ -1174,21 +880,10 @@ defmodule HomelabWeb.DomainsLive do
   defp tls_state(:never_checked), do: :never_checked
   defp tls_state(%{status: status}), do: status
 
-  defp tls_classes(:valid), do: "bg-success/10 text-success"
-  defp tls_classes(:expiring), do: "bg-warning/10 text-warning"
-
-  defp tls_classes(state) when state in [:untracked, :never_checked],
-    do: "bg-base-200 text-base-content/40"
-
-  defp tls_classes(_), do: "bg-error/10 text-error"
-
-  defp tls_icon(:valid), do: "hero-lock-closed-mini"
-  defp tls_icon(:expiring), do: "hero-clock-mini"
-  defp tls_icon(:never_checked), do: "hero-ellipsis-horizontal-mini"
-  defp tls_icon(:untracked), do: "hero-question-mark-circle-mini"
-  defp tls_icon(:expired), do: "hero-exclamation-triangle-mini"
-  defp tls_icon(:unreachable), do: "hero-no-symbol-mini"
-  defp tls_icon(_), do: "hero-x-circle-mini"
+  defp tls_tone(:valid), do: "success"
+  defp tls_tone(:expiring), do: "warning"
+  defp tls_tone(state) when state in [:untracked, :never_checked], do: "neutral"
+  defp tls_tone(_), do: "error"
 
   defp format_tls(:valid), do: "Valid"
   defp format_tls(:expiring), do: "Expiring"
@@ -1198,6 +893,11 @@ defmodule HomelabWeb.DomainsLive do
   defp format_tls(:unreachable), do: "No handshake"
   defp format_tls(:never_checked), do: "Never checked"
   defp format_tls(:untracked), do: "Untracked"
+
+  # Names and dates read off the certificate are machine values; the other details are
+  # sentences about why there is no usable certificate.
+  defp certificate_detail?(%{status: status}), do: status in [:valid, :expiring, :expired]
+  defp certificate_detail?(_), do: false
 
   # The wildcard case is the one worth naming explicitly: it is why a domain nobody ever
   # requested a certificate for is nonetheless served over real TLS.
@@ -1210,18 +910,18 @@ defmodule HomelabWeb.DomainsLive do
 
   defp tls_detail(%{status: :self_signed}), do: "ACME never issued"
 
-  defp tls_detail(%{status: :name_mismatch}), do: "certificate is for another name"
+  defp tls_detail(%{status: :name_mismatch}), do: "Certificate is for another name"
 
-  defp tls_detail(%{status: :unreachable}), do: "nothing answering on :443"
+  defp tls_detail(%{status: :unreachable}), do: "Nothing answering on :443"
 
   defp tls_detail(%{status: :expired, expires_at: %DateTime{} = at}),
-    do: "#{abs(DateTime.diff(at, DateTime.utc_now(), :day))}d ago"
+    do: "Expired #{abs(DateTime.diff(at, DateTime.utc_now(), :day))}d ago"
 
-  defp tls_detail(:untracked), do: "no domain record — redeploy to create one"
+  defp tls_detail(:untracked), do: "No domain record. Redeploy to create one."
   defp tls_detail(_), do: nil
 
   defp expiry_detail(%{expires_at: %DateTime{} = at}),
-    do: "#{DateTime.diff(at, DateTime.utc_now(), :day)}d"
+    do: "Expires in #{DateTime.diff(at, DateTime.utc_now(), :day)}d"
 
   defp expiry_detail(_), do: nil
 
@@ -1229,31 +929,14 @@ defmodule HomelabWeb.DomainsLive do
   # "Valid" three weeks old mean different things.
   defp tls_checked_ago(%{checked_at: %DateTime{} = at}) do
     case DateTime.diff(DateTime.utc_now(), at, :second) do
-      s when s < 120 -> "checked just now"
-      s when s < 5400 -> "checked #{div(s, 60)}m ago"
-      s when s < 172_800 -> "checked #{div(s, 3600)}h ago"
-      s -> "checked #{div(s, 86_400)}d ago"
+      s when s < 120 -> "Checked just now"
+      s when s < 5400 -> "Checked #{div(s, 60)}m ago"
+      s when s < 172_800 -> "Checked #{div(s, 3600)}h ago"
+      s -> "Checked #{div(s, 86_400)}d ago"
     end
   end
 
   defp tls_checked_ago(_), do: nil
-
-  defp scope_badge(assigns) do
-    ~H"""
-    <span class={[
-      "inline-flex items-center gap-1 text-[11px] font-medium rounded-md px-2 py-0.5",
-      scope_classes(@scope)
-    ]}>
-      <.icon name={scope_icon(@scope)} class="size-3" />
-      {format_scope(@scope)}
-    </span>
-    """
-  end
-
-  defp scope_classes(:public), do: "bg-info/10 text-info"
-  defp scope_classes(:internal), do: "bg-warning/10 text-warning"
-  defp scope_classes(:both), do: "bg-primary/10 text-primary"
-  defp scope_classes(_), do: "bg-base-200 text-base-content/40"
 
   defp scope_icon(:public), do: "hero-globe-alt-mini"
   defp scope_icon(:internal), do: "hero-home-mini"
@@ -1265,38 +948,12 @@ defmodule HomelabWeb.DomainsLive do
   defp format_scope(:both), do: "Both"
   defp format_scope(s), do: to_string(s)
 
-  defp type_badge(assigns) do
-    ~H"""
-    <span class="inline-flex items-center text-[11px] font-bold rounded px-1.5 py-0.5 bg-base-200/80 text-base-content/60 font-mono tracking-wide">
-      {@type}
-    </span>
-    """
-  end
-
-  defp exposure_pill(assigns) do
-    ~H"""
-    <span class={[
-      "inline-flex items-center gap-1 text-[11px] font-medium rounded-md px-2 py-0.5",
-      exposure_classes(@mode)
-    ]}>
-      <.icon name={exposure_icon(@mode)} class="size-3" />
-      {format_exposure(@mode)}
-    </span>
-    """
-  end
-
-  defp exposure_classes(:private), do: "bg-base-200 text-base-content/40"
-  defp exposure_classes(:sso_protected), do: "bg-success/10 text-success"
-  defp exposure_classes(:public), do: "bg-warning/10 text-warning"
-  defp exposure_classes(_), do: "bg-base-200 text-base-content/40"
-
-  defp exposure_icon(:private), do: "hero-lock-closed-mini"
-  defp exposure_icon(:sso_protected), do: "hero-shield-check-mini"
-  defp exposure_icon(:public), do: "hero-globe-alt-mini"
-  defp exposure_icon(_), do: "hero-question-mark-circle-mini"
+  defp exposure_tone(:sso_protected), do: "success"
+  defp exposure_tone(:public), do: "warning"
+  defp exposure_tone(_), do: "neutral"
 
   defp format_exposure(:sso_protected), do: "SSO"
-  defp format_exposure(:private), do: "Private"
+  defp format_exposure(:private), do: "LAN only"
   defp format_exposure(:public), do: "Public"
   defp format_exposure(mode), do: to_string(mode)
 
