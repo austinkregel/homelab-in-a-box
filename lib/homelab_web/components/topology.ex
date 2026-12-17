@@ -725,22 +725,27 @@ defmodule HomelabWeb.Topology do
 
   defp map_status(:running), do: :active
   defp map_status(:pending), do: :pending
-  defp map_status(:deploying), do: :pending
+  defp map_status(:deploying), do: :deploying
   defp map_status(:stopped), do: :stopped
   defp map_status(:failed), do: :failed
-  defp map_status(:removing), do: :stopped
+  defp map_status(:removing), do: :removing
   defp map_status(_), do: nil
 
-  # The dot is `currentColor`, so its colour is the text colour.
+  # The dot is `currentColor`, so its colour is the text colour. The tones are the ones
+  # the deployment page's own status pill gives each status.
   defp status_color(:active), do: "text-[color:var(--success)]"
   defp status_color(:pending), do: "text-[color:var(--warning)]"
+  defp status_color(:deploying), do: "text-[color:var(--info)]"
   defp status_color(:failed), do: "text-[color:var(--error)]"
+  defp status_color(:removing), do: "text-[color:var(--error)]"
   defp status_color(_), do: "text-[color:var(--ink-faint)]"
 
   defp status_label(:active), do: "Active"
   defp status_label(:pending), do: "Pending"
+  defp status_label(:deploying), do: "Deploying"
   defp status_label(:failed), do: "Failed"
   defp status_label(:stopped), do: "Stopped"
+  defp status_label(:removing), do: "Removing"
   defp status_label(status), do: status |> to_string() |> String.capitalize()
 
   # Each column has one accent: the gateway info, services primary, infrastructure warning.

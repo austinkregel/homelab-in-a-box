@@ -160,29 +160,54 @@ defmodule Homelab.Backups do
     end
   end
 
+  @doc """
+  Per-deployment backups topic. Every write to one of the deployment's jobs is announced
+  here as `{:backup_job_changed, deployment_id}`, so a page showing them can re-read.
+  """
+  def topic(deployment_id), do: "backups:deployment:#{deployment_id}"
+
   def create_backup_job(attrs) do
     %BackupJob{}
     |> BackupJob.changeset(attrs)
     |> Repo.insert()
+    |> announce_change()
   end
 
   def start_backup(%BackupJob{} = job) do
     job
     |> BackupJob.start_changeset()
     |> Repo.update()
+    |> announce_change()
   end
 
   def complete_backup(%BackupJob{} = job, snapshot_id, size_bytes) do
     job
     |> BackupJob.complete_changeset(snapshot_id, size_bytes)
     |> Repo.update()
+    |> announce_change()
   end
 
   def fail_backup(%BackupJob{} = job, error_message) do
     job
     |> BackupJob.fail_changeset(error_message)
     |> Repo.update()
+    |> announce_change()
   end
+
+  # A run is written from a scheduler task, not from the page that asked for it, so the
+  # page only learns that it started, finished or failed by being told.
+  defp announce_change({:ok, %BackupJob{deployment_id: deployment_id}} = result) do
+    :ok =
+      Phoenix.PubSub.broadcast(
+        Homelab.PubSub,
+        topic(deployment_id),
+        {:backup_job_changed, deployment_id}
+      )
+
+    result
+  end
+
+  defp announce_change({:error, _changeset} = result), do: result
 
   @doc """
   Archives a deployment's managed data to the configured destination.
@@ -291,6 +316,7 @@ defmodule Homelab.Backups do
     job
     |> BackupJob.archive_changeset(manifest, target_kind)
     |> Repo.update()
+    |> announce_change()
   end
 
   # Where this deployment's managed data actually is.
@@ -303,7 +329,9 @@ defmodule Homelab.Backups do
   end
 
   def delete_backup_job(%BackupJob{} = job) do
-    Repo.delete(job)
+    job
+    |> Repo.delete()
+    |> announce_change()
   end
 
   @doc """

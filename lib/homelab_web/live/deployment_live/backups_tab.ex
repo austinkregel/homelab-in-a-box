@@ -7,15 +7,18 @@ defmodule HomelabWeb.DeploymentLive.BackupsTab do
 
   import HomelabWeb.DeploymentLive.Components, only: [format_bytes: 1]
 
-  alias Homelab.Backups
   alias Homelab.Backups.Failure
 
-  attr :deployment, :map, required: true
+  attr :jobs, :list,
+    required: true,
+    doc: "the deployment's backup runs, newest first, as the page keeps them current"
 
   def tab(assigns) do
-    jobs = Backups.list_backup_jobs_for_deployment(assigns.deployment.id)
-
-    assigns = assign(assigns, jobs: jobs, last_backup_at: last_backup_at(jobs))
+    assigns =
+      assign(assigns,
+        last_backup_at: last_backup_at(assigns.jobs),
+        in_flight: in_flight(assigns.jobs, DateTime.utc_now())
+      )
 
     ~H"""
     <div id="backups-tab" class="space-y-8">
@@ -24,13 +27,24 @@ defmodule HomelabWeb.DeploymentLive.BackupsTab do
           <span id="backups-last">Last backup {format_time(@last_backup_at)}</span>
         </:fact>
         <:actions>
-          <.button
+          <%!-- The label is the state of the run, read from the job rather than from the
+                click: a click only queues one. How it ended is the History row's to say. --%>
+          <button
             id="backup-now"
             type="button"
             phx-click="trigger_backup"
-            label="Back up now"
+            disabled={@in_flight != nil}
             class="hl-btn hl-btn-secondary"
-          />
+          >
+            <%= case @in_flight do %>
+              <% :running -> %>
+                <.icon name="hero-arrow-path" class="hl-icon size-4 animate-spin" />Backing up…
+              <% :queued -> %>
+                <.icon name="hero-clock" class="hl-icon size-4" />Backup queued
+              <% nil -> %>
+                Back up now
+            <% end %>
+          </button>
         </:actions>
       </.page_header>
 
@@ -92,6 +106,22 @@ defmodule HomelabWeb.DeploymentLive.BackupsTab do
     |> Enum.filter(&(&1.status == :completed and &1.completed_at))
     |> Enum.map(& &1.completed_at)
     |> Enum.max(DateTime, fn -> nil end)
+  end
+
+  # Whether a run is under way: `:running` once the scheduler has started one, `:queued`
+  # while one is due and waiting to be picked up. A run scheduled for later is neither;
+  # its History row says when it is due.
+  defp in_flight(jobs, now) do
+    cond do
+      Enum.any?(jobs, &(&1.status == :running)) ->
+        :running
+
+      Enum.any?(jobs, &(&1.status == :pending and DateTime.compare(&1.scheduled_at, now) != :gt)) ->
+        :queued
+
+      true ->
+        nil
+    end
   end
 
   defp result(:completed), do: {"success", "Completed"}

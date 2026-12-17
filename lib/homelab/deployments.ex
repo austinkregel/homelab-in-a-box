@@ -511,12 +511,6 @@ defmodule Homelab.Deployments do
     |> Repo.update()
   end
 
-  def mark_unhealthy(external_id) do
-    Deployment
-    |> where(external_id: ^external_id)
-    |> Repo.update_all(set: [status: :failed])
-  end
-
   @doc """
   Deletes a deployment row.
 
