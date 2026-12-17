@@ -7,6 +7,11 @@ defmodule HomelabWeb.SettingsLive.RegistrySection do
   use HomelabWeb, :html
 
   attr :registry_enabled?, :boolean, required: true
+
+  attr :registry_state, :any,
+    required: true,
+    doc: "`Registry.status/0`: :running, :stopped, :absent or {:error, reason}"
+
   attr :registry_username, :string, required: true
   attr :registry_password_set?, :boolean, required: true
   attr :registry_mirror_enabled?, :boolean, required: true
@@ -40,8 +45,9 @@ defmodule HomelabWeb.SettingsLive.RegistrySection do
             help={"Images are pushed to and pulled from #{@registry_host}."}
           >
             <div class="hl-row flex-nowrap justify-end">
-              <.pill :if={@registry_enabled?} id="registry-state" tone="success">Running</.pill>
-              <.pill :if={!@registry_enabled?} id="registry-state" tone="neutral">Disabled</.pill>
+              <.pill id="registry-state" tone={state_tone(@registry_state, @registry_enabled?)}>
+                {state_label(@registry_state)}
+              </.pill>
               <button
                 :if={!@registry_enabled?}
                 id="registry-enable"
@@ -52,6 +58,11 @@ defmodule HomelabWeb.SettingsLive.RegistrySection do
                 Enable &amp; provision
               </button>
             </div>
+            <:note :if={match?({:error, _}, @registry_state)}>
+              <.state id="registry-state-error" tone="warning">
+                Docker could not be asked: {state_error(@registry_state)}
+              </.state>
+            </:note>
           </.setting_row>
 
           <.setting_row label="Username">
@@ -158,9 +169,26 @@ defmodule HomelabWeb.SettingsLive.RegistrySection do
     """
   end
 
+  # The pill is the container as Docker reports it. Its tone also says whether that is
+  # what the operator asked for: a registry that is enabled but not running is a warning.
+  defp state_label(:running), do: "Running"
+  defp state_label(:stopped), do: "Stopped"
+  defp state_label(:absent), do: "Not running"
+  defp state_label({:error, _reason}), do: "State unknown"
+
+  defp state_tone(:running, _enabled?), do: "success"
+  defp state_tone(:stopped, _enabled?), do: "warning"
+  defp state_tone(:absent, true), do: "warning"
+  defp state_tone(:absent, false), do: "neutral"
+  defp state_tone({:error, _reason}, _enabled?), do: "warning"
+
+  defp state_error({:error, {:connection_error, reason}}), do: "unreachable (#{inspect(reason)})"
+  defp state_error({:error, reason}), do: inspect(reason)
+
   # A switch that posts with the form, so the mirror choice is an unsaved change saved with
-  # the rest. The checkbox carries the value; the span beside it is what shows. An unchecked
-  # box posts nothing, which the save reads as off.
+  # the rest. The checkbox carries the value; the span beside it is what shows. The hidden
+  # input before it posts "false" while the box is unchecked, so the save can tell "off"
+  # from "not on screen".
   attr :id, :string, required: true
   attr :name, :string, required: true
   attr :checked, :boolean, required: true
@@ -168,6 +196,7 @@ defmodule HomelabWeb.SettingsLive.RegistrySection do
 
   defp form_switch(assigns) do
     ~H"""
+    <input type="hidden" name={@name} value="false" />
     <label class="inline-flex cursor-pointer has-[:focus-visible]:outline-2">
       <input
         type="checkbox"

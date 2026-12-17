@@ -44,10 +44,10 @@ if backup_root = System.get_env("HOMELAB_BACKUP_ROOT") do
   config :homelab, :backup_root, backup_root
 end
 
-# The public base domain (e.g. homelab.example.com). Config.base_domain/0 reads
-# this app-env; without it the value was permanently the "homelab.local" default,
-# regardless of HOMELAB_BASE_DOMAIN — which then flowed into deployment domains,
-# the registry hostnames, and the Traefik self-ingress route + wildcard cert.
+# The public base domain (e.g. homelab.example.com). When set, Config.base_domain/0
+# uses it ahead of the `base_domain` saved in Settings; unset, the saved one applies.
+# It flows into deployment domains, the registry hostnames, and the Traefik
+# self-ingress route + wildcard cert.
 if base_domain = System.get_env("HOMELAB_BASE_DOMAIN") do
   config :homelab, :base_domain, base_domain
 end

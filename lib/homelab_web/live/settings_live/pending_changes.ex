@@ -5,11 +5,14 @@ defmodule HomelabWeb.SettingsLive.PendingChanges do
   A page's editable fields come in groups, one per save handler. Each field is one of:
 
     * a value: rendered with its saved value, so it is changed when the submitted value
-      differs from that;
+      differs from that. A blank is a change, and the save clears the setting;
+    * a required value: rendered with its saved value, but the save never clears it, so a
+      blank is not a change;
     * write-only (secrets, and fields the form never echoes): rendered blank, where blank
       means "keep the stored one", so it is changed only when something was typed;
-    * a checkbox: an unchecked box posts nothing, so it is read as "false" only when its
-      group's save would write it (`written?`), and otherwise left at its saved value.
+    * a checkbox: rendered after a hidden input of the same name carrying `"false"`, so a
+      box on screen always posts `"true"` or `"false"`. A box that posts nothing was not
+      on screen, and is left at its saved value.
 
   `params` is the form as last submitted: a map of param namespace to that group's fields.
   """
@@ -17,10 +20,8 @@ defmodule HomelabWeb.SettingsLive.PendingChanges do
   @type field :: %{
           key: String.t(),
           label: String.t(),
-          kind: :value | :write_only | :checkbox,
-          saved: String.t(),
-          written?: (map() -> boolean()),
-          rendered?: (map() -> boolean())
+          kind: :value | :required | :write_only | :checkbox,
+          saved: String.t()
         }
 
   @type group :: %{id: atom(), ns: String.t(), fields: [field()]}
@@ -30,28 +31,17 @@ defmodule HomelabWeb.SettingsLive.PendingChanges do
   def value(key, label, saved),
     do: field(key, label, :value, saved)
 
+  def required(key, label, saved),
+    do: field(key, label, :required, saved)
+
   def write_only(key, label),
     do: field(key, label, :write_only, "")
 
-  @doc """
-  `written?` mirrors when the group's save writes the box; `rendered?` says whether the
-  box is on screen whenever `written?` is false (it defaults to `written?`).
-  """
-  def checkbox(key, label, saved, written?, rendered? \\ nil) do
-    key
-    |> field(label, :checkbox, saved)
-    |> Map.merge(%{written?: written?, rendered?: rendered? || written?})
-  end
+  def checkbox(key, label, saved),
+    do: field(key, label, :checkbox, saved)
 
   defp field(key, label, kind, saved) do
-    %{
-      key: key,
-      label: label,
-      kind: kind,
-      saved: to_string(saved || ""),
-      written?: fn _ -> true end,
-      rendered?: fn _ -> true end
-    }
+    %{key: key, label: label, kind: kind, saved: to_string(saved || "")}
   end
 
   @doc "The label of every changed field, in page order."
@@ -87,11 +77,7 @@ defmodule HomelabWeb.SettingsLive.PendingChanges do
   @doc ~s(A checkbox's state as the form shows it, `"true"` or `"false"`.)
   def shown_checkbox(params, %{ns: ns} = group, key) do
     field = Enum.find(group.fields, &(&1.key == key))
-
-    case params do
-      %{^ns => submitted} -> checkbox_value(field, submitted) || field.saved
-      _ -> field.saved
-    end
+    shown(params, ns, key, field.saved)
   end
 
   defp changed_fields(group, params) do
@@ -104,25 +90,21 @@ defmodule HomelabWeb.SettingsLive.PendingChanges do
     end
   end
 
-  defp changed_field?(%{kind: :value, key: key, saved: saved}, submitted) do
+  defp changed_field?(%{kind: kind, key: key, saved: saved}, submitted)
+       when kind in [:value, :checkbox] do
     case Map.fetch(submitted, key) do
       {:ok, value} -> value != saved
       :error -> false
     end
   end
 
-  defp changed_field?(%{kind: :write_only, key: key}, submitted),
-    do: Map.get(submitted, key) not in [nil, ""]
-
-  defp changed_field?(%{kind: :checkbox} = field, submitted) do
-    field.written?.(submitted) and checkbox_value(field, submitted) != field.saved
-  end
-
-  defp checkbox_value(field, submitted) do
-    cond do
-      Map.has_key?(submitted, field.key) -> Map.fetch!(submitted, field.key)
-      field.written?.(submitted) or field.rendered?.(submitted) -> "false"
-      true -> nil
+  defp changed_field?(%{kind: :required, key: key, saved: saved}, submitted) do
+    case Map.fetch(submitted, key) do
+      {:ok, value} when is_binary(value) -> String.trim(value) != "" and value != saved
+      _ -> false
     end
   end
+
+  defp changed_field?(%{kind: :write_only, key: key}, submitted),
+    do: Map.get(submitted, key) not in [nil, ""]
 end

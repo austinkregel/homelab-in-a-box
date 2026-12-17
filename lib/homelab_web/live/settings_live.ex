@@ -176,9 +176,16 @@ defmodule HomelabWeb.SettingsLive do
      |> put_flash(:info, "Recovery key marked as stored.")}
   end
 
+  # The issuer on screen, typed or saved: the check is how an operator finds out whether
+  # an edit will work before saving it.
   def handle_event("test_oidc", _params, socket) do
+    issuer =
+      socket.assigns.settings_params
+      |> shown("oidc", "issuer", socket.assigns.oidc_issuer)
+      |> String.trim()
+
     check =
-      case verify_issuer(socket.assigns.oidc_issuer) do
+      case verify_issuer(issuer) do
         :ok -> %{ok?: true, message: "Discovery succeeded — the provider is reachable."}
         {:error, message} -> %{ok?: false, message: message}
       end
@@ -652,10 +659,10 @@ defmodule HomelabWeb.SettingsLive do
     swarm ++
       [
         PendingChanges.group(:adoption_root, "storage", [
-          PendingChanges.value("adoption_root", "Adoption root", a.adoption_root)
+          PendingChanges.required("adoption_root", "Adoption root", a.adoption_root)
         ]),
         PendingChanges.group(:managed_root, "storage", [
-          PendingChanges.value("managed_root", "Managed root", a.managed_root)
+          PendingChanges.required("managed_root", "Managed root", a.managed_root)
         ])
       ]
   end
@@ -679,8 +686,7 @@ defmodule HomelabWeb.SettingsLive do
         PendingChanges.checkbox(
           "namecheap_use_sandbox",
           "Use sandbox API",
-          a.namecheap_use_sandbox,
-          &(&1["registrar"] == "namecheap")
+          a.namecheap_use_sandbox
         ),
         PendingChanges.value("public_dns_provider", "Public DNS provider", a.selected_public_dns),
         PendingChanges.write_only("acme_dns_api_token", "ACME DNS API token"),
@@ -696,9 +702,7 @@ defmodule HomelabWeb.SettingsLive do
         PendingChanges.checkbox(
           "unifi_skip_tls_verify",
           "Skip TLS verification",
-          a.unifi_skip_tls_verify,
-          &(&1["public_dns_provider"] == "unifi"),
-          fn _ -> true end
+          a.unifi_skip_tls_verify
         ),
         PendingChanges.value(
           Homelab.Networking.publish_address_setting(),
@@ -714,14 +718,13 @@ defmodule HomelabWeb.SettingsLive do
   defp groups("registry", a) do
     [
       PendingChanges.group(:self_hosted_registry, "registry", [
-        PendingChanges.value("username", "Username", a.registry_username),
+        PendingChanges.required("username", "Username", a.registry_username),
         PendingChanges.write_only("password", "Password"),
         PendingChanges.value("host_ip", "Host IP", a.registry_host_ip),
         PendingChanges.checkbox(
           "mirror_enabled",
           "Run the docker.io pull-through mirror",
-          to_string(a.registry_mirror_enabled?),
-          fn _ -> true end
+          to_string(a.registry_mirror_enabled?)
         )
       ])
     ]
@@ -897,11 +900,8 @@ defmodule HomelabWeb.SettingsLive do
     put_setting(params, "namecheap_api_user")
     put_setting(params, "namecheap_client_ip")
 
-    # Checkboxes post nothing when unchecked — and nothing when their whole section is
-    # `:if`-hidden, which is indistinguishable. Only write one when its section was
-    # actually on screen, or saving from a different registrar silently flips it.
-    put_checkbox(params, "unifi_skip_tls_verify", params["public_dns_provider"] == "unifi")
-    put_checkbox(params, "namecheap_use_sandbox", params["registrar"] == "namecheap")
+    put_checkbox(params, "unifi_skip_tls_verify")
+    put_checkbox(params, "namecheap_use_sandbox")
 
     {:ok,
      socket
@@ -909,27 +909,41 @@ defmodule HomelabWeb.SettingsLive do
      |> put_flash(:info, "DNS settings saved!")}
   end
 
+  # The username is required by the registry's htpasswd, so a blank one is never written.
+  # A blank host IP is a choice: the operator creates the registry's A records themselves.
   defp save_group(%{id: :self_hosted_registry}, params, socket) do
-    if (params["username"] || "") != "", do: Settings.set("registry_username", params["username"])
+    case String.trim(params["username"] || "") do
+      "" -> :ok
+      username -> Settings.set("registry_username", username)
+    end
 
     if (params["password"] || "") != "",
       do: Settings.set("registry_password", params["password"], encrypt: true)
 
-    if (params["host_ip"] || "") != "", do: Settings.set("registry_host_ip", params["host_ip"])
-    Settings.set("registry_mirror_enabled", params["mirror_enabled"] || "false")
+    put_setting(params, "host_ip", "registry_host_ip")
 
-    {:ok,
-     socket
-     |> load_section_data("registry")
-     |> put_flash(:info, "Registry settings saved.")}
+    case save_registry_mirror(params["mirror_enabled"]) do
+      :ok ->
+        {:ok,
+         socket
+         |> load_section_data("registry")
+         |> put_flash(:info, "Registry settings saved.")}
+
+      {:error, message} ->
+        {:error,
+         socket
+         |> load_section_data("registry")
+         |> put_flash(:error, message)}
+    end
   end
 
+  # A blank GitHub username is a choice: pulls then authenticate as "token", which GHCR
+  # accepts with a PAT (`Registries.GHCR.pull_auth_config/0`).
   defp save_group(%{id: :ghcr}, registry_params, socket) do
     token = registry_params["ghcr_token"] || ""
     if token != "", do: Settings.set("ghcr_token", token, encrypt: true)
 
-    username = registry_params["ghcr_username"] || ""
-    if username != "", do: Settings.set("ghcr_username", username)
+    put_setting(registry_params, "ghcr_username")
 
     registry_saved(socket)
   end
@@ -976,6 +990,47 @@ defmodule HomelabWeb.SettingsLive do
 
       {:error, reason} ->
         {:ok, put_flash(socket, :error, target_error_message(reason))}
+    end
+  end
+
+  # While the registry is enabled the switch starts or removes the mirror container, so
+  # the setting never says something the host is not doing; a failure leaves the setting
+  # as it was. While it is disabled only the setting is written, and `enable_registry`
+  # starts the mirror with the registry.
+  defp save_registry_mirror(nil), do: :ok
+
+  defp save_registry_mirror(wanted) when wanted in ["true", "false"] do
+    running? = Settings.get("registry_enabled") == "true"
+    changed? = wanted != Settings.get("registry_mirror_enabled", "false")
+
+    result =
+      cond do
+        not running? or not changed? -> :ok
+        wanted == "true" -> start_registry_mirror()
+        true -> remove_registry_mirror()
+      end
+
+    if result == :ok, do: Settings.set("registry_mirror_enabled", wanted)
+    result
+  end
+
+  defp start_registry_mirror do
+    case Homelab.Infrastructure.Registry.ensure_registry_proxy() do
+      {:ok, _} ->
+        :ok
+
+      {:error, reason} ->
+        {:error, "The mirror could not be started, so it is still off: #{inspect(reason)}"}
+    end
+  end
+
+  defp remove_registry_mirror do
+    case Homelab.Infrastructure.Registry.remove_proxy() do
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        {:error, "The mirror could not be removed, so it is still on: #{inspect(reason)}"}
     end
   end
 
@@ -1137,6 +1192,7 @@ defmodule HomelabWeb.SettingsLive do
     base_domain = Homelab.Config.base_domain()
 
     assign(socket, :registry_enabled?, Settings.get("registry_enabled") == "true")
+    |> assign(:registry_state, Homelab.Infrastructure.Registry.status())
     |> assign(:registry_username, Settings.get("registry_username", ""))
     |> assign(:registry_password_set?, Settings.get("registry_password") != nil)
     |> assign(:registry_mirror_enabled?, Settings.get("registry_mirror_enabled") == "true")
@@ -1467,6 +1523,7 @@ defmodule HomelabWeb.SettingsLive do
     ~H"""
     <RegistrySection.section
       registry_enabled?={@registry_enabled?}
+      registry_state={@registry_state}
       registry_username={shown(@settings_params, "registry", "username", @registry_username)}
       registry_password_set?={@registry_password_set?}
       registry_mirror_enabled?={checkbox_shown(@settings_params, @groups, "mirror_enabled") == "true"}
@@ -1712,9 +1769,12 @@ defmodule HomelabWeb.SettingsLive do
   # `system_settings`.
 
   # Absent from params → the field was not rendered; leave the stored value alone.
-  # Present and blank → the operator cleared it; delete it.
-  defp put_setting(params, key) do
-    case Map.get(params, key, :absent) do
+  # Present and blank → the operator cleared it; delete it. `key` is the setting the
+  # param `param` is stored under.
+  defp put_setting(params, param, key \\ nil) do
+    key = key || param
+
+    case Map.get(params, param, :absent) do
       :absent ->
         :ok
 
@@ -1746,9 +1806,14 @@ defmodule HomelabWeb.SettingsLive do
     end
   end
 
-  # An unchecked box posts nothing — and so does a box inside an `:if`-hidden section.
-  # Only write one when its section was actually rendered, or an unrelated save silently
-  # flips it (this is what pointed a sandboxed Namecheap registrar at production).
-  defp put_checkbox(_params, _key, false), do: :ok
-  defp put_checkbox(params, key, true), do: Settings.set(key, params[key] || "false")
+  # Every box on screen posts "true" or "false": it follows a hidden input of the same name
+  # carrying "false". A box that posts nothing was not on screen — inside an `:if`-hidden
+  # section — and is left alone, or an unrelated save silently flips it (this is what
+  # pointed a sandboxed Namecheap registrar at production).
+  defp put_checkbox(params, key) do
+    case Map.fetch(params, key) do
+      {:ok, value} when value in ["true", "false"] -> Settings.set(key, value)
+      :error -> :ok
+    end
+  end
 end

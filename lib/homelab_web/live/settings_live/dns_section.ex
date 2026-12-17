@@ -30,13 +30,6 @@ defmodule HomelabWeb.SettingsLive.DnsSection do
   attr :pihole_api_key_set?, :boolean, required: true
 
   def section(assigns) do
-    assigns =
-      assign(
-        assigns,
-        :clear_cloudflare?,
-        assigns.selected_registrar == "cloudflare" and assigns.cloudflare_token_set?
-      )
-
     ~H"""
     <div id="dns-section" class="hl-settings">
       <%!-- The `:if`-gated credential rows below (Cloudflare token, the Namecheap fields)
@@ -373,15 +366,16 @@ defmodule HomelabWeb.SettingsLive.DnsSection do
 
       <%!-- A blank secret field means "unchanged" (the value is never rendered), so these
             are the only way to remove a stored credential — including one already revoked
-            at the provider. --%>
+            at the provider. Each is offered whenever it is stored, whichever provider uses
+            it, or none. --%>
       <.settings_group
-        :if={@clear_cloudflare? or @acme_token_set?}
+        :if={@cloudflare_token_set? or @acme_token_set?}
         id="dns-danger"
         title="Danger"
         danger
       >
         <.setting_row
-          :if={@clear_cloudflare?}
+          :if={@cloudflare_token_set?}
           id="setting-dns-clear-cloudflare"
           label="Clear the Cloudflare API token"
           help={clear_cloudflare_help(@acme_token_source)}
@@ -419,8 +413,9 @@ defmodule HomelabWeb.SettingsLive.DnsSection do
   end
 
   # A switch that posts with the form. `<.switch>` is a button driven by its own event;
-  # this is the checkbox itself, so an unchecked box posts nothing, as the DNS save
-  # expects. The drawn switch follows the checkbox through `peer-checked`.
+  # this is the checkbox itself, after a hidden input that posts "false" while it is
+  # unchecked, so the DNS save can tell "off" from "not on screen" (a box inside a hidden
+  # section posts nothing). The drawn switch follows the checkbox through `peer-checked`.
   attr :id, :string, required: true
   attr :name, :string, required: true
   attr :checked, :boolean, required: true
@@ -428,6 +423,7 @@ defmodule HomelabWeb.SettingsLive.DnsSection do
 
   defp form_switch(assigns) do
     ~H"""
+    <input type="hidden" name={@name} value="false" />
     <label class="inline-flex cursor-pointer">
       <input
         type="checkbox"

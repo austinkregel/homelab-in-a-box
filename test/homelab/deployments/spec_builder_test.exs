@@ -1113,8 +1113,8 @@ defmodule Homelab.Deployments.SpecBuilderTest do
 
   describe "additional domains (a second host on one container)" do
     # base_domain drives wildcard-cert reuse; pinned via app-env so these DB-free specs
-    # never fall through Config.base_domain/0 to a Settings DB read. Same setup, same
-    # reason, as the "wildcard certificate reuse" describe.
+    # never depend on a base_domain another test left in the settings cache. Same setup,
+    # same reason, as the "wildcard certificate reuse" describe.
     setup do
       previous = Application.get_env(:homelab, :base_domain)
       Application.put_env(:homelab, :base_domain, "example.com")
