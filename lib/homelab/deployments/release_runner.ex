@@ -65,7 +65,12 @@ defmodule Homelab.Deployments.ReleaseRunner do
   # Failing loudly is still the point. The step goes to `:failed` with its reason, so a
   # URL that never came up is on the Releases tab where it belongs; the release simply
   # settles rather than compensating around it.
-  @advisory_steps [:verify_public_url]
+  #
+  # `:remove_previous_stack` runs once every member of a new netns stack is proven, and
+  # only clears away the stopped containers it replaced. One it could not remove stays
+  # stopped and is named on the failed step; rolling back would take down a stack that
+  # is up, in favour of one that may already be partly removed.
+  @advisory_steps [:verify_public_url, :remove_previous_stack]
 
   @lease_ttl_seconds 120
   @snooze_seconds 15
@@ -226,6 +231,7 @@ defmodule Homelab.Deployments.ReleaseRunner do
       # the current configuration and every handler is idempotent, so the right move is to
       # leave the half-built world exactly as it is and let it be converged over.
       # Compensating would undeploy the container the successor is about to re-create.
+      # The exception is a netns stack this release has set aside: see `stand_down/2`.
       Release.terminal?(release) ->
         stand_down(release, owner)
 
@@ -235,13 +241,62 @@ defmodule Homelab.Deployments.ReleaseRunner do
   end
 
   defp stand_down(release, owner) do
-    Logger.info(
-      "[release] #{release.id} stood down as #{release.status}; " <>
-        "leaving its work in place for the release that replaced it"
-    )
+    # Superseded only: an operator who abandons a release has been promised that nothing
+    # is stopped, removed or deleted (`Releases.abandon_release/2`).
+    if release.status == :superseded and ReleaseSteps.SetAsideStack.open?(release) do
+      give_back_stack(release, owner)
+    else
+      Logger.info(
+        "[release] #{release.id} stood down as #{release.status}; " <>
+          "leaving its work in place for the release that replaced it"
+      )
+    end
 
     hand_back_lease(release.id, owner)
     :ok
+  end
+
+  # The one piece of work a successor cannot converge over: a netns stack this release
+  # set aside and has not finished replacing. The previous donor and children are
+  # stopped and renamed, and only this release's records say how to bring them back, so
+  # it does that before handing over, under the lease, while the successor waits on
+  # `deployment_leased_elsewhere?/2`. The successor then replaces a running stack.
+  defp give_back_stack(release, owner) do
+    Logger.info("[release] #{release.id} stood down as #{release.status}; giving its stack back")
+    ctx = build_ctx(release)
+    walk = fn -> compensate_all(Releases.completed_steps_desc(release), ctx) end
+
+    case with_lease_heartbeat(release.id, owner, walk) do
+      :ok ->
+        activity(
+          :info,
+          "deploy",
+          "#{release_label(release)} release was replaced while its stack was set aside; " <>
+            "the previous stack was brought back for the release that replaced it",
+          release.deployment_id
+        )
+
+      {:error, reason} ->
+        Logger.error(
+          "[release] #{release.id} could not give its stack back: #{format_error(reason)}"
+        )
+
+        activity(
+          :error,
+          "deploy",
+          "#{release_label(release)} release was replaced while its stack was set aside, " <>
+            "and the previous stack could not be brought back: #{format_error(reason)}",
+          release.deployment_id
+        )
+
+        notify_admins_rollback(
+          ctx.deployment,
+          "Release rollback FAILED",
+          "The release for #{deployment_label(ctx.deployment)} was replaced while its stack " <>
+            "was set aside, and the previous stack could not be brought back — manual " <>
+            "intervention needed: #{format_error(reason)}"
+        )
+    end
   end
 
   # Every way a runner leaves a release it has settled, or found settled under it, goes

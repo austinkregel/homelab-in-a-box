@@ -488,7 +488,10 @@ defmodule Homelab.Deployments.NetnsTest do
   end
 
   describe "release ordering" do
+    # A donor this release brings up for the first time. A donor that already has a
+    # container is replaced with its whole stack instead: see NetnsStackSwapTest.
     test "a child's release deploys its donor first", ctx do
+      {:ok, _} = Deployments.update_deployment(ctx.donor, %{external_id: nil, status: :pending})
       {:ok, child} = Deployments.create_deployment(child_attrs(ctx.tenant, ctx.donor))
 
       {:ok, release} = Deployments.deploy_release(Deployments.get_deployment!(child.id))
@@ -523,6 +526,7 @@ defmodule Homelab.Deployments.NetnsTest do
     # is actually enforced for every caller — `deploy_wizard_live.ex` reaches this
     # directly with an explicit companion list.
     test "a donor that is also an explicit companion is planned once", ctx do
+      {:ok, _} = Deployments.update_deployment(ctx.donor, %{external_id: nil, status: :pending})
       {:ok, child} = Deployments.create_deployment(child_attrs(ctx.tenant, ctx.donor))
 
       {:ok, release} =
@@ -577,12 +581,14 @@ defmodule Homelab.Deployments.NetnsTest do
                {:prepare, :provision_credentials},
                {:prepare, :pull_image},
                {:prepare, :pull_image},
+               {:workload, :set_aside_stack},
                {:workload, :app_container},
                {:workload, :await_health},
                {:workload, :ensure_databases},
                {:namespace, :netns_child_container},
                {:namespace, :await_health},
                {:namespace, :ensure_databases},
+               {:namespace, :remove_previous_stack},
                {:naming, :sync_domain},
                {:naming, :publish_dns},
                {:naming, :sync_domain},
@@ -595,6 +601,10 @@ defmodule Homelab.Deployments.NetnsTest do
       # Every member's image, the donor's first.
       assert steps |> Enum.filter(&(&1.type == :pull_image)) |> Enum.map(& &1.resource_handle) ==
                [%{"deployment_id" => ctx.donor.id}, %{"deployment_id" => child.id}]
+
+      # The members the stack sets aside, in the order they are deployed.
+      assert Enum.find(steps, &(&1.type == :set_aside_stack)).resource_handle ==
+               %{"deployment_ids" => [ctx.donor.id, child.id]}
     end
 
     # A stack release is anchored on the DONOR, so its `:workload` `ensure_databases`
@@ -676,7 +686,12 @@ defmodule Homelab.Deployments.NetnsTest do
         |> Enum.filter(&(&1.stage == :namespace))
         |> Enum.map(& &1.type)
 
-      assert types == [:netns_child_container, :await_health, :ensure_databases]
+      assert types == [
+               :netns_child_container,
+               :await_health,
+               :ensure_databases,
+               :remove_previous_stack
+             ]
     end
 
     # The donor's Traefik labels serve the CHILDREN's routes — that is the whole reason

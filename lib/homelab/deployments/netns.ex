@@ -41,6 +41,11 @@ defmodule Homelab.Deployments.Netns do
   every child with it. `Deployments.redeploy_netns_stack/1` is that operation, and
   `Reconciler` catches the case where it did not happen.
 
+  Stopping the donor is enough to cut its children off: a running child keeps only its
+  loopback interface until it is started again inside the donor's new namespace. So the
+  stack is replaced as one unit, and a release that fails part way brings the whole
+  previous stack back, donor first (`ReleaseSteps.SetAsideStack`).
+
   ## Depth 1 only
 
   Docker permits chains (A joins B joins C). This does not: the staleness cascade

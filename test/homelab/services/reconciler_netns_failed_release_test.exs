@@ -1,7 +1,12 @@
 defmodule Homelab.Services.ReconcilerNetnsFailedReleaseTest do
   @moduledoc """
-  A network-namespace stack whose release re-created the donor and then failed on a
-  child, as the stale-pin sweep finds it afterwards.
+  A network-namespace stack whose newest release re-created the donor and then did not
+  settle cleanly, as the stale-pin sweep finds it afterwards.
+
+  A stack release that fails brings the previous stack back (`SetAsideStack`), so the
+  stale pin here is the one an operator's abandon leaves: `Releases.abandon_release/2`
+  stops nothing and gives nothing back, so the donor stays re-created and the child stays
+  pinned to the container it replaced.
   """
   use Homelab.DataCase, async: false
 
@@ -110,6 +115,13 @@ defmodule Homelab.Services.ReconcilerNetnsFailedReleaseTest do
 
     stub(Homelab.Mocks.Orchestrator, :publish, fn _id, _network -> :ok end)
     stub(Homelab.Mocks.Orchestrator, :unpublish, fn _id, _network -> :ok end)
+
+    stub(Homelab.Mocks.Orchestrator, :set_aside_record, fn id ->
+      {:ok, %{"id" => id, "name" => id, "restart_policy" => %{"Name" => "no"}, "running" => true}}
+    end)
+
+    stub(Homelab.Mocks.Orchestrator, :set_aside, fn _record -> :ok end)
+    stub(Homelab.Mocks.Orchestrator, :remove_set_aside, fn _record -> :ok end)
   end
 
   defp running_service(id) do
@@ -135,18 +147,15 @@ defmodule Homelab.Services.ReconcilerNetnsFailedReleaseTest do
     Notification |> where([n], n.title == ^title) |> Repo.aggregate(:count)
   end
 
-  # The stack release re-creates the donor, then the child's replacement fails and the
-  # release rolls back. The donor's old container is gone, so the rollback keeps the
-  # re-created one, and the child's container is left pinned to the old one.
+  # The stack release re-creates the donor, and an operator abandons it before it
+  # reaches the child: the donor's row names its new container and the child stays
+  # pinned to the old one.
   defp fail_stack_release(donor, child) do
-    {:ok, _} = Deployments.redeploy_netns_stack(donor)
-    failed = run_active_release(donor)
+    {:ok, release} = Deployments.redeploy_netns_stack(donor)
+    {:ok, _} = Deployments.update_deployment(donor, %{external_id: "vpn-1"})
+    {:ok, failed} = Releases.abandon_release(release, by: "admin")
 
-    assert failed.status == :rolled_back
-    assert failed.error_message =~ "replacement_not_proven"
-    assert_received {:donor_deployed, "vpn-1"}
-
-    assert Deployments.get_deployment!(donor.id).external_id == "vpn-1"
+    assert failed.status == :failed
     assert Deployments.get_deployment!(child.id).netns_parent_external_id == "vpn-old"
 
     failed
@@ -177,13 +186,13 @@ defmodule Homelab.Services.ReconcilerNetnsFailedReleaseTest do
     # No release was planned and the donor was not re-created again.
     refute_received {:donor_deployed, _}
     assert Releases.driving_release(donor.id).id == failed.id
-    assert notifications_titled("Release rolled back") == 1
+    assert notifications_titled("Release rolled back") == 0
 
     # The child is reported once: failed, naming the release's failure.
     child = Deployments.get_deployment!(child.id)
     assert child.status == :failed
     assert child.error_message =~ "re-created by a deploy that then failed"
-    assert child.error_message =~ "replacement_not_proven"
+    assert child.error_message =~ "Abandoned by an operator"
     assert notifications_titled("Network container re-created by a failed deploy") == 1
   end
 

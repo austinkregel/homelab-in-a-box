@@ -69,6 +69,14 @@ defmodule Homelab.Deployments.FailedDeployKeepsOldTest do
 
   defp row(deployment), do: Deployments.get_deployment!(deployment.id)
 
+  defp stack_calls(acc \\ []) do
+    receive do
+      {:stack, call} -> stack_calls([call | acc])
+    after
+      0 -> Enum.reverse(acc)
+    end
+  end
+
   describe "rolling back a redeploy" do
     setup do
       tenant = insert(:tenant, slug: "home")
@@ -228,28 +236,55 @@ defmodule Homelab.Deployments.FailedDeployKeepsOldTest do
       %{donor: donor, child: child}
     end
 
-    test "a child that fails after the donor was re-created leaves the re-created donor running",
+    # The donor's replacement was proven, but the stack's previous containers were set
+    # aside, not removed, so the whole previous stack comes back: the donor first, then
+    # the child, which joins the namespace the donor is running with again.
+    test "a child that fails after the donor was re-created gives the previous stack back",
          %{donor: donor, child: child} do
+      test_pid = self()
+
       stub_orchestrator(
         %{
           donor.id => {:ok, "vpn-new"},
           child.id => {:error, {:replacement_not_proven, "sonarr-new", {:unhealthy, nil}}}
         },
-        %{"vpn-new" => :running, "vpn-old" => :not_found}
+        %{"vpn-new" => :running, "vpn-old" => :running, "sonarr-old" => :running}
       )
 
       stub(Homelab.Mocks.Orchestrator, :pull, fn _spec -> :ok end)
 
+      stub(Homelab.Mocks.Orchestrator, :set_aside_record, fn id ->
+        {:ok,
+         %{"id" => id, "name" => id, "restart_policy" => %{"Name" => "no"}, "running" => true}}
+      end)
+
+      stub(Homelab.Mocks.Orchestrator, :set_aside, fn %{"id" => id} ->
+        send(test_pid, {:stack, {:set_aside, id}})
+        :ok
+      end)
+
+      stub(Homelab.Mocks.Orchestrator, :reinstate, fn %{"id" => id} ->
+        send(test_pid, {:stack, {:reinstated, id}})
+        :ok
+      end)
+
       assert {:ok, release} = Deployments.redeploy_netns_stack(donor)
       assert {:cancel, {:rolled_back, _}} = ReleaseRunner.run(release.id, owner: "t")
 
-      refute_received {:undeployed, "vpn-new"}
+      assert stack_calls() == [
+               {:set_aside, "sonarr-old"},
+               {:set_aside, "vpn-old"},
+               {:reinstated, "vpn-old"},
+               {:reinstated, "sonarr-old"}
+             ]
 
       donor = row(donor)
-      assert donor.external_id == "vpn-new"
+      assert donor.external_id == "vpn-old"
       assert donor.status == :running
 
-      assert row(child).external_id == "sonarr-old"
+      child = row(child)
+      assert child.external_id == "sonarr-old"
+      assert child.netns_parent_external_id == "vpn-old"
     end
   end
 

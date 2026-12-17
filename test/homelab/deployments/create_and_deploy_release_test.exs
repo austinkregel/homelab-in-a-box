@@ -239,31 +239,27 @@ defmodule Homelab.Deployments.CreateAndDeployReleaseTest do
     # this tier exists to close: both write `external_id`, so only the second is
     # compensatable and the first container is stranded — or the second collides on
     # `service_name/2` and fails a release that should have succeeded.
+    #
+    # A donor that already has a container is replaced with its whole stack, so the
+    # release is the stack's, anchored on the donor, and the donor's container step is
+    # its own `:app_container`.
     test "plans the netns donor exactly once", %{tenant: tenant, donor_template: dt} do
       donor = donor(tenant, dt, "gluetun-container-1")
 
-      assert {:ok, %{release: release}} =
+      assert {:ok, %{deployment: child, release: release}} =
                Deployments.create_and_deploy_release(child_attrs(tenant, donor))
 
-      donor_handle = %{"deployment_id" => donor.id}
+      assert release.deployment_id == donor.id
+      refute Enum.any?(release.steps, &(&1.type == :dependency_container))
+      assert Enum.count(release.steps, &(&1.type == :app_container)) == 1
 
-      deps =
-        Enum.filter(
-          release.steps,
-          &(&1.type == :dependency_container and
-              &1.resource_handle == donor_handle)
-        )
+      assert Enum.count(release.steps, &(&1.type == :await_health and &1.resource_handle == %{})) ==
+               1
 
-      assert length(deps) == 1
+      assert [%{resource_handle: %{"deployment_id" => child_id}}] =
+               Enum.filter(release.steps, &(&1.type == :netns_child_container))
 
-      waits =
-        Enum.filter(
-          release.steps,
-          &(&1.type == :await_health and
-              &1.resource_handle == donor_handle)
-        )
-
-      assert length(waits) == 1
+      assert child_id == child.id
     end
 
     # The pre-flight built the CHILD's spec, and `resolve_netns_donor/1` fails closed on

@@ -41,6 +41,12 @@ defmodule Homelab.Deployments.ReleaseStep do
     # first-init-only, so a database added after the volume exists could previously
     # only be created by hand from an SQL client — which is where deployments stall.
     :ensure_databases,
+    # A netns stack is replaced as one unit: every member's container is set aside
+    # (stopped, renamed) before the donor's replacement is created, and removed only
+    # once every new member is proven. Until then a failure brings the previous stack
+    # back, donor first. See `ReleaseSteps.SetAsideStack`.
+    :set_aside_stack,
+    :remove_previous_stack,
     :app_container,
     # A container that joins another deployment's network namespace, and so must be
     # (re)created AFTER the container that owns it — the donor's id is part of the

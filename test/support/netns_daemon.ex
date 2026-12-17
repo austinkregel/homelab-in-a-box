@@ -1,0 +1,390 @@
+defmodule Homelab.Test.NetnsDaemon do
+  @moduledoc """
+  An in-memory Docker daemon that models shared network namespaces, for driving the real
+  `DockerEngine` through real releases.
+
+  A container created with `NetworkMode: container:<id>` joins that container's
+  namespace when it starts, and the daemon refuses the start while that container is not
+  running ("cannot join network of a non running container"). The namespace a child
+  joined lives only as long as that run of the donor: once the donor stops, the child
+  keeps running with only its loopback interface, and a donor started again has a new
+  namespace that a child only joins by being started again. `connected?/2` answers
+  whether a child has its network, which is what `ls /sys/class/net` showing `eth0`
+  answers on a real daemon.
+
+  Every start is checked against the containers already running, and any moment at which
+  two containers carrying one `homelab.deployment_id` label run together is recorded in
+  `overlap/1`. Two donors running at once is one such moment.
+
+  How a created container behaves is planned per deployment with `plan/3`: its health
+  statuses in order (`health: ["starting", "unhealthy"]`), a failed create or start.
+  A container whose create carried a `Healthcheck` and has no plan reports `healthy`.
+  """
+
+  import Mox
+
+  @doc "Starts an empty daemon."
+  def start_link do
+    Agent.start_link(fn -> %{containers: %{}, next: 1, plans: %{}, overlap: [], log: []} end)
+  end
+
+  @doc "Routes every `Homelab.Mocks.DockerClient` call to `daemon`."
+  def stub!(daemon) do
+    stub(Homelab.Mocks.DockerClient, :post_stream, fn "/images/create" <> _, _opts -> :ok end)
+
+    stub(Homelab.Mocks.DockerClient, :get, fn path, _opts -> get(daemon, path) end)
+
+    stub(Homelab.Mocks.DockerClient, :post, fn path, body, _opts ->
+      post(daemon, String.split(path, ["/", "?"], trim: true), body)
+    end)
+
+    stub(Homelab.Mocks.DockerClient, :delete, fn "/containers/" <> rest, _opts ->
+      [ref | _] = String.split(rest, "?")
+      delete(daemon, ref)
+    end)
+
+    :ok
+  end
+
+  defp get(_daemon, "/info"), do: {:ok, %{"Swarm" => %{"LocalNodeState" => "inactive"}}}
+  defp get(_daemon, "/version"), do: {:ok, %{"ApiVersion" => "1.47"}}
+  defp get(_daemon, "/networks/" <> _), do: {:ok, %{"Driver" => "bridge", "Containers" => %{}}}
+
+  defp get(daemon, "/containers/" <> rest),
+    do: inspect_container(daemon, String.trim_trailing(rest, "/json"))
+
+  defp post(daemon, ["containers", "create", "name=" <> name], body),
+    do: run_hook_then_create(daemon, name, body)
+
+  defp post(daemon, ["containers", ref, "stop"], _body), do: stop(daemon, ref)
+  defp post(daemon, ["containers", ref, "start"], _body), do: start(daemon, ref)
+  defp post(daemon, ["containers", ref, "restart"], _body), do: restart(daemon, ref)
+
+  defp post(daemon, ["containers", ref, "rename", "name=" <> name], _body),
+    do: rename(daemon, ref, name)
+
+  defp post(daemon, ["containers", ref, "update"], body), do: update(daemon, ref, body)
+  defp post(_daemon, ["networks", _net, "connect"], _body), do: {:ok, %{}}
+
+  @doc "How the next container created for `deployment_id` behaves."
+  def plan(daemon, deployment_id, plan) do
+    key = to_string(deployment_id)
+
+    Agent.update(daemon, fn s ->
+      update_in(s.plans, &Map.update(&1, key, [plan], fn p -> p ++ [plan] end))
+    end)
+  end
+
+  @doc """
+  Runs `fun` in the calling process the next time a container is created for
+  `deployment_id`, before the create. For acting while a release is inside that step.
+  """
+  def on_create(daemon, deployment_id, fun) do
+    Agent.update(
+      daemon,
+      &Map.update(&1, :hooks, %{to_string(deployment_id) => fun}, fn hooks ->
+        Map.put(hooks, to_string(deployment_id), fun)
+      end)
+    )
+  end
+
+  @doc "Makes every remove of container `id` fail with `error`."
+  def fail_remove(daemon, id, error) do
+    Agent.update(
+      daemon,
+      &Map.update(&1, :failing_removes, %{id => error}, fn f -> Map.put(f, id, error) end)
+    )
+  end
+
+  @doc "Stops a container, as `docker stop` would."
+  def stop_container(daemon, id), do: stop(daemon, id)
+
+  @doc "Every container, as `%{id, name, state, network_mode, deployment_id, restart_policy}`."
+  def containers(daemon) do
+    daemon
+    |> Agent.get(& &1.containers)
+    |> Map.values()
+    |> Enum.sort_by(& &1.seq)
+    |> Enum.map(fn c ->
+      %{
+        id: c.id,
+        name: c.name,
+        state: c.state,
+        network_mode: c.network_mode,
+        deployment_id: c.labels["homelab.deployment_id"],
+        restart_policy: c.restart_policy
+      }
+    end)
+  end
+
+  @doc "The container named `name`, or nil."
+  def named(daemon, name), do: Enum.find(containers(daemon), &(&1.name == name))
+
+  @doc """
+  True when the container is running inside a live namespace: its own, or for a child,
+  the one its donor is running with now.
+  """
+  def connected?(daemon, id) do
+    Agent.get(daemon, fn s ->
+      case s.containers[id] do
+        %{state: "running", joined: nil} ->
+          true
+
+        %{state: "running", joined: {donor_id, run}} ->
+          match?(%{state: "running", run: ^run}, s.containers[donor_id])
+
+        _ ->
+          false
+      end
+    end)
+  end
+
+  @doc "Moments two containers of one deployment were running at once."
+  def overlap(daemon), do: Agent.get(daemon, & &1.overlap)
+
+  @doc "Every start, stop and remove, in order, as `{action, id}`."
+  def log(daemon), do: Agent.get(daemon, &Enum.reverse(&1.log))
+
+  # --- handlers --------------------------------------------------------------
+
+  defp find(s, ref) do
+    Enum.find(Map.values(s.containers), &(&1.id == ref or &1.name == ref))
+  end
+
+  defp not_found, do: {:error, {:not_found, %{"message" => "No such container"}}}
+
+  defp inspect_container(daemon, ref) do
+    Agent.get_and_update(daemon, fn s ->
+      case find(s, ref) do
+        nil ->
+          {not_found(), s}
+
+        c ->
+          s = put_in(s.containers[c.id], %{c | inspects: c.inspects + 1})
+          {{:ok, inspect_body(c)}, s}
+      end
+    end)
+  end
+
+  defp inspect_body(c) do
+    state =
+      %{
+        "Status" => c.state,
+        "Running" => c.state == "running",
+        "ExitCode" => if(c.state == "exited", do: 1, else: 0)
+      }
+      |> put_health(c)
+
+    %{
+      "Id" => c.id,
+      "Name" => "/" <> c.name,
+      "State" => state,
+      "HostConfig" => %{"RestartPolicy" => c.restart_policy, "NetworkMode" => c.network_mode},
+      "Config" => %{"Labels" => c.labels, "Image" => c.image, "Tty" => false},
+      "NetworkSettings" => %{"Networks" => %{}}
+    }
+  end
+
+  defp put_health(state, %{healthcheck?: false}), do: state
+
+  defp put_health(state, %{state: "running"} = c) do
+    statuses = Map.get(c.plan, :health, ["healthy"])
+    status = Enum.at(statuses, c.inspects, List.last(statuses))
+    Map.put(state, "Health", %{"Status" => status, "Log" => []})
+  end
+
+  defp put_health(state, _c), do: Map.put(state, "Health", %{"Status" => "starting", "Log" => []})
+
+  defp run_hook_then_create(daemon, name, body) do
+    key = get_in(body, ["Labels", "homelab.deployment_id"])
+
+    hook =
+      Agent.get_and_update(daemon, fn s ->
+        hooks = Map.get(s, :hooks, %{})
+        {Map.get(hooks, key), Map.put(s, :hooks, Map.delete(hooks, key))}
+      end)
+
+    if hook, do: hook.()
+    create(daemon, name, body)
+  end
+
+  defp create(daemon, name, body) do
+    Agent.get_and_update(daemon, &do_create(&1, name, body))
+  end
+
+  defp do_create(s, name, body) do
+    cond do
+      find(s, name) ->
+        {{:error, {:conflict, %{"message" => "name in use"}}}, s}
+
+      donor_missing?(s, get_in(body, ["HostConfig", "NetworkMode"])) ->
+        {not_found(), s}
+
+      true ->
+        case next_plan(s, get_in(body, ["Labels", "homelab.deployment_id"])) do
+          {%{create: {:error, _} = error}, s} -> {error, s}
+          {plan, s} -> add_container(s, name, body, plan)
+        end
+    end
+  end
+
+  defp add_container(s, name, body, plan) do
+    id = "c#{s.next}"
+
+    container = %{
+      id: id,
+      seq: s.next,
+      name: name,
+      state: "created",
+      image: body["Image"],
+      labels: body["Labels"] || %{},
+      restart_policy: get_in(body, ["HostConfig", "RestartPolicy"]),
+      network_mode: get_in(body, ["HostConfig", "NetworkMode"]),
+      healthcheck?: Map.has_key?(body, "Healthcheck"),
+      plan: plan,
+      inspects: 0,
+      run: 0,
+      joined: nil
+    }
+
+    {{:ok, %{"Id" => id}},
+     %{s | containers: Map.put(s.containers, id, container), next: s.next + 1}}
+  end
+
+  defp donor_missing?(s, "container:" <> donor), do: find(s, donor) == nil
+  defp donor_missing?(_s, _network_mode), do: false
+
+  defp next_plan(s, key) do
+    case Map.get(s.plans, key, []) do
+      [plan | rest] -> {plan, put_in(s.plans[key], rest)}
+      [] -> {%{}, s}
+    end
+  end
+
+  defp start(daemon, ref) do
+    Agent.get_and_update(daemon, &do_start(&1, ref))
+  end
+
+  defp do_start(s, ref) do
+    case find(s, ref) do
+      nil ->
+        {not_found(), s}
+
+      %{state: "running"} ->
+        {{:ok, :not_modified}, s}
+
+      %{plan: %{start: {:error, _} = error}} ->
+        {error, s}
+
+      c ->
+        case join(s, c) do
+          {:error, _} = error ->
+            {error, s}
+
+          {:ok, joined} ->
+            s = record_overlap(s, c)
+            c = %{c | state: "running", inspects: 0, run: c.run + 1, joined: joined}
+            s = put_in(s.containers[c.id], c)
+            {{:ok, %{}}, %{s | log: [{:start, c.id} | s.log]}}
+        end
+    end
+  end
+
+  defp join(s, %{network_mode: "container:" <> donor_ref}) do
+    case find(s, donor_ref) do
+      %{state: "running"} = donor ->
+        {:ok, {donor.id, donor.run}}
+
+      %{id: id} ->
+        {:error,
+         {:http_error, 500,
+          %{"message" => "cannot join network of a non running container: #{id}"}}}
+
+      nil ->
+        {:error,
+         {:http_error, 500,
+          %{"message" => "joining network namespace of container: No such container"}}}
+    end
+  end
+
+  defp join(_s, _c), do: {:ok, nil}
+
+  defp restart(daemon, ref) do
+    Agent.get_and_update(daemon, fn s ->
+      case find(s, ref) do
+        nil ->
+          {not_found(), s}
+
+        c ->
+          s = put_in(s.containers[c.id], %{c | state: "exited"})
+          do_start(s, c.id)
+      end
+    end)
+  end
+
+  defp record_overlap(s, c) do
+    key = c.labels["homelab.deployment_id"]
+
+    running =
+      s.containers
+      |> Map.values()
+      |> Enum.filter(
+        &(&1.id != c.id and &1.state == "running" and &1.labels["homelab.deployment_id"] == key)
+      )
+
+    if running == [],
+      do: s,
+      else: %{s | overlap: s.overlap ++ [{c.id, Enum.map(running, & &1.id)}]}
+  end
+
+  defp stop(daemon, ref) do
+    Agent.get_and_update(daemon, fn s ->
+      case find(s, ref) do
+        nil ->
+          {not_found(), s}
+
+        %{state: "running"} = c ->
+          s = put_in(s.containers[c.id], %{c | state: "exited"})
+          {{:ok, %{}}, %{s | log: [{:stop, c.id} | s.log]}}
+
+        _stopped ->
+          {{:ok, :not_modified}, s}
+      end
+    end)
+  end
+
+  defp rename(daemon, ref, name) do
+    Agent.get_and_update(daemon, fn s ->
+      cond do
+        find(s, name) -> {{:error, {:conflict, %{"message" => "name in use"}}}, s}
+        c = find(s, ref) -> {{:ok, %{}}, put_in(s.containers[c.id], %{c | name: name})}
+        true -> {not_found(), s}
+      end
+    end)
+  end
+
+  defp update(daemon, ref, %{"RestartPolicy" => policy}) do
+    Agent.get_and_update(daemon, fn s ->
+      case find(s, ref) do
+        nil -> {not_found(), s}
+        c -> {{:ok, %{}}, put_in(s.containers[c.id], %{c | restart_policy: policy})}
+      end
+    end)
+  end
+
+  defp delete(daemon, ref) do
+    Agent.get_and_update(daemon, fn s ->
+      case {find(s, ref), Map.get(s, :failing_removes, %{})} do
+        {nil, _} ->
+          {not_found(), s}
+
+        {_c, %{^ref => error}} ->
+          {error, s}
+
+        {c, _} ->
+          {{:ok, %{}},
+           %{s | containers: Map.delete(s.containers, c.id), log: [{:remove, c.id} | s.log]}}
+      end
+    end)
+  end
+end
