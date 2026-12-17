@@ -87,6 +87,11 @@ config :homelab,
   # they did with no daemon. Docker-focused tests opt in per process with
   # `Process.put(:docker_client, Homelab.Mocks.DockerClient)`.
   docker_client: Homelab.Docker.UnavailableClient,
+  # No Docker socket: the host's /var/run/docker.sock is a real daemon running real
+  # workloads. A test that uses `Homelab.Docker.ReqClient` sets the base URL of the daemon
+  # it means (a Bypass server, or the throwaway Swarm manager of `Homelab.SwarmTestDaemon`),
+  # and a request made without one raises instead of reaching the host's.
+  docker_socket: nil,
   # As if the container were started with HOMELAB_BASE_DOMAIN=homelab.local (what
   # config/runtime.exs stores it as): the app refuses to start with no base domain, and
   # a saved `base_domain` Setting still wins over this. Tests of the unconfigured case

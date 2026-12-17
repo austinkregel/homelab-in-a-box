@@ -77,7 +77,11 @@ config :homelab, :breakglass,
   user: System.get_env("HOMELAB_BREAKGLASS_USER", "breakglass")
 
 if bootstrap? do
-  config :homelab, :docker_socket, System.get_env("DOCKER_SOCKET", "/var/run/docker.sock")
+  # Never in test, where config/test.exs leaves the socket unset: Dockerfile.dev sets
+  # BOOTSTRAP=true, and a `mix test` run inside it must not pick up the host's socket.
+  if config_env() != :test do
+    config :homelab, :docker_socket, System.get_env("DOCKER_SOCKET", "/var/run/docker.sock")
+  end
 
   config :homelab, HomelabWeb.Endpoint, http: [ip: {0, 0, 0, 0}, port: env_int.("PORT", 4000)]
 end
