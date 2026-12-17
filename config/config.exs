@@ -57,6 +57,10 @@ config :homelab, :release_step_handlers, %{
   ensure_ingress_proxy: Homelab.Deployments.ReleaseSteps.EnsureIngressProxy,
   # A netns stack's images, pulled before the donor or any child is replaced.
   pull_image: Homelab.Deployments.ReleaseSteps.PullImage,
+  # A netns stack's previous containers, set aside before any member is replaced and
+  # removed once every new member is proven.
+  set_aside_stack: Homelab.Deployments.ReleaseSteps.SetAsideStack,
+  remove_previous_stack: Homelab.Deployments.ReleaseSteps.RemovePreviousStack,
   dependency_container: Homelab.Deployments.ReleaseSteps.DeployContainer,
   # Applies the credentials ProvisionCredentials only *declared*: a datastore whose
   # volume already has data ignores MARIADB_USER/PASSWORD entirely (init runs once,

@@ -112,6 +112,17 @@ defmodule Homelab.Deployments.NetnsStackPullFirstTest do
 
     stub(Homelab.Mocks.Orchestrator, :publish, fn _id, _network -> :ok end)
     stub(Homelab.Mocks.Orchestrator, :unpublish, fn _id, _network -> :ok end)
+
+    stub(Homelab.Mocks.Orchestrator, :set_aside_record, fn id ->
+      {:ok, %{"id" => id, "name" => id, "restart_policy" => %{"Name" => "no"}, "running" => true}}
+    end)
+
+    stub(Homelab.Mocks.Orchestrator, :set_aside, fn %{"id" => id} ->
+      send(test_pid, {:orchestrator, {:set_aside, id}})
+      :ok
+    end)
+
+    stub(Homelab.Mocks.Orchestrator, :remove_set_aside, fn _record -> :ok end)
   end
 
   defp run_stack_release(donor) do
@@ -141,6 +152,7 @@ defmodule Homelab.Deployments.NetnsStackPullFirstTest do
     # Nothing was deployed or removed: the pull is the only thing the stack saw.
     calls = orchestrator_calls()
     assert {:pull, "linuxserver/sonarr:latest"} in calls
+    refute Enum.any?(calls, &match?({:set_aside, _}, &1)), "set aside: #{inspect(calls)}"
     refute Enum.any?(calls, &match?({:deploy, _}, &1)), "deployed: #{inspect(calls)}"
     refute Enum.any?(calls, &match?({:undeploy, _}, &1)), "removed: #{inspect(calls)}"
 

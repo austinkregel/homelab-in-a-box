@@ -35,13 +35,20 @@ defmodule Homelab.Orchestrators.DockerEngine do
   @gw_priority_min_api {1, 48}
 
   @impl true
+  # Pull FIRST, then ensure the network immediately before create. The image pull
+  # can take tens of seconds; doing `ensure_network` before it left a wide window
+  # in which the freshly-created (empty) network could be removed — by a racing
+  # cleanup, a sibling deploy's rollback, or a prune — before the container ever
+  # attached, surfacing as "network <name> not found" at create time. Ensuring the
+  # network right before the create closes that window.
+  def deploy(%{previous_set_aside: true} = spec) do
+    with :ok <- pull_image(spec.image, image_source(spec)),
+         :ok <- ensure_network(spec.network) do
+      deploy_beside_set_aside(spec, build_container_payload(spec))
+    end
+  end
+
   def deploy(spec) do
-    # Pull FIRST, then ensure the network immediately before create. The image pull
-    # can take tens of seconds; doing `ensure_network` before it left a wide window
-    # in which the freshly-created (empty) network could be removed — by a racing
-    # cleanup, a sibling deploy's rollback, or a prune — before the container ever
-    # attached, surfacing as "network <name> not found" at create time. Ensuring the
-    # network right before the create closes that window.
     with :ok <- pull_image(spec.image, image_source(spec)),
          :ok <- recover_interrupted_replace(spec),
          :ok <- ensure_network(spec.network) do
@@ -237,7 +244,7 @@ defmodule Homelab.Orchestrators.DockerEngine do
   defp reinstate_after_failed_replace(previous, name, new_id, reason) do
     result =
       with :ok <- remove_new(new_id),
-           :ok <- rename_back(previous.id, name),
+           :ok <- ensure_named(previous.id, name),
            :ok <- put_restart_policy(previous.id, previous.restart_policy || %{"Name" => "no"}),
            {:ok, _} <- Client.post("/containers/#{previous.id}/start") do
         :ok
@@ -259,9 +266,10 @@ defmodule Homelab.Orchestrators.DockerEngine do
     end
   end
 
-  # Read from the daemon rather than assumed: the failure being undone may have come
-  # before or after the rename.
-  defp rename_back(id, name) do
+  # Renames only when the container is not already called `name`. Read from the daemon
+  # rather than assumed: the failure being undone may have come before or after the
+  # rename, and a step re-run after a crash may find it done already.
+  defp ensure_named(id, name) do
     case Client.get("/containers/#{id}/json") do
       {:ok, %{"Name" => current}} when current in [name, "/" <> name] ->
         :ok
@@ -322,7 +330,7 @@ defmodule Homelab.Orchestrators.DockerEngine do
 
   defp put_previous_back(name, previous_id, deployment_id) do
     with :ok <- remove_unproven(name, deployment_id),
-         :ok <- rename_back(previous_id, name) do
+         :ok <- ensure_named(previous_id, name) do
       :ok
     else
       {:error, reason} -> {:error, {:interrupted_replace_not_recovered, name, reason}}
@@ -353,6 +361,150 @@ defmodule Homelab.Orchestrators.DockerEngine do
 
   defp container_deployment(container),
     do: get_in(container, ["Config", "Labels", "homelab.deployment_id"])
+
+  # --- Setting a whole stack aside ---
+  #
+  # A network-namespace stack is replaced as one unit (see
+  # `Homelab.Deployments.ReleaseSteps.SetAsideStack`). Stopping its donor ends the
+  # namespace every child joined: a child keeps running with only its loopback
+  # interface, and starting the donor again gives it a new namespace that a child joins
+  # only by being started again. Re-creating the donor mints a new id the old children
+  # can never join at all. So the old donor and old children are all set aside before
+  # the first new container is created, kept until every new member is proven, and
+  # brought back together, donor first, if any member fails.
+  #
+  # Setting aside is the first step of `replace/2` on its own, minus the removal at the
+  # end: stop, restart policy `no`, rename to `previous_name/1`. Each container's record
+  # (`set_aside_record/1`) is read and kept by the caller before anything is stopped, so
+  # its original name, restart policy and running state survive a crash part way through.
+
+  @impl true
+  def set_aside_record(id) do
+    case Client.get("/containers/#{id}/json") do
+      {:ok, %{"Id" => full_id, "Name" => name} = container} when is_binary(full_id) ->
+        {:ok,
+         %{
+           "id" => full_id,
+           "name" => String.trim_leading(name, "/"),
+           "deployment_label" => container_deployment(container),
+           "restart_policy" => get_in(container, ["HostConfig", "RestartPolicy"]),
+           "running" => get_in(container, ["State", "Running"]) == true
+         }}
+
+      {:ok, other} ->
+        {:error, {:unexpected_inspect_body, other}}
+
+      {:error, {:not_found, _}} ->
+        {:error, :not_found}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  @impl true
+  def set_aside(%{"id" => id, "name" => name}) do
+    with {:ok, _} <- Client.post("/containers/#{id}/stop"),
+         :ok <- put_restart_policy(id, %{"Name" => "no"}),
+         :ok <- ensure_named(id, previous_name(name)) do
+      :ok
+    else
+      {:error, reason} -> {:error, {:set_aside_failed, id, reason}}
+    end
+  end
+
+  # Whatever now holds the name is the replacement the stack is not keeping: it carries
+  # the same deployment label and is not the container being brought back. It is removed
+  # before the previous container gets its name back, and the previous container is
+  # started only if it was running when it was set aside.
+  @impl true
+  def reinstate(%{"id" => id, "name" => name} = record) do
+    with :ok <- remove_unproven_holder(name, record),
+         :ok <- ensure_named(id, name),
+         :ok <- put_restart_policy(id, record["restart_policy"] || %{"Name" => "no"}),
+         :ok <- start_if_was_running(id, record["running"]) do
+      :ok
+    else
+      {:error, reason} -> {:error, {:not_reinstated, id, reason}}
+    end
+  end
+
+  @impl true
+  def remove_set_aside(%{"id" => id}) do
+    case Client.delete("/containers/#{id}?force=true") do
+      {:ok, _} -> :ok
+      {:error, {:not_found, _}} -> :ok
+      {:error, reason} -> {:error, {:previous_container_not_removed, id, reason}}
+    end
+  end
+
+  defp remove_unproven_holder(name, %{"id" => id, "deployment_label" => label}) do
+    case Client.get("/containers/#{name}/json") do
+      {:error, {:not_found, _}} ->
+        :ok
+
+      {:ok, %{"Id" => ^id}} ->
+        :ok
+
+      {:ok, %{"Id" => holder} = container} ->
+        if container_deployment(container) == label,
+          do: remove_new(holder),
+          else: {:error, {:name_held_by_another_container, name, holder}}
+
+      {:ok, other} ->
+        {:error, {:unexpected_inspect_body, other}}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp start_if_was_running(id, true) do
+    case Client.post("/containers/#{id}/start") do
+      {:ok, _} -> :ok
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp start_if_was_running(_id, _was_running), do: :ok
+
+  # The deploy of one member of a stack set aside as above. The name is free, so this
+  # creates, starts and proves the new container exactly as a replace does, and removes
+  # it again if it is not proven. The previous container is left as it is: bringing it
+  # back is the stack's job, because a child can only be started once its donor runs.
+  #
+  # A container already holding the name is a replacement an earlier attempt at this
+  # same deploy created and never proved (the step is re-run after a crash), so it is
+  # removed first. One that belongs to another deployment is not touched.
+  defp deploy_beside_set_aside(spec, body) do
+    with {:ok, new_id} <- create_in_free_name(spec, body) do
+      with {:ok, _} <- attach_then_start(new_id, spec),
+           :ok <- await_proven(new_id) do
+        {:ok, new_id}
+      else
+        {:error, reason} -> remove_unproven_new(new_id, reason)
+      end
+    end
+  end
+
+  defp remove_unproven_new(new_id, reason) do
+    case remove_new(new_id) do
+      :ok -> {:error, reason}
+      {:error, remove_reason} -> {:error, {:unproven_not_removed, remove_reason, reason}}
+    end
+  end
+
+  defp create_in_free_name(spec, body) do
+    case {create_named(spec.service_name, body), deployment_label(spec)} do
+      {{:error, {:conflict, _}}, label} when is_binary(label) ->
+        with :ok <- remove_unproven(spec.service_name, label) do
+          create_named(spec.service_name, body)
+        end
+
+      {result, _label} ->
+        result
+    end
+  end
 
   # Every network is joined BEFORE the container starts. The order is the whole point.
   #

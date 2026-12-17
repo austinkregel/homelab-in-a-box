@@ -827,6 +827,44 @@ defmodule Homelab.Deployments do
   # the whole create-and-plan inside one transaction and enqueue only after it commits
   # (Oban lives on a different repo — see that function).
   defp plan_deploy_release(%Deployment{} = app, companions, _opts) do
+    case running_netns_donor(app) do
+      nil -> plan_companion_release(app, companions)
+      donor -> plan_stack_with_member(donor, companions)
+    end
+  end
+
+  # A child joining a donor that already has a container. Deploying the donor as this
+  # child's companion would re-create it under the children already running in its
+  # namespace and cut them off, and the donor has to be re-created: its labels and its
+  # firewall carry its children's routes and ports. So the whole stack goes round, the
+  # new child with it, the way `redeploy_netns_stack/2` replaces one.
+  #
+  # Refused while anything in the stack is being driven, like any companion release.
+  # Companions besides the donor are refused rather than dropped: a stack release has
+  # no place for them.
+  defp plan_stack_with_member(%Deployment{} = donor, companions) do
+    case Enum.reject(companions, &(&1.id == donor.id)) do
+      [] ->
+        with :ok <- ensure_none_in_flight([donor | Netns.children(donor)]) do
+          Releases.plan_release(donor, netns_stack_steps(donor))
+        end
+
+      others ->
+        {:error, {:companions_beside_running_netns_donor, Enum.map(others, & &1.id)}}
+    end
+  end
+
+  # The donor of a netns child, when it has a container to replace.
+  defp running_netns_donor(%Deployment{network_parent_id: nil}), do: nil
+
+  defp running_netns_donor(%Deployment{} = app) do
+    case Netns.donor(app) do
+      %Deployment{external_id: id} = donor when is_binary(id) -> stack_donor(donor)
+      _none -> nil
+    end
+  end
+
+  defp plan_companion_release(%Deployment{} = app, companions) do
     all_companions = companion_set(app, companions)
 
     steps =
@@ -1103,8 +1141,10 @@ defmodule Homelab.Deployments do
   end
 
   @doc """
-  Re-drives a whole network-namespace stack: every member's image is pulled, then the
-  donor is re-created, then every container living in its namespace.
+  Re-drives a whole network-namespace stack: every member's image is pulled and its spec
+  checked, the previous donor and children are set aside, then the donor is re-created,
+  then every container living in its namespace. The previous containers are removed once
+  all of them are proven; a failure before that brings the previous stack back.
 
   This is the cascade sharing a namespace costs. Re-creating the donor mints a NEW
   container id, and each child's `NetworkMode` still names the old one — Docker will not
@@ -1125,15 +1165,46 @@ defmodule Homelab.Deployments do
   def redeploy_netns_stack(%Deployment{} = deployment, opts \\ []) do
     donor =
       case Netns.donor(deployment) do
-        nil -> deployment
-        parent -> parent
+        nil -> stack_donor(deployment)
+        parent -> stack_donor(parent)
       end
 
-    # Children carry their templates: `carries_child_routes?/1` reads each child's
-    # effective exposure, and a shallow preload would make that one query per child.
-    donor =
-      Repo.preload(donor, [:tenant, :app_template, network_children: [:app_template, :tenant]])
+    steps = netns_stack_steps(donor)
 
+    # Settled first: the newest plan wins.
+    #
+    # There was no guard here at all before — a second save while the stack was still
+    # going round collided on `releases_one_active_per_deployment` inside `plan_release/3`,
+    # which surfaced to the operator as a raw constraint error on a form that had already
+    # saved their edit.
+    #
+    # The rows are left as they are, naming the containers still running. See
+    # `reconverge_release/1`.
+    with :ok <- supersede_or_refuse(donor.id),
+         {:ok, release} <- Releases.plan_release(donor, steps, Keyword.take(opts, [:plan])) do
+      ReleaseRunner.enqueue_or_log(release)
+      {:ok, release}
+    end
+  end
+
+  # Children carry their templates: `carries_child_routes?/1` reads each child's
+  # effective exposure, and a shallow preload would make that one query per child.
+  defp stack_donor(%Deployment{} = donor) do
+    Repo.preload(donor, [:tenant, :app_template, network_children: [:app_template, :tenant]],
+      force: true
+    )
+  end
+
+  # Every step a stack release takes, anchored on the donor.
+  #
+  # The stack is replaced as one unit. Every member's image is pulled and every
+  # member's container is set aside (`SetAsideStack`, which first checks that every
+  # member's spec builds) before the donor's replacement is created; the previous
+  # containers are removed (`RemovePreviousStack`) only once the donor and every child
+  # are proven. Re-creating the donor cuts the running children off from its namespace,
+  # so a failure anywhere before that point brings the whole previous stack back, donor
+  # first, rather than leaving some children on a donor that is gone.
+  defp netns_stack_steps(%Deployment{} = donor) do
     children = infrastructure_first(Netns.children(donor))
 
     # Each child's OWN name and URL: the donor carries its Traefik labels, but the name
@@ -1157,30 +1228,25 @@ defmodule Homelab.Deployments do
     # pulled has to fail the release while the old donor and children still run.
     pull_steps = Enum.map([donor | children], &pull_image_step/1)
 
-    steps =
-      prepare_steps() ++
-        pull_steps ++
-        workload_steps() ++
-        Enum.flat_map(children, &namespace_steps/1) ++
-        name_steps() ++
-        child_name_steps ++
-        reachability_steps() ++
-        verify_steps() ++ child_verify_steps
+    prepare_steps() ++
+      pull_steps ++
+      [set_aside_step(donor, children)] ++
+      workload_steps() ++
+      Enum.flat_map(children, &namespace_steps/1) ++
+      [%{stage: :namespace, type: :remove_previous_stack, resource_handle: %{}}] ++
+      name_steps() ++
+      child_name_steps ++
+      reachability_steps() ++
+      verify_steps() ++ child_verify_steps
+  end
 
-    # Settled first: the newest plan wins.
-    #
-    # There was no guard here at all before — a second save while the stack was still
-    # going round collided on `releases_one_active_per_deployment` inside `plan_release/3`,
-    # which surfaced to the operator as a raw constraint error on a form that had already
-    # saved their edit.
-    #
-    # The rows are left as they are, naming the containers still running. See
-    # `reconverge_release/1`.
-    with :ok <- supersede_or_refuse(donor.id),
-         {:ok, release} <- Releases.plan_release(donor, steps, Keyword.take(opts, [:plan])) do
-      ReleaseRunner.enqueue_or_log(release)
-      {:ok, release}
-    end
+  # The members in the order the release deploys them, donor first. See `SetAsideStack`.
+  defp set_aside_step(%Deployment{} = donor, children) do
+    %{
+      stage: :workload,
+      type: :set_aside_stack,
+      resource_handle: %{"deployment_ids" => Enum.map([donor | children], & &1.id)}
+    }
   end
 
   @doc """
