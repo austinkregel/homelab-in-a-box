@@ -280,34 +280,31 @@ defmodule Homelab.Backups do
 
   @doc """
   Reports a run that exited abnormally without leaving a job of its own `:running` for
-  `fail_abandoned_run/2` to fail. `stage` is how far the run got:
+  `fail_abandoned_run/2` to fail. `job` is the job as the scheduler dispatched it, with
+  its deployment and template, and `stage` is how far the run got:
 
     * `:before_start` - it exited before `start_backup/1` gave it the job. The job is
       left as it is: still `:pending`, or another run's.
-    * `:after_outcome` - it started the job and recorded its outcome, which
-      `run_backup/1` does before announcing it, then crashed announcing it. The row is
-      right, but the activity entry or the admins' notifications may be missing.
+    * `:started` - it started the job. Either it recorded its outcome, which
+      `run_backup/1` does before announcing it, and crashed announcing it (the row is
+      right, but the activity entry or the admins' notifications may be missing), or
+      the job was deleted before the run ended.
+
+  The job is read again to tell which, and is gone once its deployment is deleted (the
+  jobs are deleted with it), so the report names the app from `job` as dispatched.
 
   Called from `Homelab.Services.BackupScheduler`'s :DOWN handler, so, like
   `announce_failure_in_task/2`, it reports from a task of its own: a crash there is
   reported as a crash and leaves the scheduler and every run in flight alone.
   """
-  def report_run_crash(job_id, stage, reason) when stage in [:before_start, :after_outcome] do
+  def report_run_crash(%BackupJob{} = job, stage, reason)
+      when stage in [:before_start, :started] do
     {:ok, _pid} =
       Task.Supervisor.start_child(Homelab.Backups.RunSupervisor, fn ->
-        {:ok, job} = get_backup_job(job_id)
         label = deployment_label(job.deployment)
+        message = run_crash_message(stage, Repo.get(BackupJob, job.id), label)
 
-        message =
-          case {stage, job.status} do
-            {:after_outcome, outcome} when outcome in [:completed, :failed] ->
-              "Backup of #{label} #{outcome}, but announcing it failed: #{exit_message(reason)}"
-
-            {:before_start, _status} ->
-              "A run of the backup of #{label} stopped before it started: #{exit_message(reason)}"
-          end
-
-        ActivityLog.error("backups", message, %{
+        ActivityLog.error("backups", "#{message}: #{exit_message(reason)}", %{
           deployment_id: job.deployment_id,
           reason: inspect(reason)
         })
@@ -315,6 +312,20 @@ defmodule Homelab.Backups do
 
     :ok
   end
+
+  defp run_crash_message(:started, %BackupJob{status: outcome}, label)
+       when outcome in [:completed, :failed],
+       do: "Backup of #{label} #{outcome}, but announcing it failed"
+
+  defp run_crash_message(:started, nil, label),
+    do: "A run of the backup of #{label} stopped, and its backup job no longer exists"
+
+  defp run_crash_message(:before_start, %BackupJob{}, label),
+    do: "A run of the backup of #{label} stopped before it started"
+
+  defp run_crash_message(:before_start, nil, label),
+    do:
+      "A run of the backup of #{label} stopped before it started, and its backup job no longer exists"
 
   defp exit_message({exception, stacktrace}) when is_exception(exception) and is_list(stacktrace),
     do: Exception.message(exception)

@@ -46,15 +46,22 @@ defmodule HomelabWeb.BackupsLive do
 
   @impl true
   def handle_info(:load_snapshots, socket) do
-    {:noreply, assign(socket, :snapshots, Backups.repo_snapshots())}
+    {:noreply, reload_snapshots(socket)}
   end
 
+  # The repository's snapshots change with the jobs: a run that completes writes one,
+  # and a job deleted, on its own or with its deployment, leaves its snapshot with no
+  # deployment.
   def handle_info({:backup_job_changed, _deployment_id}, socket) do
-    {:noreply, reload_jobs(socket)}
+    {:noreply, socket |> reload_jobs() |> reload_snapshots()}
   end
 
   def handle_info({:deployment_changed, _deployment_id}, socket) do
-    {:noreply, reload_jobs(socket)}
+    {:noreply, socket |> reload_jobs() |> reload_snapshots()}
+  end
+
+  defp reload_snapshots(socket) do
+    assign(socket, :snapshots, Backups.repo_snapshots())
   end
 
   defp reload_jobs(socket) do
