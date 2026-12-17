@@ -264,7 +264,7 @@ defmodule HomelabWeb.HoldPage do
     do: %{
       title: "Unavailable",
       headline: "Something went wrong",
-      message: "Homelab-in-a-Box couldn't complete that request. Please try again shortly."
+      message: "Homelab-in-a-box couldn't complete that request. Please try again shortly."
     }
 
   @doc """
@@ -336,7 +336,7 @@ defmodule HomelabWeb.HoldPage do
       <p class="message">#{escape(message)}</p>
       <p class="host"><span class="host-dot"></span>#{host}</p>
       #{if in_flight?, do: bar(), else: ""}
-      <p class="foot">#{wordmark()}Homelab-in-a-Box</p>
+      <p class="foot">#{wordmark()}Homelab-in-a-box</p>
     </main>
     #{if transient?, do: poll_script(), else: ""}
     </body>

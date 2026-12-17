@@ -206,7 +206,7 @@ defmodule HomelabWeb.Plugs.HoldingPageTest do
       conn = get(conn, "https://#{@base}/_hiab/hold/502")
 
       assert hold_state(conn) == "control_plane"
-      assert conn.resp_body =~ "Homelab-in-a-Box couldn&#39;t complete that request"
+      assert conn.resp_body =~ "Homelab-in-a-box couldn&#39;t complete that request"
     end
   end
 
