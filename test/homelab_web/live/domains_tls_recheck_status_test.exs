@@ -50,7 +50,7 @@ defmodule HomelabWeb.DomainsTlsRecheckStatusTest do
             status: :running,
             domain: fqdn
           ),
-        tls_checked_at: DateTime.add(now(), -5, :hour)
+        tls_checked_at: DateTime.add(DateTime.utc_now(), -5, :hour)
       ] ++ attrs
     )
   end

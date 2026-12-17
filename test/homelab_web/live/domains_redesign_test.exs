@@ -202,7 +202,7 @@ defmodule HomelabWeb.DomainsRedesignTest do
         tls_observed_status: :valid,
         tls_matched_name: "*.kregel.example",
         tls_expires_at: DateTime.add(now, 57, :day),
-        tls_checked_at: DateTime.add(now, -2, :hour)
+        tls_checked_at: DateTime.add(DateTime.utc_now(), -2, :hour)
       )
 
       {:ok, view, html} = live(conn, ~p"/domains?tab=domains")
@@ -222,8 +222,6 @@ defmodule HomelabWeb.DomainsRedesignTest do
     end
 
     test "the header counts domains and their TLS states", %{conn: conn, tenant: tenant} do
-      now = DateTime.utc_now() |> DateTime.truncate(:second)
-
       for {name, status} <- [
             {"a", :valid},
             {"b", :valid},
@@ -235,7 +233,7 @@ defmodule HomelabWeb.DomainsRedesignTest do
           fqdn: "#{name}.example",
           deployment: deployment(tenant, name, "#{name}.example"),
           tls_observed_status: status,
-          tls_checked_at: now
+          tls_checked_at: DateTime.utc_now()
         )
       end
 
@@ -276,7 +274,7 @@ defmodule HomelabWeb.DomainsRedesignTest do
             %{
               fqdn: "#{name}.example",
               deployment: deployment(tenant, name, "#{name}.example"),
-              tls_checked_at: now
+              tls_checked_at: DateTime.utc_now()
             },
             attrs
           )

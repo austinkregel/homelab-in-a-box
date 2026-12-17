@@ -318,10 +318,15 @@ defmodule HomelabWeb.DomainsLive do
   end
 
   @impl true
-  def handle_info({ref, _results}, %{assigns: %{recheck_ref: ref}} = socket)
+  def handle_info({ref, outcomes}, %{assigns: %{recheck_ref: ref}} = socket)
       when is_reference(ref) do
     Process.demonitor(ref, [:flush])
-    {:noreply, socket |> end_recheck() |> load_all_data()}
+
+    {:noreply,
+     socket
+     |> end_recheck()
+     |> load_all_data()
+     |> put_write_failures(TlsObserver.write_failures(outcomes))}
   end
 
   def handle_info({:DOWN, ref, :process, _pid, reason}, %{assigns: %{recheck_ref: ref}} = socket)
@@ -364,6 +369,20 @@ defmodule HomelabWeb.DomainsLive do
   end
 
   defp end_recheck(socket), do: assign(socket, rechecking: false, recheck_ref: nil)
+
+  # A domain whose check could not be saved still shows its previous check on its row,
+  # which would otherwise read as this one's.
+  defp put_write_failures(socket, []), do: socket
+
+  defp put_write_failures(socket, failures) do
+    named = Enum.map_join(failures, "; ", fn {fqdn, reason} -> "#{fqdn} (#{reason})" end)
+
+    put_flash(
+      socket,
+      :error,
+      "Couldn't save the TLS check for #{named}. Its row still shows the previous check."
+    )
+  end
 
   defp load_all_data(socket) do
     zones = Networking.list_dns_zones()

@@ -42,7 +42,7 @@ defmodule HomelabWeb.DomainsTlsLostCertificateTest do
         tls_status: lifecycle,
         tls_observed_status: :self_signed,
         tls_issuer: "TRAEFIK DEFAULT CERT",
-        tls_checked_at: DateTime.utc_now() |> DateTime.truncate(:second)
+        tls_checked_at: DateTime.utc_now()
       )
     end
 
