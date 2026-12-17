@@ -266,9 +266,10 @@ defmodule Homelab.Deployments.ReleaseRunner do
   defp give_back_stack(release, owner) do
     Logger.info("[release] #{release.id} stood down as #{release.status}; giving its stack back")
     ctx = build_ctx(release)
-    walk = fn -> compensate_all(Releases.completed_steps_desc(release), ctx) end
 
-    case with_lease_heartbeat(release.id, owner, walk) do
+    # Already settled, as superseded, and giving the stack back is the whole point of
+    # this walk, so it runs to the end.
+    case compensation_walk(release, owner, ctx, fn -> false end) do
       :ok ->
         activity(
           :info,
@@ -279,7 +280,7 @@ defmodule Homelab.Deployments.ReleaseRunner do
         )
 
       {:lease_lost, holder} ->
-        lost_lease(release.id, owner, holder)
+        lost_lease(release.id, owner, holder, :step)
 
       {:error, reason} ->
         Logger.error(
@@ -331,7 +332,7 @@ defmodule Homelab.Deployments.ReleaseRunner do
             case run_step(step, build_ctx(release), release_id, owner) do
               :ok -> loop(release_id, owner)
               {:error, reason} -> rollback(release_id, owner, reason)
-              {:lease_lost, holder} -> lost_lease(release_id, owner, holder)
+              {:lease_lost, holder} -> lost_lease(release_id, owner, holder, :step)
             end
         end
     end
@@ -412,13 +413,16 @@ defmodule Homelab.Deployments.ReleaseRunner do
     end
   end
 
-  # The step was stopped because another runner holds the lease, and that runner owns
-  # the release now: it re-runs the step, and settles or rolls back the release. So this
-  # runner records nothing and only says, loudly, that it was pushed out of a step.
-  defp lost_lease(release_id, owner, holder) do
+  # Another runner holds the lease, and that runner owns the release now: it re-runs the
+  # step, and settles or rolls back the release. So this runner records nothing and only
+  # says, loudly, where it was pushed out: inside a step (which was stopped), or as its
+  # step's failure was about to start a rollback (which was not started).
+  defp lost_lease(release_id, owner, holder, moment) do
+    {log, entry} = lost_lease_text(moment)
+
     Logger.error(
-      "[release] #{release_id} lost its lease to #{inspect(holder)} while a step was " <>
-        "running; the step was stopped and #{owner} stands down"
+      "[release] #{release_id} lost its lease to #{inspect(holder)} #{log}; " <>
+        "#{owner} stands down"
     )
 
     release = Releases.get_release(release_id)
@@ -426,14 +430,23 @@ defmodule Homelab.Deployments.ReleaseRunner do
     activity(
       :error,
       "deploy",
-      "#{release_label(release)} release lost its lease while a step was running; " <>
-        "that step was stopped and the release left to the lease's holder " <>
-        "(#{inspect(holder)})",
+      "#{release_label(release)} release lost its lease #{entry}, and was left to the " <>
+        "lease's holder (#{inspect(holder)})",
       release && release.deployment_id
     )
 
     {:cancel, {:lease_lost, holder}}
   end
+
+  defp lost_lease_text(:step),
+    do:
+      {"while a step was running; the step was stopped",
+       "while a step was running; that step was stopped"}
+
+  defp lost_lease_text(:before_rollback),
+    do:
+      {"before rolling back a failed step; the rollback was not started",
+       "before rolling back a failed step; the rollback was not started"}
 
   defp fail_step(step, ctx, reason, message) do
     case Releases.transition_step(step, :failed, [:running], reason: {"error", message}) do
@@ -743,11 +756,20 @@ defmodule Homelab.Deployments.ReleaseRunner do
       else: roll_back(release, owner, reason)
   end
 
+  # The lease is taken before anything is written. A step can return after another
+  # runner has taken the lease (the beat that would have noticed had not run yet), and
+  # that runner owns the release now: flipping it to `:rolling_back` and compensating
+  # would undo the holder's work, so this runner writes nothing and stands down.
   defp roll_back(release, owner, reason) do
+    case Releases.acquire_lease(release, owner, lease_ttl_seconds()) do
+      {:ok, release} -> start_rollback(release, owner, reason)
+      :taken -> lost_lease(release.id, owner, lease_holder(release.id), :before_rollback)
+    end
+  end
+
+  defp start_rollback(release, owner, reason) do
     release_id = release.id
     Logger.warning("[release] #{release_id} failed (#{format_error(reason)}); rolling back")
-
-    _ = Releases.acquire_lease(release, owner, lease_ttl_seconds())
 
     case Releases.transition_release(release, :rolling_back, [:planning, :provisioning],
            error: format_error(reason)
@@ -768,10 +790,11 @@ defmodule Homelab.Deployments.ReleaseRunner do
   end
 
   # The compensation walk and the settle after it, shared by a fresh rollback and by one
-  # resumed mid-flight (`drive/2`). Assumes the release is already `:rolling_back`.
+  # resumed mid-flight (`drive/2`). Assumes the release is already `:rolling_back`, and
+  # that the caller has just taken the lease (`run/2` or `roll_back/3`); the renewal
+  # `with_lease_heartbeat/3` makes before the walk confirms it is still this owner's.
   defp compensate_and_settle(release_id, owner, reason) do
     release = Releases.get_release(release_id)
-    _ = Releases.acquire_lease(release, owner, lease_ttl_seconds())
     ctx = build_ctx(release)
 
     # The WHOLE walk under a heartbeat, not just the acquire at the top.
@@ -791,11 +814,19 @@ defmodule Homelab.Deployments.ReleaseRunner do
     # steps are inside it too. Same rules as the forward path: a walk whose lease cannot
     # be renewed is stopped and the rollback settles as failed, and a walk whose lease
     # another runner holds is stopped and left to that runner.
-    walk = fn -> compensate_all(Releases.completed_steps_desc(release), ctx) end
+    #
+    # A release abandoned while it rolls back is settled under the walk, the same way one
+    # settled under a forward step is: the compensation in flight finishes, no further
+    # step is compensated, and the runner stands down. Abandoning promises that nothing
+    # this release did is undone.
+    settled? = fn -> Release.terminal?(Releases.get_release(release_id)) end
 
-    case with_lease_heartbeat(release_id, owner, walk) do
+    case compensation_walk(release, owner, ctx, settled?) do
       {:lease_lost, holder} ->
-        lost_lease(release_id, owner, holder)
+        lost_lease(release_id, owner, holder, :step)
+
+      :settled ->
+        stand_down(Releases.get_release(release_id), owner)
 
       :ok ->
         release = Releases.get_release(release_id)
@@ -809,19 +840,21 @@ defmodule Homelab.Deployments.ReleaseRunner do
               release.deployment_id
             )
 
-          {:noop, _} ->
-            :ok
+            hand_back_lease(release_id, owner)
+
+            notify_admins_rollback(
+              ctx.deployment,
+              "Release rolled back",
+              "The release for #{deployment_label(ctx.deployment)} failed and was rolled back: #{format_error(reason)}"
+            )
+
+            {:cancel, {:rolled_back, format_error(reason)}}
+
+          # Settled by someone else after the last compensation: it was not rolled back,
+          # so nothing says it was.
+          {:noop, settled} ->
+            stand_down(settled, owner)
         end
-
-        hand_back_lease(release_id, owner)
-
-        notify_admins_rollback(
-          ctx.deployment,
-          "Release rolled back",
-          "The release for #{deployment_label(ctx.deployment)} failed and was rolled back: #{format_error(reason)}"
-        )
-
-        {:cancel, {:rolled_back, format_error(reason)}}
 
       {:error, comp_reason} ->
         Logger.error("[release] #{release_id} rollback FAILED: #{format_error(comp_reason)}")
@@ -953,14 +986,46 @@ defmodule Homelab.Deployments.ReleaseRunner do
     _ -> :ok
   end
 
-  defp compensate_all(steps, ctx) do
+  # The release's completed steps, compensated in descending position under the lease.
+  # `settled?` is asked before each step; once it answers true the walk ends there with
+  # `:settled`, leaving the rest as they are.
+  #
+  # A walk stopped because its lease could not be held is killed inside a compensation,
+  # which leaves that step `:compensating` with nothing left to move it on: the release
+  # settles and is never resumed, so `reclaim_running_steps/1` never sees it either. It is
+  # failed here with the reason the walk was stopped. A walk that ended on a compensation's
+  # own failure has already failed that step, and the compare-and-set finds nothing.
+  defp compensation_walk(release, owner, ctx, settled?) do
+    walk = fn -> compensate_all(Releases.completed_steps_desc(release), ctx, settled?) end
+
+    case with_lease_heartbeat(release.id, owner, walk) do
+      {:error, reason} = error ->
+        fail_compensating_steps(release.id, reason)
+        error
+
+      other ->
+        other
+    end
+  end
+
+  defp fail_compensating_steps(release_id, reason) do
+    for %{status: :compensating} = step <- Releases.get_release(release_id).steps do
+      Releases.transition_step(step, :failed, [:compensating],
+        reason: {"error", format_error(reason)}
+      )
+    end
+
+    :ok
+  end
+
+  defp compensate_all(steps, ctx, settled?) do
     Enum.reduce_while(steps, :ok, fn step, _acc ->
-      case compensate_step(step, ctx) do
-        :ok -> {:cont, :ok}
-        {:error, _} = err -> {:halt, err}
-      end
+      if settled?.(), do: {:halt, :settled}, else: walk_on(compensate_step(step, ctx))
     end)
   end
+
+  defp walk_on(:ok), do: {:cont, :ok}
+  defp walk_on({:error, _} = err), do: {:halt, err}
 
   defp compensate_step(step, ctx) do
     case Releases.transition_step(step, :compensating, [:completed]) do
