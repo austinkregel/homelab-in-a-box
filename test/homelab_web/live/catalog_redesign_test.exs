@@ -159,15 +159,39 @@ defmodule HomelabWeb.CatalogRedesignTest do
       assert has_element?(view, "#custom-deploy-form")
     end
 
-    test "with a source configured and nothing loaded, shows the loading state", %{conn: conn} do
+    test "with a source configured that lists nothing, says so once it answered", %{
+      conn: conn
+    } do
       Application.put_env(:homelab, :application_catalogs, [HomelabWeb.CatalogStubSource])
       {:ok, view, _html} = live(conn, ~p"/catalog")
+
+      view |> element("#catalog-tab-curated") |> render_click()
+      html = render_async(view)
+
+      assert has_element?(view, "#catalog-curated-none", "The catalog sources list no apps")
+      refute has_element?(view, "#catalog-curated-loading")
+      refute has_element?(view, "#catalog-curated-empty")
+      assert_no_daisy(html)
+    end
+
+    test "with a source configured that has not answered, shows the loading state", %{
+      conn: conn
+    } do
+      Application.put_env(:homelab, :application_catalogs, [HomelabWeb.CatalogStagedSource])
+      Application.put_env(:homelab, :catalog_staged_source, {:hold, self()})
+      on_exit(fn -> Application.delete_env(:homelab, :catalog_staged_source) end)
+
+      {:ok, view, _html} = live(conn, ~p"/catalog")
+      assert_receive {:catalog_browsing, source}, 2_000
 
       html = view |> element("#catalog-tab-curated") |> render_click()
 
       assert has_element?(view, "#catalog-curated-loading", "Loading curated catalog")
       refute has_element?(view, "#catalog-curated-empty")
       assert_no_daisy(html)
+
+      send(source, :release)
+      render_async(view)
     end
 
     test "groups apps by category, each row with its source and what it needs", %{conn: conn} do

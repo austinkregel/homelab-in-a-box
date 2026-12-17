@@ -3,6 +3,7 @@ defmodule HomelabWeb.DomainsLive do
 
   alias Homelab.Tenants
   alias Homelab.Networking
+  alias Homelab.Networking.TlsObserver
   alias Homelab.Deployments
   alias Homelab.Deployments.Access
 
@@ -22,6 +23,8 @@ defmodule HomelabWeb.DomainsLive do
       |> assign(:editing_zone_id, nil)
       |> assign(:syncing, false)
       |> assign(:rechecking, false)
+      # The monitor of the running TLS re-check, matched against its reply and its `:DOWN`.
+      |> assign(:recheck_ref, nil)
       |> load_all_data()
 
     {:ok, socket}
@@ -274,24 +277,32 @@ defmodule HomelabWeb.DomainsLive do
   # someone glanced at the tab.
   def handle_event("recheck_tls", _params, socket) do
     fqdns = Enum.map(socket.assigns.domains, & &1.domain)
-    parent = self()
 
     # Off-process: 19 handshakes against hosts that may not answer, and the page must
-    # not sit on their timeouts.
-    Task.Supervisor.start_child(Homelab.TlsProbeSupervisor, fn ->
-      Homelab.Networking.TlsObserver.observe_fqdns(fqdns)
-      send(parent, :tls_rechecked)
-    end)
+    # not sit on their timeouts. async_nolink, so the page is told when the check ends
+    # either way: its result as `{ref, result}`, a crash as `:DOWN`.
+    task =
+      Task.Supervisor.async_nolink(Homelab.TlsProbeSupervisor, fn ->
+        TlsObserver.observe_fqdns(fqdns)
+      end)
 
-    {:noreply, assign(socket, :rechecking, true)}
+    {:noreply, assign(socket, rechecking: true, recheck_ref: task.ref)}
   end
 
   @impl true
-  def handle_info(:tls_rechecked, socket) do
+  def handle_info({ref, _results}, %{assigns: %{recheck_ref: ref}} = socket)
+      when is_reference(ref) do
+    Process.demonitor(ref, [:flush])
+    {:noreply, socket |> end_recheck() |> load_all_data()}
+  end
+
+  def handle_info({:DOWN, ref, :process, _pid, reason}, %{assigns: %{recheck_ref: ref}} = socket)
+      when is_reference(ref) do
     {:noreply,
      socket
-     |> assign(:rechecking, false)
-     |> load_all_data()}
+     |> end_recheck()
+     |> load_all_data()
+     |> put_flash(:error, "TLS re-check failed: #{Exception.format_exit(reason)}")}
   end
 
   def handle_info(:do_sync_registrar, socket) do
@@ -313,6 +324,8 @@ defmodule HomelabWeb.DomainsLive do
 
     {:noreply, assign(socket, :syncing, false)}
   end
+
+  defp end_recheck(socket), do: assign(socket, rechecking: false, recheck_ref: nil)
 
   defp load_all_data(socket) do
     zones = Networking.list_dns_zones()

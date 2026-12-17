@@ -176,11 +176,11 @@ defmodule Homelab.Storage do
   size half of it walks `/system/df`, which is the slow call the storage page loads in
   the background rather than on mount. A picker needs neither number.
 
-  A daemon that cannot be read yields `[]` rather than an error. The field these feed is
-  a name the operator may type — Docker creates a named volume on first mount — so a
-  missing list costs suggestions, not the ability to fill the form in.
+  A daemon that cannot be read returns its error. An empty list would read as a host
+  with no volumes, and `VolumeSpec.mark_borrowed/3` would then record every named
+  volume a form picks as one the app owns.
   """
-  @spec volume_names() :: [String.t()]
+  @spec volume_names() :: {:ok, [String.t()]} | {:error, term()}
   def volume_names do
     case orchestrator().list_volumes() do
       {:ok, vols} ->
@@ -188,11 +188,17 @@ defmodule Homelab.Storage do
         |> Enum.map(&(&1[:name] || &1["name"]))
         |> Enum.reject(&(&1 in [nil, ""]))
         |> Enum.sort()
+        |> then(&{:ok, &1})
 
-      {:error, _reason} ->
-        []
+      {:error, reason} ->
+        {:error, reason}
     end
   end
+
+  @doc "The sentence a page shows when `volume_names/0` fails."
+  @spec volume_names_error(term()) :: String.t()
+  def volume_names_error(reason),
+    do: "Could not read this host's volumes from Docker: #{inspect(reason)}"
 
   defp annotate_volume(vol, consumers, sizes) do
     labels = vol[:labels] || vol["labels"] || %{}
@@ -537,6 +543,7 @@ defmodule Homelab.Storage do
   @spec attach_mount(term(), map()) :: {:ok, Deployments.Deployment.t()} | {:error, String.t()}
   def attach_mount(deployment_id, row) do
     with {:ok, deployment} <- fetch_deployment(deployment_id),
+         {:ok, names} <- existing_volume_names(),
          existing = Access.effective_volumes(deployment),
          # Attaching from this page is the clearest case of borrowing there is: the
          # volume was picked off the daemon's own list, so it existed before this
@@ -546,11 +553,18 @@ defmodule Homelab.Storage do
            VolumeSpec.mark_borrowed(
              VolumeSpec.parse(existing ++ [row]),
              existing,
-             volume_names()
+             names
            ),
          {:ok, updated} <- update_volumes(deployment, volumes),
          {:ok, _} <- reconverge(updated) do
       {:ok, Deployments.get_deployment!(updated.id)}
+    end
+  end
+
+  defp existing_volume_names do
+    case volume_names() do
+      {:ok, names} -> {:ok, names}
+      {:error, reason} -> {:error, volume_names_error(reason)}
     end
   end
 

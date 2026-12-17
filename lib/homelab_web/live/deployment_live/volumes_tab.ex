@@ -17,6 +17,10 @@ defmodule HomelabWeb.DeploymentLive.VolumesTab do
   attr :volumes_rows, :list, required: true
   attr :known_volumes, :list, required: true
 
+  attr :known_volumes_error, :any,
+    default: nil,
+    doc: "why the daemon's volume list could not be read, when it could not"
+
   def tab(assigns) do
     mounts = Access.effective_volumes(assigns.deployment)
 
@@ -130,8 +134,19 @@ defmodule HomelabWeb.DeploymentLive.VolumesTab do
         class="flex flex-col gap-4"
       >
         <.notice
+          :if={@known_volumes_error}
+          id="volumes-list-error"
+          tone="error"
+          title="Could not read this host's volumes from Docker"
+        >
+          Saving is refused until it answers: that list decides whether a shared volume
+          belongs to another app.
+          <:details>{inspect(@known_volumes_error)}</:details>
+        </.notice>
+
+        <.notice
           :if={
-            @known_volumes == [] and
+            !@known_volumes_error and @known_volumes == [] and
               Enum.any?(@volumes_rows, &(VolumeSpec.kind(&1) == "shared"))
           }
           id="volumes-none-reported"

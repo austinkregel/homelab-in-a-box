@@ -84,6 +84,8 @@ defmodule HomelabWeb.DeployWizardLive do
       # Suggestions for the volume rows' name field, read when the config step is first
       # reached — see `maybe_load_known_volumes/2`.
       |> assign(:known_volumes, [])
+      # Why that list could not be read, when it could not. A deploy is refused while set.
+      |> assign(:known_volumes_error, nil)
       # Extra hostnames beyond the primary domain, as editable rows. A template can seed
       # these (Synapse's /.well-known/matrix apex row); any operator can add their own.
       |> assign(:additional_domains, [])
@@ -124,16 +126,24 @@ defmodule HomelabWeb.DeployWizardLive do
 
   # The daemon's volume list, read once, when the operator first reaches the step that
   # has a field for it. Not on mount: most of the wizard never shows a volume row, and
-  # the first two steps are the ones people abandon.
-  defp maybe_load_known_volumes(socket, "config") do
+  # the first two steps are the ones people abandon. The review step reads it too, since
+  # the deploy decides from it which rows borrow another app's volume, and a review
+  # reached straight from a link has not been through the config step.
+  defp maybe_load_known_volumes(socket, step) when step in ["config", "review"] do
     if connected?(socket) and socket.assigns.known_volumes == [] do
-      assign(socket, :known_volumes, Storage.volume_names())
+      assign_known_volumes(socket, Storage.volume_names())
     else
       socket
     end
   end
 
   defp maybe_load_known_volumes(socket, _step), do: socket
+
+  defp assign_known_volumes(socket, {:ok, names}),
+    do: assign(socket, known_volumes: names, known_volumes_error: nil)
+
+  defp assign_known_volumes(socket, {:error, reason}),
+    do: assign(socket, known_volumes: [], known_volumes_error: reason)
 
   defp maybe_load_from_params(socket, %{"template_id" => tid}, false = _already_loaded) do
     case Catalog.get_app_template(String.to_integer(tid)) do
@@ -935,6 +945,23 @@ defmodule HomelabWeb.DeployWizardLive do
 
   # --- Events: Deploy ---
 
+  # Which rows borrow another app's volume is decided from the daemon's list. Without it
+  # the deploy is refused: an empty list would record every shared volume as one this
+  # app owns. The list is read again first, so a daemon that has come back is used.
+  def handle_event(event, params, %{assigns: %{known_volumes_error: reason}} = socket)
+      when event in ["deploy", "deploy_compose"] and not is_nil(reason) do
+    case Storage.volume_names() do
+      {:ok, names} ->
+        handle_event(event, params, assign_known_volumes(socket, {:ok, names}))
+
+      {:error, reason} ->
+        {:noreply,
+         socket
+         |> assign_known_volumes({:error, reason})
+         |> put_flash(:error, Storage.volume_names_error(reason))}
+    end
+  end
+
   def handle_event("deploy", params, socket) do
     tenant_id = params["tenant_id"] || socket.assigns.tenant_id
     exposure_mode = params["exposure_mode"] || socket.assigns.exposure_mode
@@ -1613,6 +1640,7 @@ defmodule HomelabWeb.DeployWizardLive do
           adv_routed_port={@adv_routed_port}
           volumes={@volumes}
           known_volumes={@known_volumes}
+          known_volumes_error={@known_volumes_error}
           tenant_id={@tenant_id}
           tenants={@tenants}
           env_vars={@env_vars}
@@ -2329,6 +2357,16 @@ defmodule HomelabWeb.DeployWizardLive do
               </div>
             </:actions>
           </.section_heading>
+          <.notice
+            :if={@known_volumes_error}
+            id="wizard-volumes-list-error"
+            tone="error"
+            title="Could not read this host's volumes from Docker"
+          >
+            Deploying is refused until it answers: that list decides whether a shared volume
+            belongs to another app.
+            <:details>{inspect(@known_volumes_error)}</:details>
+          </.notice>
           <%!-- The skeleton stands in for rows we are still DISCOVERING; it must never
                 stand in for the editor itself. Gating the whole card on enrichment left
                 an operator staring at a shimmer with no way to add a volume, and if
@@ -2442,8 +2480,8 @@ defmodule HomelabWeb.DeployWizardLive do
               </div>
               <div
                 :if={
-                  VolumeSpec.kind(vol) == "shared" && vol["source"] not in [nil, ""] &&
-                    vol["source"] not in @known_volumes
+                  !@known_volumes_error && VolumeSpec.kind(vol) == "shared" &&
+                    vol["source"] not in [nil, ""] && vol["source"] not in @known_volumes
                 }
                 class="hl-subtle mt-1 text-warning-text"
               >

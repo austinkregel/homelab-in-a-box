@@ -5,6 +5,7 @@ defmodule HomelabWeb.BackupsLive do
   alias Homelab.Backups
   alias Homelab.Backups.Failure
   alias Homelab.Deployments
+  alias Homelab.Deployments.PermanentHome
 
   @impl true
   def mount(_params, _session, socket) do
@@ -25,6 +26,8 @@ defmodule HomelabWeb.BackupsLive do
       |> assign(:coverage, Backups.coverage())
       |> assign(:snapshots, :loading)
       |> assign(:show_backup_dropdown, false)
+      # The backup a restore is waiting on confirmation for, with the directory it replaces.
+      |> assign(:confirm_restore, nil)
 
     {:ok, socket}
   end
@@ -37,6 +40,31 @@ defmodule HomelabWeb.BackupsLive do
   @impl true
   def handle_event("toggle_backup_dropdown", _params, socket) do
     {:noreply, assign(socket, :show_backup_dropdown, !socket.assigns.show_backup_dropdown)}
+  end
+
+  def handle_event("close_backup_dropdown", _params, socket) do
+    {:noreply, assign(socket, :show_backup_dropdown, false)}
+  end
+
+  # A restore replaces the app's data directory, so it asks first and names that
+  # directory. Without a managed root there is no directory, and the restore could not
+  # run either; the page says why instead.
+  def handle_event("confirm_restore", %{"backup_id" => backup_id}, socket) do
+    with {:ok, job} <- Backups.get_backup_job(backup_id),
+         {:ok, _root} <- PermanentHome.fetch_managed_root() do
+      {:noreply,
+       assign(socket, :confirm_restore, %{job: job, target: Backups.restore_target(job)})}
+    else
+      {:error, :not_found} ->
+        {:noreply, put_flash(socket, :error, "Backup not found.")}
+
+      {:error, :managed_root_unconfigured} ->
+        {:noreply, put_flash(socket, :error, PermanentHome.unconfigured_message())}
+    end
+  end
+
+  def handle_event("cancel_restore", _params, socket) do
+    {:noreply, assign(socket, :confirm_restore, nil)}
   end
 
   def handle_event("trigger_backup", %{"deployment_id" => deployment_id}, socket) do
@@ -79,6 +107,8 @@ defmodule HomelabWeb.BackupsLive do
   end
 
   def handle_event("restore", %{"backup_id" => backup_id}, socket) do
+    socket = assign(socket, :confirm_restore, nil)
+
     case Backups.restore_backup(backup_id) do
       :ok ->
         {:noreply,
@@ -134,7 +164,15 @@ defmodule HomelabWeb.BackupsLive do
     >
       <.page_header id="backups-header" title="Backups">
         <:actions>
-          <div id="backup-now" class="hl-more">
+          <%!-- Bound only while open, the way `overflow_menu` closes: Escape and a click
+                outside the menu close it. --%>
+          <div
+            id="backup-now"
+            class="hl-more"
+            phx-click-away={@show_backup_dropdown && "close_backup_dropdown"}
+            phx-window-keydown={@show_backup_dropdown && "close_backup_dropdown"}
+            phx-key={@show_backup_dropdown && "escape"}
+          >
             <button
               id="backup-now-button"
               type="button"
@@ -304,10 +342,10 @@ defmodule HomelabWeb.BackupsLive do
               id={"restore-#{backup.id}"}
               type="button"
               class="hl-btn hl-btn-sm hl-btn-secondary"
-              phx-click="restore"
+              phx-click="confirm_restore"
               phx-value-backup_id={backup.id}
             >
-              Restore
+              Restore…
             </button>
             <button
               :if={backup.status != :running}
@@ -332,6 +370,35 @@ defmodule HomelabWeb.BackupsLive do
           Back up now archives an app's data to the backup destination.
         </.empty_state>
       </section>
+
+      <.dialog
+        :if={@confirm_restore}
+        id="restore-dialog"
+        icon="hero-arrow-path"
+        title={"Restore #{@confirm_restore.job.deployment.app_template.name} from this backup?"}
+        sub={"Backup from #{format_datetime(@confirm_restore.job.scheduled_at)}"}
+        on_cancel="cancel_restore"
+      >
+        <p class="hl-muted">
+          Everything in
+          <span id="restore-dialog-target" class="hl-mono break-all">{@confirm_restore.target}</span>
+          is replaced with this backup's copy. Files written there since the backup are deleted.
+        </p>
+        <:actions>
+          <button id="restore-cancel" type="button" class="hl-btn" phx-click="cancel_restore">
+            Keep it
+          </button>
+          <button
+            id="restore-confirm"
+            type="button"
+            class="hl-btn hl-btn-confirm"
+            phx-click="restore"
+            phx-value-backup_id={@confirm_restore.job.id}
+          >
+            Restore now
+          </button>
+        </:actions>
+      </.dialog>
     </Layouts.app>
     """
   end

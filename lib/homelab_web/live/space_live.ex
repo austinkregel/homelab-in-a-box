@@ -142,32 +142,6 @@ defmodule HomelabWeb.SpaceLive do
     end
   end
 
-  def handle_event("delete", %{"id" => id}, socket) do
-    deployment = Deployments.get_deployment!(String.to_integer(id))
-
-    case Deployments.destroy_deployment(deployment) do
-      {:ok, _} ->
-        {:noreply,
-         socket
-         |> put_flash(:info, "#{deployment.app_template.name} deleted.")
-         |> assign(
-           :deployments,
-           Deployments.list_deployments_for_tenant(socket.assigns.space.id)
-         )}
-
-      {:error, {:undeploy_failed, _reason}} ->
-        {:noreply,
-         put_flash(
-           socket,
-           :error,
-           "Could not remove #{deployment.app_template.name}'s container, so it was kept. Retry once Docker is reachable."
-         )}
-
-      {:error, _reason} ->
-        {:noreply, put_flash(socket, :error, "Failed to delete #{deployment.app_template.name}.")}
-    end
-  end
-
   @impl true
   def render(assigns) do
     counts = assigns.counts
