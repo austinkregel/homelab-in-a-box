@@ -573,6 +573,7 @@ defmodule HomelabWeb.SettingsLive do
     |> assign(:settings_params, %{})
     |> assign(:swarm_errors, %{})
     |> assign(:base_domain_error, nil)
+    |> assign(:acme_email_error, nil)
     |> assign(:settings_rev, (socket.assigns[:settings_rev] || 0) + 1)
   end
 
@@ -726,6 +727,16 @@ defmodule HomelabWeb.SettingsLive do
         ),
         PendingChanges.value("pihole_url", "Pi-hole URL", a.pihole_url),
         PendingChanges.write_only("pihole_api_key", "Pi-hole API key")
+      ]),
+      # A group of its own so an address that is refused keeps only itself in the save
+      # bar, and never stops the DNS settings beside it from saving. Required: ACME is
+      # held back without it, so a blank field is not a way to clear it.
+      PendingChanges.group(:acme_email, "dns", [
+        PendingChanges.required(
+          Homelab.Infrastructure.acme_email_setting(),
+          "ACME email",
+          a.acme_email
+        )
       ])
     ]
   end
@@ -938,6 +949,33 @@ defmodule HomelabWeb.SettingsLive do
      socket
      |> load_section_data("dns")
      |> put_flash(:info, "DNS settings saved!")}
+  end
+
+  # Takes effect on the gateway's next ensure: the address is a new Traefik flag, so the
+  # drift check recreates the proxy with it.
+  defp save_group(%{id: :acme_email}, params, socket) do
+    key = Homelab.Infrastructure.acme_email_setting()
+
+    case Homelab.Infrastructure.put_acme_email(params[key] || "") do
+      {:ok, _email} ->
+        {:ok,
+         socket
+         |> assign(:acme_email_error, nil)
+         |> load_section_data("dns")
+         |> put_flash(:info, "ACME email saved.")}
+
+      {:error, :invalid_email} ->
+        {:error,
+         socket
+         |> assign(:acme_email_error, "Enter one email address, such as you@example.com.")
+         |> put_flash(:error, "The ACME email was not saved — it is not an email address.")}
+
+      {:error, reason} ->
+        {:error,
+         socket
+         |> assign(:acme_email_error, nil)
+         |> put_flash(:error, "The ACME email was not saved: #{inspect(reason)}")}
+    end
   end
 
   # The username is required by the registry's htpasswd, so a blank one is never written.
@@ -1222,6 +1260,7 @@ defmodule HomelabWeb.SettingsLive do
     |> assign(:cloudflare_token_set?, Settings.get("cloudflare_api_token") != nil)
     |> assign(:acme_token_set?, Settings.get("acme_dns_api_token") != nil)
     |> assign(:acme_token_source, acme_token_source())
+    |> assign(:acme_email, Homelab.Infrastructure.acme_email() || "")
     |> assign(:selected_registrar, Settings.get("registrar"))
     |> assign(:selected_public_dns, Settings.get("public_dns_provider"))
     |> assign(:selected_internal_dns, Settings.get("internal_dns_provider"))
@@ -1557,6 +1596,11 @@ defmodule HomelabWeb.SettingsLive do
       cloudflare_token_set?={@cloudflare_token_set?}
       acme_token_set?={@acme_token_set?}
       acme_token_source={@acme_token_source}
+      acme_email={
+        shown(@settings_params, "dns", Homelab.Infrastructure.acme_email_setting(), @acme_email)
+      }
+      acme_email_saved?={@acme_email != ""}
+      acme_email_error={@acme_email_error}
       namecheap_api_user={shown(@settings_params, "dns", "namecheap_api_user", @namecheap_api_user)}
       namecheap_api_key_set?={@namecheap_api_key_set?}
       namecheap_client_ip={
