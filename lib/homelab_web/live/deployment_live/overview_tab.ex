@@ -10,6 +10,10 @@ defmodule HomelabWeb.DeploymentLive.OverviewTab do
 
   alias Homelab.Deployments.Access
 
+  attr :admin?, :boolean,
+    required: true,
+    doc: "whether the viewer may start, stop, re-run or delete the deployment"
+
   attr :deployment, :map, required: true
   attr :driving_release, :any, required: true
   attr :step_subjects, :map, required: true
@@ -54,7 +58,7 @@ defmodule HomelabWeb.DeploymentLive.OverviewTab do
               <.icon name="hero-arrow-top-right-on-square-mini" class="hl-icon size-4" />Open
             </.link>
             <button
-              :if={@deployment.status in [:stopped, :failed]}
+              :if={@admin? and @deployment.status in [:stopped, :failed]}
               id="start-deployment"
               type="button"
               phx-click="start"
@@ -63,7 +67,7 @@ defmodule HomelabWeb.DeploymentLive.OverviewTab do
               <.icon name="hero-play-mini" class="hl-icon size-4" />Start
             </button>
             <button
-              :if={@deployment.status == :running && @deployment.external_id}
+              :if={@admin? && @deployment.status == :running && @deployment.external_id}
               id="restart-deployment"
               type="button"
               phx-click="restart"
@@ -71,12 +75,15 @@ defmodule HomelabWeb.DeploymentLive.OverviewTab do
             >
               <.icon name="hero-arrow-path-mini" class="hl-icon size-4" />Restart
             </button>
+            <%!-- A member is offered only the certificate re-check, so with no domain there
+                  is nothing for the menu to hold. --%>
             <.overflow_menu
+              :if={@admin? or @tls != :no_domain}
               id="deployment-menu"
               label={"More actions for #{@deployment.app_template.name}"}
             >
               <:item
-                :if={@deployment.status == :running}
+                :if={@admin? and @deployment.status == :running}
                 id="stop-deployment"
                 icon="hero-stop-mini"
                 on_click="stop"
@@ -84,6 +91,7 @@ defmodule HomelabWeb.DeploymentLive.OverviewTab do
                 Stop
               </:item>
               <:item
+                :if={@admin?}
                 id="overview-redeploy"
                 icon="hero-rocket-launch-mini"
                 on_click="redeploy"
@@ -105,6 +113,7 @@ defmodule HomelabWeb.DeploymentLive.OverviewTab do
                 Check certificate again
               </:item>
               <:item
+                :if={@admin?}
                 id="delete-deployment"
                 icon="hero-trash-mini"
                 danger
@@ -157,7 +166,7 @@ defmodule HomelabWeb.DeploymentLive.OverviewTab do
           >
             <:title>{check.title}</:title>
             <:sub>{check.detail}</:sub>
-            <:actions>
+            <:actions :if={@admin?}>
               <.overflow_menu
                 id={"readiness-#{check.key}-menu"}
                 label={"Actions for #{check.title}"}

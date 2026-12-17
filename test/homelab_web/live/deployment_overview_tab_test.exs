@@ -68,6 +68,7 @@ defmodule HomelabWeb.DeploymentOverviewTabTest do
     assigns =
       Map.merge(
         %{
+          admin?: true,
           deployment: deployment,
           driving_release: Releases.driving_release(deployment.id),
           step_subjects: %{},

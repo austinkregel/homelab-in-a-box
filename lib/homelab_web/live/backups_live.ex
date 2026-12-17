@@ -1,6 +1,7 @@
 defmodule HomelabWeb.BackupsLive do
   use HomelabWeb, :live_view
 
+  alias Homelab.Accounts
   alias Homelab.Tenants
   alias Homelab.Backups
   alias Homelab.Backups.Failure
@@ -20,6 +21,9 @@ defmodule HomelabWeb.BackupsLive do
     socket =
       socket
       |> assign(:page_title, "Backups")
+      # Members can open this page; running, restoring and deleting backups is for
+      # administrators, by the predicate the router's RequireAdmin uses.
+      |> assign(:admin?, Accounts.admin?(socket.assigns.current_user))
       |> assign(:tenants, tenants)
       |> assign(:backups, backups)
       |> assign(:deployments, deployments)
@@ -37,7 +41,15 @@ defmodule HomelabWeb.BackupsLive do
     {:noreply, assign(socket, :snapshots, Backups.repo_snapshots())}
   end
 
+  # Every event on this page backs up, restores or deletes, or opens the control that
+  # does, so a member sends none of them. The API draws the same line: creating a backup
+  # and restoring one are behind RequireAdminApi.
   @impl true
+  def handle_event(_event, _params, %{assigns: %{admin?: false}} = socket) do
+    {:noreply,
+     put_flash(socket, :error, "Only an administrator can back up, restore or delete backups.")}
+  end
+
   def handle_event("toggle_backup_dropdown", _params, socket) do
     {:noreply, assign(socket, :show_backup_dropdown, !socket.assigns.show_backup_dropdown)}
   end
@@ -163,7 +175,7 @@ defmodule HomelabWeb.BackupsLive do
       system_status={@system_status}
     >
       <.page_header id="backups-header" title="Backups">
-        <:actions>
+        <:actions :if={@admin?}>
           <%!-- Bound only while open, the way `overflow_menu` closes: Escape and a click
                 outside the menu close it. --%>
           <div
@@ -336,7 +348,7 @@ defmodule HomelabWeb.BackupsLive do
           <:col :let={backup} label="Created">
             <span class="whitespace-nowrap">{format_datetime(backup.scheduled_at)}</span>
           </:col>
-          <:action :let={backup}>
+          <:action :let={backup} :if={@admin?}>
             <button
               :if={backup.status == :completed && backup.snapshot_id}
               id={"restore-#{backup.id}"}

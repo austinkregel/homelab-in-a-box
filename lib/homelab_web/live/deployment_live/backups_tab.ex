@@ -9,6 +9,8 @@ defmodule HomelabWeb.DeploymentLive.BackupsTab do
 
   alias Homelab.Backups.Failure
 
+  attr :admin?, :boolean, required: true, doc: "whether the viewer may start a backup"
+
   attr :jobs, :list,
     required: true,
     doc: "the deployment's backup runs, newest first, as the page keeps them current"
@@ -26,7 +28,7 @@ defmodule HomelabWeb.DeploymentLive.BackupsTab do
         <:fact :if={@last_backup_at}>
           <span id="backups-last">Last backup {format_time(@last_backup_at)}</span>
         </:fact>
-        <:actions>
+        <:actions :if={@admin?}>
           <%!-- The label is the state of the run, read from the job rather than from the
                 click: a click only queues one. How it ended is the History row's to say. --%>
           <button

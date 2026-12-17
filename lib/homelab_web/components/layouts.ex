@@ -77,6 +77,7 @@ defmodule HomelabWeb.Layouts do
               active={@page_title == "Apps"}
             />
             <.sidebar_link
+              :if={@admin?}
               path={~p"/catalog"}
               icon="hero-rectangle-stack"
               label="Catalog"
