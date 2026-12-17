@@ -173,8 +173,8 @@ defmodule Homelab.Deployments.Releases do
   Selecting only `releases.deployment_id` made this set disagree with that guard, and
   the disagreement had teeth on exactly the release that touches the most rows. A netns
   stack release is anchored on the DONOR and drives its children through
-  `:netns_child_container` steps, so the children — reset to `:pending` with no
-  container, mid-saga — were absent from the lease set and visible to every sweep. The
+  `:netns_child_container` steps, so the children, mid-saga, were absent from the lease
+  set and visible to every sweep. The
   loop that came out of it: the release re-creates the donor, each child's recorded
   `netns_parent_external_id` still names the old container, `sweep_stale_netns/1` sees
   children it believes nothing owns, and re-drives the stack — superseding the release

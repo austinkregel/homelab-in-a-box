@@ -54,7 +54,9 @@ defmodule Homelab.DeploymentsTest do
     defp retire(release),
       do: release |> Ecto.Changeset.change(status: :rolled_back) |> Homelab.Repo.update!()
 
-    test "plans a fresh release and resets the whole stack to pending", %{
+    # The rows keep naming the containers they had: nothing has been replaced until the
+    # release's container steps run, and a release that fails first leaves them as they were.
+    test "plans a fresh release and leaves every row naming its container", %{
       app: app,
       companion: companion,
       release: release
@@ -64,8 +66,8 @@ defmodule Homelab.DeploymentsTest do
       assert {:ok, new_release} = Deployments.redeploy(app)
       assert new_release.id != release.id
 
-      assert Deployments.get_deployment!(app.id).status == :pending
-      assert Deployments.get_deployment!(app.id).external_id == nil
+      assert Deployments.get_deployment!(app.id).status == :failed
+      assert Deployments.get_deployment!(app.id).external_id == "old-app"
       assert Deployments.get_deployment!(companion.id).status == :pending
 
       companion_id = companion.id
@@ -96,7 +98,10 @@ defmodule Homelab.DeploymentsTest do
 
       assert {:ok, release} = Deployments.redeploy(solo)
       assert release.deployment_id == solo.id
-      assert Deployments.get_deployment!(solo.id).status == :pending
+
+      reloaded = Deployments.get_deployment!(solo.id)
+      assert reloaded.status == :failed
+      assert reloaded.external_id == "x"
     end
   end
 
@@ -160,14 +165,16 @@ defmodule Homelab.DeploymentsTest do
       assert still_up.external_id == "db-1"
     end
 
-    test "resets only the edited deployment so the saga provisions it fresh" do
+    # Until `DeployContainer` replaces it, the running container is still the one serving,
+    # and a release that fails before then leaves it serving.
+    test "leaves the edited deployment naming the container that is running" do
       deployment = insert(:deployment, status: :running, external_id: "live-2")
 
       assert {:ok, _release} = Deployments.reconverge_release(deployment)
 
       reloaded = Deployments.get_deployment!(deployment.id)
-      assert reloaded.status == :pending
-      assert reloaded.external_id == nil
+      assert reloaded.status == :running
+      assert reloaded.external_id == "live-2"
     end
 
     # The newest plan wins. Refusing here made the LAST save the one that lost: the row

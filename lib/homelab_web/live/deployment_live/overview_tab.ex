@@ -26,6 +26,7 @@ defmodule HomelabWeb.DeploymentLive.OverviewTab do
       assign(assigns,
         gaps: Enum.reject(assigns.readiness, &(&1.status == :pass)),
         failed_step: failed_step(assigns.driving_release),
+        last_deploy_failed: last_deploy_failed?(assigns.driving_release, assigns.deployment),
         url: public_url(assigns.deployment)
       )
 
@@ -138,7 +139,26 @@ defmodule HomelabWeb.DeploymentLive.OverviewTab do
       </.notice>
 
       <.notice
-        :if={@failed_step}
+        :if={@last_deploy_failed}
+        id="last-deploy-failed"
+        tone="error"
+        title="The last deploy failed"
+      >
+        <span class="hl-mono">{@driving_release.error_message}</span>.
+        The previous version is still running.
+        <button
+          id="last-deploy-failed-releases"
+          type="button"
+          phx-click="switch_tab"
+          phx-value-tab="releases"
+          class="font-medium text-[color:var(--primary-text)] cursor-pointer"
+        >
+          See the Releases tab
+        </button>
+      </.notice>
+
+      <.notice
+        :if={@failed_step && not @last_deploy_failed}
         id="release-failure"
         tone="error"
         title={"Deploy stopped at \"#{step_headline(@failed_step, @driving_release, @step_subjects)}\""}
@@ -371,6 +391,17 @@ defmodule HomelabWeb.DeploymentLive.OverviewTab do
     do: Enum.find(Enum.sort_by(steps, & &1.position), &(&1.status == :failed))
 
   defp failed_step(_), do: nil
+
+  # The newest release that touched this deployment failed and was rolled back, and the
+  # deployment is still running. A rolled-back release leaves the row naming the container
+  # that was there before it, so the row's status is what says that container is still
+  # up. A later release that succeeds becomes the newest one and clears this. A rollback
+  # that itself failed is left to `failed_step/1`: what is running then is not known to be
+  # the previous version.
+  defp last_deploy_failed?(%Homelab.Deployments.Release{status: :rolled_back}, deployment),
+    do: deployment.status == :running and is_binary(deployment.external_id)
+
+  defp last_deploy_failed?(_release, _deployment), do: false
 
   # Where the app answers: only a reverse-proxied deployment with a domain has a URL, and
   # Traefik serves it over HTTPS.

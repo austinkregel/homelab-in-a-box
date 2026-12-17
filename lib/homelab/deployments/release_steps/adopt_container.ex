@@ -19,6 +19,10 @@ defmodule Homelab.Deployments.ReleaseSteps.AdoptContainer do
        decrypted (adopted) secrets into its env, and persists the new
        `external_id`.
 
+  If anything after the stop in step 1 fails, `run/2` restores the original's restart
+  policy and starts it again before returning the error. The runner compensates only
+  completed steps, so nothing else would.
+
   `compensate/2` undeploys the replacement, resets the row, and **resumes the
   original** with its recorded restart policy — leaving it serving exactly as
   before. The original container is never removed here or anywhere in the saga.
@@ -48,39 +52,70 @@ defmodule Homelab.Deployments.ReleaseSteps.AdoptContainer do
     # Stop before disabling — see `QuiesceOld.run/2` for why the order matters.
     with :ok <- pull_replacement_image(deployment),
          {:ok, policy} <- ops().restart_policy(old),
-         :ok <- ops().stop(old, stop_timeout()),
-         :ok <- ops().set_restart_policy(old, "no"),
-         :ok <- delta_resync(targets),
-         :ok <- import_ports(deployment, old) do
-      deployment = Deployments.get_deployment!(deployment.id)
-
-      with {:ok, spec} <- SpecBuilder.build(deployment) do
-        # Secrets come from `SpecBuilder.build_env/5` now — see the note there. The
-        # credentials `AdoptCredentials` imported from the original container reach the
-        # replacement on every deploy path, not just this one.
-        case orchestrator().deploy(spec) do
-          {:ok, new_id} ->
-            Deployments.transition_status(deployment, :deploying, @deployable_from,
-              external_id: new_id
-            )
-
-            Logger.info("[adopt_container] cut #{deployment.id} over to #{new_id}")
-
-            {:ok,
-             %{
-               "kind" => "container",
-               "external_id" => new_id,
-               "deployment_id" => deployment.id,
-               "container" => old,
-               "original_restart_policy" => policy
-             }}
-
-          {:error, reason} ->
-            {:error, {:adopt_deploy_failed, deployment.id, reason}}
-        end
+         :ok <- ops().stop(old, stop_timeout()) do
+      # From here on the original is down, and the runner will not compensate this step
+      # if it fails. So the step brings the original back itself before reporting the
+      # failure. An `:in_place` adoption has no `:quiesce_old` step whose compensation
+      # would do it instead.
+      case cut_over(deployment, old, policy, targets) do
+        {:ok, handle} -> {:ok, handle}
+        {:error, reason} -> {:error, resume_after_failed_cutover(old, policy, reason)}
       end
     else
       {:error, reason} -> {:error, {:adopt_container_failed, old, reason}}
+    end
+  end
+
+  defp cut_over(deployment, old, policy, targets) do
+    with :ok <- ops().set_restart_policy(old, "no"),
+         :ok <- delta_resync(targets),
+         :ok <- import_ports(deployment, old) do
+      deploy_replacement(Deployments.get_deployment!(deployment.id), old, policy)
+    else
+      {:error, reason} -> {:error, {:adopt_container_failed, old, reason}}
+    end
+  end
+
+  defp deploy_replacement(deployment, old, policy) do
+    with {:ok, spec} <- SpecBuilder.build(deployment) do
+      # Secrets come from `SpecBuilder.build_env/5` now — see the note there. The
+      # credentials `AdoptCredentials` imported from the original container reach the
+      # replacement on every deploy path, not just this one.
+      case orchestrator().deploy(spec) do
+        {:ok, new_id} ->
+          Deployments.transition_status(deployment, :deploying, @deployable_from,
+            external_id: new_id
+          )
+
+          Logger.info("[adopt_container] cut #{deployment.id} over to #{new_id}")
+
+          {:ok,
+           %{
+             "kind" => "container",
+             "external_id" => new_id,
+             "deployment_id" => deployment.id,
+             "container" => old,
+             "original_restart_policy" => policy
+           }}
+
+        {:error, reason} ->
+          {:error, {:adopt_deploy_failed, deployment.id, reason}}
+      end
+    end
+  end
+
+  # The step's failure is what the release reports. A resume that also failed is added
+  # to it, so the operator learns the original is still down as well as why.
+  defp resume_after_failed_cutover(old, policy, reason) do
+    case resume_original(old, policy) do
+      :ok -> reason
+      {:error, resume_reason} -> {:original_not_resumed, old, resume_reason, reason}
+    end
+  end
+
+  defp resume_original(old, policy) do
+    with :ok <- ops().set_restart_policy(old, policy || "no") do
+      ops().start(old)
     end
   end
 
