@@ -1,7 +1,12 @@
 defmodule Homelab.Docker.ReqClient do
   @moduledoc """
-  The live Docker Engine API client — `Req` over a Unix socket
-  (default `/var/run/docker.sock`).
+  The live Docker Engine API client — `Req` over the Unix socket at
+  `config :homelab, :docker_socket`, or over TCP to the base URL a test configures.
+
+  It has no daemon of its own to fall back on. `config/config.exs` sets the socket to
+  `/var/run/docker.sock` (`config/runtime.exs` takes `DOCKER_SOCKET` when bootstrapping);
+  the test environment sets none, so a test reaches a daemon only through the base URL it
+  configures, and a request with neither raises.
 
   The API version is negotiated automatically on first request by querying the
   Docker daemon's version endpoint, so it always matches the running daemon
@@ -16,13 +21,12 @@ defmodule Homelab.Docker.ReqClient do
 
   @behaviour Homelab.Behaviours.DockerClient
 
-  @default_socket "/var/run/docker.sock"
-
   @doc """
-  Returns the configured Docker socket path.
+  Returns the configured Docker socket path, or nil when none is configured (the test
+  environment).
   """
   def socket_path do
-    Application.get_env(:homelab, :docker_socket, @default_socket)
+    Application.get_env(:homelab, :docker_socket)
   end
 
   @doc """
@@ -417,8 +421,16 @@ defmodule Homelab.Docker.ReqClient do
     # do not attach a Unix socket — the two are mutually exclusive.
     cond do
       override_base_url() != nil -> opts
-      socket_path() == nil -> opts
-      true -> Keyword.put(opts, :unix_socket, socket_path())
+      path = socket_path() -> Keyword.put(opts, :unix_socket, path)
+      true -> raise no_daemon_message()
     end
+  end
+
+  defp no_daemon_message do
+    "#{inspect(__MODULE__)} has no Docker daemon to send a request to: neither " <>
+      "`config :homelab, #{inspect(__MODULE__)}, base_url:` nor " <>
+      "`config :homelab, :docker_socket` is set. config/config.exs sets the socket " <>
+      "outside the test environment; a test that needs a daemon sets the base URL " <>
+      "(see Homelab.SwarmTestDaemon)."
   end
 end

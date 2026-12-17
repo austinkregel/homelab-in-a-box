@@ -20,6 +20,9 @@ config :homelab,
   # off Swarm. The selection lives in Settings; `Bootstrap.backfill_orchestrator/0`
   # records one on first boot. Tests still pin it (config/test.exs) to inject a mock.
   docker_client: Homelab.Docker.ReqClient,
+  # The daemon ReqClient talks to. config/runtime.exs replaces it with DOCKER_SOCKET when
+  # bootstrapping; config/test.exs clears it.
+  docker_socket: "/var/run/docker.sock",
   identity_broker: Homelab.IdentityBrokers.GenericOidc,
   gateway: Homelab.Gateways.Traefik
 

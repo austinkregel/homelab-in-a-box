@@ -4,8 +4,8 @@ defmodule Homelab.Docker.ClientTest do
   alias Homelab.Docker.Client
 
   describe "socket_path/0" do
-    test "returns default socket path" do
-      assert Client.socket_path() == "/var/run/docker.sock"
+    test "is nil in the test environment, which configures no Docker socket" do
+      assert Client.socket_path() == nil
     end
   end
 end
