@@ -26,17 +26,16 @@ defmodule HomelabWeb.DashboardLiveTest do
 
   describe "mount" do
     test "renders dashboard page", %{conn: conn} do
-      {:ok, _view, html} = live(conn, ~p"/")
+      {:ok, view, html} = live(conn, ~p"/")
       assert html =~ "Dashboard"
-      assert html =~ "Your self-hosted infrastructure at a glance"
+      assert has_element?(view, "#dashboard-header h1", "Dashboard")
     end
 
-    test "shows stat cards", %{conn: conn} do
-      {:ok, _view, html} = live(conn, ~p"/")
-      assert html =~ "Spaces"
-      assert html =~ "Deployments"
-      assert html =~ "Running"
-      assert html =~ "Pending"
+    test "shows the app and space counts in the header", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/")
+      assert has_element?(view, "#dashboard-count", "0 apps in 1 space")
+      refute has_element?(view, "#dashboard-count-running")
+      refute has_element?(view, "#dashboard-count-pending")
     end
 
     test "shows spaces panel", %{conn: conn} do
@@ -45,21 +44,27 @@ defmodule HomelabWeb.DashboardLiveTest do
     end
 
     test "shows recent deployments panel", %{conn: conn} do
-      {:ok, _view, html} = live(conn, ~p"/")
-      assert html =~ "Recent Deployments"
+      {:ok, view, _html} = live(conn, ~p"/")
+      assert has_element?(view, "#dashboard-deployments-heading h2", "Recent deployments")
     end
 
     test "shows deploy app button", %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/")
-      assert has_element?(view, "a", "Deploy App")
+      assert has_element?(view, "a#dashboard-deploy[href='/deploy/new']", "Deploy app")
     end
 
-    test "shows stat card descriptions", %{conn: conn} do
-      {:ok, _view, html} = live(conn, ~p"/")
-      assert html =~ "Active environments"
-      assert html =~ "Total apps deployed"
-      assert html =~ "Healthy and online"
-      assert html =~ "Awaiting deployment"
+    test "shows a count for each deployment status in the header", %{
+      conn: conn,
+      tenant: tenant,
+      template: template
+    } do
+      insert(:deployment, tenant: tenant, app_template: template, status: :running)
+      insert(:deployment, tenant: tenant, app_template: template, status: :pending)
+
+      {:ok, view, _html} = live(conn, ~p"/")
+      assert has_element?(view, "#dashboard-count", "2 apps in 1 space")
+      assert has_element?(view, "#dashboard-count-running.hl-ink-success", "1 running")
+      assert has_element?(view, "#dashboard-count-pending.hl-ink-warning", "1 pending")
     end
 
     test "page title is Dashboard", %{conn: conn} do
@@ -126,8 +131,8 @@ defmodule HomelabWeb.DashboardLiveTest do
     end
 
     test "shows total deployments count", %{conn: conn} do
-      {:ok, _view, html} = live(conn, ~p"/")
-      assert html =~ "1 total"
+      {:ok, view, _html} = live(conn, ~p"/")
+      assert has_element?(view, "a#dashboard-all-apps[href='/apps']", "All 1 app")
     end
   end
 
@@ -172,8 +177,8 @@ defmodule HomelabWeb.DashboardLiveTest do
     end
 
     test "displays correct total count", %{conn: conn} do
-      {:ok, _view, html} = live(conn, ~p"/")
-      assert html =~ "3 total"
+      {:ok, view, _html} = live(conn, ~p"/")
+      assert has_element?(view, "#dashboard-all-apps", "All 3 apps")
     end
   end
 
@@ -189,11 +194,11 @@ defmodule HomelabWeb.DashboardLiveTest do
       {:ok, view, _html} = live(conn, ~p"/")
       render_click(view, "open_create_space", %{})
       html = render(view)
-      assert html =~ "Create a Space"
+      assert has_element?(view, "#create-space-modal-title", "Create a space")
       assert html =~ "Name"
       assert html =~ "Slug"
-      assert html =~ "Create Space"
-      assert html =~ "Cancel"
+      assert has_element?(view, "#create-space-submit[form=create-space-form]", "Create space")
+      assert has_element?(view, "#create-space-cancel", "Cancel")
     end
 
     test "close_create_space hides modal", %{conn: conn} do
@@ -439,8 +444,7 @@ defmodule HomelabWeb.DashboardLiveTest do
 
       send(view.pid, {:metrics, metrics})
       _ = :sys.get_state(view.pid)
-      html = render(view)
-      assert html =~ "5/8" or html =~ "containers running"
+      assert has_element?(view, "#dashboard-cpu-foot", "5 of 8 containers running")
     end
 
     test "{:metrics, metrics} shows CPU percentage", %{conn: conn} do
@@ -639,19 +643,21 @@ defmodule HomelabWeb.DashboardLiveTest do
       assert html =~ "No activity yet" or html =~ "System Activity"
     end
 
-    test "shows System Activity heading", %{conn: conn} do
-      {:ok, _view, html} = live(conn, ~p"/")
-      assert html =~ "System Activity"
+    test "shows the Activity heading", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/")
+      assert has_element?(view, "#dashboard-activity-heading h2", "Activity")
     end
 
     test "shows Live indicator", %{conn: conn} do
-      {:ok, _view, html} = live(conn, ~p"/")
+      {:ok, view, html} = live(conn, ~p"/")
       assert html =~ "Live"
+      assert has_element?(view, "#dashboard-activity-live.hl-ink-success", "Live")
     end
 
     test "shows system activity section", %{conn: conn} do
-      {:ok, _view, html} = live(conn, ~p"/")
-      assert html =~ "System Activity"
+      {:ok, view, _html} = live(conn, ~p"/")
+      assert has_element?(view, "#dashboard-activity")
+      assert has_element?(view, "a#dashboard-all-activity[href='/activity']", "All activity")
     end
 
     test "activity panel shows relative timestamps", %{conn: conn} do
@@ -742,7 +748,9 @@ defmodule HomelabWeb.DashboardLiveTest do
       html = render(view)
       assert html =~ "Traffic"
       assert html =~ "Requests"
-      assert html =~ "Bandwidth"
+      assert has_element?(view, "#dashboard-traffic th", "In")
+      assert has_element?(view, "#dashboard-traffic th", "Out")
+      assert has_element?(view, "#dashboard-traffic-total", "1.5K")
     end
   end
 
@@ -772,12 +780,12 @@ defmodule HomelabWeb.DashboardLiveTest do
         error_message: "OOM killed"
       )
 
-      {:ok, _view, html} = live(conn, ~p"/")
+      {:ok, view, html} = live(conn, ~p"/")
       assert html =~ "Running"
       assert html =~ "Stopped"
       assert html =~ "Failed"
       assert html =~ "OOM killed"
-      assert html =~ "3 total"
+      assert has_element?(view, "#dashboard-all-apps", "All 3 apps")
     end
 
     test "running deployment with external_id shows Running status pill", %{
@@ -785,16 +793,21 @@ defmodule HomelabWeb.DashboardLiveTest do
       tenant: tenant,
       template: template
     } do
-      insert(:deployment,
-        tenant: tenant,
-        app_template: template,
-        status: :running,
-        external_id: "ext_abc123"
-      )
+      deployment =
+        insert(:deployment,
+          tenant: tenant,
+          app_template: template,
+          status: :running,
+          external_id: "ext_abc123"
+        )
 
       {:ok, view, html} = live(conn, ~p"/")
       assert html =~ "Running"
-      assert has_element?(view, "span", "Running")
+
+      assert has_element?(
+               view,
+               "#dashboard-deployment-#{deployment.id} .hl-item-status.hl-ink-success[role=img][aria-label=Running]"
+             )
     end
 
     test "deploying status renders correctly", %{
@@ -850,10 +863,10 @@ defmodule HomelabWeb.DashboardLiveTest do
       html = render(view)
       assert html =~ "Traffic"
       assert html =~ "Requests"
-      assert html =~ "Bandwidth In"
-      assert html =~ "Bandwidth Out"
+      assert has_element?(view, "#dashboard-traffic th", "In")
+      assert has_element?(view, "#dashboard-traffic th", "Out")
       assert html =~ "Errors"
-      assert html =~ "8.0K"
+      assert has_element?(view, "#dashboard-traffic-total", "8.0K")
     end
 
     test "traffic panel shows per-deployment breakdown when domain matches", %{
@@ -904,7 +917,7 @@ defmodule HomelabWeb.DashboardLiveTest do
       assert has_element?(view, "#create-space-modal")
       assert has_element?(view, "#create-space-form")
       html = render(view)
-      assert html =~ "Create a Space"
+      assert has_element?(view, "#create-space-modal-title", "Create a space")
       assert html =~ "Isolated environment for your apps"
       assert html =~ "Name"
       assert html =~ "Slug"
@@ -948,8 +961,7 @@ defmodule HomelabWeb.DashboardLiveTest do
       _ = :sys.get_state(view.pid)
       html = render(view)
       assert html =~ "Deployment completed successfully"
-      assert html =~ "bg-success/10"
-      assert html =~ "text-success"
+      assert has_element?(view, "#dashboard-activity-0 .hl-item-status.hl-ink-success")
     end
 
     test "warn level event renders with warning styling", %{conn: conn} do
@@ -966,8 +978,7 @@ defmodule HomelabWeb.DashboardLiveTest do
       _ = :sys.get_state(view.pid)
       html = render(view)
       assert html =~ "Disk usage above 80%"
-      assert html =~ "bg-warning/10"
-      assert html =~ "text-warning"
+      assert has_element?(view, "#dashboard-activity-0 .hl-item-status.hl-ink-warning")
     end
 
     test "error level event renders with error styling", %{conn: conn} do
@@ -984,8 +995,7 @@ defmodule HomelabWeb.DashboardLiveTest do
       _ = :sys.get_state(view.pid)
       html = render(view)
       assert html =~ "Container crashed unexpectedly"
-      assert html =~ "bg-error/10"
-      assert html =~ "text-error"
+      assert has_element?(view, "#dashboard-activity-0 .hl-item-status.hl-ink-error")
     end
 
     test "mixed activity events all render in the panel", %{conn: conn} do
@@ -1044,7 +1054,8 @@ defmodule HomelabWeb.DashboardLiveTest do
       {:ok, view, html} = live(conn, ~p"/")
       assert html =~ tenant.name
       assert html =~ tenant.slug
-      assert has_element?(view, "span", "Active")
+      assert has_element?(view, "#dashboard-space-#{tenant.id}", "2 apps")
+      refute has_element?(view, "#dashboard-space-#{tenant.id} .hl-pill")
     end
 
     test "multiple tenants each appear in the spaces panel", %{conn: conn} do
@@ -1064,9 +1075,9 @@ defmodule HomelabWeb.DashboardLiveTest do
       insert(:tenant, name: "Extra Space 1", slug: "extra-1")
       insert(:tenant, name: "Extra Space 2", slug: "extra-2")
 
-      {:ok, _view, html} = live(conn, ~p"/")
+      {:ok, view, html} = live(conn, ~p"/")
       assert html =~ "Spaces"
-      assert html =~ "Active environments"
+      assert has_element?(view, "#dashboard-count", "0 apps in 3 spaces")
     end
 
     test "deployments table shows domain when present", %{
@@ -1086,20 +1097,22 @@ defmodule HomelabWeb.DashboardLiveTest do
       assert html =~ "custom.example.com"
     end
 
-    test "deployments table shows dash when domain is nil", %{
+    test "deployments list says how an app without a domain is reached", %{
       conn: conn,
       tenant: tenant,
       template: template
     } do
-      insert(:deployment,
-        tenant: tenant,
-        app_template: template,
-        status: :pending,
-        domain: nil
-      )
+      deployment =
+        insert(:deployment,
+          tenant: tenant,
+          app_template: template,
+          status: :pending,
+          domain: nil
+        )
 
-      {:ok, _view, html} = live(conn, ~p"/")
-      assert html =~ "&mdash;" or html =~ "—"
+      {:ok, view, _html} = live(conn, ~p"/")
+      assert has_element?(view, "#dashboard-deployment-#{deployment.id}-reach", "No domain")
+      refute has_element?(view, "#dashboard-deployment-#{deployment.id}-domain")
     end
   end
 
@@ -1128,7 +1141,7 @@ defmodule HomelabWeb.DashboardLiveTest do
       # hardcoded-0 Docker gauge; container counts move to the CPU gauge detail.
       assert html =~ "Disk"
       assert html =~ "80.0%"
-      assert html =~ "7/10"
+      assert has_element?(view, "#dashboard-cpu-foot", "7 of 10 containers running")
     end
 
     test "formats memory in GB correctly", %{conn: conn} do
