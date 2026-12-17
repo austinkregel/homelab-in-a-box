@@ -345,7 +345,7 @@ defmodule HomelabWeb.SettingsSectionsTest do
 
     test "the orphan sweep mode is on Infrastructure", %{conn: conn} do
       view = open(conn, "infrastructure")
-      assert has_element?(view, "input[name='sweep_mode'][value='sever_only'][checked]")
+      assert has_element?(view, "#sweep-mode-sever_only[aria-pressed='true']")
     end
   end
 end
