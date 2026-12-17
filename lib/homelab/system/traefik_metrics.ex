@@ -70,20 +70,6 @@ defmodule Homelab.System.TraefikMetrics do
     do: "Could not connect to Traefik at #{metrics_url()}: #{Exception.message(exception)}."
 
   @doc """
-  Stats for one service, by bare or provider-qualified name.
-
-  Scrapes on every call; callers that already hold a collected map (a
-  `"metrics:update"` broadcast, `MetricsCollector.get_latest/0`) should use
-  `lookup/2` instead of paying for a second HTTP round trip.
-  """
-  def for_service(service_name) do
-    case collect() do
-      {:ok, metrics} -> lookup(metrics, service_name)
-      {:error, _} -> empty_stats()
-    end
-  end
-
-  @doc """
   Finds a service in a collected map by bare name (`"myapp"`) or by its
   qualified name (`"myapp@docker"`), returning empty stats when absent.
 
@@ -154,22 +140,6 @@ defmodule Homelab.System.TraefikMetrics do
         duration_buckets: sum_maps(acc.duration_buckets, get(stats, :duration_buckets, %{}))
       }
     end)
-  end
-
-  @doc """
-  Returns aggregate stats across all tracked services, plus a `:services_count`.
-  """
-  def summary do
-    case collect() do
-      {:ok, metrics} when map_size(metrics) > 0 ->
-        metrics
-        |> Map.values()
-        |> merge()
-        |> Map.put(:services_count, map_size(metrics))
-
-      _ ->
-        Map.put(empty_stats(), :services_count, 0)
-    end
   end
 
   @doc """

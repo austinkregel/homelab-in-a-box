@@ -188,39 +188,10 @@ defmodule Homelab.System.TraefikMetricsTest do
     end
   end
 
-  describe "for_service/1" do
-    test "returns stats for a specific service" do
-      stats = TraefikMetrics.for_service("myapp@docker")
-      assert stats.requests_total > 0
-    end
-
-    test "accepts the bare router name too" do
-      assert TraefikMetrics.for_service("myapp").requests_total > 0
-    end
-
-    test "returns empty stats for unknown service" do
-      stats = TraefikMetrics.for_service("unknown@docker")
-      assert stats.requests_total == 0
-    end
-  end
-
-  describe "summary/0" do
-    test "returns aggregate stats" do
-      summary = TraefikMetrics.summary()
-      assert summary.requests_total > 0
-      assert summary.services_count > 0
-    end
-  end
-
   describe "when Traefik is unreachable" do
     test "collect reports the error", %{bypass: bypass} do
       Bypass.down(bypass)
       assert {:error, {:connection_error, _}} = TraefikMetrics.collect()
-    end
-
-    test "for_service degrades to empty stats rather than raising", %{bypass: bypass} do
-      Bypass.down(bypass)
-      assert TraefikMetrics.for_service("myapp").requests_total == 0
     end
   end
 end

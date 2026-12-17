@@ -114,6 +114,7 @@ defmodule HomelabWeb.TelemetryActivityRedesignTest do
 
     test "shows an error notice when the Docker daemon can't be reached", %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/telemetry")
+      render_async(view)
       html = render_clean(view)
 
       assert has_element?(view, "#telemetry-docker-storage-error[role=alert]")
@@ -129,6 +130,7 @@ defmodule HomelabWeb.TelemetryActivityRedesignTest do
       use_docker_df(@df)
 
       {:ok, view, _html} = live(conn, ~p"/telemetry")
+      render_async(view)
       html = render_clean(view)
 
       assert text(html, "#telemetry-storage-volumes .hl-kv-value") == "2.0 GB"
@@ -149,6 +151,7 @@ defmodule HomelabWeb.TelemetryActivityRedesignTest do
       use_docker_df(Map.put(@df, "Volumes", []))
 
       {:ok, view, _html} = live(conn, ~p"/telemetry")
+      render_async(view)
       render_clean(view)
 
       assert has_element?(view, "#telemetry-volumes-empty")
@@ -161,9 +164,11 @@ defmodule HomelabWeb.TelemetryActivityRedesignTest do
       {:ok, view, _html} = live(conn, ~p"/telemetry")
       assert_receive :df_read
 
+      render_async(view)
       view |> element("#telemetry-volumes-refresh") |> render_click() |> clean()
       assert_receive :df_read
 
+      render_async(view)
       render_clean(view)
       assert has_element?(view, "#telemetry-volumes")
     end
