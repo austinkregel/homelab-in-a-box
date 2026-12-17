@@ -100,9 +100,9 @@ defmodule Homelab.Infrastructure do
         # unresolvable is a fresh install between Traefik's first start and that write,
         # when there are no app routers to disable yet.
         "--entryPoints.websecure.http.middlewares=#{@hold_router}@file",
-        # ACME challenge flags (DNS-01 + provider) are injected at provision time
-        # by `ensure_traefik/0` from the operator-supplied DNS API token.
-        "--certificatesresolvers.letsencrypt.acme.storage=#{@acme_storage}",
+        # No certificate resolver here. `build_traefik_template/0` appends the whole
+        # `letsencrypt` resolver (storage, email, DNS-01 challenge) once `acme_ready?/0`
+        # holds; see `acme_cmd/1` for why it is all or nothing.
         "--metrics.prometheus=true",
         "--metrics.prometheus.addRoutersLabels=true",
         "--metrics.prometheus.addServicesLabels=true"
@@ -329,10 +329,16 @@ defmodule Homelab.Infrastructure do
   end
 
   # Asks for the wildcard (`main` + `*.base_domain`) so every deployment beneath the
-  # base domain is covered by the one certificate. Omitted entirely while ACME is held
-  # back: a router naming a `certResolver` that the static config does not define is
-  # one Traefik disables, which would take the HTTPS side down rather than leave it
-  # serving the default cert.
+  # base domain is covered by the one certificate.
+  #
+  # Rendered while ACME is ready or HTTPS is enforced (`self_ingress_yaml/3`). While ACME
+  # is held back the static config defines no `letsencrypt` resolver (`acme_cmd/1`), and
+  # Traefik does not disable a router naming a resolver it does not have: it serves the
+  # router with whatever certificate its store picks, the self-signed default when it
+  # holds none, and logs "Router uses a nonexistent certificate resolver" on every
+  # configuration reload (`cmd/traefik/traefik.go`, v3.6.25). So it is left out while held
+  # back, where the plain router serves the plane, and kept once HTTPS is enforced, where
+  # the plain router is gone and this is the plane's only route.
   defp tls_router(_r, _base_domain, false), do: []
 
   defp tls_router(r, base_domain, true) do
@@ -980,8 +986,17 @@ defmodule Homelab.Infrastructure do
     end
   end
 
-  # The DNS-01 resolver flags, appended only when `acme_ready?/0` says an email is set and
+  # The `letsencrypt` resolver, appended only when `acme_ready?/0` says an email is set and
   # the domain can actually be validated.
+  #
+  # All of it or none of it, storage included. Any `--certificatesresolvers.letsencrypt.*`
+  # flag defines the resolver, and Traefik builds an ACME provider for every resolver it
+  # has. That provider registers a Let's Encrypt account the first time a router names the
+  # resolver or a stored certificate is due for renewal, and it registers BEFORE it checks
+  # that a challenge is configured, with whatever `acme.email` it was given, empty
+  # included (`pkg/provider/acme/provider.go`, `getClient` and `initAccount`, v3.6.25).
+  # Every routed deployment's labels name `letsencrypt`, so a resolver defined while held
+  # back is an account registered with no contact, again on every attempt.
   defp acme_cmd(acme_email) when is_binary(acme_email) do
     # The recursive resolver(s) lego uses for its DNS-01 propagation pre-check.
     # On a DNSSEC-signed zone (e.g. any Cloudflare zone) the provider returns a
@@ -994,6 +1009,7 @@ defmodule Homelab.Infrastructure do
     resolvers = System.get_env("TRAEFIK_DNS_RESOLVERS", "1.1.1.1:53")
 
     [
+      "--certificatesresolvers.letsencrypt.acme.storage=#{@acme_storage}",
       "--certificatesresolvers.letsencrypt.acme.email=#{acme_email}",
       "--certificatesresolvers.letsencrypt.acme.dnschallenge=true",
       "--certificatesresolvers.letsencrypt.acme.dnschallenge.provider=#{@dns_provider}",
@@ -1133,13 +1149,26 @@ defmodule Homelab.Infrastructure do
     end
   end
 
+  # `desired ⊄ actual`, plus the one flag set that is recreated even though it is a
+  # superset: a resolver with no email, which registers contact-less accounts for as long
+  # as it runs (see `acme_cmd/1`). The template never renders it, but an earlier one did
+  # while ACME was held back, and the subset test alone would leave that proxy running.
   defp traefik_config_drifted?(config, template) do
     actual_cmd = config["Cmd"] || []
     actual_env = config["Env"] || []
     desired_cmd = template.command
     desired_env = Map.get(template, :env, [])
 
-    not (subset?(desired_cmd, actual_cmd) and subset?(desired_env, actual_env))
+    not (subset?(desired_cmd, actual_cmd) and subset?(desired_env, actual_env)) or
+      contactless_resolver?(actual_cmd)
+  end
+
+  @resolver_flag "--certificatesresolvers.letsencrypt."
+  @email_flag "--certificatesresolvers.letsencrypt.acme.email="
+
+  defp contactless_resolver?(cmd) do
+    Enum.any?(cmd, &String.starts_with?(&1, @resolver_flag)) and
+      not Enum.any?(cmd, &(String.starts_with?(&1, @email_flag) and &1 != @email_flag))
   end
 
   defp subset?(desired, actual) do

@@ -7,6 +7,7 @@ defmodule HomelabWeb.DomainsLive do
   alias Homelab.Networking.TlsObserver
   alias Homelab.Deployments
   alias Homelab.Deployments.Access
+  alias Homelab.Services.GatewayProvisioner
 
   @tabs ~w(zones domains records)
 
@@ -359,13 +360,39 @@ defmodule HomelabWeb.DomainsLive do
         |> Enum.map(&Map.put(&1, :zone_name, zone.name))
       end)
 
+    acme_email_set? = Homelab.Infrastructure.acme_email() != nil
+
     socket
     |> assign(:zones, zones)
     |> assign(:domains, domains)
     |> assign(:tls_tally, Enum.frequencies_by(domains, &tls_tone(tls_state(&1.tls))))
-    |> assign(:acme_email_set?, Homelab.Infrastructure.acme_email() != nil)
+    |> assign(:acme_email_set?, acme_email_set?)
+    |> assign(:acme_account_error, acme_account_error(acme_email_set?))
     |> assign(:dns_records, all_records)
     |> assign(:deployments_without_domain, deployments_without_domain)
+  end
+
+  # The gateway's last ensure stopped on the account Traefik already holds: while no ACME
+  # email is set, `Infrastructure.adopt_registered_acme_email/0` reads it first, and an
+  # error there fails the ensure before Traefik is touched. Adoption runs only while no
+  # email is set, so once one is, an error left from before describes nothing.
+  defp acme_account_error(true = _acme_email_set?), do: nil
+
+  defp acme_account_error(false) do
+    case GatewayProvisioner.last_result() do
+      {:error, {kind, _} = error}
+      when kind in [:acme_account_unreadable, :acme_account_unparseable] ->
+        error
+
+      {:error, {:acme_account_email_invalid, _email} = error} ->
+        error
+
+      {:error, {:acme_email_adoption_failed, _email, _reason} = error} ->
+        error
+
+      _other ->
+        nil
+    end
   end
 
   defp load_domains do
@@ -554,6 +581,7 @@ defmodule HomelabWeb.DomainsLive do
           <.domains_tab
             domains={@domains}
             acme_email_set?={@acme_email_set?}
+            acme_account_error={@acme_account_error}
             admin?={@admin?}
           />
         <% "records" -> %>
@@ -765,16 +793,33 @@ defmodule HomelabWeb.DomainsLive do
 
   attr :domains, :list, required: true
   attr :acme_email_set?, :boolean, required: true
+  attr :acme_account_error, :any, required: true
   attr :admin?, :boolean, required: true
 
   defp domains_tab(assigns) do
     ~H"""
+    <.notice
+      :if={@acme_account_error}
+      id="acme-account-error"
+      tone="error"
+      title={acme_account_error_title(@acme_account_error)}
+    >
+      {acme_account_error_text(@acme_account_error)} Traefik is left running as it is.
+      Setting an ACME email under
+      <.link :if={@admin?} id="acme-account-settings-link" navigate={~p"/settings?section=dns"}>
+        Settings › DNS & Domains › TLS certificates
+      </.link>
+      <span :if={!@admin?}>Settings › DNS & Domains › TLS certificates</span>
+      skips this read.
+      <:details>{inspect(@acme_account_error)}</:details>
+    </.notice>
+
     <%!-- `Infrastructure.acme_ready?/0` holds the ACME resolver back without an email.
           An install whose Traefik already holds an account has its address adopted
           (`adopt_registered_acme_email/0`), so this shows only where no name gets a
           certificate until the operator sets one. --%>
     <.notice
-      :if={!@acme_email_set?}
+      :if={!@acme_email_set? and is_nil(@acme_account_error)}
       id="acme-email-missing"
       tone="warning"
       title="Certificates are on hold"
@@ -817,6 +862,39 @@ defmodule HomelabWeb.DomainsLive do
       Assign a domain to a deployment to expose it with a custom hostname.
     </.empty_state>
     """
+  end
+
+  defp acme_account_error_title({:acme_account_unreadable, _reason}),
+    do: "Traefik's Let's Encrypt account could not be read"
+
+  defp acme_account_error_title({:acme_account_unparseable, _reason}),
+    do: "Traefik's Let's Encrypt account is not in Traefik's format"
+
+  defp acme_account_error_title({:acme_account_email_invalid, _email}),
+    do: "Traefik's Let's Encrypt account has an address the ACME email refuses"
+
+  defp acme_account_error_title({:acme_email_adoption_failed, _email, _reason}),
+    do: "The address of Traefik's Let's Encrypt account could not be saved"
+
+  defp acme_account_error_text({:acme_account_unreadable, _reason}) do
+    "Docker could not hand over /letsencrypt/acme.json from homelab-traefik, so the " <>
+      "address the account is registered with cannot be adopted as the ACME email."
+  end
+
+  defp acme_account_error_text({:acme_account_unparseable, _reason}) do
+    "/letsencrypt/acme.json in homelab-traefik is not a JSON object of resolvers and " <>
+      "their accounts, so the address the account is registered with cannot be adopted " <>
+      "as the ACME email."
+  end
+
+  defp acme_account_error_text({:acme_account_email_invalid, email}) do
+    "The account in /letsencrypt/acme.json is registered as #{email}, which is not one " <>
+      "email address on a domain name, so it is not adopted as the ACME email."
+  end
+
+  defp acme_account_error_text({:acme_email_adoption_failed, email, _reason}) do
+    "The account in /letsencrypt/acme.json is registered as #{email}, and saving it as " <>
+      "the ACME email failed."
   end
 
   attr :dns_records, :list, required: true

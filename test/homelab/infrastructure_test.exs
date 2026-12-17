@@ -46,8 +46,9 @@ defmodule Homelab.InfrastructureTest do
       assert yaml =~ "- websecure"
     end
 
-    # A router naming a certResolver the static config does not define is one Traefik
-    # disables outright, so while ACME is held back there must be no TLS router at all.
+    # While ACME is held back Traefik has no `letsencrypt` resolver, so a TLS router would
+    # be served with the self-signed default and logged as naming a nonexistent resolver
+    # on every reload. The plain router is what serves the plane until then.
     test "omits the TLS router entirely while ACME is held back" do
       yaml =
         Infrastructure.self_ingress_yaml("homelab.example.com", "http://homelab-iab:4000",

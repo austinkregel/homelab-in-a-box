@@ -35,35 +35,62 @@ defmodule Homelab.Services.GatewayProvisioner do
 
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
+  # The last ensure result lives here rather than in the process state, so a page reads it
+  # without waiting on an ensure that is pulling Traefik's image.
+  @table :homelab_gateway_provisioner
+
   @doc "Provisions the gateway synchronously now and returns the ensure result."
   def ensure_now, do: GenServer.call(__MODULE__, :ensure_now)
 
+  @doc """
+  What the last ensure of Traefik returned; `:not_yet_ensured` before the first one (none
+  runs while the gateway is not Traefik); or `:provisioner_not_running` when there is no
+  provisioner to ask (it is one of the background services, so it is not started where
+  they are not).
+  """
+  @spec last_result() :: term() | :not_yet_ensured | :provisioner_not_running
+  def last_result do
+    case last() do
+      nil -> :not_yet_ensured
+      result -> result
+    end
+  rescue
+    # The table belongs to the provisioner and goes when it does.
+    ArgumentError -> :provisioner_not_running
+  end
+
   @impl true
   def init(_opts) do
+    :ets.new(@table, [:named_table, :protected, read_concurrency: true])
     Process.send_after(self(), :ensure, @boot_delay)
-    {:ok, %{last: nil}}
+    {:ok, %{}}
   end
 
   @impl true
   def handle_info(:ensure, state) do
-    state = ensure(state)
+    ensure()
     Process.send_after(self(), :ensure, @interval)
     {:noreply, state}
   end
 
   @impl true
   def handle_call(:ensure_now, _from, state) do
-    state = ensure(state)
-    {:reply, state.last, state}
+    ensure()
+    {:reply, last(), state}
   end
 
-  defp ensure(state) do
+  defp ensure do
     if Config.gateway() == Homelab.Gateways.Traefik do
       result = safe_ensure_traefik()
-      log_transition(state.last, result)
-      %{state | last: result}
-    else
-      state
+      log_transition(last(), result)
+      :ets.insert(@table, {:last, result})
+    end
+  end
+
+  defp last do
+    case :ets.lookup(@table, :last) do
+      [{:last, result}] -> result
+      [] -> nil
     end
   end
 
@@ -109,7 +136,7 @@ defmodule Homelab.Services.GatewayProvisioner do
       # A catch-all, NOT `match?({:error, _}, result)`. `ensure_traefik/0` is a `with`
       # with no `else`, so it returns whatever any clause returned — and a shape such as
       # `{:error, :enoent, _}` matches no two-element `{:error, _}`. Falling through to a
-      # silent `:ok` would still store that value in `state.last`, and the `result ==
+      # silent `:ok` would still store that value as the last result, and the `result ==
       # prev` short-circuit at the top then keeps every later tick silent too: the one
       # failure class this service cannot classify would be the one it never reports.
       true ->
