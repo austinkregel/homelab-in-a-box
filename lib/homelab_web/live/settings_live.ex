@@ -340,16 +340,12 @@ defmodule HomelabWeb.SettingsLive do
 
       release ->
         case Homelab.Deployments.Releases.abandon_release(release, by: current_user_label(socket)) do
-          {:ok, _abandoned} ->
+          {:ok, abandoned} ->
             {:noreply,
              socket
              |> refresh_existing_adoptions()
              |> load_section_data("import")
-             |> put_flash(
-               :info,
-               "Release ##{release.id} abandoned. Nothing on the host was touched — " <>
-                 "check the service before retrying the import."
-             )}
+             |> put_flash(:info, abandoned_flash(abandoned))}
 
           {:noop, _} ->
             {:noreply,
@@ -1776,6 +1772,19 @@ defmodule HomelabWeb.SettingsLive do
       %{email: email} when is_binary(email) -> email
       _ -> nil
     end
+  end
+
+  # `abandon_release/2` leaves a live lease with the runner that holds it, so a release
+  # still holding one after the abandon has a runner that is still working.
+  defp abandoned_flash(%{lease_owner: holder} = abandoned) when is_binary(holder) do
+    "Release ##{abandoned.id} abandoned. Its runner, #{holder}, finishes the step or " <>
+      "compensation it is running, then nothing else runs; a retry waits for it. " <>
+      "Check the service before retrying the import."
+  end
+
+  defp abandoned_flash(abandoned) do
+    "Release ##{abandoned.id} abandoned. Nothing on the host was touched — " <>
+      "check the service before retrying the import."
   end
 
   # `nil` for an unconfigured root, never a guessed path. The forms render nil as an empty
