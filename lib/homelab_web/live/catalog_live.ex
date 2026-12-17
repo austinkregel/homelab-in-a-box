@@ -4,6 +4,7 @@ defmodule HomelabWeb.CatalogLive do
   alias Homelab.Catalog
   alias Homelab.Catalog.CatalogEntry
   alias Homelab.Catalog.Dedup
+  alias Homelab.Catalog.Lookup
   alias Homelab.Deployments.Access
   alias Homelab.Deployments.ConfigForm
   alias Homelab.Deployments.VolumeSpec
@@ -35,6 +36,10 @@ defmodule HomelabWeb.CatalogLive do
       |> assign(:revealed_env, MapSet.new())
       |> assign(:custom_form, to_form(%{"image" => "", "tag" => "latest", "name" => ""}))
       |> assign(:search_loading, false)
+      # The registries that answered the last search with an error, and the exit reason
+      # when the search itself died.
+      |> assign(:search_failures, [])
+      |> assign(:search_failed, nil)
       |> assign(:curated_entries, [])
       # :loading until every source has answered, then :loaded; `{:failed, reason}` when
       # the load itself died. A source that answered with an error is in `curated_failures`.
@@ -91,7 +96,7 @@ defmodule HomelabWeb.CatalogLive do
     {:noreply,
      socket
      |> assign(curated_status: :loading, curated_failures: [])
-     |> start_async(:load_curated, fn -> browse_sources(sources) end)}
+     |> start_async(:load_curated, fn -> Lookup.browse(sources) end)}
   end
 
   def handle_info({:curated_loaded, entries}, socket) do
@@ -125,6 +130,8 @@ defmodule HomelabWeb.CatalogLive do
     {:noreply, socket}
   end
 
+  # Registries are searched in a task, like the curated sources, so the page keeps
+  # answering events while a slow registry is still searching.
   def handle_info({:do_search, query, selected_registry}, socket) do
     searchable =
       if selected_registry do
@@ -136,24 +143,10 @@ defmodule HomelabWeb.CatalogLive do
         socket.assigns.registries
       end
 
-    results =
-      searchable
-      |> Task.async_stream(
-        fn mod ->
-          case mod.search(query, []) do
-            {:ok, entries} -> entries
-            {:error, _} -> []
-          end
-        end,
-        max_concurrency: 4,
-        timeout: :infinity
-      )
-      |> Enum.flat_map(fn {:ok, list} -> list end)
-
     {:noreply,
      socket
-     |> assign(:search_results, results)
-     |> assign(:search_loading, false)}
+     |> assign(search_loading: true, search_failures: [], search_failed: nil)
+     |> start_async(:search, fn -> Lookup.search(searchable, query) end)}
   end
 
   @impl true
@@ -439,39 +432,24 @@ defmodule HomelabWeb.CatalogLive do
 
   @impl true
   def handle_async(:load_curated, {:ok, results}, socket) do
-    entries = for {_source, {:ok, list}} <- results, entry <- list, do: entry
-
-    failures =
-      for {source, {:error, reason}} <- results,
-          do: %{source: source.display_name(), reason: reason}
-
-    {:noreply, assign_curated(socket, entries, failures)}
+    {:noreply, assign_curated(socket, Lookup.entries(results), Lookup.failures(results))}
   end
 
   def handle_async(:load_curated, {:exit, reason}, socket) do
     {:noreply, assign(socket, :curated_status, {:failed, reason})}
   end
 
-  # Each source answers `{source, {:ok, entries} | {:error, reason}}`. One that raises
-  # answers with the exception, so the others still load and the page names the one
-  # that failed and why.
-  defp browse_sources(sources) do
-    sources
-    |> Task.async_stream(
-      fn source ->
-        result =
-          try do
-            source.browse([])
-          catch
-            kind, reason -> {:error, Exception.format_banner(kind, reason, __STACKTRACE__)}
-          end
+  def handle_async(:search, {:ok, results}, socket) do
+    {:noreply,
+     assign(socket,
+       search_results: Lookup.entries(results),
+       search_failures: Lookup.failures(results),
+       search_loading: false
+     )}
+  end
 
-        {source, result}
-      end,
-      max_concurrency: 4,
-      timeout: :infinity
-    )
-    |> Enum.map(fn {:ok, result} -> result end)
+  def handle_async(:search, {:exit, reason}, socket) do
+    {:noreply, assign(socket, search_results: [], search_failed: reason, search_loading: false)}
   end
 
   defp assign_curated(socket, entries, failures) do
@@ -592,7 +570,7 @@ defmodule HomelabWeb.CatalogLive do
           title={sources_failed_title(@curated_failures)}
         >
           <span :for={failure <- @curated_failures} class="block">
-            {failure.source}: <span class="hl-mono">{failure_reason(failure.reason)}</span>
+            {failure.source}: <span class="hl-mono">{failure.reason}</span>
           </span>
         </.notice>
         <.empty_state
@@ -668,8 +646,30 @@ defmodule HomelabWeb.CatalogLive do
             entry={entry}
           />
         </.item_list>
+        <.notice
+          :if={!@search_loading && @search_failed}
+          id="catalog-search-error"
+          tone="error"
+          title="The search stopped before the registries answered"
+        >
+          Search again to retry.
+          <:details>{Exception.format_exit(@search_failed)}</:details>
+        </.notice>
+        <.notice
+          :if={!@search_loading && @search_failures != []}
+          id="catalog-search-error"
+          tone="error"
+          title={registries_failed_title(@search_failures)}
+        >
+          <span :for={failure <- @search_failures} class="block">
+            {failure.source}: <span class="hl-mono">{failure.reason}</span>
+          </span>
+        </.notice>
         <.empty_state
-          :if={!@search_loading && @search_results == [] && @search_query != ""}
+          :if={
+            !@search_loading && @search_results == [] && @search_query != "" &&
+              @search_failures == [] && !@search_failed
+          }
           id="catalog-search-empty"
           icon="hero-magnifying-glass"
           title="No results found"
@@ -1190,9 +1190,8 @@ defmodule HomelabWeb.CatalogLive do
   defp sources_failed_title([_one]), do: "A catalog source could not be read"
   defp sources_failed_title(_many), do: "Some catalog sources could not be read"
 
-  # A raised exception arrives already formatted; any other reason is a term.
-  defp failure_reason(reason) when is_binary(reason), do: reason
-  defp failure_reason(reason), do: inspect(reason)
+  defp registries_failed_title([_one]), do: "A registry could not be searched"
+  defp registries_failed_title(_many), do: "Some registries could not be searched"
 
   defp group_by_category(entries) do
     entries

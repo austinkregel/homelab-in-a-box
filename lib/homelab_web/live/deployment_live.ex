@@ -92,6 +92,7 @@ defmodule HomelabWeb.DeploymentLive do
       |> assign(:show_prereleases, false)
       |> assign(:resource_stats, nil)
       |> assign(:traffic, nil)
+      |> assign(:traffic_error, nil)
       |> assign(:traffic_windows, @traffic_windows)
       |> assign(:traffic_window, 30)
       |> assign(:tenants, [])
@@ -839,10 +840,20 @@ defmodule HomelabWeb.DeploymentLive do
   # name. It is passed in rather than fetched here so the 10s "metrics:update" broadcast
   # — which already carries it — costs nothing: without that, every open deployment page
   # would fire its own HTTP scrape at Traefik on every tick.
+  #
+  # The window figures, the charts and which routes Traefik has reported are all read
+  # from the metric history, so when that read fails the tab shows the database's error
+  # instead of any of them; the next snapshot reads them again.
   defp load_traffic_stats(socket, snapshot) do
     routes = SpecBuilder.route_names(socket.assigns.deployment)
 
-    assign(socket, :traffic, build_traffic(routes, snapshot, socket.assigns.traffic_window))
+    assign(socket,
+      traffic: build_traffic(routes, snapshot, socket.assigns.traffic_window),
+      traffic_error: nil
+    )
+  rescue
+    error in [DBConnection.ConnectionError, Postgrex.Error] ->
+      assign(socket, traffic: nil, traffic_error: Exception.message(error))
   end
 
   defp build_traffic([], _snapshot, _minutes), do: nil
@@ -850,8 +861,7 @@ defmodule HomelabWeb.DeploymentLive do
   defp build_traffic(routes, snapshot, minutes) do
     opts = [minutes: minutes, points: @traffic_max_points]
 
-    recorded =
-      safely(fn -> Telemetry.subjects("traefik", "requests_total", minutes: minutes) end, [])
+    recorded = Telemetry.subjects("traefik", "requests_total", minutes: minutes)
 
     routes =
       Enum.map(routes, fn route ->
@@ -933,13 +943,8 @@ defmodule HomelabWeb.DeploymentLive do
   defp window_deltas(subjects, metric, opts) do
     subjects
     |> Enum.flat_map(fn subject ->
-      safely(
-        fn ->
-          Telemetry.bucketed_delta_series(
-            [source: "traefik", subject: subject, metric: metric] ++ opts
-          )
-        end,
-        []
+      Telemetry.bucketed_delta_series(
+        [source: "traefik", subject: subject, metric: metric] ++ opts
       )
     end)
     |> Enum.group_by(& &1.bucket)
@@ -975,15 +980,6 @@ defmodule HomelabWeb.DeploymentLive do
     _ -> nil
   catch
     :exit, _ -> nil
-  end
-
-  # Telemetry is a nicety on this page; a repo hiccup must not take the tab down.
-  defp safely(fun, default) do
-    fun.()
-  rescue
-    _ -> default
-  catch
-    :exit, _ -> default
   end
 
   # `==` rather than a literal `0` in the head: an idle window totals 0.0, which the
@@ -1060,6 +1056,7 @@ defmodule HomelabWeb.DeploymentLive do
           :if={@active_tab == "traffic"}
           deployment={@deployment}
           traffic={@traffic}
+          traffic_error={@traffic_error}
           traffic_windows={@traffic_windows}
           traffic_window={@traffic_window}
         />

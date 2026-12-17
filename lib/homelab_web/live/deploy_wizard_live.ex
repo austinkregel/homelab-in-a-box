@@ -8,6 +8,7 @@ defmodule HomelabWeb.DeployWizardLive do
   alias Homelab.Deployments.VolumeSpec
   alias Homelab.Catalog.CatalogEntry
   alias Homelab.Catalog.Dedup
+  alias Homelab.Catalog.Lookup
   alias Homelab.Catalog.MetadataEnricher
   alias Homelab.Catalog.Enrichers.ComposeParser
   alias Homelab.Catalog.Enrichers.DatabaseDetector
@@ -44,8 +45,16 @@ defmodule HomelabWeb.DeployWizardLive do
       |> assign(:search_query, "")
       |> assign(:search_results, [])
       |> assign(:search_loading, false)
+      # The registries that answered the last search with an error, and the exit reason
+      # when the search itself died. The companion search keeps its own pair.
+      |> assign(:search_failures, [])
+      |> assign(:search_failed, nil)
       |> assign(:curated_entries, [])
-      |> assign(:curated_loading, false)
+      # :idle until "Load catalog", :loading until every source has answered, then
+      # :loaded; `{:failed, reason}` when the load itself died. A source that answered
+      # with an error is in `curated_failures`.
+      |> assign(:curated_status, :idle)
+      |> assign(:curated_failures, [])
       |> assign(:selected_entry, nil)
       |> assign(:selected_template, nil)
       # Set when the operator names an image that an already-existing template does not
@@ -99,6 +108,8 @@ defmodule HomelabWeb.DeployWizardLive do
       |> assign(:companion_query, "")
       |> assign(:companion_results, [])
       |> assign(:companion_loading, false)
+      |> assign(:companion_failures, [])
+      |> assign(:companion_failed, nil)
       |> put_domain("")
       |> assign(:exposure_mode, "public")
       # Access model: top-level access ("proxy"/"host"/"internal") + proxy auth.
@@ -286,7 +297,16 @@ defmodule HomelabWeb.DeployWizardLive do
 
   def handle_event("search", %{"query" => query}, socket) do
     if String.trim(query) == "" do
-      {:noreply, assign(socket, search_results: [], search_query: "")}
+      {:noreply,
+       socket
+       |> cancel_async(:search)
+       |> assign(
+         search_results: [],
+         search_query: "",
+         search_loading: false,
+         search_failures: [],
+         search_failed: nil
+       )}
     else
       send(self(), {:do_search, query})
       {:noreply, assign(socket, search_loading: true, search_query: query)}
@@ -295,7 +315,7 @@ defmodule HomelabWeb.DeployWizardLive do
 
   def handle_event("load_curated", _params, socket) do
     send(self(), :load_curated)
-    {:noreply, assign(socket, :curated_loading, true)}
+    {:noreply, assign(socket, :curated_status, :loading)}
   end
 
   def handle_event("select_entry", %{"entry" => entry_json}, socket) do
@@ -604,7 +624,15 @@ defmodule HomelabWeb.DeployWizardLive do
   def handle_event("companion_search", %{"value" => query}, socket) do
     if String.trim(query) == "" do
       {:noreply,
-       assign(socket, companion_results: [], companion_query: "", companion_loading: false)}
+       socket
+       |> cancel_async(:companion_search)
+       |> assign(
+         companion_results: [],
+         companion_query: "",
+         companion_loading: false,
+         companion_failures: [],
+         companion_failed: nil
+       )}
     else
       send(self(), {:do_companion_search, query})
       {:noreply, assign(socket, companion_loading: true, companion_query: query)}
@@ -1339,61 +1367,34 @@ defmodule HomelabWeb.DeployWizardLive do
 
   # --- Info handlers ---
 
+  # Catalog sources and registries are asked in tasks, as on the Catalog page, so the
+  # wizard keeps answering events while a slow one is still fetching.
   @impl true
   def handle_info(:load_curated, socket) do
-    entries =
-      Homelab.Config.application_catalogs()
-      |> Task.async_stream(
-        fn mod ->
-          case mod.browse([]) do
-            {:ok, list} -> list
-            {:error, _} -> []
-          end
-        end,
-        max_concurrency: 4,
-        timeout: :infinity
-      )
-      |> Enum.flat_map(fn {:ok, list} -> list end)
-      |> Dedup.deduplicate_entries()
+    sources = Homelab.Config.application_catalogs()
 
-    {:noreply, assign(socket, curated_entries: entries, curated_loading: false)}
+    {:noreply,
+     socket
+     |> assign(curated_status: :loading, curated_failures: [])
+     |> start_async(:load_curated, fn -> Lookup.browse(sources) end)}
   end
 
   def handle_info({:do_search, query}, socket) do
-    results =
-      socket.assigns.registries
-      |> Task.async_stream(
-        fn mod ->
-          case mod.search(query, []) do
-            {:ok, entries} -> entries
-            {:error, _} -> []
-          end
-        end,
-        max_concurrency: 4,
-        timeout: :infinity
-      )
-      |> Enum.flat_map(fn {:ok, list} -> list end)
+    registries = socket.assigns.registries
 
-    {:noreply, assign(socket, search_results: results, search_loading: false)}
+    {:noreply,
+     socket
+     |> assign(search_loading: true, search_failures: [], search_failed: nil)
+     |> start_async(:search, fn -> Lookup.search(registries, query) end)}
   end
 
   def handle_info({:do_companion_search, query}, socket) do
-    results =
-      socket.assigns.registries
-      |> Task.async_stream(
-        fn mod ->
-          case mod.search(query, []) do
-            {:ok, entries} -> entries
-            {:error, _} -> []
-          end
-        end,
-        max_concurrency: 4,
-        timeout: :infinity
-      )
-      |> Enum.flat_map(fn {:ok, list} -> list end)
-      |> Enum.take(8)
+    registries = socket.assigns.registries
 
-    {:noreply, assign(socket, companion_results: results, companion_loading: false)}
+    {:noreply,
+     socket
+     |> assign(companion_loading: true, companion_failures: [], companion_failed: nil)
+     |> start_async(:companion_search, fn -> Lookup.search(registries, query) end)}
   end
 
   def handle_info({:enrichment_progress, stage}, socket) do
@@ -1492,6 +1493,54 @@ defmodule HomelabWeb.DeployWizardLive do
     |> recompute_suggestions()
   end
 
+  # --- Async results ---
+
+  # Clearing a search field cancels the search it started; that is not a failure.
+  @impl true
+  def handle_async(key, {:exit, {:shutdown, :cancel}}, socket)
+      when key in [:search, :companion_search],
+      do: {:noreply, socket}
+
+  def handle_async(:load_curated, {:ok, results}, socket) do
+    {:noreply,
+     assign(socket,
+       curated_entries: Dedup.deduplicate_entries(Lookup.entries(results)),
+       curated_failures: Lookup.failures(results),
+       curated_status: :loaded
+     )}
+  end
+
+  def handle_async(:load_curated, {:exit, reason}, socket) do
+    {:noreply, assign(socket, :curated_status, {:failed, reason})}
+  end
+
+  def handle_async(:search, {:ok, results}, socket) do
+    {:noreply,
+     assign(socket,
+       search_results: Lookup.entries(results),
+       search_failures: Lookup.failures(results),
+       search_loading: false
+     )}
+  end
+
+  def handle_async(:search, {:exit, reason}, socket) do
+    {:noreply, assign(socket, search_results: [], search_failed: reason, search_loading: false)}
+  end
+
+  def handle_async(:companion_search, {:ok, results}, socket) do
+    {:noreply,
+     assign(socket,
+       companion_results: results |> Lookup.entries() |> Enum.take(8),
+       companion_failures: Lookup.failures(results),
+       companion_loading: false
+     )}
+  end
+
+  def handle_async(:companion_search, {:exit, reason}, socket) do
+    {:noreply,
+     assign(socket, companion_results: [], companion_failed: reason, companion_loading: false)}
+  end
+
   # --- Render ---
 
   @impl true
@@ -1572,10 +1621,13 @@ defmodule HomelabWeb.DeployWizardLive do
           :if={@step == "app"}
           deploy_type={@deploy_type}
           curated_entries={@curated_entries}
-          curated_loading={@curated_loading}
+          curated_status={@curated_status}
+          curated_failures={@curated_failures}
           search_query={@search_query}
           search_results={@search_results}
           search_loading={@search_loading}
+          search_failures={@search_failures}
+          search_failed={@search_failed}
           compose_yaml={@compose_yaml}
           compose_project_dir={@compose_project_dir}
           compose_error={@compose_error}
@@ -1620,6 +1672,8 @@ defmodule HomelabWeb.DeployWizardLive do
           companion_query={@companion_query}
           companion_results={@companion_results}
           companion_loading={@companion_loading}
+          companion_failures={@companion_failures}
+          companion_failed={@companion_failed}
         />
         <.step_review
           :if={@step == "review"}
@@ -1850,6 +1904,18 @@ defmodule HomelabWeb.DeployWizardLive do
   defp count_label(1, noun), do: "1 #{noun}"
   defp count_label(n, noun), do: "#{n} #{noun}s"
 
+  defp registries_failed_title([_one]), do: "A registry could not be searched"
+  defp registries_failed_title(_many), do: "Some registries could not be searched"
+
+  defp sources_failed_title([_one]), do: "A catalog source could not be read"
+  defp sources_failed_title(_many), do: "Some catalog sources could not be read"
+
+  # Before the first load, and again when a load left nothing listed because it failed.
+  defp offer_catalog_load?(:idle, _entries, _failures), do: true
+  defp offer_catalog_load?({:failed, _reason}, _entries, _failures), do: true
+  defp offer_catalog_load?(:loaded, [], [_ | _]), do: true
+  defp offer_catalog_load?(_status, _entries, _failures), do: false
+
   # ============================================================
   # Step 1: Type Selection
   # ============================================================
@@ -1900,10 +1966,13 @@ defmodule HomelabWeb.DeployWizardLive do
     <% else %>
       <.container_app_select
         curated_entries={@curated_entries}
-        curated_loading={@curated_loading}
+        curated_status={@curated_status}
+        curated_failures={@curated_failures}
         search_query={@search_query}
         search_results={@search_results}
         search_loading={@search_loading}
+        search_failures={@search_failures}
+        search_failed={@search_failed}
         custom_image={@custom_image}
         custom_name={@custom_name}
       />
@@ -1929,6 +1998,26 @@ defmodule HomelabWeb.DeployWizardLive do
           </form>
         </.setting_row>
       </.settings_group>
+
+      <.notice
+        :if={!@search_loading && @search_failed}
+        id="wizard-search-error"
+        tone="error"
+        title="The search stopped before the registries answered"
+      >
+        Search again to retry.
+        <:details>{Exception.format_exit(@search_failed)}</:details>
+      </.notice>
+      <.notice
+        :if={!@search_loading && @search_failures != []}
+        id="wizard-search-error"
+        tone="error"
+        title={registries_failed_title(@search_failures)}
+      >
+        <span :for={failure <- @search_failures} class="block">
+          {failure.source}: <span class="hl-mono">{failure.reason}</span>
+        </span>
+      </.notice>
 
       <section :if={@search_loading || @search_results != []} id="wizard-search-results">
         <.section_heading title="Results">
@@ -2005,21 +2094,51 @@ defmodule HomelabWeb.DeployWizardLive do
       <.settings_group id="wizard-catalog" title="Browse catalog">
         <.setting_row label="Catalog apps">
           <button
-            :if={@curated_entries == [] && !@curated_loading}
+            :if={offer_catalog_load?(@curated_status, @curated_entries, @curated_failures)}
             type="button"
             phx-click="load_curated"
             class="hl-btn hl-btn-secondary"
           >
             Load catalog
           </button>
-          <span :if={@curated_loading} id="wizard-catalog-loading" class="hl-row hl-subtle">
+          <span
+            :if={@curated_status == :loading}
+            id="wizard-catalog-loading"
+            class="hl-row hl-subtle"
+          >
             <span class="hl-spin"><.icon name="hero-arrow-path" class="hl-icon size-4" /></span>
             Loading catalog...
           </span>
           <span :if={@curated_entries != []} class="hl-subtle">
             {count_label(length(@curated_entries), "app")}
           </span>
+          <span
+            :if={@curated_status == :loaded && @curated_entries == [] && @curated_failures == []}
+            id="wizard-catalog-none"
+            class="hl-subtle"
+          >
+            The catalog sources list no apps. Enable more under <.link navigate={
+              ~p"/settings?section=catalog"
+            }>Settings → Catalog</.link>.
+          </span>
         </.setting_row>
+        <div :if={match?({:failed, _}, @curated_status)} class="px-6 pb-4">
+          <.notice id="wizard-catalog-error" tone="error" title="Could not load the catalog">
+            Load it again to retry.
+            <:details>{Exception.format_exit(elem(@curated_status, 1))}</:details>
+          </.notice>
+        </div>
+        <div :if={@curated_failures != []} class="px-6 pb-4">
+          <.notice
+            id="wizard-catalog-error"
+            tone="error"
+            title={sources_failed_title(@curated_failures)}
+          >
+            <span :for={failure <- @curated_failures} class="block">
+              {failure.source}: <span class="hl-mono">{failure.reason}</span>
+            </span>
+          </.notice>
+        </div>
         <div :if={@curated_entries != []} id="wizard-catalog-entries" class="max-h-96 overflow-y-auto">
           <div
             :for={{entry, idx} <- Enum.with_index(@curated_entries)}
@@ -2666,8 +2785,32 @@ defmodule HomelabWeb.DeployWizardLive do
               </div>
             </div>
           </div>
+          <div :if={!@companion_loading && @companion_failed} class="px-6 pb-4">
+            <.notice
+              id="wizard-companion-error"
+              tone="error"
+              title="The search stopped before the registries answered"
+            >
+              Type again to retry, or use "Add as image".
+              <:details>{Exception.format_exit(@companion_failed)}</:details>
+            </.notice>
+          </div>
+          <div :if={!@companion_loading && @companion_failures != []} class="px-6 pb-4">
+            <.notice
+              id="wizard-companion-error"
+              tone="error"
+              title={registries_failed_title(@companion_failures)}
+            >
+              <span :for={failure <- @companion_failures} class="block">
+                {failure.source}: <span class="hl-mono">{failure.reason}</span>
+              </span>
+            </.notice>
+          </div>
           <p
-            :if={@companion_query != "" && !@companion_loading && @companion_results == []}
+            :if={
+              @companion_query != "" && !@companion_loading && @companion_results == [] &&
+                @companion_failures == [] && !@companion_failed
+            }
             id="wizard-companion-none"
             class="hl-subtle px-6 pb-4"
           >

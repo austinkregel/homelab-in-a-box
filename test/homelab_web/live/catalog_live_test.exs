@@ -1206,8 +1206,7 @@ defmodule HomelabWeb.CatalogLiveTest do
       render_click(view, "switch_tab", %{"tab" => "search"})
 
       send(view.pid, {:do_search, "redis", nil})
-      _ = :sys.get_state(view.pid)
-      html = render(view)
+      html = render_async(view)
 
       assert html =~ "Redis"
       assert html =~ "In-memory data store"
@@ -1218,8 +1217,7 @@ defmodule HomelabWeb.CatalogLiveTest do
       render_click(view, "switch_tab", %{"tab" => "search"})
 
       send(view.pid, {:do_search, "redis", nil})
-      _ = :sys.get_state(view.pid)
-      html = render(view)
+      html = render_async(view)
 
       assert html =~ "Test Registry" or html =~ "test_registry"
     end
@@ -1229,8 +1227,7 @@ defmodule HomelabWeb.CatalogLiveTest do
       render_click(view, "switch_tab", %{"tab" => "search"})
 
       send(view.pid, {:do_search, "redis", nil})
-      _ = :sys.get_state(view.pid)
-      html = render(view)
+      html = render_async(view)
 
       assert html =~ "library"
     end
@@ -1240,8 +1237,7 @@ defmodule HomelabWeb.CatalogLiveTest do
       render_click(view, "switch_tab", %{"tab" => "search"})
 
       send(view.pid, {:do_search, "redis", nil})
-      _ = :sys.get_state(view.pid)
-      html = render(view)
+      html = render_async(view)
 
       assert html =~ "1000"
       assert html =~ "5000"
@@ -1252,8 +1248,7 @@ defmodule HomelabWeb.CatalogLiveTest do
       render_click(view, "switch_tab", %{"tab" => "search"})
 
       render_click(view, "search", %{"query" => "nonexistent_zzzz", "registry" => ""})
-      _ = :sys.get_state(view.pid)
-      html = render(view)
+      html = render_async(view)
 
       assert html =~ "No results found"
     end
@@ -2233,8 +2228,7 @@ defmodule HomelabWeb.CatalogLiveTest do
       render_click(view, "switch_tab", %{"tab" => "search"})
 
       send(view.pid, {:do_search, "variation_test", nil})
-      _ = :sys.get_state(view.pid)
-      html = render(view)
+      html = render_async(view)
 
       assert html =~ "750"
     end
@@ -2244,8 +2238,7 @@ defmodule HomelabWeb.CatalogLiveTest do
       render_click(view, "switch_tab", %{"tab" => "search"})
 
       send(view.pid, {:do_search, "variation_test", nil})
-      _ = :sys.get_state(view.pid)
-      html = render(view)
+      html = render_async(view)
 
       assert html =~ "25000"
     end
@@ -2255,8 +2248,7 @@ defmodule HomelabWeb.CatalogLiveTest do
       render_click(view, "switch_tab", %{"tab" => "search"})
 
       send(view.pid, {:do_search, "variation_test", nil})
-      _ = :sys.get_state(view.pid)
-      html = render(view)
+      html = render_async(view)
 
       assert html =~ "No description"
     end
@@ -2266,8 +2258,7 @@ defmodule HomelabWeb.CatalogLiveTest do
       render_click(view, "switch_tab", %{"tab" => "search"})
 
       send(view.pid, {:do_search, "variation_test", nil})
-      _ = :sys.get_state(view.pid)
-      html = render(view)
+      html = render_async(view)
 
       assert html =~ "myorg"
     end
@@ -2277,8 +2268,7 @@ defmodule HomelabWeb.CatalogLiveTest do
       render_click(view, "switch_tab", %{"tab" => "search"})
 
       send(view.pid, {:do_search, "variation_test", nil})
-      _ = :sys.get_state(view.pid)
-      html = render(view)
+      html = render_async(view)
 
       assert html =~ "Variation Registry" or html =~ "test_variation"
     end
@@ -2288,8 +2278,7 @@ defmodule HomelabWeb.CatalogLiveTest do
       render_click(view, "switch_tab", %{"tab" => "search"})
 
       send(view.pid, {:do_search, "variation_test", nil})
-      _ = :sys.get_state(view.pid)
-      html = render(view)
+      html = render_async(view)
 
       assert html =~ "StarsOnly"
       assert html =~ "PullsOnly"
@@ -2535,8 +2524,7 @@ defmodule HomelabWeb.CatalogLiveTest do
         "registry" => ""
       })
 
-      _ = :sys.get_state(view.pid)
-      html = render(view)
+      html = render_async(view)
 
       assert html =~ "No results found"
     end
