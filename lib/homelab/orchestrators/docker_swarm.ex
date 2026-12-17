@@ -76,6 +76,7 @@ defmodule Homelab.Orchestrators.DockerSwarm do
   defp preflight_gpu(spec) do
     case GpuFacts.preflight_swarm(Map.get(spec, :gpu)) do
       :ok -> :ok
+      {:error, {:gpu_check_failed, _reason} = failed} -> {:error, failed}
       {:error, message} -> {:error, {:gpu_unschedulable, message}}
     end
   end
