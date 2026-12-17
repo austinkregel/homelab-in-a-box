@@ -1403,32 +1403,6 @@ defmodule HomelabWeb.DeployWizardLive do
 
   def handle_info(_, socket), do: {:noreply, socket}
 
-  @impl true
-  def handle_async(:discovery, {:ok, {:ok, enriched_entry}}, socket) do
-    {:noreply, apply_discovery(socket, enriched_entry)}
-  end
-
-  # Discovery crashed. That is not a deploy failure: nothing extra is known about the
-  # image, and the operator configures it by hand. Clearing :enriching is what releases
-  # the ports/volumes editors from their skeleton state.
-  def handle_async(:discovery, {:exit, reason}, socket) do
-    Logger.warning("[DeployWizard] Image inspection failed: #{inspect(reason)}")
-
-    {:noreply,
-     socket
-     |> assign(:enriching, nil)
-     |> put_flash(
-       :info,
-       "Couldn't inspect that image (#{discovery_failure(reason)}) — configure its ports and volumes by hand below."
-     )}
-  end
-
-  defp discovery_failure({exception, stacktrace})
-       when is_exception(exception) and is_list(stacktrace),
-       do: Exception.message(exception)
-
-  defp discovery_failure(reason), do: inspect(reason)
-
   defp apply_discovery(socket, enriched_entry) do
     updated_template =
       merge_template_with_enrichment(socket.assigns.selected_template, enriched_entry)
@@ -1540,6 +1514,31 @@ defmodule HomelabWeb.DeployWizardLive do
     {:noreply,
      assign(socket, companion_results: [], companion_failed: reason, companion_loading: false)}
   end
+
+  def handle_async(:discovery, {:ok, {:ok, enriched_entry}}, socket) do
+    {:noreply, apply_discovery(socket, enriched_entry)}
+  end
+
+  # Discovery crashed. That is not a deploy failure: nothing extra is known about the
+  # image, and the operator configures it by hand. Clearing :enriching is what releases
+  # the ports/volumes editors from their skeleton state.
+  def handle_async(:discovery, {:exit, reason}, socket) do
+    Logger.warning("[DeployWizard] Image inspection failed: #{inspect(reason)}")
+
+    {:noreply,
+     socket
+     |> assign(:enriching, nil)
+     |> put_flash(
+       :info,
+       "Couldn't inspect that image (#{discovery_failure(reason)}) — configure its ports and volumes by hand below."
+     )}
+  end
+
+  defp discovery_failure({exception, stacktrace})
+       when is_exception(exception) and is_list(stacktrace),
+       do: Exception.message(exception)
+
+  defp discovery_failure(reason), do: inspect(reason)
 
   # --- Render ---
 
