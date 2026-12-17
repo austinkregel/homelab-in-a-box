@@ -26,6 +26,10 @@ defmodule HomelabWeb.DashboardRedesignTest do
     |> stub(:driver_id, fn -> "traefik" end)
     |> stub(:display_name, fn -> "Traefik" end)
 
+    # The activity log is one ring buffer for the whole VM, so other tests' events are in
+    # it unless it is emptied first.
+    Agent.update(Homelab.Services.ActivityLog, fn _events -> [] end)
+
     :ok
   end
 

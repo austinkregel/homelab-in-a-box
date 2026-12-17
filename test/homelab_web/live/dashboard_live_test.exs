@@ -639,6 +639,9 @@ defmodule HomelabWeb.DashboardLiveTest do
 
   describe "system activity panel" do
     test "shows no activity message when empty", %{conn: conn} do
+      # The activity log is one ring buffer for the whole VM, so other tests' events
+      # are in it unless it is emptied first.
+      Agent.update(Homelab.Services.ActivityLog, fn _events -> [] end)
       {:ok, _view, html} = live(conn, ~p"/")
       assert html =~ "No activity yet" or html =~ "System Activity"
     end
