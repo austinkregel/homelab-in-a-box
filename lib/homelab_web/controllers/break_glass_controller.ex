@@ -18,6 +18,7 @@ defmodule HomelabWeb.BreakGlassController do
   alias Homelab.Audit
   alias Homelab.Auth.BreakGlass
   alias HomelabWeb.BreakGlassHTML
+  alias Phoenix.HTML.Safe
 
   plug :ensure_enabled
 
@@ -97,7 +98,7 @@ defmodule HomelabWeb.BreakGlassController do
     page =
       %{csrf_token: Plug.CSRFProtection.get_csrf_token(), error: error}
       |> BreakGlassHTML.page()
-      |> Phoenix.HTML.Safe.to_iodata()
+      |> Safe.to_iodata()
 
     conn |> put_resp_content_type("text/html") |> send_resp(status_for(error), page)
   end
