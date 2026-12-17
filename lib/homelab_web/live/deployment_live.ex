@@ -1,6 +1,7 @@
 defmodule HomelabWeb.DeploymentLive do
   use HomelabWeb, :live_view
 
+  alias Homelab.Accounts
   alias Homelab.Deployments
   alias Homelab.IndexedParams
   alias Homelab.Deployments.Access
@@ -49,11 +50,21 @@ defmodule HomelabWeb.DeploymentLive do
   @release_in_flight_flash "A release is already in flight for this stack. " <>
                              "Wait for it to finish before re-running."
 
+  # What a member may do here: move between tabs and read them, follow and refresh the
+  # logs, change the traffic window and re-check the certificate. Every other event
+  # starts, stops, re-runs, deletes or backs up the deployment, or opens or drives one
+  # of its editors, and is refused to a member however it arrives.
+  @member_events ~w(navigate switch_tab set_traffic_window toggle_follow_logs refresh_logs
+                    recheck_tls)
+
   @impl true
   def mount(_params, _session, socket) do
     socket =
       socket
       |> assign(:page_title, "Deployment")
+      # Members can open a deployment; controlling and changing it is for administrators,
+      # by the predicate the router's RequireAdmin uses.
+      |> assign(:admin?, Accounts.admin?(socket.assigns.current_user))
       |> assign(:deployment, nil)
       |> assign(:readiness, [])
       |> assign(:active_tab, "overview")
@@ -347,6 +358,12 @@ defmodule HomelabWeb.DeploymentLive do
   end
 
   @impl true
+  def handle_event(event, _params, %{assigns: %{admin?: false}} = socket)
+      when event not in @member_events do
+    {:noreply,
+     put_flash(socket, :error, "Only an administrator can change or control a deployment.")}
+  end
+
   def handle_event("navigate", %{"to" => path}, socket) do
     {:noreply, push_navigate(socket, to: path)}
   end
@@ -1038,6 +1055,7 @@ defmodule HomelabWeb.DeploymentLive do
       <div :if={@deployment}>
         <OverviewTab.tab
           :if={@active_tab == "overview"}
+          admin?={@admin?}
           deployment={@deployment}
           driving_release={@driving_release}
           step_subjects={@step_subjects}
@@ -1072,6 +1090,7 @@ defmodule HomelabWeb.DeploymentLive do
 
         <SettingsTab.tab
           :if={@active_tab == "settings"}
+          admin?={@admin?}
           deployment={@deployment}
           settings_edit_mode={@settings_edit_mode}
           settings_form={@settings_form}
@@ -1088,6 +1107,7 @@ defmodule HomelabWeb.DeploymentLive do
 
         <EnvironmentTab.tab
           :if={@active_tab == "environment"}
+          admin?={@admin?}
           deployment={@deployment}
           env_edit_mode={@env_edit_mode}
           env_form={@env_form}
@@ -1097,6 +1117,7 @@ defmodule HomelabWeb.DeploymentLive do
 
         <VolumesTab.tab
           :if={@active_tab == "volumes"}
+          admin?={@admin?}
           deployment={@deployment}
           volumes_edit_mode={@volumes_edit_mode}
           volumes_rows={@volumes_rows}
@@ -1104,10 +1125,11 @@ defmodule HomelabWeb.DeploymentLive do
           known_volumes_error={@known_volumes_error}
         />
 
-        <BackupsTab.tab :if={@active_tab == "backups"} jobs={@backup_jobs} />
+        <BackupsTab.tab :if={@active_tab == "backups"} admin?={@admin?} jobs={@backup_jobs} />
 
         <ReleasesTab.tab
           :if={@active_tab == "releases"}
+          admin?={@admin?}
           releases={@releases}
           driving_release={@driving_release}
           step_subjects={@step_subjects}

@@ -7,6 +7,10 @@ defmodule HomelabWeb.DeploymentLive.SettingsTab do
 
   alias HomelabWeb.DeploymentSettings
 
+  attr :admin?, :boolean,
+    required: true,
+    doc: "whether the viewer may edit the configuration or delete the deployment"
+
   attr :deployment, :map, required: true
   attr :settings_edit_mode, :boolean, required: true
   attr :settings_form, :any, required: true
@@ -28,7 +32,7 @@ defmodule HomelabWeb.DeploymentLive.SettingsTab do
     <div id="settings-tab" class="flex flex-col gap-6">
       <.page_header id="settings-header" title="Settings">
         <:fact class="hl-mono">{@settings_base.image}</:fact>
-        <:actions>
+        <:actions :if={@admin?}>
           <%!-- Ends editing whether or not anything changed: the save bar, and its
                 Discard, only appear once something has. --%>
           <button
@@ -53,6 +57,7 @@ defmodule HomelabWeb.DeploymentLive.SettingsTab do
       </.page_header>
 
       <DeploymentSettings.settings_tab
+        admin?={@admin?}
         form={@settings_form}
         base={@settings_base}
         deployment={@deployment}

@@ -403,7 +403,9 @@ defmodule HomelabWeb.DashboardLive do
             title="No deployments yet"
           >
             Deploy your first app from the catalog and it will appear here.
-            <.link id="dashboard-browse-catalog" navigate={~p"/catalog"}>Browse the catalog</.link>
+            <.link :if={@admin?} id="dashboard-browse-catalog" navigate={~p"/catalog"}>
+              Browse the catalog
+            </.link>
           </.empty_state>
           <.item_list :if={@deployments != []} id="dashboard-deployments-list">
             <.list_item

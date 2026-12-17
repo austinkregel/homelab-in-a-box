@@ -98,6 +98,7 @@ defmodule HomelabWeb.DeploymentSettingsTabDesignTest do
     assigns =
       Map.merge(
         %{
+          admin?: true,
           form: form,
           base: form,
           deployment: deployment,

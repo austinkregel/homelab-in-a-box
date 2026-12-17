@@ -12,6 +12,7 @@ defmodule HomelabWeb.DeploymentLive.VolumesTab do
 
   @kinds [{"managed", "Managed"}, {"shared", "Shared volume"}, {"bind", "Folder"}]
 
+  attr :admin?, :boolean, required: true, doc: "whether the viewer may edit the mounts"
   attr :deployment, :map, required: true
   attr :volumes_edit_mode, :boolean, required: true
   attr :volumes_rows, :list, required: true
@@ -43,7 +44,7 @@ defmodule HomelabWeb.DeploymentLive.VolumesTab do
     <div id="volumes-tab" class="flex flex-col gap-6">
       <.page_header id="volumes-header" title="Volumes">
         <:fact>{@mount_count} {if @mount_count == 1, do: "mount", else: "mounts"}</:fact>
-        <:actions>
+        <:actions :if={@admin?}>
           <%= if @volumes_edit_mode do %>
             <button
               id="volumes-cancel"
@@ -93,6 +94,7 @@ defmodule HomelabWeb.DeploymentLive.VolumesTab do
           <.item_list id="volumes-named-list">
             <.mount_row
               :for={{vol, idx} <- @named}
+              admin?={@admin?}
               vol={vol}
               idx={idx}
               deployment={@deployment}
@@ -106,6 +108,7 @@ defmodule HomelabWeb.DeploymentLive.VolumesTab do
           <.item_list id="volumes-folders-list">
             <.mount_row
               :for={{vol, idx} <- @folders}
+              admin?={@admin?}
               vol={vol}
               idx={idx}
               deployment={@deployment}
@@ -207,6 +210,7 @@ defmodule HomelabWeb.DeploymentLive.VolumesTab do
     """
   end
 
+  attr :admin?, :boolean, required: true
   attr :vol, :map, required: true
   attr :idx, :integer, required: true
   attr :deployment, :map, required: true
@@ -232,7 +236,7 @@ defmodule HomelabWeb.DeploymentLive.VolumesTab do
     >
       <:title><span class="hl-mono">{@path || "—"}</span></:title>
       <:sub>{@sub}</:sub>
-      <:actions>
+      <:actions :if={@admin?}>
         <.overflow_menu
           id={"volume-mount-#{@idx}-menu"}
           label={"Actions for #{@path}"}
