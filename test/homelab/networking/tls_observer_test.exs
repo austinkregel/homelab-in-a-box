@@ -99,8 +99,7 @@ defmodule Homelab.Networking.TlsObserverTest do
           tls_status: :active,
           tls_observed_status: :valid,
           tls_matched_name: "changed.example.org",
-          tls_checked_at:
-            DateTime.utc_now() |> DateTime.add(-7, :day) |> DateTime.truncate(:second)
+          tls_checked_at: DateTime.utc_now() |> DateTime.add(-7, :day)
         )
 
       before = reload(domain).tls_checked_at
