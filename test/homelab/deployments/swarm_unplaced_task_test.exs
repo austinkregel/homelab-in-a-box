@@ -40,6 +40,7 @@ defmodule Homelab.Deployments.SwarmUnplacedTaskTest do
       Application.delete_env(:homelab, :await_health_interval_ms)
     end)
 
+    stub(Homelab.Mocks.Orchestrator, :pull, fn spec -> {:ok, "sha256:" <> spec.image} end)
     stub(Homelab.Mocks.Orchestrator, :deploy, &DockerSwarm.deploy/1)
     stub(Homelab.Mocks.Orchestrator, :get_service, &DockerSwarm.get_service/1)
 
