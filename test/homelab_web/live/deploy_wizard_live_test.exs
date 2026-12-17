@@ -195,9 +195,8 @@ defmodule HomelabWeb.DeployWizardLiveTest do
       {:ok, view, _html} = live(conn, ~p"/deploy/new?step=app&type=container")
 
       send(view.pid, {:do_search, "nonexistent-image-xyz"})
-      _ = :sys.get_state(view.pid)
 
-      html = render(view)
+      html = render_async(view)
       assert is_binary(html)
     end
   end
@@ -207,9 +206,8 @@ defmodule HomelabWeb.DeployWizardLiveTest do
       {:ok, view, _html} = live(conn, ~p"/deploy/new?step=app&type=container")
 
       send(view.pid, :load_curated)
-      _ = :sys.get_state(view.pid)
 
-      html = render(view)
+      html = render_async(view)
       refute html =~ "Loading catalog"
     end
   end
@@ -1140,9 +1138,8 @@ defmodule HomelabWeb.DeployWizardLiveTest do
       render_click(view, "companion_search", %{"value" => "redis"})
 
       send(view.pid, {:do_companion_search, "redis"})
-      _ = :sys.get_state(view.pid)
 
-      html = render(view)
+      html = render_async(view)
       assert is_binary(html)
     end
   end
@@ -1577,9 +1574,8 @@ defmodule HomelabWeb.DeployWizardLiveTest do
       |> render_click()
 
       send(view.pid, :load_curated)
-      _ = :sys.get_state(view.pid)
 
-      html = render(view)
+      html = render_async(view)
       refute html =~ "Loading catalog"
     end
   end
