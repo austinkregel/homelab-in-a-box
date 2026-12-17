@@ -77,7 +77,8 @@ defmodule Homelab.Deployments.NetnsStackPullFirstTest do
 
   # Every orchestrator call is reported to the test, in the order it was made. A pull of
   # an image in `unpullable` fails the way `ImageOrigin` reports it; so does a deploy of
-  # one, because `deploy/1` starts with the same pull.
+  # one that was not given the id a pull returned, because `deploy/1` then starts with
+  # the same pull.
   defp stub_orchestrator(unpullable) do
     test_pid = self()
     counter = :counters.new(1, [])
@@ -87,13 +88,13 @@ defmodule Homelab.Deployments.NetnsStackPullFirstTest do
 
       if spec.image in unpullable,
         do: {:error, {:pull_failed, spec.image, :registry_unavailable}},
-        else: :ok
+        else: {:ok, "sha256:" <> spec.image}
     end)
 
     stub(Homelab.Mocks.Orchestrator, :deploy, fn spec ->
       send(test_pid, {:orchestrator, {:deploy, spec.image}})
 
-      if spec.image in unpullable do
+      if spec.image in unpullable and not Map.has_key?(spec, :image_id) do
         {:error, {:pull_failed, spec.image, :registry_unavailable}}
       else
         :counters.add(counter, 1, 1)
@@ -207,13 +208,24 @@ defmodule Homelab.Deployments.NetnsStackPullFirstTest do
     child = Deployments.get_deployment!(child.id)
     assert child.netns_parent_external_id == Deployments.get_deployment!(donor.id).external_id
 
-    # A completed pull step still names its deployment, and records the image it pulled.
+    # A completed pull step still names its deployment, and records the image it pulled
+    # and the id the pull returned for it.
     assert release.steps
            |> Enum.filter(&(&1.type == :pull_image))
            |> Enum.sort_by(& &1.position)
            |> Enum.map(&{&1.status, &1.resource_handle}) == [
-             {:completed, %{"deployment_id" => donor.id, "image" => "qmcgaw/gluetun:latest"}},
-             {:completed, %{"deployment_id" => child.id, "image" => "linuxserver/sonarr:latest"}}
+             {:completed,
+              %{
+                "deployment_id" => donor.id,
+                "image" => "qmcgaw/gluetun:latest",
+                "image_id" => "sha256:qmcgaw/gluetun:latest"
+              }},
+             {:completed,
+              %{
+                "deployment_id" => child.id,
+                "image" => "linuxserver/sonarr:latest",
+                "image_id" => "sha256:linuxserver/sonarr:latest"
+              }}
            ]
   end
 

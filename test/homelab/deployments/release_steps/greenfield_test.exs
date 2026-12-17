@@ -14,6 +14,8 @@ defmodule Homelab.Deployments.ReleaseSteps.GreenfieldTest do
     PublishIngress
   }
 
+  alias Homelab.Test.PulledImage
+
   setup :set_mox_global
   setup :verify_on_exit!
 
@@ -23,6 +25,11 @@ defmodule Homelab.Deployments.ReleaseSteps.GreenfieldTest do
   end
 
   defp ctx(deployment), do: %{release: nil, deployment: deployment}
+
+  # A container step deploys the image its release pulled.
+  defp pulled_ctx(deployment),
+    do: %{release: PulledImage.release(deployment), deployment: deployment}
+
   defp step(handle), do: %ReleaseStep{resource_handle: handle}
 
   describe "ProvisionCredentials" do
@@ -59,9 +66,12 @@ defmodule Homelab.Deployments.ReleaseSteps.GreenfieldTest do
   describe "DeployContainer" do
     test "deploys and records external_id on the deployment + handle" do
       app = clean_deployment()
-      expect(Homelab.Mocks.Orchestrator, :deploy, fn _spec -> {:ok, "ext-123"} end)
 
-      assert {:ok, handle} = DeployContainer.run(step(%{}), ctx(app))
+      expect(Homelab.Mocks.Orchestrator, :deploy, fn %{image_id: "sha256:pulled"} ->
+        {:ok, "ext-123"}
+      end)
+
+      assert {:ok, handle} = DeployContainer.run(step(%{}), pulled_ctx(app))
       assert handle["external_id"] == "ext-123"
       assert handle["deployment_id"] == app.id
 
@@ -89,7 +99,7 @@ defmodule Homelab.Deployments.ReleaseSteps.GreenfieldTest do
 
       expect(Homelab.Mocks.Orchestrator, :deploy, fn _spec -> {:ok, "new-id"} end)
 
-      assert {:ok, handle} = DeployContainer.run(step(%{}), ctx(app))
+      assert {:ok, handle} = DeployContainer.run(step(%{}), pulled_ctx(app))
       assert handle["external_id"] == "new-id"
 
       reloaded = Deployments.get_deployment!(app.id)
@@ -126,7 +136,7 @@ defmodule Homelab.Deployments.ReleaseSteps.GreenfieldTest do
       expect(Homelab.Mocks.Orchestrator, :deploy, fn _spec -> {:error, :image_not_found} end)
 
       assert {:error, {:deploy_failed, _id, :image_not_found}} =
-               DeployContainer.run(step(%{}), ctx(app))
+               DeployContainer.run(step(%{}), pulled_ctx(app))
 
       reloaded = Deployments.get_deployment!(app.id)
       assert reloaded.status == :failed

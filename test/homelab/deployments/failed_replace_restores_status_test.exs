@@ -24,6 +24,7 @@ defmodule Homelab.Deployments.FailedReplaceRestoresStatusTest do
   setup do
     Application.put_env(:homelab, :ingress_proxy_ensurer, fn -> {:ok, :already_running} end)
     on_exit(fn -> Application.delete_env(:homelab, :ingress_proxy_ensurer) end)
+    stub(Homelab.Mocks.Orchestrator, :pull, fn spec -> {:ok, "sha256:" <> spec.image} end)
 
     template =
       insert(:app_template,

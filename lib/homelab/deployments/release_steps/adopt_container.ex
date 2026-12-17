@@ -17,7 +17,7 @@ defmodule Homelab.Deployments.ReleaseSteps.AdoptContainer do
     3. **Imports the original's host port bindings** into `ports_override`.
     4. **Deploys the managed replacement** from `SpecBuilder.build/1`, merging the
        decrypted (adopted) secrets into its env, and persists the new
-       `external_id`.
+       `external_id`. It runs the image pulled in step 0, without pulling again.
 
   If anything after the stop in step 1 fails, `run/2` restores the original's restart
   policy and starts it again before returning the error. The runner compensates only
@@ -50,14 +50,14 @@ defmodule Homelab.Deployments.ReleaseSteps.AdoptContainer do
     # to bring it back.
     #
     # Stop before disabling — see `QuiesceOld.run/2` for why the order matters.
-    with :ok <- pull_replacement_image(deployment),
+    with {:ok, image_id} <- pull_replacement_image(deployment),
          {:ok, policy} <- ops().restart_policy(old),
          :ok <- ops().stop(old, stop_timeout()) do
       # From here on the original is down, and the runner will not compensate this step
       # if it fails. So the step brings the original back itself before reporting the
       # failure. An `:in_place` adoption has no `:quiesce_old` step whose compensation
       # would do it instead.
-      case cut_over(deployment, old, policy, targets) do
+      case cut_over(deployment, old, policy, targets, image_id) do
         {:ok, handle} -> {:ok, handle}
         {:error, reason} -> {:error, resume_after_failed_cutover(old, policy, reason)}
       end
@@ -66,22 +66,24 @@ defmodule Homelab.Deployments.ReleaseSteps.AdoptContainer do
     end
   end
 
-  defp cut_over(deployment, old, policy, targets) do
+  defp cut_over(deployment, old, policy, targets, image_id) do
     with :ok <- ops().set_restart_policy(old, "no"),
          :ok <- delta_resync(targets),
          :ok <- import_ports(deployment, old) do
-      deploy_replacement(Deployments.get_deployment!(deployment.id), old, policy)
+      deploy_replacement(Deployments.get_deployment!(deployment.id), old, policy, image_id)
     else
       {:error, reason} -> {:error, {:adopt_container_failed, old, reason}}
     end
   end
 
-  defp deploy_replacement(deployment, old, policy) do
+  # Deploys the image pulled before the original was stopped, by the id the pull
+  # returned, so a registry that fails after that pull cannot fail the cutover.
+  defp deploy_replacement(deployment, old, policy, image_id) do
     with {:ok, spec} <- SpecBuilder.build(deployment) do
       # Secrets come from `SpecBuilder.build_env/5` now — see the note there. The
       # credentials `AdoptCredentials` imported from the original container reach the
       # replacement on every deploy path, not just this one.
-      case orchestrator().deploy(spec) do
+      case orchestrator().deploy(Map.put(spec, :image_id, image_id)) do
         {:ok, new_id} ->
           Deployments.transition_status(deployment, :deploying, @deployable_from,
             external_id: new_id

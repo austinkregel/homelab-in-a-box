@@ -13,6 +13,7 @@ defmodule Homelab.Orchestrators.DockerEngine do
   @behaviour Homelab.Behaviours.Orchestrator
 
   alias Homelab.Docker.Client
+  alias Homelab.Docker.Image
   alias Homelab.Docker.LogStream
   alias Homelab.Docker.Network
   alias Homelab.Deployments.GpuSpec
@@ -42,14 +43,14 @@ defmodule Homelab.Orchestrators.DockerEngine do
   # attached, surfacing as "network <name> not found" at create time. Ensuring the
   # network right before the create closes that window.
   def deploy(%{previous_set_aside: true} = spec) do
-    with :ok <- pull_image(spec.image, image_source(spec)),
+    with :ok <- image_on_host(spec),
          :ok <- ensure_network(spec.network) do
       deploy_beside_set_aside(spec, build_container_payload(spec))
     end
   end
 
   def deploy(spec) do
-    with :ok <- pull_image(spec.image, image_source(spec)),
+    with :ok <- image_on_host(spec),
          :ok <- recover_interrupted_replace(spec),
          :ok <- ensure_network(spec.network) do
       body = build_container_payload(spec)
@@ -908,7 +909,27 @@ defmodule Homelab.Orchestrators.DockerEngine do
   end
 
   @impl true
-  def pull(spec), do: pull_image(spec.image, image_source(spec))
+  def pull(spec) do
+    with :ok <- pull_image(spec.image, image_source(spec)) do
+      Image.id(spec.image)
+    end
+  end
+
+  # A release pulls every image before it stops or replaces anything
+  # (`ReleaseSteps.PullImage`) and passes the id it pulled as `:image_id`. Pulling again
+  # here would let a registry that fails after that pull fail this deploy after the
+  # release had already replaced something. The reference is checked to still name the
+  # pulled image, so the container runs the image the release pulled, or the deploy
+  # fails before anything is touched.
+  defp image_on_host(%{image_id: image_id, image: image}) when is_binary(image_id) do
+    case Image.id(image) do
+      {:ok, ^image_id} -> :ok
+      {:ok, other} -> {:error, {:image_changed_since_pull, image, image_id, other}}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp image_on_host(spec), do: pull_image(spec.image, image_source(spec))
 
   # Whether this spec's image has a registry behind it. A spec that does not say is
   # treated as `:registry` -- fail closed, because the failure mode of guessing

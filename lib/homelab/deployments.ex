@@ -809,9 +809,10 @@ defmodule Homelab.Deployments do
   @doc """
   Provisions a deployment (and any companion deployments) durably via the release
   saga instead of the imperative in-request path: plans the ordered steps and
-  enqueues `ReleaseRunner`. Companions are deployed and awaited healthy before the
-  app, the app is awaited, then the name and reachability steps run — each of which
-  skips itself at runtime when the deployment holds no name to publish.
+  enqueues `ReleaseRunner`. Every image, the companions' and the app's, is pulled
+  first. Companions are deployed and awaited healthy before the app, the app is
+  awaited, then the name and reachability steps run — each of which skips itself at
+  runtime when the deployment holds no name to publish.
 
   Both `app` and each companion must already exist as `:pending` deployment rows
   (their `env_overrides` carry any shared credentials). Returns `{:ok, release}`.
@@ -869,11 +870,15 @@ defmodule Homelab.Deployments do
     end
   end
 
+  # Every image is pulled before the first companion is re-created, so an app whose
+  # image cannot be pulled fails the release while its companions still run the
+  # containers they had.
   defp plan_companion_release(%Deployment{} = app, companions) do
     all_companions = companion_set(app, companions)
 
     steps =
       prepare_steps() ++
+        Enum.map(all_companions ++ [app], &pull_image_step/1) ++
         Enum.flat_map(all_companions, &dependency_steps(app, &1)) ++
         workload_steps() ++
         ingress_steps()
@@ -1038,7 +1043,9 @@ defmodule Homelab.Deployments do
     end
   end
 
-  # One stack member's image, pulled in the prepare stage. See `ReleaseSteps.PullImage`.
+  # One deployment's image, pulled in the prepare stage. Every release plans one for each
+  # container it deploys, and that container step deploys the image it pulled. See
+  # `ReleaseSteps.PullImage`.
   defp pull_image_step(%Deployment{} = member) do
     %{stage: :prepare, type: :pull_image, resource_handle: %{"deployment_id" => member.id}}
   end
@@ -1346,7 +1353,8 @@ defmodule Homelab.Deployments do
   def reconverge_release(%Deployment{} = deployment) do
     deployment = with_associations(deployment)
 
-    steps = prepare_steps() ++ workload_steps() ++ ingress_steps()
+    steps =
+      prepare_steps() ++ [pull_image_step(deployment)] ++ workload_steps() ++ ingress_steps()
 
     # The row is not reset. Until `DeployContainer` replaces the container, the old one
     # is still the one running, and a release that fails before that point (a pull that
