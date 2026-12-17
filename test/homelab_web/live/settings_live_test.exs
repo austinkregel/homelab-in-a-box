@@ -303,7 +303,7 @@ defmodule HomelabWeb.SettingsLiveTest do
       {:ok, view, _html} = live(conn, ~p"/settings")
       html = render_click(view, "switch_section", %{"section" => "authentication"})
       assert html =~ "Authentication"
-      assert html =~ "OIDC Issuer"
+      assert has_element?(view, "#oidc-settings input[name='oidc[issuer]']")
     end
 
     test "switch to infrastructure section", %{conn: conn} do
@@ -339,7 +339,7 @@ defmodule HomelabWeb.SettingsLiveTest do
       html = render_click(view, "switch_section", %{"section" => "danger_zone"})
       refute html =~ "Danger Zone"
       assert has_element?(view, "#settings-form input[name='general[instance_name]']")
-      assert html =~ "Re-run Setup Wizard"
+      assert has_element?(view, "#settings-danger #rerun-setup-button")
     end
   end
 
@@ -965,9 +965,10 @@ defmodule HomelabWeb.SettingsLiveTest do
 
   describe "handle_params with invalid section" do
     test "invalid section defaults to general", %{conn: conn} do
-      {:ok, _view, html} = live(conn, ~p"/settings?section=nonexistent")
+      {:ok, view, html} = live(conn, ~p"/settings?section=nonexistent")
       assert html =~ "General"
-      assert html =~ "Instance Name" or html =~ "Base Domain"
+      assert has_element?(view, "#settings-instance input[name='general[instance_name]']")
+      assert has_element?(view, "#settings-instance input[name='general[base_domain]']")
     end
 
     test "empty section defaults to general", %{conn: conn} do
