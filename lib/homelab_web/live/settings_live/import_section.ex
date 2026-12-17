@@ -6,6 +6,8 @@ defmodule HomelabWeb.SettingsLive.ImportSection do
   """
   use HomelabWeb, :html
 
+  alias Homelab.Deployments.Releases
+
   attr :stranded, :list, required: true
   attr :incomplete_imports, :list, required: true
   attr :adoption_root, :string, required: true
@@ -424,8 +426,33 @@ defmodule HomelabWeb.SettingsLive.ImportSection do
     <div :if={@existing.active_release} class="mt-2">
       Release <span class="hl-mono">#{@existing.active_release.id}</span>
       is still <span class="hl-mono">{@existing.active_release.status}</span>, so a retry is
-      blocked. If it is stuck, abandon it: that only marks the release finished; it stops
-      nothing and deletes nothing.
+      blocked.
+      <%= case lease_runner(@existing.active_release) do %>
+        <% {:live, holder, expires} -> %>
+          <div id={"import-abandon-lease-#{@existing.active_release.id}"} class="mt-1">
+            Runner <span class="hl-mono">{holder}</span>
+            holds its lease until <span class="hl-mono">{format_lease_time(expires)}</span>
+            and renews it while it works.
+          </div>
+          <div id={"import-abandon-effect-#{@existing.active_release.id}"} class="mt-1">
+            Abandoning marks it finished. The step or compensation that runner is running
+            finishes first, then nothing else runs; a retry waits for it.
+          </div>
+        <% {:lapsed, holder, expires} -> %>
+          <div id={"import-abandon-lease-#{@existing.active_release.id}"} class="mt-1">
+            No runner holds its lease: <span class="hl-mono">{holder}</span>'s ran out at <span class="hl-mono">{format_lease_time(expires)}</span>.
+          </div>
+          <div id={"import-abandon-effect-#{@existing.active_release.id}"} class="mt-1">
+            Abandoning marks it finished. It stops nothing and deletes nothing.
+          </div>
+        <% :none -> %>
+          <div id={"import-abandon-lease-#{@existing.active_release.id}"} class="mt-1">
+            No runner holds its lease.
+          </div>
+          <div id={"import-abandon-effect-#{@existing.active_release.id}"} class="mt-1">
+            Abandoning marks it finished. It stops nothing and deletes nothing.
+          </div>
+      <% end %>
       <div class="mt-2">
         <button
           type="button"
@@ -452,8 +479,30 @@ defmodule HomelabWeb.SettingsLive.ImportSection do
       "Will NOT happen: no container is stopped, started or removed; no volume, " <>
       "directory or file is deleted; no secret is revoked. Nothing this release already " <>
       "did is undone — a half-created container or a copied folder stays exactly where it " <>
-      "is, and you should check the service by hand before retrying."
+      "is, and you should check the service by hand before retrying." <>
+      runner_confirm(lease_runner(existing.active_release))
   end
+
+  defp runner_confirm({:live, holder, expires}) do
+    "\n\nStill running: #{holder} holds its lease until #{format_lease_time(expires)}. " <>
+      "The step or compensation it is running finishes first, then nothing else runs; " <>
+      "a retry waits for it."
+  end
+
+  defp runner_confirm(_no_live_runner), do: ""
+
+  # Who holds the release's lease, read from the release itself. A lease that has run out
+  # belongs to a runner that is gone; one with no expiry was never taken.
+  defp lease_runner(%{lease_owner: holder, lease_expires_at: %DateTime{} = expires} = release)
+       when is_binary(holder) do
+    if Releases.lease_active?(release, DateTime.utc_now()),
+      do: {:live, holder, expires},
+      else: {:lapsed, holder, expires}
+  end
+
+  defp lease_runner(_release), do: :none
+
+  defp format_lease_time(datetime), do: Calendar.strftime(datetime, "%b %-d, %H:%M:%S UTC")
 
   # "1 preserve · 1 rebuildable · 1 mounted as-is", leaving out the kinds it has none of.
   defp mount_counts(svc) do
