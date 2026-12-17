@@ -77,7 +77,7 @@ defmodule HomelabWeb.DeploymentLastDeployFailedTest do
     conn: conn,
     deployment: deployment
   } do
-    stub(Homelab.Mocks.Orchestrator, :deploy, fn _spec ->
+    stub(Homelab.Mocks.Orchestrator, :pull, fn _spec ->
       {:error, {:pull_failed, "web:2", :registry_unavailable}}
     end)
 
@@ -96,6 +96,7 @@ defmodule HomelabWeb.DeploymentLastDeployFailedTest do
     view |> element("#last-deploy-failed-releases") |> render_click()
     assert has_element?(view, "#releases-tab")
 
+    stub(Homelab.Mocks.Orchestrator, :pull, fn spec -> {:ok, "sha256:" <> spec.image} end)
     stub(Homelab.Mocks.Orchestrator, :deploy, fn _spec -> {:ok, "web-new"} end)
 
     succeeded = run_config_change(deployment)
@@ -111,7 +112,7 @@ defmodule HomelabWeb.DeploymentLastDeployFailedTest do
   } do
     {:ok, _} = Deployments.update_deployment(deployment, %{status: :pending, external_id: nil})
 
-    stub(Homelab.Mocks.Orchestrator, :deploy, fn _spec ->
+    stub(Homelab.Mocks.Orchestrator, :pull, fn _spec ->
       {:error, {:pull_failed, "web:2", :registry_unavailable}}
     end)
 

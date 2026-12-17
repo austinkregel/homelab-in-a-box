@@ -17,6 +17,7 @@ defmodule Homelab.Deployments.FailedDeployKeepsOldTest do
   alias Homelab.Deployments
   alias Homelab.Deployments.{ReleaseRunner, Releases, ReleaseStep}
   alias Homelab.Deployments.ReleaseSteps.{AdoptContainer, DeployContainer}
+  alias Homelab.Test.PulledImage
 
   setup :set_mox_global
   setup :verify_on_exit!
@@ -45,10 +46,19 @@ defmodule Homelab.Deployments.FailedDeployKeepsOldTest do
 
   defp pull_failure(image), do: {:pull_failed, image, :registry_unavailable}
 
+  # A replacement that started and never became healthy: the deploy brought the previous
+  # container back before it returned.
+  defp not_proven(new_id), do: {:replacement_not_proven, new_id, {:unhealthy, nil}}
+
   # Deploys answer per deployment: a map of deployment id to the result its spec gets.
-  # Every undeploy is reported back to the test.
-  defp stub_orchestrator(deploys, services) do
+  # Pulls answer per image, and succeed unless `pulls` says otherwise. Every undeploy is
+  # reported back to the test.
+  defp stub_orchestrator(deploys, services, pulls \\ %{}) do
     test_pid = self()
+
+    stub(Homelab.Mocks.Orchestrator, :pull, fn %{image: image} ->
+      Map.get(pulls, image, {:ok, "sha256:" <> image})
+    end)
 
     stub(Homelab.Mocks.Orchestrator, :deploy, fn spec ->
       Map.fetch!(deploys, String.to_integer(spec.deployment_id))
@@ -112,6 +122,10 @@ defmodule Homelab.Deployments.FailedDeployKeepsOldTest do
       %{app: app, db: db}
     end
 
+    # Each release here fails at the app's container step, after the companion was
+    # re-created: the app's replacement is never proven, and the deploy brings its
+    # previous container back. An app whose image cannot be pulled fails earlier, at its
+    # `:pull_image` step, before the companion is touched (`ReleasePullFirstTest`).
     test "a companion it re-created keeps running when the old container is gone", %{
       app: app,
       db: db
@@ -119,8 +133,8 @@ defmodule Homelab.Deployments.FailedDeployKeepsOldTest do
       # The daemon replaced the database's container under the same name, so the only
       # database container left is the one this release created.
       stub_orchestrator(
-        %{db.id => {:ok, "db-new"}, app.id => {:error, pull_failure("app:latest")}},
-        %{"db-new" => :running, "db-old" => :not_found}
+        %{db.id => {:ok, "db-new"}, app.id => {:error, not_proven("app-new")}},
+        %{"db-new" => :running, "db-old" => :not_found, "app-old" => :running}
       )
 
       assert {:ok, release} = Deployments.redeploy(app)
@@ -132,7 +146,7 @@ defmodule Homelab.Deployments.FailedDeployKeepsOldTest do
       assert db.external_id == "db-new"
       assert db.status == :running
 
-      # The app's pull failed before its container was touched.
+      # The app's previous container is running again, and its row names it.
       app = row(app)
       assert app.external_id == "app-old"
       assert app.status == :running
@@ -143,8 +157,8 @@ defmodule Homelab.Deployments.FailedDeployKeepsOldTest do
       db: db
     } do
       stub_orchestrator(
-        %{db.id => {:ok, "db-new"}, app.id => {:error, pull_failure("app:latest")}},
-        %{"db-new" => :running, "db-old" => :running}
+        %{db.id => {:ok, "db-new"}, app.id => {:error, not_proven("app-new")}},
+        %{"db-new" => :running, "db-old" => :running, "app-old" => :running}
       )
 
       assert {:ok, release} = Deployments.redeploy(app)
@@ -165,8 +179,8 @@ defmodule Homelab.Deployments.FailedDeployKeepsOldTest do
       {:ok, _} = Deployments.update_deployment(db, %{status: :pending, external_id: nil})
 
       stub_orchestrator(
-        %{db.id => {:ok, "db-new"}, app.id => {:error, pull_failure("app:latest")}},
-        %{"db-new" => :running}
+        %{db.id => {:ok, "db-new"}, app.id => {:error, not_proven("app-new")}},
+        %{"db-new" => :running, "app-old" => :running}
       )
 
       assert {:ok, release} = Deployments.redeploy(app)
@@ -184,7 +198,7 @@ defmodule Homelab.Deployments.FailedDeployKeepsOldTest do
       db: db
     } do
       stub_orchestrator(
-        %{db.id => {:ok, "db-new"}, app.id => {:error, pull_failure("app:latest")}},
+        %{db.id => {:ok, "db-new"}, app.id => {:error, not_proven("app-new")}},
         %{"db-new" => :running}
       )
 
@@ -251,8 +265,6 @@ defmodule Homelab.Deployments.FailedDeployKeepsOldTest do
         %{"vpn-new" => :running, "vpn-old" => :running, "sonarr-old" => :running}
       )
 
-      stub(Homelab.Mocks.Orchestrator, :pull, fn _spec -> :ok end)
-
       stub(Homelab.Mocks.Orchestrator, :set_aside_record, fn id ->
         {:ok,
          %{"id" => id, "name" => id, "restart_policy" => %{"Name" => "no"}, "running" => true}}
@@ -292,15 +304,17 @@ defmodule Homelab.Deployments.FailedDeployKeepsOldTest do
     test "leaves the row naming the container that is still running" do
       deployment =
         insert(:deployment,
-          app_template: template("web"),
+          app_template: template("web", image: "web:latest"),
           domain: nil,
           status: :running,
           external_id: "web-old"
         )
 
+      # No deploy is answered: the release fails at the pull, before the container step.
       stub_orchestrator(
-        %{deployment.id => {:error, pull_failure("web:latest")}},
-        %{"web-old" => :running}
+        %{},
+        %{"web-old" => :running},
+        %{"web:latest" => {:error, pull_failure("web:latest")}}
       )
 
       assert {:ok, release} = Deployments.reconverge_release(deployment)
@@ -317,13 +331,13 @@ defmodule Homelab.Deployments.FailedDeployKeepsOldTest do
     test "a deployment that never had a container is still marked failed" do
       deployment =
         insert(:deployment,
-          app_template: template("fresh"),
+          app_template: template("fresh", image: "fresh:latest"),
           domain: nil,
           status: :pending,
           external_id: nil
         )
 
-      stub_orchestrator(%{deployment.id => {:error, pull_failure("fresh:latest")}}, %{})
+      stub_orchestrator(%{}, %{}, %{"fresh:latest" => {:error, pull_failure("fresh:latest")}})
 
       assert {:ok, release} = Deployments.deploy_release(deployment)
       assert {:cancel, {:rolled_back, _}} = ReleaseRunner.run(release.id, owner: "t")
@@ -357,7 +371,12 @@ defmodule Homelab.Deployments.FailedDeployKeepsOldTest do
         }
       }
 
-      assert {:ok, handle} = DeployContainer.run(step, %{deployment: deployment})
+      assert {:ok, handle} =
+               DeployContainer.run(step, %{
+                 release: PulledImage.release(deployment),
+                 deployment: deployment
+               })
+
       assert handle["previous_external_id"] == "before-release"
       assert handle["previous_status"] == "running"
       assert handle["external_id"] == "second-attempt"
@@ -424,7 +443,7 @@ defmodule Homelab.Deployments.FailedDeployKeepsOldTest do
     end
 
     test "tries to resume the original and reports both failures", %{deployment: deployment} do
-      stub(Homelab.Mocks.Orchestrator, :pull, fn _spec -> :ok end)
+      stub(Homelab.Mocks.Orchestrator, :pull, fn _spec -> {:ok, "sha256:app"} end)
       stub(Homelab.Mocks.Orchestrator, :deploy, fn _spec -> {:error, :create_failed} end)
 
       step = %ReleaseStep{

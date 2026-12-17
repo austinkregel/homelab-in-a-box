@@ -82,7 +82,7 @@ defmodule Homelab.Services.ReconcilerNetnsFailedReleaseTest do
     test_pid = self()
     counter = :counters.new(1, [])
 
-    stub(Homelab.Mocks.Orchestrator, :pull, fn _spec -> :ok end)
+    stub(Homelab.Mocks.Orchestrator, :pull, fn spec -> {:ok, "sha256:" <> spec.image} end)
 
     stub(Homelab.Mocks.Orchestrator, :deploy, fn spec ->
       case String.to_integer(spec.deployment_id) do

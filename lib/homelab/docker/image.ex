@@ -24,6 +24,13 @@ defmodule Homelab.Docker.Image do
   the OLD image under a ref that resolves, the deploy reports success, and the
   operator is told they upgraded when they did not. A `:registry` image now fails
   loudly instead.
+
+  ## Which image a reference names
+
+  `id/1` answers with the image id the reference names in the local store. A pull
+  reports it, so a release that pulls an image before it replaces anything can deploy
+  that same image later without asking the registry again (see the orchestrators'
+  `pull/1` and `ReleaseSteps.PullImage`).
   """
 
   alias Homelab.Docker.Client
@@ -35,11 +42,27 @@ defmodule Homelab.Docker.Image do
   `foo:latest`), so the reference is passed through as the operator wrote it.
   """
   def present?(image) when is_binary(image) do
-    case Client.get("/images/#{URI.encode(image, &URI.char_unreserved?/1)}/json") do
+    case Client.get(inspect_path(image)) do
       {:ok, body} when is_map(body) -> true
       _ -> false
     end
   end
 
   def present?(_image), do: false
+
+  @doc """
+  The id (`sha256:…`) of the image the daemon holds under `image`.
+
+  `{:error, {:image_not_on_host, image, reason}}` when the daemon has no such image or
+  cannot be asked.
+  """
+  def id(image) when is_binary(image) do
+    case Client.get(inspect_path(image)) do
+      {:ok, %{"Id" => id}} when is_binary(id) -> {:ok, id}
+      {:ok, body} -> {:error, {:unexpected_image_inspect_body, image, body}}
+      {:error, reason} -> {:error, {:image_not_on_host, image, reason}}
+    end
+  end
+
+  defp inspect_path(image), do: "/images/#{URI.encode(image, &URI.char_unreserved?/1)}/json"
 end

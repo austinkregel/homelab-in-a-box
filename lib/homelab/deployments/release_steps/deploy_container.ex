@@ -10,6 +10,11 @@ defmodule Homelab.Deployments.ReleaseSteps.DeployContainer do
   resulting container id is stored on `deployments.external_id` (where the
   reconciler's steady-state path already expects it) and in the step handle.
 
+  It deploys the image the release's `:pull_image` step pulled for the deployment, by
+  the id that step recorded, and does not pull again. A release with no completed pull
+  for the deployment, or one that pulled a different image from the one the spec names
+  now, fails the step before the orchestrator is asked to replace anything.
+
   Before deploying, it records on the step which container the row named and its
   status. `compensate/2` uses that to give the deployment back what it had: a
   rolled-back release removes a container it created from nothing, and never takes
@@ -28,7 +33,7 @@ defmodule Homelab.Deployments.ReleaseSteps.DeployContainer do
 
   alias Homelab.Deployments
   alias Homelab.Deployments.{Releases, SpecBuilder}
-  alias Homelab.Deployments.ReleaseSteps.SetAsideStack
+  alias Homelab.Deployments.ReleaseSteps.{PullImage, SetAsideStack}
 
   @deployable_from [:pending, :deploying, :failed, :stopped]
 
@@ -37,68 +42,18 @@ defmodule Homelab.Deployments.ReleaseSteps.DeployContainer do
     deployment = load_target(step, ctx)
     previous = record_previous(step, deployment)
 
-    with {:ok, spec} <- SpecBuilder.build(deployment) do
-      # Secrets are merged by `SpecBuilder.build_env/5` now, so every deploy path gets
-      # them — including the imperative `start_deployment/1`/`recreate_deployment/1`
-      # pair, which used to drop them because this merge lived here rather than at the
-      # seam.
-      spec =
-        if SetAsideStack.set_aside?(Map.get(ctx, :release), deployment.id),
-          do: Map.put(spec, :previous_set_aside, true),
-          else: spec
+    case SpecBuilder.build(deployment) do
+      {:ok, spec} ->
+        case put_pulled_image(spec, Map.get(ctx, :release), deployment.id) do
+          {:ok, spec} ->
+            deploy(spec, ctx, deployment, previous)
 
-      case orchestrator().deploy(spec) do
-        {:ok, external_id} ->
-          case Deployments.transition_status(deployment, :deploying, @deployable_from,
-                 external_id: external_id
-               ) do
-            {:ok, _} ->
-              :ok
+          {:error, reason} ->
+            mark_failed(deployment, reason)
+            {:error, {:deploy_failed, deployment.id, reason}}
+        end
 
-            # The guard did not match, so the id went nowhere. A RUNNING target is the
-            # ordinary case — redeploying a stack whose companion never stopped, which
-            # is every netns donor and every shared datastore — and `:running` is not in
-            # `@deployable_from` because a live workload's status should not be dragged
-            # back to `:deploying`.
-            #
-            # The ID still has to land. On DockerEngine `deploy/1` replaces the
-            # container and removes the previous one once the new one is proven, so the
-            # id already on the row names a container that no longer exists:
-            # `AwaitHealth` polls the corpse, times out, and the rollback undeploys the
-            # container this step DID create, leaving `{:stopped, nil}` — which
-            # `Reconciler.converge_one/2` skips forever. Same fallback
-            # `start_deployment/1` and the reconciler's converge already carry.
-            #
-            # `record_external_id/2`, not `ensure_external_id/2`: the id from `deploy/1`
-            # is the workload we just created and is authoritative over the stale one.
-            {:noop, _} ->
-              Deployments.record_external_id(deployment, external_id)
-          end
-
-          record_netns_parent(deployment, spec)
-
-          Logger.info("[deploy_container] deployed #{deployment.id} -> #{external_id}")
-
-          {:ok,
-           Map.merge(previous, %{
-             "kind" => "container",
-             "external_id" => external_id,
-             "deployment_id" => deployment.id
-           })}
-
-        {:error, reason} ->
-          mark_failed(deployment, reason)
-
-          case restore_after_failure(deployment, previous, reason) do
-            :ok ->
-              {:error, {:deploy_failed, deployment.id, reason}}
-
-            {:error, restore_reason} ->
-              {:error, {:deploy_failed, deployment.id, reason, restore_reason}}
-          end
-      end
-    else
-      # `SpecBuilder.build/1` failed. This `with` had no `else`, so the error fell
+      # `SpecBuilder.build/1` failed. This had no error branch, so the error fell
       # straight through to the runner and the deployment row was left `:pending` —
       # and `Reconciler.converge_one/2` returns immediately for a row with no
       # `external_id`, so nothing ever moved it again. `do_deploy/1` set `:failed`
@@ -107,6 +62,83 @@ defmodule Homelab.Deployments.ReleaseSteps.DeployContainer do
       {:error, reason} ->
         mark_failed(deployment, reason)
         {:error, {:spec_build_failed, reason}}
+    end
+  end
+
+  # The image this release's `:pull_image` step pulled for the deployment, so the deploy
+  # runs it without asking the registry again. See `ReleaseSteps.PullImage`.
+  defp put_pulled_image(spec, release, deployment_id) do
+    case PullImage.pulled(release, deployment_id) do
+      {:ok, %{image: image, image_id: image_id}} when image == spec.image ->
+        {:ok, Map.put(spec, :image_id, image_id)}
+
+      {:ok, %{image: pulled}} ->
+        {:error, {:spec_image_not_pulled, deployment_id, spec.image, pulled}}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp deploy(spec, ctx, deployment, previous) do
+    # Secrets are merged by `SpecBuilder.build_env/5` now, so every deploy path gets
+    # them — including the imperative `start_deployment/1`/`recreate_deployment/1`
+    # pair, which used to drop them because this merge lived here rather than at the
+    # seam.
+    spec =
+      if SetAsideStack.set_aside?(Map.get(ctx, :release), deployment.id),
+        do: Map.put(spec, :previous_set_aside, true),
+        else: spec
+
+    case orchestrator().deploy(spec) do
+      {:ok, external_id} ->
+        case Deployments.transition_status(deployment, :deploying, @deployable_from,
+               external_id: external_id
+             ) do
+          {:ok, _} ->
+            :ok
+
+          # The guard did not match, so the id went nowhere. A RUNNING target is the
+          # ordinary case — redeploying a stack whose companion never stopped, which
+          # is every netns donor and every shared datastore — and `:running` is not in
+          # `@deployable_from` because a live workload's status should not be dragged
+          # back to `:deploying`.
+          #
+          # The ID still has to land. On DockerEngine `deploy/1` replaces the
+          # container and removes the previous one once the new one is proven, so the
+          # id already on the row names a container that no longer exists:
+          # `AwaitHealth` polls the corpse, times out, and the rollback undeploys the
+          # container this step DID create, leaving `{:stopped, nil}` — which
+          # `Reconciler.converge_one/2` skips forever. Same fallback
+          # `start_deployment/1` and the reconciler's converge already carry.
+          #
+          # `record_external_id/2`, not `ensure_external_id/2`: the id from `deploy/1`
+          # is the workload we just created and is authoritative over the stale one.
+          {:noop, _} ->
+            Deployments.record_external_id(deployment, external_id)
+        end
+
+        record_netns_parent(deployment, spec)
+
+        Logger.info("[deploy_container] deployed #{deployment.id} -> #{external_id}")
+
+        {:ok,
+         Map.merge(previous, %{
+           "kind" => "container",
+           "external_id" => external_id,
+           "deployment_id" => deployment.id
+         })}
+
+      {:error, reason} ->
+        mark_failed(deployment, reason)
+
+        case restore_after_failure(deployment, previous, reason) do
+          :ok ->
+            {:error, {:deploy_failed, deployment.id, reason}}
+
+          {:error, restore_reason} ->
+            {:error, {:deploy_failed, deployment.id, reason, restore_reason}}
+        end
     end
   end
 

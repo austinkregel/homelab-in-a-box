@@ -10,10 +10,14 @@ defmodule Homelab.Deployments.ReleaseStep.Handler do
   state rather than assuming they run exactly once.
 
   `run/2` returns `{:ok, handle}` where `handle` is a map describing what was
-  created (a container `external_id`, a network name, a backup snapshot id, …);
-  it is merged into the step's `resource_handle` so `compensate/2` can undo it
-  without re-deriving anything. `compensate/2` is optional — a step with no
-  externally-visible side effect (e.g. a pure health check) can omit it.
+  created (a container `external_id`, a network name, a backup snapshot id, …), so
+  `compensate/2` can undo it without re-deriving anything. When the step completes,
+  `handle` REPLACES the step's `resource_handle` (`Releases.transition_step/4`); it is
+  not merged. So it carries everything later readers need, including any key the
+  planner put there (`deployment_id`, which the lease set and the timeline read) and
+  anything recorded mid-step with `Releases.record_step_handle/2`, which does merge.
+  `compensate/2` is optional — a step with no externally-visible side effect (e.g. a
+  pure health check) can omit it.
 
   `skip?/2` is the runtime gate, evaluated immediately before `run/2`: `{:skip, message}`
   records a `:skipped` step carrying that message, and omitting the callback means

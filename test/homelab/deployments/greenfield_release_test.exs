@@ -52,6 +52,7 @@ defmodule Homelab.Deployments.GreenfieldReleaseTest do
   setup do
     Application.put_env(:homelab, :ingress_proxy_ensurer, fn -> {:ok, :started} end)
     on_exit(fn -> Application.delete_env(:homelab, :ingress_proxy_ensurer) end)
+    stub(Homelab.Mocks.Orchestrator, :pull, fn %{image: image} -> {:ok, "sha256:" <> image} end)
     :ok
   end
 
@@ -69,11 +70,14 @@ defmodule Homelab.Deployments.GreenfieldReleaseTest do
     {:ok, release} = Deployments.deploy_release(app, [companion])
     types = release.steps |> Enum.sort_by(& &1.position) |> Enum.map(& &1.type)
 
-    # The proxy before any container exists; everything that advertises a name after
-    # the app's health gate.
+    # The proxy before any container exists; every image, the companion's first, before
+    # any container is created; everything that advertises a name after the app's
+    # health gate.
     assert types == [
              :ensure_ingress_proxy,
              :provision_credentials,
+             :pull_image,
+             :pull_image,
              :dependency_container,
              :await_health,
              :ensure_databases,
@@ -88,6 +92,8 @@ defmodule Homelab.Deployments.GreenfieldReleaseTest do
            ]
 
     assert release.steps |> Enum.sort_by(& &1.position) |> Enum.map(& &1.stage) == [
+             :prepare,
+             :prepare,
              :prepare,
              :prepare,
              :dependencies,
@@ -115,6 +121,7 @@ defmodule Homelab.Deployments.GreenfieldReleaseTest do
     assert release.steps |> Enum.sort_by(& &1.position) |> Enum.map(& &1.type) == [
              :ensure_ingress_proxy,
              :provision_credentials,
+             :pull_image,
              :app_container,
              :await_health,
              :ensure_databases,
