@@ -54,7 +54,12 @@ defmodule HomelabWeb.AppShellTest do
     assert has_element?(view, "#sidebar-bottom #sidebar-user", user.name)
     assert has_element?(view, ~s(#sidebar-user a#sidebar-sign-out[href="/auth/logout"]))
     assert has_element?(view, ~s(#sidebar-user button#notif-button[aria-label="Notifications"]))
-    assert has_element?(view, "#sidebar-bottom #sidebar-status", "System ready")
+    # Tests start no background services, so there is no monitor to report a status.
+    assert has_element?(
+             view,
+             "#sidebar-bottom #sidebar-status[data-state=unknown]",
+             "Status monitor not running"
+           )
 
     for theme <- ~w(system light dark) do
       assert has_element?(

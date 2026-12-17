@@ -379,6 +379,7 @@ defmodule HomelabWeb.SharedComponentsNoDaisyTest do
         current_user={@user}
         notifications={@notifications}
         notification_count={4}
+        system_status={:monitor_not_running}
       >
         <p>body</p>
       </Layouts.app>

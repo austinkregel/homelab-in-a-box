@@ -153,6 +153,7 @@ defmodule HomelabWeb.ActivityLive do
       current_user={@current_user}
       notification_count={@notification_count}
       notifications={@notifications}
+      system_status={@system_status}
     >
       <div id="activity-page" class="flex flex-col gap-6">
         <.page_header id="activity-header" title="Activity Log">

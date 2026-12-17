@@ -70,7 +70,8 @@ defmodule HomelabWeb.Router do
       on_mount: [
         {HomelabWeb.Live.Hooks, :require_setup},
         {HomelabWeb.Live.Hooks, :require_auth},
-        {HomelabWeb.Live.Hooks, :notifications}
+        {HomelabWeb.Live.Hooks, :notifications},
+        {HomelabWeb.Live.Hooks, :system_status}
       ] do
       live "/", DashboardLive, :index
       live "/catalog", CatalogLive, :index
@@ -116,7 +117,8 @@ defmodule HomelabWeb.Router do
         {HomelabWeb.Live.Hooks, :require_setup},
         {HomelabWeb.Live.Hooks, :require_auth},
         {HomelabWeb.Live.Hooks, :require_admin},
-        {HomelabWeb.Live.Hooks, :notifications}
+        {HomelabWeb.Live.Hooks, :notifications},
+        {HomelabWeb.Live.Hooks, :system_status}
       ] do
       live "/settings", SettingsLive, :index
       live "/workbench", WorkbenchLive, :index

@@ -11,7 +11,7 @@ defmodule HomelabWeb.LayoutsTest do
 
     doc =
       ~H"""
-      <Layouts.app flash={%{}}>
+      <Layouts.app flash={%{}} system_status={:monitor_not_running}>
         <:context>
           <div id="page-context">context</div>
         </:context>
@@ -44,7 +44,7 @@ defmodule HomelabWeb.LayoutsTest do
 
     doc =
       ~H"""
-      <Layouts.app flash={%{}}>
+      <Layouts.app flash={%{}} system_status={:monitor_not_running}>
         <p>body</p>
       </Layouts.app>
       """

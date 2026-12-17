@@ -998,6 +998,7 @@ defmodule HomelabWeb.DeploymentLive do
       current_user={@current_user}
       notification_count={@notification_count}
       notifications={@notifications}
+      system_status={@system_status}
     >
       <:context :if={@deployment}>
         <.context_bar id="deployment-context" title={@deployment.app_template.name}>

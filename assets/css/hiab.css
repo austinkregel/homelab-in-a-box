@@ -32,7 +32,7 @@ h1,h2,h3,p{margin:0}
 .hl-info{color:var(--info-text);background:linear-gradient(135deg,var(--info-wash),var(--info-mud));box-shadow:inset 0 0 0 1px var(--info-wash)}
 .hl-notice.hl-success,.hl-notice.hl-warning,.hl-notice.hl-error,.hl-notice.hl-info{border-color:transparent}
 .hl-notice strong,.hl-notice .hl-subtle,.hl-notice code{color:var(--ink)}
-.hl-primary{background:var(--primary-soft);color:var(--primary-text)}
+.hl-primary,.hl-btn.hl-primary:hover{background:var(--primary-soft);color:var(--primary-text)}
 .hl-card{background:var(--base-100);border:1px solid var(--line);border-radius:var(--radius-md);overflow:hidden}
 .hl-card-head{display:flex;align-items:center;justify-content:space-between;gap:var(--space-3);padding:var(--space-3) var(--space-4);border-bottom:1px solid var(--line)}
 .hl-card-head h2,.hl-card-head h3{font-size:14px;font-weight:600}
@@ -97,7 +97,7 @@ h1,h2,h3,p{margin:0}
 .hl-step-skipped>.hl-icon,.hl-step-skipped .hl-step-title{color:var(--ink-subtle)}
 .hl-step-pending>.hl-icon{color:var(--ink-faint)}
 .hl-step-pending .hl-step-title{color:var(--ink-muted)}
-.hl-progress{height:6px;border-radius:var(--radius-full);background:var(--base-200);overflow:hidden;margin-top:6px}
+.hl-progress{height:6px;border-radius:var(--radius-full);background:var(--line);overflow:hidden;margin-top:6px}
 .hl-progress i{display:block;height:100%;border-radius:var(--radius-full);background:var(--info)}
 .hl-mount{display:flex;flex-wrap:wrap;gap:var(--space-2) var(--space-4);align-items:center;justify-content:space-between;padding:var(--space-3) 0;border-top:1px solid var(--line)}
 /* the 32px close button is centred on the 20px first line */

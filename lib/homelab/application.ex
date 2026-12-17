@@ -71,7 +71,9 @@ defmodule Homelab.Application do
         Homelab.Services.CatalogSyncer,
         Homelab.Services.MetricsCollector,
         Homelab.Services.RegistrarSyncer,
-        Homelab.Services.WorkbenchJanitor
+        Homelab.Services.WorkbenchJanitor,
+        # Last, so its first check finds the services above already started.
+        Homelab.Services.SystemStatusMonitor
       ]
     else
       []

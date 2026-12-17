@@ -444,6 +444,7 @@ defmodule HomelabWeb.CatalogLive do
       current_user={@current_user}
       notification_count={@notification_count}
       notifications={@notifications}
+      system_status={@system_status}
     >
       <.page_header id="catalog-header" title="Catalog">
         <:fact :if={@tab == "curated" && @curated_entries != []}>
