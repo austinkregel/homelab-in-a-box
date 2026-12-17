@@ -20,7 +20,8 @@ defmodule HomelabWeb.BackupsLive do
 
       # Runs are written by the scheduler's tasks, so the page learns that one was
       # queued, started, finished or failed only by being told: of any deployment,
-      # including one created after the page opened.
+      # including one created after the page opened. Deployments created or deleted
+      # since are announced on the same topic.
       Phoenix.PubSub.subscribe(Homelab.PubSub, Backups.topic())
     end
 
@@ -49,6 +50,10 @@ defmodule HomelabWeb.BackupsLive do
   end
 
   def handle_info({:backup_job_changed, _deployment_id}, socket) do
+    {:noreply, reload_jobs(socket)}
+  end
+
+  def handle_info({:deployment_changed, _deployment_id}, socket) do
     {:noreply, reload_jobs(socket)}
   end
 

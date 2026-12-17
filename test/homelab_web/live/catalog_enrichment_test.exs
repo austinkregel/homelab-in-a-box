@@ -57,8 +57,11 @@ defmodule HomelabWeb.CatalogEnrichmentTest do
     end)
   end
 
+  # Mount browses the configured sources in a task, and its answer replaces the curated
+  # entries whenever it lands. Waiting for it first keeps it from replacing this one.
   defp open_entry(view, name) do
     entry = %CatalogEntry{name: name, source: "dockerhub", full_ref: "inspect/#{name}:1"}
+    render_async(view, ExUnit.configuration()[:timeout])
     send(view.pid, {:curated_loaded, [entry]})
     render_click(view, "switch_tab", %{"tab" => "curated"})
     view |> element("#catalog-entry-#{name}") |> render_click()

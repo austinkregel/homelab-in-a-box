@@ -61,6 +61,13 @@ defmodule HomelabWeb.CatalogLiveTest do
     {:ok, conn: conn, tenant: tenant, template: template}
   end
 
+  # Mount browses the configured sources in a task, and its answer replaces the curated
+  # entries whenever it lands. Waiting for it first keeps it from replacing these.
+  defp inject_curated(view, entries) do
+    render_async(view, ExUnit.configuration()[:timeout])
+    send(view.pid, {:curated_loaded, entries})
+  end
+
   describe "mount" do
     test "renders the catalog page with the tabs", %{conn: conn} do
       {:ok, _view, html} = live(conn, ~p"/catalog")
@@ -231,7 +238,7 @@ defmodule HomelabWeb.CatalogLiveTest do
         }
       ]
 
-      send(view.pid, {:curated_loaded, entries})
+      inject_curated(view, entries)
       render_click(view, "switch_tab", %{"tab" => "curated"})
       _ = :sys.get_state(view.pid)
 
@@ -677,7 +684,7 @@ defmodule HomelabWeb.CatalogLiveTest do
         }
       ]
 
-      send(view.pid, {:curated_loaded, entries})
+      inject_curated(view, entries)
       render_click(view, "switch_tab", %{"tab" => "curated"})
       _ = :sys.get_state(view.pid)
       html = render(view)
@@ -712,7 +719,7 @@ defmodule HomelabWeb.CatalogLiveTest do
         }
       ]
 
-      send(view.pid, {:curated_loaded, entries})
+      inject_curated(view, entries)
       render_click(view, "switch_tab", %{"tab" => "curated"})
       _ = :sys.get_state(view.pid)
       html = render(view)
@@ -747,7 +754,7 @@ defmodule HomelabWeb.CatalogLiveTest do
         }
       ]
 
-      send(view.pid, {:curated_loaded, entries})
+      inject_curated(view, entries)
       render_click(view, "switch_tab", %{"tab" => "curated"})
       _ = :sys.get_state(view.pid)
       html = render(view)
@@ -929,7 +936,7 @@ defmodule HomelabWeb.CatalogLiveTest do
         }
       ]
 
-      send(view.pid, {:curated_loaded, entries})
+      inject_curated(view, entries)
       render_click(view, "switch_tab", %{"tab" => "curated"})
       _ = :sys.get_state(view.pid)
 
@@ -1250,7 +1257,7 @@ defmodule HomelabWeb.CatalogLiveTest do
         }
       ]
 
-      send(view.pid, {:curated_loaded, entries})
+      inject_curated(view, entries)
       render_click(view, "switch_tab", %{"tab" => "curated"})
       _ = :sys.get_state(view.pid)
       html = render(view)
@@ -1276,7 +1283,7 @@ defmodule HomelabWeb.CatalogLiveTest do
         }
       ]
 
-      send(view.pid, {:curated_loaded, entries})
+      inject_curated(view, entries)
       render_click(view, "switch_tab", %{"tab" => "curated"})
       _ = :sys.get_state(view.pid)
       render_click(view, "toggle_all_registries", %{})
@@ -1314,7 +1321,7 @@ defmodule HomelabWeb.CatalogLiveTest do
         }
       ]
 
-      send(view.pid, {:curated_loaded, entries})
+      inject_curated(view, entries)
       render_click(view, "switch_tab", %{"tab" => "curated"})
       _ = :sys.get_state(view.pid)
       html = render(view)
@@ -1352,7 +1359,7 @@ defmodule HomelabWeb.CatalogLiveTest do
         }
       ]
 
-      send(view.pid, {:curated_loaded, entries})
+      inject_curated(view, entries)
       render_click(view, "switch_tab", %{"tab" => "curated"})
       _ = :sys.get_state(view.pid)
       html = render(view)
@@ -1380,7 +1387,7 @@ defmodule HomelabWeb.CatalogLiveTest do
         }
       ]
 
-      send(view.pid, {:curated_loaded, entries})
+      inject_curated(view, entries)
       render_click(view, "switch_tab", %{"tab" => "curated"})
       _ = :sys.get_state(view.pid)
       html = render(view)
@@ -1416,7 +1423,7 @@ defmodule HomelabWeb.CatalogLiveTest do
         }
       ]
 
-      send(view.pid, {:curated_loaded, entries})
+      inject_curated(view, entries)
       render_click(view, "switch_tab", %{"tab" => "curated"})
       _ = :sys.get_state(view.pid)
       html = render(view)
@@ -1599,7 +1606,7 @@ defmodule HomelabWeb.CatalogLiveTest do
         }
       ]
 
-      send(view.pid, {:curated_loaded, entries})
+      inject_curated(view, entries)
       render_click(view, "switch_tab", %{"tab" => "curated"})
       _ = :sys.get_state(view.pid)
       html = render(view)
@@ -1625,7 +1632,7 @@ defmodule HomelabWeb.CatalogLiveTest do
         }
       ]
 
-      send(view.pid, {:curated_loaded, entries})
+      inject_curated(view, entries)
       render_click(view, "switch_tab", %{"tab" => "curated"})
       _ = :sys.get_state(view.pid)
       render_click(view, "toggle_all_registries", %{})
@@ -1662,7 +1669,7 @@ defmodule HomelabWeb.CatalogLiveTest do
         }
       ]
 
-      send(view.pid, {:curated_loaded, entries})
+      inject_curated(view, entries)
       render_click(view, "switch_tab", %{"tab" => "curated"})
       _ = :sys.get_state(view.pid)
       html = render(view)
@@ -1745,7 +1752,7 @@ defmodule HomelabWeb.CatalogLiveTest do
         }
       ]
 
-      send(view.pid, {:curated_loaded, entries})
+      inject_curated(view, entries)
       render_click(view, "switch_tab", %{"tab" => "curated"})
       _ = :sys.get_state(view.pid)
       html = render(view)
@@ -1772,7 +1779,7 @@ defmodule HomelabWeb.CatalogLiveTest do
         }
       ]
 
-      send(view.pid, {:curated_loaded, entries})
+      inject_curated(view, entries)
       render_click(view, "switch_tab", %{"tab" => "curated"})
       _ = :sys.get_state(view.pid)
       html = render(view)
@@ -1811,7 +1818,7 @@ defmodule HomelabWeb.CatalogLiveTest do
         }
       ]
 
-      send(view.pid, {:curated_loaded, entries})
+      inject_curated(view, entries)
       render_click(view, "switch_tab", %{"tab" => "curated"})
       _ = :sys.get_state(view.pid)
       html = render(view)
@@ -1837,7 +1844,7 @@ defmodule HomelabWeb.CatalogLiveTest do
         }
       ]
 
-      send(view.pid, {:curated_loaded, entries})
+      inject_curated(view, entries)
       render_click(view, "switch_tab", %{"tab" => "curated"})
       _ = :sys.get_state(view.pid)
       render_click(view, "toggle_all_registries", %{})
@@ -1865,7 +1872,7 @@ defmodule HomelabWeb.CatalogLiveTest do
         }
       ]
 
-      send(view.pid, {:curated_loaded, entries})
+      inject_curated(view, entries)
       render_click(view, "switch_tab", %{"tab" => "curated"})
       _ = :sys.get_state(view.pid)
       html = render(view)
@@ -1898,7 +1905,7 @@ defmodule HomelabWeb.CatalogLiveTest do
         }
       ]
 
-      send(view.pid, {:curated_loaded, entries})
+      inject_curated(view, entries)
       render_click(view, "switch_tab", %{"tab" => "curated"})
       _ = :sys.get_state(view.pid)
       html = render(view)
@@ -2309,7 +2316,7 @@ defmodule HomelabWeb.CatalogLiveTest do
         }
       ]
 
-      send(view.pid, {:curated_loaded, entries})
+      inject_curated(view, entries)
       render_click(view, "switch_tab", %{"tab" => "curated"})
       _ = :sys.get_state(view.pid)
       html = render(view)
@@ -2345,7 +2352,7 @@ defmodule HomelabWeb.CatalogLiveTest do
         }
       ]
 
-      send(view.pid, {:curated_loaded, entries})
+      inject_curated(view, entries)
       render_click(view, "switch_tab", %{"tab" => "curated"})
       _ = :sys.get_state(view.pid)
       html = render(view)
@@ -3199,7 +3206,7 @@ defmodule HomelabWeb.CatalogLiveTest do
         }
       ]
 
-      send(view.pid, {:curated_loaded, entries})
+      inject_curated(view, entries)
       render_click(view, "switch_tab", %{"tab" => "curated"})
       _ = :sys.get_state(view.pid)
       html = render(view)
@@ -3225,7 +3232,7 @@ defmodule HomelabWeb.CatalogLiveTest do
         }
       ]
 
-      send(view.pid, {:curated_loaded, entries})
+      inject_curated(view, entries)
       render_click(view, "switch_tab", %{"tab" => "curated"})
       _ = :sys.get_state(view.pid)
       html = render(view)
@@ -3251,7 +3258,7 @@ defmodule HomelabWeb.CatalogLiveTest do
         }
       ]
 
-      send(view.pid, {:curated_loaded, entries})
+      inject_curated(view, entries)
       render_click(view, "switch_tab", %{"tab" => "curated"})
       _ = :sys.get_state(view.pid)
       html = render(view)
@@ -3277,7 +3284,7 @@ defmodule HomelabWeb.CatalogLiveTest do
         }
       ]
 
-      send(view.pid, {:curated_loaded, entries})
+      inject_curated(view, entries)
       render_click(view, "switch_tab", %{"tab" => "curated"})
       _ = :sys.get_state(view.pid)
       html = render(view)
@@ -3303,7 +3310,7 @@ defmodule HomelabWeb.CatalogLiveTest do
         }
       ]
 
-      send(view.pid, {:curated_loaded, entries})
+      inject_curated(view, entries)
       render_click(view, "switch_tab", %{"tab" => "curated"})
       _ = :sys.get_state(view.pid)
       html = render(view)
@@ -3329,7 +3336,7 @@ defmodule HomelabWeb.CatalogLiveTest do
         }
       ]
 
-      send(view.pid, {:curated_loaded, entries})
+      inject_curated(view, entries)
       render_click(view, "switch_tab", %{"tab" => "curated"})
       _ = :sys.get_state(view.pid)
       html = render(view)
@@ -3355,7 +3362,7 @@ defmodule HomelabWeb.CatalogLiveTest do
         }
       ]
 
-      send(view.pid, {:curated_loaded, entries})
+      inject_curated(view, entries)
       render_click(view, "switch_tab", %{"tab" => "curated"})
       _ = :sys.get_state(view.pid)
       html = render(view)
@@ -3381,7 +3388,7 @@ defmodule HomelabWeb.CatalogLiveTest do
         }
       ]
 
-      send(view.pid, {:curated_loaded, entries})
+      inject_curated(view, entries)
       render_click(view, "switch_tab", %{"tab" => "curated"})
       _ = :sys.get_state(view.pid)
       html = render(view)
@@ -3412,7 +3419,7 @@ defmodule HomelabWeb.CatalogLiveTest do
         }
       ]
 
-      send(view.pid, {:curated_loaded, entries})
+      inject_curated(view, entries)
       render_click(view, "switch_tab", %{"tab" => "curated"})
       _ = :sys.get_state(view.pid)
       html = render(view)
@@ -3462,7 +3469,7 @@ defmodule HomelabWeb.CatalogLiveTest do
         }
       ]
 
-      send(view.pid, {:curated_loaded, entries})
+      inject_curated(view, entries)
       render_click(view, "switch_tab", %{"tab" => "curated"})
       _ = :sys.get_state(view.pid)
       html = render(view)
@@ -3494,7 +3501,7 @@ defmodule HomelabWeb.CatalogLiveTest do
         }
       ]
 
-      send(view.pid, {:curated_loaded, entries})
+      inject_curated(view, entries)
       render_click(view, "switch_tab", %{"tab" => "curated"})
       _ = :sys.get_state(view.pid)
       html = render(view)

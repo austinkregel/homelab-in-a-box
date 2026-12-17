@@ -44,7 +44,10 @@ defmodule HomelabWeb.CatalogRedesignTest do
 
   defp entry(attrs), do: struct(CatalogEntry, Map.merge(%{source: "dockerhub"}, attrs))
 
+  # Mount browses the configured sources in a task, and its answer replaces the curated
+  # entries whenever it lands. Waiting for it first keeps it from replacing these.
   defp open_curated(view, entries) do
+    render_async(view, ExUnit.configuration()[:timeout])
     send(view.pid, {:curated_loaded, entries})
     html = render_click(view, "switch_tab", %{"tab" => "curated"})
     _ = :sys.get_state(view.pid)
