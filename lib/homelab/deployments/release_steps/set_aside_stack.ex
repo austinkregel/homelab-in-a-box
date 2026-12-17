@@ -15,7 +15,11 @@ defmodule Homelab.Deployments.ReleaseSteps.SetAsideStack do
   step:
 
     1. It builds every member's spec, so a child that cannot be deployed (a required
-       env var missing, say) fails the release before anything is stopped.
+       env var missing, say) fails the release before anything is stopped. Then it
+       removes what an earlier finished swap of these members could not
+       (`RemovePreviousStack.remove_left_behind/1`): those containers hold the
+       `-previous` names this step renames to. One that still cannot be removed fails
+       the release, again before anything is stopped.
     2. It records, for every member, what its row says and, for every member that has a
        container, the container's name, restart policy and whether it was running.
        This is persisted on the step before anything is touched.
@@ -43,7 +47,7 @@ defmodule Homelab.Deployments.ReleaseSteps.SetAsideStack do
 
   alias Homelab.Deployments
   alias Homelab.Deployments.{Releases, SpecBuilder}
-  alias Homelab.Deployments.ReleaseSteps.DeployContainer
+  alias Homelab.Deployments.ReleaseSteps.{DeployContainer, RemovePreviousStack}
 
   # `RemovePreviousStack` has run, so the new stack is final. Its step has no
   # compensation, so a rollback walking past it marks it `:compensated`, and it is
@@ -57,6 +61,7 @@ defmodule Homelab.Deployments.ReleaseSteps.SetAsideStack do
     donor = hd(members)
 
     with :ok <- check_specs(members, donor),
+         :ok <- RemovePreviousStack.remove_left_behind(Enum.map(members, & &1.id)),
          {:ok, handle} <- record(step, members),
          :ok <- set_aside_all(handle) do
       {:ok, handle}

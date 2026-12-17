@@ -56,10 +56,20 @@ defmodule Homelab.Orchestrators.DockerEngine do
       body = build_container_payload(spec)
 
       case create_named(spec.service_name, body) do
-        {:ok, id} -> attach_then_start(id, spec)
+        {:ok, id} -> start_created(id, spec)
         {:error, {:conflict, _}} -> replace(spec, body)
         {:error, reason} -> {:error, reason}
       end
+    end
+  end
+
+  # A container that never started is removed rather than left holding the name: the
+  # deployment's row does not name it, so nothing else would ever clear it, and the next
+  # deploy would take it for the container to replace.
+  defp start_created(id, spec) do
+    case attach_then_start(id, spec) do
+      {:ok, id} -> {:ok, id}
+      {:error, reason} -> remove_unproven_new(id, reason)
     end
   end
 

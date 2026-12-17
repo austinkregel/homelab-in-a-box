@@ -117,6 +117,11 @@ defmodule Homelab.Test.NetnsDaemon do
     )
   end
 
+  @doc "Lets removes of container `id` succeed again after `fail_remove/3`."
+  def allow_remove(daemon, id) do
+    Agent.update(daemon, &Map.update(&1, :failing_removes, %{}, fn f -> Map.delete(f, id) end))
+  end
+
   @doc """
   Lets the next `after` pulls of `image` succeed (`after: 0` by default) and fails every
   pull of it from then on with `error`, as a registry that stops serving it would.

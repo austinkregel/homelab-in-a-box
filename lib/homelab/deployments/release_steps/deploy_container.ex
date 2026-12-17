@@ -13,7 +13,10 @@ defmodule Homelab.Deployments.ReleaseSteps.DeployContainer do
   It deploys the image the release's `:pull_image` step pulled for the deployment, by
   the id that step recorded, and does not pull again. A release with no completed pull
   for the deployment, or one that pulled a different image from the one the spec names
-  now, fails the step before the orchestrator is asked to replace anything.
+  now, fails the step before the orchestrator is asked to replace anything. So does a
+  container an earlier network-namespace stack swap left behind for the deployment and
+  that still cannot be removed (`RemovePreviousStack.remove_left_behind/1`): the deploy
+  would take it for an interrupted replace and put it back.
 
   Before deploying, it records on the step which container the row named and its
   status. `compensate/2` uses that to give the deployment back what it had: a
@@ -33,7 +36,7 @@ defmodule Homelab.Deployments.ReleaseSteps.DeployContainer do
 
   alias Homelab.Deployments
   alias Homelab.Deployments.{Releases, SpecBuilder}
-  alias Homelab.Deployments.ReleaseSteps.{PullImage, SetAsideStack}
+  alias Homelab.Deployments.ReleaseSteps.{PullImage, RemovePreviousStack, SetAsideStack}
 
   @deployable_from [:pending, :deploying, :failed, :stopped]
 
@@ -44,11 +47,11 @@ defmodule Homelab.Deployments.ReleaseSteps.DeployContainer do
 
     case SpecBuilder.build(deployment) do
       {:ok, spec} ->
-        case put_pulled_image(spec, Map.get(ctx, :release), deployment.id) do
-          {:ok, spec} ->
-            spec = Map.put(spec, :on_wait, &Releases.record_step_note(step, &1))
-            deploy(spec, ctx, deployment, previous)
-
+        with {:ok, spec} <- put_pulled_image(spec, Map.get(ctx, :release), deployment.id),
+             :ok <- RemovePreviousStack.remove_left_behind([deployment.id]) do
+          spec = Map.put(spec, :on_wait, &Releases.record_step_note(step, &1))
+          deploy(spec, ctx, deployment, previous)
+        else
           {:error, reason} ->
             mark_failed(deployment, reason)
             {:error, {:deploy_failed, deployment.id, reason}}

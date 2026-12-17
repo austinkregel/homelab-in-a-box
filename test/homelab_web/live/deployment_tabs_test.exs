@@ -166,6 +166,7 @@ defmodule HomelabWeb.DeploymentTabsTest do
       view = open(conn, dep, "overview")
 
       view |> element("#stop-deployment") |> render_click()
+      render_async(view)
 
       assert has_element?(view, "#start-deployment")
       refute has_element?(view, "#stop-deployment")
