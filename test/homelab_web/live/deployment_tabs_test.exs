@@ -237,8 +237,8 @@ defmodule HomelabWeb.DeploymentTabsTest do
       _ = :sys.get_state(view.pid)
 
       assert_only_panel(view, "logs-tab")
-      assert has_element?(view, "#log-viewer[phx-hook]")
-      assert has_element?(view, "#log-lines", "ready")
+      assert has_element?(view, "#logs-body[phx-hook]")
+      assert has_element?(view, "#logs-body", "ready")
       assert has_element?(view, "#logs-follow")
       assert has_element?(view, "#logs-refresh")
     end
@@ -254,7 +254,7 @@ defmodule HomelabWeb.DeploymentTabsTest do
       view |> element("#logs-refresh") |> render_click()
       _ = :sys.get_state(view.pid)
 
-      assert has_element?(view, "#log-lines", "after refresh")
+      assert has_element?(view, "#logs-body", "after refresh")
     end
   end
 

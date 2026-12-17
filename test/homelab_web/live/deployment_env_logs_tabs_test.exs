@@ -9,6 +9,8 @@ defmodule HomelabWeb.DeploymentEnvLogsTabsTest do
   import Homelab.Factory
   import Mox
 
+  alias HomelabWeb.DeploymentLive.LogsTab
+
   setup :set_mox_global
   setup :verify_on_exit!
 
@@ -64,6 +66,8 @@ defmodule HomelabWeb.DeploymentEnvLogsTabsTest do
     |> LazyHTML.query(selector)
     |> LazyHTML.attribute(name)
   end
+
+  defp line(text, stream \\ :stdout), do: %Homelab.Docker.LogLine{stream: stream, text: text}
 
   describe "environment, read" do
     setup %{conn: conn, tenant: tenant} do
@@ -230,6 +234,133 @@ defmodule HomelabWeb.DeploymentEnvLogsTabsTest do
       assert env["APP_ENV"] == "staging"
       assert env["OPENVPN_PASSWORD"] == "hunter2"
       refute has_element?(view, "#env-form")
+    end
+  end
+
+  describe "logs" do
+    test "shows the lines with stderr labelled, and how many came back", %{
+      conn: conn,
+      tenant: tenant
+    } do
+      stub(Homelab.Mocks.Orchestrator, :logs, fn _id, _opts ->
+        {:ok, [line("[ls.io-init] done."), line("Critical: libusb_init failed", :stderr)]}
+      end)
+
+      view = open(conn, deployment(tenant, []), "logs")
+
+      assert has_element?(view, "#logs-header h1", "Logs")
+      assert texts(view, "#logs > .hl-log-head > span") == ["All 2 lines · stdout and stderr"]
+
+      assert texts(view, "#logs-body > .hl-log-line > .hl-log-text") == [
+               "[ls.io-init] done.",
+               "Critical: libusb_init failed"
+             ]
+
+      assert texts(view, ~s(#logs-body > .hl-log-line[data-stream="stderr"] > .hl-log-stream)) ==
+               ["err"]
+
+      refute has_element?(view, "#logs-body .hl-log-time")
+      refute has_element?(view, "#logs-error")
+      refute has_element?(view, "#logs-notice")
+    end
+
+    test "a full fetch reads as the last lines, at the size the page asks for", %{
+      conn: conn,
+      tenant: tenant
+    } do
+      test_pid = self()
+
+      stub(Homelab.Mocks.Orchestrator, :logs, fn _id, opts ->
+        send(test_pid, {:tail, opts[:tail]})
+        {:ok, Enum.map(1..opts[:tail], &line("line #{&1}"))}
+      end)
+
+      view = open(conn, deployment(tenant, []), "logs")
+
+      assert_received {:tail, tail}
+      assert tail == LogsTab.tail_lines()
+
+      assert texts(view, "#logs > .hl-log-head > span") == [
+               "Last #{tail} lines · stdout and stderr"
+             ]
+    end
+
+    test "a container with no output says so", %{conn: conn, tenant: tenant} do
+      view = open(conn, deployment(tenant, []), "logs")
+
+      assert texts(view, "#logs > .hl-log-head > span") == ["No output"]
+      refute has_element?(view, "#logs-body > .hl-log-line")
+    end
+
+    test "Follow is a switch that sends toggle_follow_logs", %{conn: conn, tenant: tenant} do
+      view = open(conn, deployment(tenant, []), "logs")
+
+      assert attr(view, "#logs-follow", "aria-checked") == ["false"]
+
+      view |> element("#logs-follow") |> render_click()
+
+      assert attr(view, "#logs-follow", "aria-checked") == ["true"]
+    end
+
+    test "a failed fetch keeps the lines and shows the error above them", %{
+      conn: conn,
+      tenant: tenant
+    } do
+      stub(Homelab.Mocks.Orchestrator, :logs, fn _id, _opts -> {:ok, [line("kept")]} end)
+      view = open(conn, deployment(tenant, []), "logs")
+
+      stub(Homelab.Mocks.Orchestrator, :logs, fn _id, _opts -> {:error, :econnrefused} end)
+      view |> element("#logs-refresh") |> render_click()
+      _ = :sys.get_state(view.pid)
+
+      assert has_element?(view, "#logs-error.hl-notice.hl-error[role=alert]")
+      assert has_element?(view, "#logs-error strong", "Failed to load logs")
+      assert has_element?(view, "#logs-error details code", "econnrefused")
+      assert has_element?(view, "#logs-error", "last successful fetch")
+      assert has_element?(view, "#logs-body", "kept")
+      assert texts(view, "#logs > .hl-log-head > span") == ["All 1 line · stdout and stderr"]
+    end
+
+    test "a failed first fetch says no lines were loaded", %{conn: conn, tenant: tenant} do
+      stub(Homelab.Mocks.Orchestrator, :logs, fn _id, _opts -> {:error, :timeout} end)
+      view = open(conn, deployment(tenant, []), "logs")
+
+      assert has_element?(view, "#logs-error", "Refresh to try again.")
+      assert texts(view, "#logs > .hl-log-head > span") == ["No lines loaded"]
+    end
+
+    test "a deployment without a container shows the empty state, with Refresh", %{
+      conn: conn,
+      tenant: tenant
+    } do
+      view = open(conn, deployment(tenant, external_id: nil, status: :pending), "logs")
+
+      assert has_element?(view, "#logs-notice.hl-empty strong", "No container")
+      assert has_element?(view, "#logs-notice", "waiting for container to start")
+      refute has_element?(view, "#logs")
+
+      view |> element("#logs-notice #logs-refresh") |> render_click()
+      _ = :sys.get_state(view.pid)
+
+      assert has_element?(view, "#logs-notice")
+    end
+
+    test "while loading, Refresh is disabled and the head says so" do
+      html =
+        render_component(&LogsTab.tab/1,
+          follow_logs: false,
+          logs_loading: true,
+          logs_error: nil,
+          logs_notice: nil,
+          log_lines: []
+        )
+
+      doc = LazyHTML.from_fragment(html)
+
+      assert doc |> LazyHTML.query("#logs-refresh[disabled]") |> Enum.count() == 1
+
+      assert doc |> LazyHTML.query("#logs > .hl-log-head > span") |> LazyHTML.text() ==
+               "Loading logs…"
     end
   end
 end

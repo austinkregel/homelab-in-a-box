@@ -971,10 +971,14 @@ defmodule HomelabWeb.DeploymentLiveTest do
 
       view = open_logs(conn, dep)
 
-      assert has_element?(view, ~s(#log-lines [data-stream="stdout"]), "all good")
-      assert has_element?(view, ~s(#log-lines [data-stream="stderr"]), "it broke")
-      assert has_element?(view, ~s(#log-lines [data-stream="stderr"]), "stderr")
-      refute has_element?(view, ~s(#log-lines [data-stream="stdout"]), "stderr")
+      # Only a stderr line carries `data-stream`, and only it is labelled `err`.
+      stdout = "#logs-body > .hl-log-line:not([data-stream])"
+      stderr = ~s(#logs-body > .hl-log-line[data-stream="stderr"])
+
+      assert has_element?(view, stdout, "all good")
+      assert has_element?(view, stderr, "it broke")
+      assert has_element?(view, stderr <> " > .hl-log-stream", "err")
+      refute has_element?(view, stdout <> " > .hl-log-stream", "err")
       refute has_element?(view, "#logs-error")
     end
 
@@ -996,7 +1000,7 @@ defmodule HomelabWeb.DeploymentLiveTest do
 
       assert has_element?(view, "#logs-error", "econnrefused")
       assert has_element?(view, "#logs-error", "last successful fetch")
-      assert has_element?(view, "#log-lines", "before the failure")
+      assert has_element?(view, "#logs-body", "before the failure")
 
       Homelab.Mocks.Orchestrator
       |> stub(:logs, fn _id, _opts -> {:ok, [log_line("after recovery")]} end)
@@ -1005,7 +1009,7 @@ defmodule HomelabWeb.DeploymentLiveTest do
       _ = :sys.get_state(view.pid)
 
       refute has_element?(view, "#logs-error")
-      assert has_element?(view, "#log-lines", "after recovery")
+      assert has_element?(view, "#logs-body", "after recovery")
     end
 
     test "a failed first load does not claim to show older lines", %{conn: conn, deployment: dep} do
