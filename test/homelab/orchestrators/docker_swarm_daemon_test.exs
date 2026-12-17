@@ -4,8 +4,8 @@ defmodule Homelab.Orchestrators.DockerSwarmDaemonTest do
   `Homelab.SwarmTestDaemon`).
 
   A restart and a publish each post a service update, and Swarm rolls a failed one back
-  under the stored `FailureAction: rollback`. They return Swarm's verdict on it, so a
-  failure is reported, not hidden by the rollback.
+  under the stored `FailureAction: rollback`. They wait for Swarm's verdict on it and
+  return that, so a failure is reported, not hidden by the rollback.
 
   The reconciler publishes every routed running deployment on every pass. Against a
   service already attached to the ingress network, that changes nothing: Swarm stores
@@ -64,11 +64,36 @@ defmodule Homelab.Orchestrators.DockerSwarmDaemonTest do
     )
   end
 
+  # Creates the service and returns once the daemon has started its task's container,
+  # which it reports on its event stream.
   defp deploy_running!(spec) do
+    assert {:ok, events} =
+             Client.stream_events(%{
+               "type" => ["container"],
+               "event" => ["start"],
+               "label" => ["com.docker.swarm.service.name=#{spec.service_name}"]
+             })
+
     assert {:ok, id} = DockerSwarm.deploy(spec)
     on_exit(fn -> :ok = DockerSwarm.undeploy(id) end)
-    assert {:ok, %{state: :running}} = Homelab.IntegrationCase.wait_for_service(id, :running)
+
+    await_event!(events)
+    Req.cancel_async_response(events)
     id
+  end
+
+  defp await_event!(events) do
+    receive do
+      message ->
+        case Req.parse_message(events, message) do
+          {:ok, [data: data]} when data != "" -> :ok
+          {:ok, _} -> await_event!(events)
+          :unknown -> await_event!(events)
+          {:error, reason} -> flunk("the daemon's event stream failed: #{inspect(reason)}")
+        end
+    after
+      60_000 -> flunk("the daemon started no container for the service within 60s")
+    end
   end
 
   # Marks the service's volume so its next task exits 3. The marking container has
@@ -103,26 +128,51 @@ defmodule Homelab.Orchestrators.DockerSwarmDaemonTest do
     end
   end
 
-  defp exits_3?(reason), do: reason =~ "failed: task: non-zero exit (3)"
+  # What the call returned must be the verdict Swarm has recorded by then.
+  #
+  # Swarm does not always roll back an update whose new task failed: on docker 27.5.1 it
+  # recorded "update completed" in some runs of this very scenario, after placing a fresh
+  # task on the new spec (which runs, the poison being spent). Either way the call says
+  # what Swarm decided, and a rollback is reported with why the new task failed.
+  defp assert_swarm_verdict(id, result) do
+    assert {:ok, %{"UpdateStatus" => status}} = Client.get("/services/#{id}")
 
-  test "a restart Swarm rolls back fails with why the new task failed", %{name: name} do
+    case status["State"] do
+      "rollback_completed" ->
+        assert {:error, {:update_rolled_back, ^id, [_ | _] = reasons}} = result
+        assert Enum.all?(reasons, &(&1 =~ "failed: task: non-zero exit (3)")), inspect(reasons)
+
+      "completed" ->
+        assert result == {:ok, id}
+    end
+  end
+
+  test "a restart returns Swarm's verdict on the update it posts", %{name: name} do
     id = deploy_running!(spec(name))
     poison!(name)
 
-    assert {:error, {:update_rolled_back, ^id, [_ | _] = reasons}} = DockerSwarm.restart(id)
-    assert Enum.all?(reasons, &exits_3?/1), inspect(reasons)
+    result =
+      case DockerSwarm.restart(id) do
+        :ok -> {:ok, id}
+        error -> error
+      end
+
+    assert_swarm_verdict(id, result)
   end
 
-  test "a publish Swarm rolls back fails with why the new task failed", %{name: name} do
+  test "a publish returns Swarm's verdict on the update it posts", %{name: name} do
     id = deploy_running!(spec(name))
     network = "#{name}-routing"
     attachable_network!(network)
     poison!(name)
 
-    assert {:error, {:ingress_update_failed, ^id, {:update_rolled_back, ^id, [_ | _] = reasons}}} =
-             DockerSwarm.publish(id, network)
+    result =
+      case DockerSwarm.publish(id, network) do
+        :ok -> {:ok, id}
+        {:error, {:ingress_update_failed, ^id, reason}} -> {:error, reason}
+      end
 
-    assert Enum.all?(reasons, &exits_3?/1), inspect(reasons)
+    assert_swarm_verdict(id, result)
   end
 
   test "a reconciler pass leaves a routed, running service as it is", %{name: name} do
