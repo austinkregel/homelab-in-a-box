@@ -37,7 +37,11 @@ defmodule Homelab.Behaviours.Orchestrator do
           # The deployment's previous container has been set aside (`set_aside/1`), so
           # the deploy creates its new container on the free name and leaves the
           # previous one for the caller to remove or reinstate.
-          optional(:previous_set_aside) => boolean()
+          optional(:previous_set_aside) => boolean(),
+          # The id `pull/1` returned when this deploy's release pulled `:image`. Docker
+          # Engine deploys that image without pulling again, and fails the deploy if
+          # `:image` names a different image by then.
+          optional(:image_id) => String.t()
         }
 
   @type service_status :: %{
@@ -63,6 +67,9 @@ defmodule Homelab.Behaviours.Orchestrator do
   has to do something irreversible to a running container before it can deploy, so the
   image is known to be there first.
 
+  Returns the id of the image now on the host under `:image`. A caller that pulled
+  passes it to `deploy/1` as the spec's `:image_id`.
+
   Reads only `:image` and `:image_source`, so a full service spec or
   `SpecBuilder.image_spec/1` will do.
   """
@@ -70,7 +77,7 @@ defmodule Homelab.Behaviours.Orchestrator do
               required(:image) => String.t(),
               optional(:image_source) => term(),
               optional(atom()) => term()
-            }) :: :ok | {:error, term()}
+            }) :: {:ok, image_id :: String.t()} | {:error, term()}
 
   @doc """
   Grants external reachability by attaching the WORKLOAD to the shared ingress

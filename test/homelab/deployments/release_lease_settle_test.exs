@@ -171,7 +171,7 @@ defmodule Homelab.Deployments.ReleaseLeaseSettleTest do
     end
 
     test "the next release starts right after the rollback", %{deployment: deployment} do
-      stub(Homelab.Mocks.Orchestrator, :deploy, fn _spec ->
+      stub(Homelab.Mocks.Orchestrator, :pull, fn _spec ->
         {:error, {:pull_failed, "web:latest", :registry_unavailable}}
       end)
 
@@ -179,6 +179,7 @@ defmodule Homelab.Deployments.ReleaseLeaseSettleTest do
 
       assert {:cancel, {:rolled_back, _}} = ReleaseRunner.run(failed.id, owner: "oban-job-1")
 
+      stub(Homelab.Mocks.Orchestrator, :pull, fn spec -> {:ok, "sha256:" <> spec.image} end)
       stub(Homelab.Mocks.Orchestrator, :deploy, fn _spec -> {:ok, "web-new"} end)
 
       {:ok, retry} = Deployments.reconverge_release(Deployments.get_deployment!(deployment.id))

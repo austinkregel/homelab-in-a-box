@@ -17,7 +17,8 @@ defmodule Homelab.InfrastructureTest do
     test "builds a websecure router requesting the wildcard cert, and a service" do
       yaml =
         Infrastructure.self_ingress_yaml("homelab.example.com", "http://homelab-iab:4000",
-          tls?: true
+          acme_ready?: true,
+          tls_enforced?: false
         )
 
       assert yaml =~ "rule: \"Host(`homelab.example.com`)\""
@@ -36,8 +37,8 @@ defmodule Homelab.InfrastructureTest do
     test "serves a plain web router while HTTPS is not being enforced" do
       yaml =
         Infrastructure.self_ingress_yaml("homelab.example.com", "http://homelab-iab:4000",
-          plain?: true,
-          tls?: true
+          acme_ready?: true,
+          tls_enforced?: false
         )
 
       assert yaml =~ "homelab-http:"
@@ -52,8 +53,8 @@ defmodule Homelab.InfrastructureTest do
     test "omits the TLS router entirely while ACME is held back" do
       yaml =
         Infrastructure.self_ingress_yaml("homelab.example.com", "http://homelab-iab:4000",
-          plain?: true,
-          tls?: false
+          acme_ready?: false,
+          tls_enforced?: false
         )
 
       refute yaml =~ "certResolver"
@@ -67,8 +68,8 @@ defmodule Homelab.InfrastructureTest do
     test "drops the plain router once HTTPS is enforced" do
       yaml =
         Infrastructure.self_ingress_yaml("homelab.example.com", "http://homelab-iab:4000",
-          plain?: false,
-          tls?: true
+          acme_ready?: true,
+          tls_enforced?: true
         )
 
       refute yaml =~ "homelab-http:"

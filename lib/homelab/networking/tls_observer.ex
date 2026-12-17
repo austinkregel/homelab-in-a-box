@@ -14,11 +14,11 @@ defmodule Homelab.Networking.TlsObserver do
 
   ## What this does NOT write
 
-  `domains.tls_status`, the lifecycle column the renewal loop drives off. An
-  observation is what IS; that column is what we intend, and collapsing them would
-  mean a domain serving Traefik's default certificate — which needs ACME to keep
-  trying — became indistinguishable from one whose renewal errored. `CertManager` owns
-  that column and uses these observations to decide what to do about it.
+  `domains.tls_status` and `domains.tls_expires_at`. An observation is what IS; the
+  status also carries what the domain served before, so a domain serving Traefik's
+  default certificate that never had a real one (`:pending`) stays distinguishable
+  from one that lost its certificate (`:failed`). `CertManager` owns both columns and
+  decides them from these observations.
   """
 
   require Logger

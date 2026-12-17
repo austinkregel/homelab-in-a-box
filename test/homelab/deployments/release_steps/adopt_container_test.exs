@@ -66,7 +66,7 @@ defmodule Homelab.Deployments.ReleaseSteps.AdoptContainerTest do
     Application.put_env(:homelab, :adopt_test_pid, self())
 
     # The cutover pulls the replacement's image before it touches the original.
-    stub(Homelab.Mocks.Orchestrator, :pull, fn _spec -> :ok end)
+    stub(Homelab.Mocks.Orchestrator, :pull, fn spec -> {:ok, "sha256:" <> spec.image} end)
 
     on_exit(fn ->
       Application.delete_env(:homelab, :container_ops)

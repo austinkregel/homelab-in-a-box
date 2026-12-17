@@ -54,60 +54,6 @@ defmodule Homelab.NetworkingTest do
     end
   end
 
-  describe "list_expiring_tls/1" do
-    test "returns domains with TLS expiring before given date" do
-      deployment = insert(:deployment)
-      expiring_date = DateTime.utc_now() |> DateTime.add(5, :day) |> DateTime.truncate(:second)
-      far_date = DateTime.utc_now() |> DateTime.add(90, :day) |> DateTime.truncate(:second)
-      check_before = DateTime.utc_now() |> DateTime.add(30, :day) |> DateTime.truncate(:second)
-
-      insert(:domain,
-        deployment: deployment,
-        tls_status: :active,
-        tls_expires_at: expiring_date,
-        fqdn: "expiring.homelab.local"
-      )
-
-      insert(:domain,
-        deployment: deployment,
-        tls_status: :active,
-        tls_expires_at: far_date,
-        fqdn: "not-expiring.homelab.local"
-      )
-
-      expiring = Networking.list_expiring_tls(check_before)
-      assert length(expiring) == 1
-      assert hd(expiring).fqdn == "expiring.homelab.local"
-    end
-
-    test "excludes domains with non-active TLS status" do
-      deployment = insert(:deployment)
-      soon = DateTime.utc_now() |> DateTime.add(5, :day) |> DateTime.truncate(:second)
-      check_before = DateTime.utc_now() |> DateTime.add(30, :day) |> DateTime.truncate(:second)
-
-      insert(:domain,
-        deployment: deployment,
-        tls_status: :pending,
-        tls_expires_at: soon,
-        fqdn: "pending-tls.homelab.local"
-      )
-
-      assert Networking.list_expiring_tls(check_before) == []
-    end
-  end
-
-  describe "list_pending_tls/0" do
-    test "returns domains with pending TLS" do
-      deployment = insert(:deployment)
-      insert(:domain, deployment: deployment, tls_status: :pending, fqdn: "pending.homelab.local")
-      insert(:domain, deployment: deployment, tls_status: :active, fqdn: "active.homelab.local")
-
-      pending = Networking.list_pending_tls()
-      assert length(pending) == 1
-      assert hd(pending).fqdn == "pending.homelab.local"
-    end
-  end
-
   describe "get_domain/1" do
     test "returns domain by id" do
       deployment = insert(:deployment)
