@@ -419,9 +419,58 @@ defmodule Homelab.Deployments.Releases do
   @doc """
   Compare-and-set a step status. `opts` may carry `:reason` (`{type, message}`) and
   `:handle` (stored in `resource_handle`). Returns `{:ok, step}` or `{:noop, step}`.
+
+  With `lease: owner`, the transition is written only while `owner` holds the release's
+  lease, and returns `{:lease_lost, holder}` otherwise (`holder` is whoever holds it now,
+  or nil). The release row is locked `FOR SHARE` in the same transaction as the step
+  update, so `acquire_lease/3` cannot hand the lease to another runner between the check
+  and the write. "Holds" means what it means to `renew_lease/3`: the lease names `owner`.
+  A lease that has run out still names its owner until another runner takes it, and no
+  other runner can be running the step before then.
   """
-  def transition_step(%ReleaseStep{id: id}, to, from_states, opts \\ [])
+  def transition_step(step, to, from_states, opts \\ [])
+
+  def transition_step(%ReleaseStep{} = step, to, from_states, opts)
       when is_atom(to) and is_list(from_states) do
+    case Keyword.fetch(opts, :lease) do
+      {:ok, owner} -> transition_step_under_lease(step, to, from_states, owner, opts)
+      :error -> step |> update_step(to, from_states, opts) |> step_transitioned()
+    end
+  end
+
+  defp transition_step_under_lease(
+         %ReleaseStep{release_id: release_id} = step,
+         to,
+         from,
+         owner,
+         opts
+       ) do
+    Repo.transaction(fn ->
+      held =
+        Release
+        |> where([r], r.id == ^release_id and r.lease_owner == ^owner)
+        |> lock("FOR SHARE")
+        |> select([r], r.id)
+        |> Repo.one()
+
+      if held,
+        do: update_step(step, to, from, opts),
+        else: Repo.rollback({:lease_lost, lease_owner_of(release_id)})
+    end)
+    |> case do
+      {:ok, updated} -> step_transitioned(updated)
+      {:error, {:lease_lost, _holder} = lost} -> lost
+    end
+  end
+
+  defp lease_owner_of(release_id) do
+    Release
+    |> where([r], r.id == ^release_id)
+    |> select([r], r.lease_owner)
+    |> Repo.one()
+  end
+
+  defp update_step(%ReleaseStep{id: id}, to, from_states, opts) do
     set =
       [status: to, updated_at: naive_now()]
       |> put_reason(Keyword.get(opts, :reason))
@@ -432,6 +481,10 @@ defmodule Homelab.Deployments.Releases do
       |> where([s], s.id == ^id and s.status in ^from_states)
       |> Repo.update_all(set: set)
 
+    {count, id}
+  end
+
+  defp step_transitioned({count, id}) do
     step = Repo.get!(ReleaseStep, id)
 
     if count == 1 do
