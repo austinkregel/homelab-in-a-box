@@ -169,9 +169,22 @@ defmodule Homelab.Backups do
   @doc """
   Every deployment's backups topic. Each write announced on a deployment's own topic is
   announced here too, so a page showing every deployment's jobs follows deployments
-  created after it subscribed.
+  created after it subscribed. A deployment created or deleted is announced here as
+  `{:deployment_changed, deployment_id}` (see `announce_deployment_change/1`).
   """
   def topic, do: "backups:deployments"
+
+  @doc """
+  Announces on `topic/0` that a deployment was created or deleted. Either one changes
+  `coverage/0`, which has a row per deployment, and a deletion also deletes the
+  deployment's jobs by cascade, which no job write announces.
+
+  Call it once the change is committed: a subscriber re-reads on its own connection.
+  """
+  def announce_deployment_change(deployment_id) do
+    :ok =
+      Phoenix.PubSub.broadcast(Homelab.PubSub, topic(), {:deployment_changed, deployment_id})
+  end
 
   def create_backup_job(attrs) do
     %BackupJob{}
@@ -203,8 +216,13 @@ defmodule Homelab.Backups do
   end
 
   @doc """
-  Fails a run whose process exited before it recorded an outcome, with `reason` as the
-  exit reason. A run that recorded its outcome first is left as it is.
+  Fails a run whose process started the job and exited before it recorded an outcome,
+  with `reason` as the exit reason. A run that recorded its outcome first is left as it
+  is.
+
+  Only the process that started the job (`start_backup/1` returned `{:ok, job}` to it)
+  may be passed here: the job is failed by id, so a run that exited without starting it
+  would fail whichever run did.
   """
   def fail_abandoned_run(job_id, reason) do
     case fail_running(from(b in BackupJob, where: b.id == ^job_id), {:runner_exited, reason}) do
@@ -261,31 +279,31 @@ defmodule Homelab.Backups do
   end
 
   @doc """
-  Reports a run that exited abnormally when its job was no longer `:running`, so
-  `fail_abandoned_run/2` had nothing to fail.
+  Reports a run that exited abnormally without leaving a job of its own `:running` for
+  `fail_abandoned_run/2` to fail. `stage` is how far the run got:
 
-  A `:completed` or `:failed` job means the run recorded its outcome and then crashed
-  announcing it (`execute_backup/1` records first): the row is right, but the activity
-  entry or the admins' notifications may be missing, and the feed says so. A job
-  still `:pending` (or started since by another run) means the run crashed before it
-  started this one.
+    * `:before_start` - it exited before `start_backup/1` gave it the job. The job is
+      left as it is: still `:pending`, or another run's.
+    * `:after_outcome` - it started the job and recorded its outcome, which
+      `run_backup/1` does before announcing it, then crashed announcing it. The row is
+      right, but the activity entry or the admins' notifications may be missing.
 
   Called from `Homelab.Services.BackupScheduler`'s :DOWN handler, so, like
   `announce_failure_in_task/2`, it reports from a task of its own: a crash there is
   reported as a crash and leaves the scheduler and every run in flight alone.
   """
-  def report_run_crash(job_id, reason) do
+  def report_run_crash(job_id, stage, reason) when stage in [:before_start, :after_outcome] do
     {:ok, _pid} =
       Task.Supervisor.start_child(Homelab.Backups.RunSupervisor, fn ->
         {:ok, job} = get_backup_job(job_id)
         label = deployment_label(job.deployment)
 
         message =
-          case job.status do
-            outcome when outcome in [:completed, :failed] ->
+          case {stage, job.status} do
+            {:after_outcome, outcome} when outcome in [:completed, :failed] ->
               "Backup of #{label} #{outcome}, but announcing it failed: #{exit_message(reason)}"
 
-            other_run when other_run in [:pending, :running] ->
+            {:before_start, _status} ->
               "A run of the backup of #{label} stopped before it started: #{exit_message(reason)}"
           end
 
@@ -348,23 +366,29 @@ defmodule Homelab.Backups do
   `:pending`, because another run already started it (see `start_backup/1`).
   """
   def execute_backup(%BackupJob{} = job) do
-    deployment = Repo.preload(job, deployment: [:tenant, :app_template]).deployment
+    with {:ok, running_job} <- start_backup(job), do: run_backup(running_job)
+  end
 
-    with {:ok, running_job} <- start_backup(job) do
-      case attempt_backup(deployment) do
-        # The outcome is recorded before it is announced, so a notification is only
-        # ever raised about a row that has already settled — and an announcement that
-        # fails cannot cost the result.
-        {:ok, manifest, target_kind} ->
-          result = record_archive(running_job, manifest, target_kind)
-          announce_success(deployment)
-          result
+  @doc """
+  The archiving half of `execute_backup/1`, for a job that `start_backup/1` has just
+  moved to `:running` for the caller.
+  """
+  def run_backup(%BackupJob{status: :running} = running_job) do
+    deployment = Repo.preload(running_job, deployment: [:tenant, :app_template]).deployment
 
-        {:error, reason} ->
-          result = fail_backup(running_job, Failure.to_message(reason))
-          announce_failure(deployment, reason)
-          result
-      end
+    case attempt_backup(deployment) do
+      # The outcome is recorded before it is announced, so a notification is only
+      # ever raised about a row that has already settled — and an announcement that
+      # fails cannot cost the result.
+      {:ok, manifest, target_kind} ->
+        result = record_archive(running_job, manifest, target_kind)
+        announce_success(deployment)
+        result
+
+      {:error, reason} ->
+        result = fail_backup(running_job, Failure.to_message(reason))
+        announce_failure(deployment, reason)
+        result
     end
   end
 
