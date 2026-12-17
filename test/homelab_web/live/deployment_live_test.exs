@@ -2248,14 +2248,20 @@ defmodule HomelabWeb.DeploymentLiveTest do
   end
 
   describe "stop error on deployment page" do
-    test "stop still succeeds even if undeploy errors", %{conn: conn, deployment: dep} do
+    test "a container the orchestrator could not remove fails the stop and leaves the row",
+         %{conn: conn, deployment: dep} do
       Homelab.Mocks.Orchestrator
-      |> stub(:undeploy, fn _spec -> {:error, "stop failed"} end)
+      |> stub(:undeploy, fn "container_123" -> {:error, "removal already in progress"} end)
 
       {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}")
       render_click(view, "stop", %{})
-      html = render_async(view)
-      assert html =~ "stopped" or html =~ "Stopped"
+      render_async(view)
+
+      assert has_element?(view, "#flash-error", "Failed to stop")
+      assert has_element?(view, "#flash-error", "removal already in progress")
+
+      row = Homelab.Deployments.get_deployment!(dep.id)
+      assert {row.status, row.external_id, row.stop_reason} == {:running, "container_123", nil}
     end
   end
 

@@ -255,18 +255,25 @@ defmodule HomelabWeb.SpaceLiveTest do
       {:ok, deployment: deployment}
     end
 
-    test "stop deployment still succeeds even if undeploy errors", %{
+    test "a container the orchestrator could not remove fails the stop and leaves the row", %{
       conn: conn,
       tenant: tenant,
       deployment: dep
     } do
       Homelab.Mocks.Orchestrator
-      |> stub(:undeploy, fn _spec -> {:error, "failed to stop"} end)
+      |> stub(:undeploy, fn "err_stop_container" -> {:error, "failed to stop"} end)
 
       {:ok, view, _html} = live(conn, ~p"/spaces/#{tenant.id}")
       render_click(view, "stop", %{"id" => to_string(dep.id)})
-      html = render_async(view)
-      assert html =~ "stopped"
+      render_async(view)
+
+      assert has_element?(view, "#flash-error", "Failed to stop")
+      assert has_element?(view, "#flash-error", "failed to stop")
+
+      row = Homelab.Deployments.get_deployment!(dep.id)
+
+      assert {row.status, row.external_id, row.stop_reason} ==
+               {:running, "err_stop_container", nil}
     end
   end
 
