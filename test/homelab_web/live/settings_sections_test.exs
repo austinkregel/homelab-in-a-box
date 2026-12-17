@@ -25,7 +25,7 @@ defmodule HomelabWeb.SettingsSectionsTest do
     "dns" => "#settings-form select[name='dns[registrar]']",
     "registry" => "#settings-form input[name='registry[username]']",
     "registries" => "#settings-form input[name='registry[ghcr_username]']",
-    "catalog" => "input[phx-click='toggle_catalog']",
+    "catalog" => "button[phx-click='toggle_catalog']",
     "import" => "#import-roots",
     "users" => "form[phx-change='update_user_role']"
   }
@@ -299,11 +299,11 @@ defmodule HomelabWeb.SettingsSectionsTest do
     test "toggling a source re-renders it enabled", %{conn: conn} do
       view = open(conn, "catalog")
 
-      refute has_element?(view, "input[phx-value-id='curated'][checked]")
+      refute has_element?(view, "button[phx-value-id='curated'][aria-checked='true']")
 
-      view |> element("input[phx-value-id='curated']") |> render_click()
+      view |> element("button[phx-value-id='curated']") |> render_click()
 
-      assert has_element?(view, "input[phx-value-id='curated'][checked]")
+      assert has_element?(view, "button[phx-value-id='curated'][aria-checked='true']")
     end
   end
 
