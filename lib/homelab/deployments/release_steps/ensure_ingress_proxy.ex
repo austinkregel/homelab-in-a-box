@@ -112,11 +112,11 @@ defmodule Homelab.Deployments.ReleaseSteps.EnsureIngressProxy do
       # raises `CaseClauseError`, which the runner's rescue turns into a failed step and
       # a full rollback: the precise inversion of this module's contract.
       other ->
-        unavailable(step, other, deployment_id)
+        unavailable(step, ctx, other, deployment_id)
     end
   end
 
-  defp unavailable(step, result, deployment_id) do
+  defp unavailable(step, ctx, result, deployment_id) do
     reason = inspect(result)
 
     # On the STEP row, which is the only durable, release-scoped place an operator
@@ -124,7 +124,8 @@ defmodule Homelab.Deployments.ReleaseSteps.EnsureIngressProxy do
     # ActivityLog entry below is a 100-entry ring buffer and the `resource_handle` key
     # is rendered nowhere, so without this a release reports `:running` for a route no
     # proxy is serving and says nothing about it anywhere the operator will see.
-    _ = Releases.record_step_note(step, "Traefik not ensured: #{reason}")
+    _ =
+      Releases.record_step_note(step, "Traefik not ensured: #{reason}", lease: ctx[:lease_owner])
 
     # WARN, not error. This step is best-effort by construction, and
     # `{:error, :dns_token_missing}` is the expected-normal return for a LAN-only

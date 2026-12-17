@@ -64,7 +64,7 @@ defmodule Homelab.Deployments.ReleaseSteps.PublishDns do
   `ReleaseRunner` stores a returned handle only at the completion compare-and-set, so a
   node that dies between the upsert and that CAS would lose the ids and leave
   compensation with nothing to scope to. They go onto the step row through
-  `Releases.record_step_handle/2` as soon as they are known — the same durability
+  `Releases.record_step_handle/3` as soon as they are known — the same durability
   `SyncDomain` needs for its provenance, and for the same reason.
   """
 
@@ -108,7 +108,7 @@ defmodule Homelab.Deployments.ReleaseSteps.PublishDns do
         # The step still FAILS below. What it must not do is fail having forgotten what
         # it did.
         handle = build_handle(step, deployment, written, took_over)
-        _ = Releases.record_step_handle(step, handle)
+        _ = Releases.record_step_handle(step, handle, lease: ctx[:lease_owner])
 
         if failed == [] do
           log_written(deployment, written)
