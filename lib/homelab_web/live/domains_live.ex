@@ -471,7 +471,10 @@ defmodule HomelabWeb.DomainsLive do
       matched_name: domain.tls_matched_name,
       issuer: domain.tls_issuer,
       checked_at: domain.tls_checked_at,
-      expires_at: domain.tls_expires_at
+      expires_at: domain.tls_expires_at,
+      # `CertManager`'s record: `:failed` once a domain that served a valid certificate
+      # stops serving one, `:pending` while it never has.
+      lifecycle: domain.tls_status
     }
   end
 
@@ -1075,6 +1078,9 @@ defmodule HomelabWeb.DomainsLive do
 
   defp tls_detail(%{status: status} = tls) when status in [:valid, :expiring],
     do: expiry_detail(tls)
+
+  defp tls_detail(%{status: :self_signed, lifecycle: :failed}),
+    do: "Previously served a valid certificate"
 
   defp tls_detail(%{status: :self_signed}), do: "ACME never issued"
 

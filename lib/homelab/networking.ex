@@ -23,21 +23,6 @@ defmodule Homelab.Networking do
     |> Repo.all()
   end
 
-  def list_expiring_tls(before_date) do
-    Domain
-    |> where([d], d.tls_status == :active)
-    |> where([d], d.tls_expires_at <= ^before_date)
-    |> preload(:deployment)
-    |> Repo.all()
-  end
-
-  def list_pending_tls do
-    Domain
-    |> where([d], d.tls_status == :pending)
-    |> preload(:deployment)
-    |> Repo.all()
-  end
-
   def get_domain(id) do
     case Repo.get(Domain, id) |> Repo.preload(:deployment) do
       nil -> {:error, :not_found}

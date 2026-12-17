@@ -7,6 +7,7 @@ defmodule Homelab.Infrastructure do
   require Logger
   alias Homelab.Deployments.SpecBuilder
   alias Homelab.Docker.Client
+  alias Homelab.Infrastructure.CertResolver
   alias Homelab.Networking.DnsReadiness
   alias Homelab.Networking.Hostname
   alias Homelab.Services.ActivityLog
@@ -281,20 +282,34 @@ defmodule Homelab.Infrastructure do
   end
 
   @doc """
-  Pure Traefik dynamic-config (YAML) for the homelab's own route. Public for
-  testing. Built as explicit lines (not a heredoc) to keep indentation exact, and
-  every dynamic value is double-quoted — `*.<domain>` in particular MUST be quoted
-  or YAML reads the leading `*` as an alias.
+  Traefik dynamic-config (YAML) for the homelab's own route. Built as explicit lines
+  (not a heredoc) to keep indentation exact, and every dynamic value is double-quoted —
+  `*.<domain>` in particular MUST be quoted or YAML reads the leading `*` as an alias.
+
+  Rendered from two decisions:
+
+    * the plain router while HTTPS is not enforced (`tls_enforced?/0`);
+    * the TLS router while ACME is ready (`acme_ready?/0`) or HTTPS is enforced, naming
+      the resolver `Homelab.Infrastructure.CertResolver.resolver/1` gives for
+      `acme_ready?/0`'s answer.
+
+  ## Options
+
+    * `:acme_ready?` — `acme_ready?/0`'s answer, so it is not asked.
+    * `:tls_enforced?` — `tls_enforced?/0`'s answer, so it is not asked.
+
+  Unknown options raise.
   """
   def self_ingress_yaml(base_domain, service_url, opts \\ []) do
+    opts = Keyword.validate!(opts, [:acme_ready?, :tls_enforced?])
     r = @self_ingress_router
-    tls? = Keyword.get(opts, :tls?, acme_ready?() or tls_enforced?())
-    plain? = Keyword.get(opts, :plain?, not tls_enforced?())
+    enforced? = Keyword.get_lazy(opts, :tls_enforced?, &tls_enforced?/0)
+    ready? = Keyword.get_lazy(opts, :acme_ready?, &acme_ready?/0)
 
     Enum.join(
       ["http:", "  routers:"] ++
-        plain_router(r, base_domain, plain?) ++
-        tls_router(r, base_domain, tls?) ++
+        plain_router(r, base_domain, not enforced?) ++
+        tls_router(r, base_domain, ready? or enforced?, CertResolver.resolver(ready?)) ++
         [
           "  services:",
           "    #{r}:",
@@ -338,24 +353,31 @@ defmodule Homelab.Infrastructure do
   # holds none, and logs "Router uses a nonexistent certificate resolver" on every
   # configuration reload (`cmd/traefik/traefik.go`, v3.6.25). So it is left out while held
   # back, where the plain router serves the plane, and kept once HTTPS is enforced, where
-  # the plain router is gone and this is the plane's only route.
-  defp tls_router(_r, _base_domain, false), do: []
+  # the plain router is gone and this is the plane's only route. Kept that way, it names
+  # `resolver`, which is `nil` while ACME is held back: Traefik then serves it with the
+  # certificates it already holds.
+  defp tls_router(_r, _base_domain, false, _resolver), do: []
 
-  defp tls_router(r, base_domain, true) do
+  defp tls_router(r, base_domain, true, resolver) do
     [
       "    #{r}:",
       "      rule: \"Host(`#{base_domain}`)\"",
       "      entryPoints:",
       "        - websecure",
       "      service: #{r}",
-      "      tls:",
-      "        certResolver: letsencrypt",
-      "        domains:",
-      "          - main: \"#{base_domain}\"",
-      "            sans:",
-      "              - \"*.#{base_domain}\""
-    ]
+      "      tls:"
+    ] ++
+      cert_resolver_line(resolver) ++
+      [
+        "        domains:",
+        "          - main: \"#{base_domain}\"",
+        "            sans:",
+        "              - \"*.#{base_domain}\""
+      ]
   end
+
+  defp cert_resolver_line(nil), do: []
+  defp cert_resolver_line(resolver), do: ["        certResolver: #{resolver}"]
 
   # The serversTransport a route uses when its backend speaks TLS. One name, defined by
   # the file provider (like `hiab-hold`), referenced from generated Docker labels.

@@ -4,11 +4,10 @@ defmodule Homelab.Networking.TlsProbe do
   against it and inspecting the leaf the server presents.
 
   This is deliberately not the gateway's opinion. Traefik's router API reports no
-  `notAfter`, so `Traefik.check_tls_expiry/1` falls back to "90 days from now" — an
-  invented date — and `provision_tls/1` reports `:active` merely because a router
-  exists, which is true even while Traefik is serving its built-in self-signed
-  `TRAEFIK DEFAULT CERT` because ACME failed. A wildcard covers `*.<base_domain>`,
-  but an app on its own apex domain (example.org) needs its own certificate, and that
+  `notAfter`, and a router exists, with its TLS section, even while Traefik is serving
+  its built-in self-signed `TRAEFIK DEFAULT CERT` because ACME failed. A wildcard
+  covers `*.<base_domain>`, but an app on its own apex domain (example.org) needs its
+  own certificate, and that
   is exactly the case where a silent fallback to the default cert looks fine and
   serves browser warnings.
 
