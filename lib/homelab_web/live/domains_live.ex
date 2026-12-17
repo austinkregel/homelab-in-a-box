@@ -21,6 +21,7 @@ defmodule HomelabWeb.DomainsLive do
       |> assign(:show_modal, nil)
       |> assign(:modal_form, nil)
       |> assign(:editing_zone_id, nil)
+      |> assign(:editing_record_id, nil)
       |> assign(:syncing, false)
       |> assign(:rechecking, false)
       # The monitor of the running TLS re-check, matched against its reply and its `:DOWN`.
@@ -75,7 +76,13 @@ defmodule HomelabWeb.DomainsLive do
   end
 
   def handle_event("close_modal", _params, socket) do
-    {:noreply, assign(socket, show_modal: nil, modal_form: nil, editing_zone_id: nil)}
+    {:noreply,
+     assign(socket,
+       show_modal: nil,
+       modal_form: nil,
+       editing_zone_id: nil,
+       editing_record_id: nil
+     )}
   end
 
   def handle_event("save_zone", %{"zone" => params}, socket) do
@@ -209,7 +216,7 @@ defmodule HomelabWeb.DomainsLive do
     }
 
     result =
-      case socket.assigns[:editing_record_id] do
+      case socket.assigns.editing_record_id do
         nil ->
           Networking.create_dns_record(Map.put(attrs, :managed, false))
 
@@ -219,7 +226,7 @@ defmodule HomelabWeb.DomainsLive do
 
     case result do
       {:ok, record} ->
-        verb = if socket.assigns[:editing_record_id], do: "updated", else: "created"
+        verb = if socket.assigns.editing_record_id, do: "updated", else: "created"
 
         # The push result used to be discarded and the flash always said success, so an
         # expired token or an unconfigured provider produced a record that resolved
@@ -627,8 +634,12 @@ defmodule HomelabWeb.DomainsLive do
         :if={@show_modal == :add_record}
         id="record-dialog"
         icon="hero-document-text"
-        title="Add DNS record"
-        sub="Create a DNS record in a zone"
+        title={if @editing_record_id, do: "Edit DNS record", else: "Add DNS record"}
+        sub={
+          if @editing_record_id,
+            do: "Change this DNS record and publish it to its zone",
+            else: "Create a DNS record in a zone"
+        }
         on_cancel="close_modal"
       >
         <%!-- Every select takes its value from `@modal_form`, so editing a record opens

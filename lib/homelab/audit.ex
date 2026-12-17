@@ -48,6 +48,11 @@ defmodule Homelab.Audit do
   end
 
   @doc """
+  Returns how many activity logs there are.
+  """
+  def count, do: Repo.aggregate(ActivityLog, :count)
+
+  @doc """
   Returns activity logs for a specific resource.
   """
   def list_for_resource(resource_type, resource_id) do

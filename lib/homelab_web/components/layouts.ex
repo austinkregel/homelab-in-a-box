@@ -4,6 +4,7 @@ defmodule HomelabWeb.Layouts do
   """
   use HomelabWeb, :html
 
+  alias Homelab.Accounts
   alias Homelab.SystemStatus
 
   embed_templates "layouts/*"
@@ -44,6 +45,10 @@ defmodule HomelabWeb.Layouts do
   slot :footer, doc: "the page's save bar, under the column"
 
   def app(assigns) do
+    # The destinations behind the router's admin pipeline are offered only to an
+    # administrator, by the predicate RequireAdmin uses; a member would only be refused.
+    assigns = assign(assigns, :admin?, Accounts.admin?(assigns.current_user))
+
     ~H"""
     <div class="hl-frame h-screen overflow-hidden">
       <aside id="app-sidebar" class="hl-rail flex flex-col gap-0.5 p-3 overflow-y-auto">
@@ -65,6 +70,7 @@ defmodule HomelabWeb.Layouts do
               active={@page_title == "Dashboard"}
             />
             <.sidebar_link
+              :if={@admin?}
               path={~p"/apps"}
               icon="hero-squares-plus"
               label="Apps"
@@ -77,24 +83,28 @@ defmodule HomelabWeb.Layouts do
               active={@page_title == "Catalog"}
             />
             <.sidebar_link
+              :if={@admin?}
               path={~p"/workbench"}
               icon="hero-wrench-screwdriver"
               label="Workbench"
               active={@page_title == "Workbench"}
             />
             <.sidebar_link
+              :if={@admin?}
               path={~p"/deploy/new"}
               icon="hero-rocket-launch"
               label="New Deployment"
               active={@page_title == "New Deployment"}
             />
             <.sidebar_link
+              :if={@admin?}
               path={~p"/containers"}
               icon="hero-cube"
               label="Containers"
               active={@page_title == "Containers"}
             />
             <.sidebar_link
+              :if={@admin?}
               path={~p"/storage"}
               icon="hero-circle-stack"
               label="Storage"
@@ -120,16 +130,19 @@ defmodule HomelabWeb.Layouts do
             />
 
             <.link
+              :if={@admin?}
               id="sidebar-spaces"
               navigate={~p"/spaces"}
               class="hl-caps px-3 pt-4 pb-1 hover:text-[color:var(--ink)] transition-colors"
             >
               Spaces
             </.link>
+            <div :if={!@admin?} id="sidebar-spaces" class="hl-caps px-3 pt-4 pb-1">Spaces</div>
             <p :if={@tenants == []} class="hl-subtle px-3 py-2">No spaces yet</p>
             <.sidebar_link
               :for={tenant <- @tenants}
-              path={~p"/spaces/#{tenant.id}"}
+              id={"sidebar-space-#{tenant.id}"}
+              path={@admin? && ~p"/spaces/#{tenant.id}"}
               icon="hero-folder-solid"
               label={tenant.name}
               active={@page_title == tenant.name}
@@ -148,6 +161,7 @@ defmodule HomelabWeb.Layouts do
             active={@page_title == "Activity"}
           />
           <.sidebar_link
+            :if={@admin?}
             path={~p"/settings"}
             icon="hero-cog-6-tooth"
             label="Settings"
@@ -317,14 +331,29 @@ defmodule HomelabWeb.Layouts do
     """
   end
 
-  attr :path, :string, required: true
+  attr :id, :string, default: nil
+  attr :path, :any, required: true, doc: "the path the link opens, or false"
   attr :icon, :string, required: true
   attr :label, :string, required: true
   attr :active, :boolean, default: false
 
+  # A plain row when `path` is false, for a viewer who may not open what it names.
+  defp sidebar_link(%{path: false} = assigns) do
+    ~H"""
+    <div
+      id={@id}
+      class="flex w-full items-center gap-[var(--space-3)] px-[var(--space-3)] py-[var(--space-2)] text-sm font-medium text-[color:var(--ink-muted)]"
+    >
+      <.icon name={@icon} class="hl-icon size-5" />
+      <span class="truncate">{@label}</span>
+    </div>
+    """
+  end
+
   defp sidebar_link(assigns) do
     ~H"""
     <.link
+      id={@id}
       navigate={@path}
       class="hl-nav transition-colors"
       aria-current={@active && "page"}

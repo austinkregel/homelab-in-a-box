@@ -18,6 +18,13 @@ defmodule HomelabWeb.HiabCssTest do
     refute track in @surfaces, ".hl-progress's track is #{track}, a surface it can sit on"
   end
 
+  test "a gauge track is drawn in a colour that is not a surface" do
+    track = winning(rules(), ~w(hl-gauge), [], "background")
+
+    assert track, "no rule gives .hl-gauge a background"
+    refute track in @surfaces, ".hl-gauge's track is #{track}, a surface it can sit on"
+  end
+
   # A choice button marks the pressed option with hl-primary (`choices/1` in
   # deployment_settings.ex and the other segmented choices). Hovering it must not take
   # that away, or the pressed option looks unpressed under the pointer.
