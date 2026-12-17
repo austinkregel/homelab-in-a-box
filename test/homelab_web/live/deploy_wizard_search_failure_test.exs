@@ -64,8 +64,8 @@ defmodule HomelabWeb.DeployWizardSearchFailureTest do
   defp open_config_step(conn) do
     template = insert(:app_template, name: "Gitea", slug: "gitea", image: "gitea/gitea:1.23")
     {:ok, view, _html} = live(conn, ~p"/deploy/new?step=config&template_id=#{template.id}")
-    send(view.pid, {:enrichment_failed, :stubbed})
-    _ = :sys.get_state(view.pid)
+    # The companion search only renders once the page's image discovery has finished.
+    render_async(view, ExUnit.configuration()[:timeout])
     view
   end
 

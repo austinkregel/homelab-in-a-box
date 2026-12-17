@@ -17,10 +17,16 @@ defmodule Homelab.Catalog.Enrichers.ImageInspectorStub do
   specific result stage it in the application env, and must therefore be `async: false`
   — the inspector runs in a task, which does not inherit the caller's process
   dictionary.
+
+  A staged zero-arity function is called in place of a staged result, for tests that
+  need the inspection to block, report which process runs it, or crash.
   """
 
   def inspect(full_ref) when is_binary(full_ref) do
-    Application.get_env(:homelab, :image_inspector_result, {:error, :stubbed})
+    case Application.get_env(:homelab, :image_inspector_result, {:error, :stubbed}) do
+      staged when is_function(staged, 0) -> staged.()
+      result -> result
+    end
   end
 
   @doc "The shape a successful inspection returns, for tests that stage one."

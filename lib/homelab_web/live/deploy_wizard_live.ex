@@ -20,6 +20,8 @@ defmodule HomelabWeb.DeployWizardLive do
   alias Homelab.Tenants
   alias HomelabWeb.SecretReveal
 
+  require Logger
+
   @steps ~w(type app network config review)
 
   # Stands in for a managed volume's name where the wizard cannot know it yet — see
@@ -161,10 +163,6 @@ defmodule HomelabWeb.DeployWizardLive do
       {:ok, template} ->
         env_vars = build_env_var_list(template.default_env || %{}, template.required_env || [])
 
-        if connected?(socket) and template.image != nil and template.image != "" do
-          start_enrichment_for_template(template)
-        end
-
         socket
         |> assign(:deploy_type, "container")
         |> assign(:selected_template, template)
@@ -180,7 +178,7 @@ defmodule HomelabWeb.DeployWizardLive do
           editable_suggested_domains(template.suggested_additional_domains)
         )
         |> assign(:env_vars, env_vars)
-        |> assign(:enriching, if(connected?(socket), do: "inspecting", else: nil))
+        |> start_discovery(template_discovery_entry(template))
         |> assign(
           :step,
           if(socket.assigns.step == "type", do: "network", else: socket.assigns.step)
@@ -230,63 +228,50 @@ defmodule HomelabWeb.DeployWizardLive do
 
   defp maybe_prefill_from_domain(socket, _step), do: socket
 
-  # Enrichment runs in an UNLINKED Task, and it used to pattern-match `{:ok, enriched} =`
-  # on the result. An image we cannot inspect -- private, rate-limited, auth-walled, all
-  # ordinary outcomes for a registry SEARCH result -- returns {:error, _}, raising a
-  # MatchError that killed the task silently. No :enrichment_complete ever arrived, so
-  # `@enriching` stayed "inspecting" forever and the ports/volumes cards rendered a
-  # skeleton placeholder in place of their editors, permanently. The operator saw a
-  # shimmering box where the form should be and no way to add anything.
-  #
-  # A failed inspection is a non-event: we simply know nothing extra about the image.
-  # Say so, and give the operator the form.
-  defp enrichment_result(entry, pid) do
-    case MetadataEnricher.enrich(entry, progress: pid) do
-      {:ok, enriched} -> {:enrichment_complete, enriched}
-      other -> {:enrichment_failed, other}
+  # Discovery inspects the image in this page's own async task, so it ends when the page
+  # does and its outcome always reaches `handle_async/3`: the enriched entry, or the
+  # `{:exit, reason}` of a crash. `@enriching` ("Discovering…") is set only here, while
+  # that task runs. Picking another app cancels the previous app's discovery.
+  defp start_discovery(socket, %CatalogEntry{} = entry) do
+    if connected?(socket) do
+      pid = self()
+
+      socket
+      |> cancel_async(:discovery)
+      |> assign(:enriching, "inspecting")
+      |> start_async(:discovery, fn -> MetadataEnricher.enrich(entry, progress: pid) end)
+    else
+      socket
     end
-  rescue
-    # enrich/2 does not return an error -- it RAISES, somewhere down in the registry
-    # HTTP calls. Which is precisely why the old `{:ok, enriched} =` match was fatal:
-    # the exception took the unlinked Task with it and no message was ever sent.
-    error -> {:enrichment_failed, error}
-  catch
-    :exit, reason -> {:enrichment_failed, {:exit, reason}}
   end
 
-  defp start_enrichment_for_template(template) do
-    pid = self()
-
-    Task.start(fn ->
-      entry = %CatalogEntry{
-        name: template.name,
-        full_ref: template.image,
-        project_url: nil,
-        source: template.source || "custom",
-        default_env: template.default_env || %{},
-        required_env: template.required_env || [],
-        required_ports:
-          Enum.map(template.ports || [], fn p ->
-            %{
-              "internal" => p["internal"],
-              "external" => p["external"],
-              "description" => p["description"],
-              "role" => p["role"],
-              "protocol" => Access.port_protocol(p),
-              "optional" => p["optional"]
-            }
-          end),
-        required_volumes:
-          Enum.map(template.volumes || [], fn v ->
-            %{"path" => v["container_path"], "description" => v["description"]}
-          end),
-        categories: [template.category],
-        stars: 0,
-        pulls: 0
-      }
-
-      send(pid, enrichment_result(entry, pid))
-    end)
+  defp template_discovery_entry(template) do
+    %CatalogEntry{
+      name: template.name,
+      full_ref: template.image,
+      project_url: nil,
+      source: template.source || "custom",
+      default_env: template.default_env || %{},
+      required_env: template.required_env || [],
+      required_ports:
+        Enum.map(template.ports || [], fn p ->
+          %{
+            "internal" => p["internal"],
+            "external" => p["external"],
+            "description" => p["description"],
+            "role" => p["role"],
+            "protocol" => Access.port_protocol(p),
+            "optional" => p["optional"]
+          }
+        end),
+      required_volumes:
+        Enum.map(template.volumes || [], fn v ->
+          %{"path" => v["container_path"], "description" => v["description"]}
+        end),
+      categories: [template.category],
+      stars: 0,
+      pulls: 0
+    }
   end
 
   # --- Events: Step navigation ---
@@ -338,12 +323,6 @@ defmodule HomelabWeb.DeployWizardLive do
     template = get_or_create_template_from_entry(entry)
     env_vars = build_env_var_list(template.default_env || %{}, template.required_env || [])
 
-    pid = self()
-
-    Task.start(fn ->
-      send(pid, enrichment_result(entry, pid))
-    end)
-
     socket =
       socket
       |> assign(:selected_entry, entry)
@@ -352,7 +331,7 @@ defmodule HomelabWeb.DeployWizardLive do
       |> assign(:ports, template.ports || [])
       |> assign(:volumes, template.volumes || [])
       |> assign(:env_vars, env_vars)
-      |> assign(:enriching, "inspecting")
+      |> start_discovery(entry)
 
     params = build_step_params(socket, "config")
     {:noreply, push_patch(socket, to: ~p"/deploy/new?#{params}")}
@@ -382,45 +361,19 @@ defmodule HomelabWeb.DeployWizardLive do
         ports: []
       }
 
-      # A slug collision used to silently discard the image the operator just typed:
-      # the existing template was reused as-is, so asking for `nginx:1.25` deployed
-      # whatever the old template said, with no warning. Rewriting the template
-      # instead would be worse — it is shared, so it would move every other
-      # deployment of that slug.
-      #
-      # So the typed image becomes this DEPLOYMENT's override, which is exactly what
-      # per-deployment images are for.
-      {template, image_override} =
-        case Catalog.get_app_template_by_slug(slug) do
-          {:ok, t} ->
-            {t, if(t.image == image, do: nil, else: image)}
+      {template, image_override} = custom_template(slug, image, template_attrs)
 
-          {:error, :not_found} ->
-            case Catalog.create_app_template(template_attrs) do
-              {:ok, t} -> {t, nil}
-              {:error, _} -> {struct(Homelab.Catalog.AppTemplate, template_attrs), nil}
-            end
-        end
-
-      pid = self()
-
-      if image != "" do
-        Task.start(fn ->
-          entry = %CatalogEntry{
-            name: display_name,
-            full_ref: image,
-            default_env: %{},
-            required_env: [],
-            required_ports: [],
-            required_volumes: [],
-            categories: [],
-            stars: 0,
-            pulls: 0
-          }
-
-          send(pid, enrichment_result(entry, pid))
-        end)
-      end
+      entry = %CatalogEntry{
+        name: display_name,
+        full_ref: image,
+        default_env: %{},
+        required_env: [],
+        required_ports: [],
+        required_volumes: [],
+        categories: [],
+        stars: 0,
+        pulls: 0
+      }
 
       socket =
         socket
@@ -433,7 +386,7 @@ defmodule HomelabWeb.DeployWizardLive do
           :env_vars,
           build_env_var_list(template.default_env || %{}, template.required_env || [])
         )
-        |> assign(:enriching, if(image != "", do: "inspecting", else: nil))
+        |> start_discovery(entry)
 
       params = build_step_params(socket, "config")
       {:noreply, push_patch(socket, to: ~p"/deploy/new?#{params}")}
@@ -1444,97 +1397,75 @@ defmodule HomelabWeb.DeployWizardLive do
      |> start_async(:companion_search, fn -> Lookup.search(registries, query) end)}
   end
 
-  def handle_info({:enrichment_complete, enriched_entry}, socket) do
-    template = socket.assigns.selected_template
-
-    if template do
-      updated_template = merge_template_with_enrichment(template, enriched_entry)
-
-      # Discovery lands SECONDS after the operator reaches this step, by which time they
-      # may already be typing. Rebuilding the env list wholesale from the template threw
-      # away everything they had entered -- the form appeared to wipe itself for no
-      # reason, mid-keystroke. Ports and volumes were already merged; env was not.
-      env_vars =
-        merge_env_vars(
-          socket.assigns.env_vars,
-          build_env_var_list(
-            updated_template.default_env || %{},
-            updated_template.required_env || []
-          )
-        )
-
-      existing_port_internals = MapSet.new(socket.assigns.ports, fn p -> p["internal"] end)
-
-      enriched_ports =
-        Enum.map(enriched_entry.required_ports, fn port ->
-          %{
-            "internal" => port["internal"],
-            "external" => port["external"],
-            "description" => port["description"],
-            "role" => port["role"] || "other",
-            "protocol" => Access.port_protocol(port),
-            "optional" => port["optional"] || false,
-            "published" => port["published"] || false
-          }
-        end)
-
-      new_ports =
-        Enum.reject(enriched_ports, fn p ->
-          MapSet.member?(existing_port_internals, p["internal"])
-        end)
-
-      merged_ports = socket.assigns.ports ++ new_ports
-
-      existing_vol_paths =
-        MapSet.new(socket.assigns.volumes, fn v -> v["container_path"] || v["path"] end)
-
-      # Through VolumeSpec: a discovered volume can legitimately carry a type/source (a
-      # compose-derived entry does), and rebuilding it from container_path alone would
-      # downgrade a folder mount to an empty named volume.
-      enriched_vols = VolumeSpec.parse(enriched_entry.required_volumes)
-
-      new_vols =
-        Enum.reject(enriched_vols, fn v ->
-          MapSet.member?(existing_vol_paths, v["container_path"])
-        end)
-
-      merged_vols = socket.assigns.volumes ++ new_vols
-
-      {:noreply,
-       socket
-       |> assign(:selected_template, updated_template)
-       |> assign(:selected_entry, enriched_entry)
-       |> assign(:ports, merged_ports)
-       |> assign(:volumes, merged_vols)
-       |> assign(:env_vars, env_vars)
-       |> assign(:enriching, nil)
-       |> recompute_suggestions()}
-    else
-      {:noreply, assign(socket, :enriching, nil)}
-    end
-  end
-
   def handle_info({:enrichment_progress, stage}, socket) do
     {:noreply, assign(socket, :enriching, stage)}
   end
 
-  # Discovery failed. That is not a deploy failure -- it just means we learned nothing
-  # extra about the image, and the operator configures it by hand. Clearing :enriching is
-  # what releases the ports/volumes editors from their skeleton state.
-  def handle_info({:enrichment_failed, reason}, socket) do
-    require Logger
-    Logger.info("[DeployWizard] Image inspection failed, configure by hand: #{inspect(reason)}")
-
-    {:noreply,
-     socket
-     |> assign(:enriching, nil)
-     |> put_flash(
-       :info,
-       "Couldn't inspect that image — configure its ports and volumes by hand below."
-     )}
-  end
-
   def handle_info(_, socket), do: {:noreply, socket}
+
+  defp apply_discovery(socket, enriched_entry) do
+    updated_template =
+      merge_template_with_enrichment(socket.assigns.selected_template, enriched_entry)
+
+    # Discovery lands SECONDS after the operator reaches this step, by which time they
+    # may already be typing. Rebuilding the env list wholesale from the template threw
+    # away everything they had entered -- the form appeared to wipe itself for no
+    # reason, mid-keystroke. Ports and volumes were already merged; env was not.
+    env_vars =
+      merge_env_vars(
+        socket.assigns.env_vars,
+        build_env_var_list(
+          updated_template.default_env || %{},
+          updated_template.required_env || []
+        )
+      )
+
+    existing_port_internals = MapSet.new(socket.assigns.ports, fn p -> p["internal"] end)
+
+    enriched_ports =
+      Enum.map(enriched_entry.required_ports, fn port ->
+        %{
+          "internal" => port["internal"],
+          "external" => port["external"],
+          "description" => port["description"],
+          "role" => port["role"] || "other",
+          "protocol" => Access.port_protocol(port),
+          "optional" => port["optional"] || false,
+          "published" => port["published"] || false
+        }
+      end)
+
+    new_ports =
+      Enum.reject(enriched_ports, fn p ->
+        MapSet.member?(existing_port_internals, p["internal"])
+      end)
+
+    merged_ports = socket.assigns.ports ++ new_ports
+
+    existing_vol_paths =
+      MapSet.new(socket.assigns.volumes, fn v -> v["container_path"] || v["path"] end)
+
+    # Through VolumeSpec: a discovered volume can legitimately carry a type/source (a
+    # compose-derived entry does), and rebuilding it from container_path alone would
+    # downgrade a folder mount to an empty named volume.
+    enriched_vols = VolumeSpec.parse(enriched_entry.required_volumes)
+
+    new_vols =
+      Enum.reject(enriched_vols, fn v ->
+        MapSet.member?(existing_vol_paths, v["container_path"])
+      end)
+
+    merged_vols = socket.assigns.volumes ++ new_vols
+
+    socket
+    |> assign(:selected_template, updated_template)
+    |> assign(:selected_entry, enriched_entry)
+    |> assign(:ports, merged_ports)
+    |> assign(:volumes, merged_vols)
+    |> assign(:env_vars, env_vars)
+    |> assign(:enriching, nil)
+    |> recompute_suggestions()
+  end
 
   # --- Async results ---
 
@@ -1583,6 +1514,31 @@ defmodule HomelabWeb.DeployWizardLive do
     {:noreply,
      assign(socket, companion_results: [], companion_failed: reason, companion_loading: false)}
   end
+
+  def handle_async(:discovery, {:ok, {:ok, enriched_entry}}, socket) do
+    {:noreply, apply_discovery(socket, enriched_entry)}
+  end
+
+  # Discovery crashed. That is not a deploy failure: nothing extra is known about the
+  # image, and the operator configures it by hand. Clearing :enriching is what releases
+  # the ports/volumes editors from their skeleton state.
+  def handle_async(:discovery, {:exit, reason}, socket) do
+    Logger.warning("[DeployWizard] Image inspection failed: #{inspect(reason)}")
+
+    {:noreply,
+     socket
+     |> assign(:enriching, nil)
+     |> put_flash(
+       :info,
+       "Couldn't inspect that image (#{discovery_failure(reason)}) — configure its ports and volumes by hand below."
+     )}
+  end
+
+  defp discovery_failure({exception, stacktrace})
+       when is_exception(exception) and is_list(stacktrace),
+       do: Exception.message(exception)
+
+  defp discovery_failure(reason), do: inspect(reason)
 
   # --- Render ---
 
@@ -4670,6 +4626,26 @@ defmodule HomelabWeb.DeployWizardLive do
     |> String.replace(~r/[^a-z0-9]+/, "-")
     |> String.trim("-")
     |> then(fn s -> if String.length(s) < 2, do: "custom-app", else: s end)
+  end
+
+  # A slug collision used to silently discard the image the operator just typed: the
+  # existing template was reused as-is, so asking for `nginx:1.25` deployed whatever the
+  # old template said, with no warning. Rewriting the template instead would be worse —
+  # it is shared, so it would move every other deployment of that slug.
+  #
+  # So the typed image becomes this DEPLOYMENT's override, which is exactly what
+  # per-deployment images are for.
+  defp custom_template(slug, image, template_attrs) do
+    case Catalog.get_app_template_by_slug(slug) do
+      {:ok, t} ->
+        {t, if(t.image == image, do: nil, else: image)}
+
+      {:error, :not_found} ->
+        case Catalog.create_app_template(template_attrs) do
+          {:ok, t} -> {t, nil}
+          {:error, _} -> {struct(Homelab.Catalog.AppTemplate, template_attrs), nil}
+        end
+    end
   end
 
   defp get_or_create_template_from_entry(entry) do
