@@ -5,7 +5,6 @@ defmodule HomelabWeb.BackupsLive do
   alias Homelab.Tenants
   alias Homelab.Backups
   alias Homelab.Backups.Failure
-  alias Homelab.Deployments
   alias Homelab.Deployments.PermanentHome
   alias Homelab.Services.BackupScheduler
 
@@ -13,7 +12,6 @@ defmodule HomelabWeb.BackupsLive do
   def mount(_params, _session, socket) do
     tenants = Tenants.list_active_tenants()
     backups = Backups.list_backup_jobs()
-    deployments = Deployments.list_deployments()
 
     if connected?(socket) do
       # Listing the repository shells out to the backup provider, so it must not block
@@ -34,7 +32,8 @@ defmodule HomelabWeb.BackupsLive do
       |> assign(:admin?, Accounts.admin?(socket.assigns.current_user))
       |> assign(:tenants, tenants)
       |> assign(:backups, backups)
-      |> assign(:deployments, deployments)
+      # One row per deployment, re-read with the jobs; the Back up now menu lists the
+      # same deployments.
       |> assign(:coverage, Backups.coverage())
       |> assign(:snapshots, :loading)
       |> assign(:show_backup_dropdown, false)
@@ -213,7 +212,7 @@ defmodule HomelabWeb.BackupsLive do
               <%!-- Each app's entry says whether a run of it is already under way, read
                     from its jobs as they change. --%>
               <button
-                :for={d <- @deployments}
+                :for={%{deployment: d} <- @coverage}
                 id={"backup-now-#{d.id}"}
                 type="button"
                 role="menuitem"
@@ -234,7 +233,7 @@ defmodule HomelabWeb.BackupsLive do
                   <% nil -> %>
                 <% end %>
               </button>
-              <p :if={@deployments == []} id="backup-dropdown-empty" class="hl-subtle px-3 py-2">
+              <p :if={@coverage == []} id="backup-dropdown-empty" class="hl-subtle px-3 py-2">
                 Nothing is deployed yet.
               </p>
             </div>

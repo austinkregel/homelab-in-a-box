@@ -207,6 +207,8 @@ defmodule HomelabWeb.CatalogLive do
         {:noreply,
          socket
          |> stop_enrichment()
+         # A custom image comes from no catalog entry, so the dialog shows no entry's docs.
+         |> assign(:selected_entry, nil)
          |> assign(:selected_template, template)
          |> assign(:deploy_form, deploy_form)
          |> assign(:deploy_env, deploy_env(template))

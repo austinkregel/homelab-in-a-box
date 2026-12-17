@@ -4,10 +4,11 @@ defmodule Homelab.Catalog.Enrichers.ImageInspectorStub do
   catalog or the deploy wizard does not open a real connection to registry-1.docker.io
   or ghcr.io.
 
-  Both LiveViews kick enrichment off from a `Task` on mount, for whatever image the
-  entry happens to name. The catalog's fixtures name plausible-looking images
-  (`testapp:latest`), so without this every such mount reaches the internet: slow when
-  it times out, and noisy in the log either way.
+  Both LiveViews inspect the image in a `start_async` task of their own: the catalog
+  when an entry is selected, the wizard when an app is picked or a `template_id` is
+  loaded from the URL. The catalog's fixtures name plausible-looking images
+  (`testapp:latest`), so without this every such selection reaches the internet: slow
+  when it times out, and noisy in the log either way.
 
   The seam sits at `Homelab.Catalog.MetadataEnricher`, the caller, rather than inside
   the inspector — `ImageInspectorTest` still drives the real module against Bypass.

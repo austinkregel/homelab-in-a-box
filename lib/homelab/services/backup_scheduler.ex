@@ -4,10 +4,12 @@ defmodule Homelab.Services.BackupScheduler do
   `Homelab.Backups.RunSupervisor`, watching it until it ends.
 
   The scheduler is what knows a run ended without recording an outcome. A run that
-  exits abnormally is failed here with its exit reason; one that was in flight when
-  the scheduler (and with it every run, see `Homelab.Services.BackupSupervisor`) went
-  down is failed when the scheduler starts again. Without both, the job stayed
-  `:running` forever and "Back up now" stayed disabled with it.
+  exits abnormally is failed here with its exit reason, or, when it had already recorded
+  its outcome and crashed announcing it, reported on the activity feed. A run that was
+  in flight when the scheduler (and with it every run, see
+  `Homelab.Services.BackupSupervisor`) went down is failed when the scheduler starts
+  again. Without both failures, the job stayed `:running` forever and "Back up now"
+  stayed disabled with it.
   """
 
   use GenServer
@@ -114,7 +116,7 @@ defmodule Homelab.Services.BackupScheduler do
         Logger.error("Backup job #{job_id} stopped before it finished: #{inspect(reason)}")
 
       {:error, :not_running} ->
-        :ok
+        :ok = Backups.report_run_crash(job_id, reason)
     end
 
     {:noreply, %{state | runs: runs}}

@@ -4,8 +4,9 @@ defmodule Homelab.Catalog.Enrichers.RepoScannerStub do
   fetch raw.githubusercontent.com for whatever `project_url` an entry carries.
 
   The companion to `ImageInspectorStub`, staged the same way and for the same reason:
-  enrichment runs both halves from a `Task` on mount. The scanner's own tests point the
-  real module at Bypass through its `:base_url` config, and are unaffected by this.
+  enrichment runs both halves whenever a page inspects an entry's image. The scanner's
+  own tests point the real module at Bypass through its `:base_url` config, and are
+  unaffected by this.
   """
 
   def scan(project_url) when is_binary(project_url) do
