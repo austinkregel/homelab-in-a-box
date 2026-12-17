@@ -43,8 +43,9 @@ defmodule HomelabWeb.SettingsLive.BackupsSection do
 
         <.form
           for={@backup_target_form}
-          id="backup-target-form"
-          phx-submit="save_backup_target"
+          id="settings-form"
+          phx-change="settings_change"
+          phx-submit="save_settings"
           class="space-y-4"
         >
           <div class="flex gap-2">
@@ -105,6 +106,7 @@ defmodule HomelabWeb.SettingsLive.BackupsSection do
               type="password"
               label="Secret key"
               placeholder="unchanged"
+              phx-update="ignore"
             />
             <div class="col-span-2">
               <.input
@@ -131,14 +133,6 @@ defmodule HomelabWeb.SettingsLive.BackupsSection do
               for nothing on those.
             </p>
           </div>
-
-          <button
-            type="submit"
-            id="save-backup-target"
-            class="px-4 py-2 rounded-lg bg-primary text-primary-content text-sm font-semibold hover:shadow-md transition-all cursor-pointer"
-          >
-            Save destination
-          </button>
         </.form>
       </div>
 

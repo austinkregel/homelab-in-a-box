@@ -14,20 +14,20 @@ defmodule HomelabWeb.SettingsSectionsTest do
   setup :set_mox_global
   setup :verify_on_exit!
 
-  # One element per section that only that section renders. Catalog and Users have no
-  # ids of their own, so they are found by the events their controls send.
+  # One element per section that only that section renders. Every section with editable
+  # fields renders `#settings-form`, so those are found by a field only they have; Catalog
+  # and Users by the events their controls send.
   @markers %{
-    "general" => "#general-form",
-    "authentication" => "#oidc-form",
-    "infrastructure" => "#storage-roots-form",
-    "backups" => "#backup-target-form",
-    "dns" => "#dns-settings-form",
-    "registry" => "#self-hosted-registry-form",
-    "registries" => "#registry-ghcr-form",
+    "general" => "#settings-form input[name='general[instance_name]']",
+    "authentication" => "#settings-form input[name='oidc[issuer]']",
+    "infrastructure" => "#settings-form input[name='storage[managed_root]']",
+    "backups" => "#settings-form input[name='target[kind]']",
+    "dns" => "#settings-form select[name='dns[registrar]']",
+    "registry" => "#settings-form input[name='registry[username]']",
+    "registries" => "#settings-form input[name='registry[ghcr_username]']",
     "catalog" => "input[phx-click='toggle_catalog']",
-    "import" => "#adoption-root-form",
-    "users" => "form[phx-change='update_user_role']",
-    "danger_zone" => "#rerun-setup-button"
+    "import" => "#import-roots",
+    "users" => "form[phx-change='update_user_role']"
   }
 
   setup do
@@ -85,7 +85,7 @@ defmodule HomelabWeb.SettingsSectionsTest do
 
   describe "every section renders on its own" do
     for section <-
-          ~w(general authentication infrastructure backups dns registry registries catalog import users danger_zone) do
+          ~w(general authentication infrastructure backups dns registry registries catalog import users) do
       test "#{section}", %{conn: conn} do
         assert_only_section(open(conn, unquote(section)), unquote(section))
       end
@@ -95,10 +95,14 @@ defmodule HomelabWeb.SettingsSectionsTest do
       assert_only_section(open(conn, "nope"), "general")
     end
 
+    test "the retired Danger Zone section shows General", %{conn: conn} do
+      assert_only_section(open(conn, "danger_zone"), "general")
+    end
+
     test "the sidebar switches from one section to another", %{conn: conn} do
       view = open(conn, "general")
 
-      view |> element("button[phx-value-section='dns']") |> render_click()
+      view |> element("a[phx-value-section='dns']") |> render_click()
 
       assert_only_section(view, "dns")
     end
@@ -109,22 +113,22 @@ defmodule HomelabWeb.SettingsSectionsTest do
       view = open(conn, "general")
 
       for field <- ~w(instance_name base_domain wildcard_domains) do
-        assert has_element?(view, "#general-form input[name='general[#{field}]']")
+        assert has_element?(view, "#settings-form input[name='general[#{field}]']")
       end
     end
   end
 
   describe "authentication" do
-    test "renders the OIDC and forward-auth forms", %{conn: conn} do
+    test "renders the OIDC and forward-auth fields in the one settings form", %{conn: conn} do
       view = open(conn, "authentication")
 
-      assert has_element?(view, "#oidc-form input[name='oidc[issuer]']")
-      assert has_element?(view, "#oidc-form input[name='oidc[client_secret]']")
-      assert has_element?(view, "#oidc-form button[phx-click='test_oidc']")
+      assert has_element?(view, "#settings-form #oidc-settings input[name='oidc[issuer]']")
+      assert has_element?(view, "#settings-form #oidc-settings input[name='oidc[client_secret]']")
+      assert has_element?(view, "#settings-form #oidc-settings button[phx-click='test_oidc']")
 
       assert has_element?(
                view,
-               "#forward-auth-form input[name='forward_auth[forward_auth_address]']"
+               "#settings-form #forward-auth-settings input[name='forward_auth[forward_auth_address]']"
              )
     end
   end
@@ -178,7 +182,7 @@ defmodule HomelabWeb.SettingsSectionsTest do
       view = open(conn, "infrastructure")
 
       assert_only_section(view, "infrastructure")
-      assert has_element?(view, "#swarm-settings-form")
+      assert has_element?(view, "#settings-form #swarm-settings")
       assert has_element?(view, "input[name='swarm[task_history_retention_limit]'][value='5']")
       assert has_element?(view, "button[phx-click='save_orchestrator']")
       assert has_element?(view, "button[phx-click='save_gateway']")
@@ -195,8 +199,8 @@ defmodule HomelabWeb.SettingsSectionsTest do
       view = open(conn, "infrastructure")
 
       assert_only_section(view, "infrastructure")
-      refute has_element?(view, "#swarm-settings-form")
-      assert has_element?(view, "#storage-roots-form input[name='storage[managed_root]']")
+      refute has_element?(view, "#swarm-settings")
+      assert has_element?(view, "#settings-form input[name='storage[managed_root]']")
     end
   end
 
@@ -207,14 +211,14 @@ defmodule HomelabWeb.SettingsSectionsTest do
       assert has_element?(view, "#backup-target-status")
       assert has_element?(view, "#generate-recovery-key")
       refute has_element?(view, "#reveal-recovery-key")
-      assert has_element?(view, "#backup-target-form input[name='target[root]']")
-      refute has_element?(view, "#backup-target-form input[name='target[s3_bucket]']")
+      assert has_element?(view, "#settings-form input[name='target[root]']")
+      refute has_element?(view, "#settings-form input[name='target[s3_bucket]']")
 
       view |> element("#backup-kind-s3") |> render_click()
 
-      assert has_element?(view, "#backup-target-form input[name='target[s3_bucket]']")
-      refute has_element?(view, "#backup-target-form input[name='target[root]']")
-      assert has_element?(view, "#save-backup-target")
+      assert has_element?(view, "#settings-form input[name='target[s3_bucket]']")
+      refute has_element?(view, "#settings-form input[name='target[root]']")
+      assert has_element?(view, "#settings-save")
     end
 
     test "with a key, reveals, escrows and hides it", %{conn: conn} do
@@ -244,7 +248,7 @@ defmodule HomelabWeb.SettingsSectionsTest do
       view = open(conn, "dns")
 
       for select <- ~w(registrar public_dns_provider internal_dns_provider) do
-        assert has_element?(view, "#dns-settings-form select[name='dns[#{select}]']")
+        assert has_element?(view, "#settings-form select[name='dns[#{select}]']")
       end
 
       assert has_element?(view, "#dns-publish-address")
@@ -266,17 +270,28 @@ defmodule HomelabWeb.SettingsSectionsTest do
     test "the self-hosted registry offers to enable itself", %{conn: conn} do
       view = open(conn, "registry")
 
-      assert has_element?(view, "#self-hosted-registry-form input[name='registry[username]']")
+      assert has_element?(view, "#settings-form input[name='registry[username]']")
       assert has_element?(view, "button[phx-click='enable_registry']")
       refute has_element?(view, "button[phx-click='disable_registry']")
     end
 
-    test "each pull registry has its own form", %{conn: conn} do
+    test "each pull registry has its own group in the one settings form", %{conn: conn} do
       view = open(conn, "registries")
 
-      assert has_element?(view, "#registry-ghcr-form")
-      assert has_element?(view, "#registry-ecr-form")
-      assert has_element?(view, "#registry-dockerhub-form")
+      assert has_element?(
+               view,
+               "#settings-form #registry-ghcr input[name='registry[ghcr_token]']"
+             )
+
+      assert has_element?(
+               view,
+               "#settings-form #registry-ecr input[name='registry[ecr_access_key]']"
+             )
+
+      assert has_element?(
+               view,
+               "#settings-form #registry-dockerhub input[name='registry[docker_hub_token]']"
+             )
     end
   end
 
@@ -293,11 +308,16 @@ defmodule HomelabWeb.SettingsSectionsTest do
   end
 
   describe "import" do
-    test "renders both roots and the discover control", %{conn: conn} do
+    test "shows both roots read-only, linked to Infrastructure, and the discover control",
+         %{conn: conn} do
       view = open(conn, "import")
 
-      assert has_element?(view, "#adoption-root-form input[name='adoption[root]']")
-      assert has_element?(view, "#managed-root-form input[name='managed[root]']")
+      assert has_element?(view, "#import-adoption-root")
+      assert has_element?(view, "#import-roots-edit[href='/settings?section=infrastructure']")
+      refute has_element?(view, "input[name='adoption[root]']")
+      refute has_element?(view, "input[name='managed[root]']")
+      refute has_element?(view, "input[name^='storage[']")
+      refute has_element?(view, "#settings-form")
       assert has_element?(view, "button[phx-click='run_discovery']")
       refute has_element?(view, "#import-tenant-form")
     end
@@ -312,16 +332,20 @@ defmodule HomelabWeb.SettingsSectionsTest do
     end
   end
 
-  describe "danger zone" do
-    test "HTTPS enforcement is offered only while it is on", %{conn: conn} do
-      view = open(conn, "danger_zone")
+  describe "what the Danger Zone held" do
+    test "HTTPS enforcement is offered on General only while it is on", %{conn: conn} do
+      view = open(conn, "general")
       refute has_element?(view, "#disable-tls-enforcement")
-      assert has_element?(view, "input[name='sweep_mode'][value='sever_only'][checked]")
 
       Settings.set(Homelab.Infrastructure.tls_enforced_setting(), "true")
       on_exit(fn -> Settings.delete(Homelab.Infrastructure.tls_enforced_setting()) end)
 
-      assert has_element?(open(conn, "danger_zone"), "#disable-tls-enforcement")
+      assert has_element?(open(conn, "general"), "#disable-tls-enforcement")
+    end
+
+    test "the orphan sweep mode is on Infrastructure", %{conn: conn} do
+      view = open(conn, "infrastructure")
+      assert has_element?(view, "input[name='sweep_mode'][value='sever_only'][checked]")
     end
   end
 end

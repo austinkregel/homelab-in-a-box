@@ -1,8 +1,8 @@
 defmodule HomelabWeb.SettingsLive.ImportSection do
   @moduledoc """
   The Import section of Settings: deployments stranded on Swarm, imports that never
-  finished, the adoption and managed roots, and the discover → preview → apply flow that
-  adopts an existing stack.
+  finished, the adoption and managed roots it imports with (set under Infrastructure), and
+  the discover → preview → apply flow that adopts an existing stack.
   """
   use HomelabWeb, :html
 
@@ -139,83 +139,43 @@ defmodule HomelabWeb.SettingsLive.ImportSection do
         </button>
       </div>
 
-      <.form
-        for={%{}}
-        as={:adoption}
-        id="adoption-root-form"
-        phx-submit="save_adoption_root"
-        class="rounded-lg bg-base-200/50 p-3 space-y-2"
-      >
-        <label class="block text-xs font-medium text-base-content/70">Adoption root</label>
-        <div class="flex items-center gap-2">
-          <input
-            type="text"
-            name="adoption[root]"
-            value={@adoption_root}
-            placeholder="/home/you/.homelab"
-            class="flex-1 rounded-lg bg-base-100 border-0 text-sm font-mono text-base-content py-2 px-3"
-          />
-          <.button
-            type="submit"
-            label="Save"
-            class="px-3 py-2 rounded-lg bg-base-content/10 text-sm font-medium whitespace-nowrap"
-          />
+      <%!-- Read-only here: both roots are set under Infrastructure. The managed root is
+            shown beside the adoption root because an unset one blocks every import that
+            copies data. --%>
+      <div id="import-roots" class="hl-table-well p-3 space-y-2">
+        <div class="flex items-center justify-between gap-2">
+          <p class="hl-caps">Adoption root</p>
+          <.link
+            id="import-roots-edit"
+            patch={~p"/settings?section=infrastructure"}
+            class="hl-btn hl-btn-sm"
+          >
+            Change in Infrastructure
+          </.link>
         </div>
-        <p class="text-[10px] text-base-content/40 leading-snug">
+        <p id="import-adoption-root" class="hl-mono">
+          {@adoption_root || "Not set"}
+        </p>
+        <p class="hl-subtle">
           A container is adoptable when one of its <strong>folder mounts</strong>
-          lives under this path. This is a <strong>host</strong>
-          path — it is matched against the source Docker reports, not against anything inside this container. The default
-          (<code>~/homelab</code>) resolves to <code>/root/homelab</code>
-          in here, which no host mount will ever match, so it almost always needs setting.
+          lives under this <strong>host</strong>
+          path.
         </p>
-      </.form>
 
-      <%!-- The managed root belongs here, not only under Infrastructure: it is the OTHER
-            half of the same decision, set in the same sitting, and an unset one is the
-            more dangerous of the two. `PermanentHome` refuses to guess it on a
-            containerized install rather than write adopted data to the host's
-            /root/homelab-managed — a directory the operator never chose, that no backup
-            covers, and that they will not think to look in. --%>
-      <.form
-        for={%{}}
-        as={:managed}
-        id="managed-root-form"
-        phx-submit="save_managed_root"
-        class={[
-          "rounded-lg p-3 space-y-2",
-          if(@managed_root, do: "bg-base-200/50", else: "bg-error/10 border border-error/25")
-        ]}
-      >
-        <label class="block text-xs font-medium text-base-content/70">Managed root</label>
-        <div class="flex items-center gap-2">
-          <input
-            type="text"
-            name="managed[root]"
-            value={@managed_root}
-            placeholder="/home/you/homelab-managed"
-            class="flex-1 rounded-lg bg-base-100 border-0 text-sm font-mono text-base-content py-2 px-3"
-          />
-          <.button
-            type="submit"
-            label="Save"
-            class="px-3 py-2 rounded-lg bg-base-content/10 text-sm font-medium whitespace-nowrap"
-          />
-        </div>
-        <p :if={@managed_root} class="text-[10px] text-base-content/40 leading-snug">
-          The <strong>host</strong>
-          disk where copied data physically lives, when you choose "Copy into a managed home".
-          Needs headroom, and must be a local disk — a database on a network mount corrupts.
+        <p class="hl-caps pt-2">Managed root</p>
+        <p :if={@managed_root} id="import-managed-root" class="hl-mono">
+          {@managed_root}
         </p>
-        <p :if={is_nil(@managed_root)} class="text-[11px] text-error leading-snug">
+        <p :if={is_nil(@managed_root)} class="hl-subtle hl-ink-error">
           <strong>Not set — imports that copy data are blocked.</strong>
           This instance runs in a container, so there is no safe default:
           <code>~/homelab-managed</code>
           means <code>/root/homelab-managed</code>
           in here, and the daemon would apply that to the <strong>host</strong>. Set an
-          absolute host path (or the <code>HOMELAB_MANAGED_ROOT</code>
+          absolute host path under Infrastructure (or the <code>HOMELAB_MANAGED_ROOT</code>
           env var).
         </p>
-      </.form>
+      </div>
 
       <div
         :if={@import_error}
