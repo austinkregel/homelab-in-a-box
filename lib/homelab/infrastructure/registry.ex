@@ -68,6 +68,38 @@ defmodule Homelab.Infrastructure.Registry do
     end
   end
 
+  @doc """
+  The state of the read-write registry container, as Docker reports it: `:running`,
+  `:stopped` (it exists but is not running), `:absent` (no such container), or
+  `{:error, reason}` when Docker could not be asked.
+
+  Read straight from the daemon rather than through the orchestrator: the registry is a
+  plain container on every orchestrator, Swarm included, the same as Traefik.
+  """
+  @spec status() :: :running | :stopped | :absent | {:error, term()}
+  def status do
+    case Client.get("/containers/#{@registry_name}/json") do
+      {:ok, %{"State" => %{"Running" => true}}} -> :running
+      {:ok, %{"State" => %{"Running" => false}}} -> :stopped
+      {:ok, body} -> {:error, {:unexpected_inspect_body, body}}
+      {:error, {:not_found, _}} -> :absent
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @doc """
+  Stops and removes the pull-through mirror container (its data volume is kept). A
+  mirror that is already gone counts as removed.
+  """
+  @spec remove_proxy() :: :ok | {:error, term()}
+  def remove_proxy do
+    case Client.delete("/containers/#{@proxy_name}?force=true") do
+      {:ok, _} -> :ok
+      {:error, {:not_found, _}} -> :ok
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
   @doc "Stops and removes both registry containers (does not delete data volumes)."
   def teardown do
     _ = Client.delete("/containers/#{@registry_name}?force=true")

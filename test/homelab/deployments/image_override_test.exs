@@ -8,9 +8,9 @@ defmodule Homelab.Deployments.ImageOverrideTest do
 
   alias Homelab.Deployments.{Access, Deployment, SpecBuilder}
 
-  # SpecBuilder reaches Config.base_domain/0, which falls through to Settings and the DB
-  # when no app-env override is set. These tests have no sandbox connection, so pin it
-  # rather than depending on another file having done so.
+  # SpecBuilder reaches Config.base_domain/0, which falls through to the settings cache
+  # when no app-env override is set, so pin it rather than depending on what another
+  # file left cached.
   setup do
     previous = Application.get_env(:homelab, :base_domain)
     Application.put_env(:homelab, :base_domain, "test.local")

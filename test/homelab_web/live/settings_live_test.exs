@@ -856,6 +856,10 @@ defmodule HomelabWeb.SettingsLiveTest do
 
       view
       |> form("#settings-form", %{"dns" => %{"registrar" => "namecheap"}})
+      |> render_change()
+
+      view
+      |> form("#settings-form", %{"dns" => %{"namecheap_use_sandbox" => "false"}})
       |> render_submit()
 
       assert Homelab.Settings.get("namecheap_use_sandbox") == "false"

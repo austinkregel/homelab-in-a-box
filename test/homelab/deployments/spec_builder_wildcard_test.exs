@@ -88,10 +88,8 @@ defmodule Homelab.Deployments.SpecBuilderWildcardTest do
   # wildcard is what makes the router reuse it, and it is also what makes two routers on
   # the same wildcard share one ACME order instead of racing for their own.
   describe "wildcard certificate reuse" do
-    # RESTORED, not deleted. `config/config.exs:13` sets `:base_domain`, and deleting it
-    # sends `Config.base_domain/0` to `Settings.get/1` — a DB read — for every later test
-    # in the run, which fails these DB-free specs with sandbox ownership errors nowhere
-    # near the test that caused them.
+    # Pinned in the app env, which `Config.base_domain/0` reads before the settings cache,
+    # so these DB-free specs do not depend on a `base_domain` another test left cached.
     setup do
       previous = Application.get_env(:homelab, :base_domain)
       Application.put_env(:homelab, :base_domain, "lab.example.com")

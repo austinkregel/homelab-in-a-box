@@ -47,7 +47,8 @@ defmodule HomelabWeb.SettingsImagesTest do
       assert has_element?(view, "#registry-requirements[role='note']", "*.#{domain}")
       assert has_element?(view, "#registry-dns-link[href='/settings?section=dns']")
 
-      assert has_element?(view, "#registry-state", "Disabled")
+      # Docker is unreachable in this test, and the pill is the container's state.
+      assert has_element?(view, "#registry-state", "State unknown")
       refute has_element?(view, "#registry-state.hl-success")
       assert has_element?(view, "#registry-enable[phx-click='enable_registry']")
       refute has_element?(view, "#registry-danger")
@@ -87,7 +88,8 @@ defmodule HomelabWeb.SettingsImagesTest do
       Settings.set("registry_enabled", "true")
       view = open(conn, "registry")
 
-      assert has_element?(view, "#registry-state.hl-success", "Running")
+      # Docker is unreachable in this test: the setting alone never makes the pill Running.
+      refute has_element?(view, "#registry-state", "Running")
       refute has_element?(view, "#registry-enable")
       assert has_element?(view, "#registry-danger.hl-group-danger #registry-disable")
       assert_clean(view)
@@ -96,7 +98,7 @@ defmodule HomelabWeb.SettingsImagesTest do
 
       assert Settings.get("registry_enabled") == "false"
       assert has_element?(view, "#flash-info", "Registry stopped")
-      assert has_element?(view, "#registry-state", "Disabled")
+      assert has_element?(view, "#registry-enable")
       refute has_element?(view, "#registry-danger")
     end
 
@@ -133,7 +135,7 @@ defmodule HomelabWeb.SettingsImagesTest do
       view = open(conn, "registry")
       assert has_element?(view, "#registry-mirror-enabled[checked]")
 
-      render_change(view, "settings_change", %{"registry" => %{"username" => ""}})
+      render_change(view, "settings_change", %{"registry" => %{"mirror_enabled" => "false"}})
 
       assert has_element?(view, "#settings-savebar", "Run the docker.io pull-through mirror")
       assert has_element?(view, "#registry-self-hosted .hl-switch[aria-checked='false']")

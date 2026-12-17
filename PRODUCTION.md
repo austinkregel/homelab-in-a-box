@@ -34,6 +34,8 @@ Required:
 - `HOMELAB_BASE_DOMAIN` / `PHX_HOST` — the public hostname (e.g.
   `homelab.example.com`). This is what fixes generated URLs/redirects;
   without it the app refuses to boot in prod (no more silent `localhost:4000`).
+  `HOMELAB_BASE_DOMAIN` is the base domain only until one is saved in
+  Settings › General (the setup wizard saves one); a saved base domain wins.
 
 Optional but recommended:
 

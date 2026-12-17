@@ -186,15 +186,24 @@ defmodule Homelab.Config do
 
   # -- Other settings --
 
+  @doc """
+  The domain every deployment, the registry and the app's own route live under.
+
+  Resolution order, the same as `AdoptionPolicy.fetch_adoption_root/0`:
+
+    1. the `:base_domain` app env, a test-only override that nothing sets outside tests;
+    2. the operator's `base_domain` Setting, from the setup wizard or Settings › General;
+    3. `HOMELAB_BASE_DOMAIN`, via the `:env_base_domain` app env (runtime.exs);
+    4. the placeholder `"homelab.local"`.
+
+  Read through `get_cached/2`, like `wildcard_domains/0` and `forward_auth_address/0`:
+  `HomelabWeb.Plugs.HoldingPage` calls this on every request and `SpecBuilder` on paths
+  with no database checked out. `Settings.set/3` and `delete/1` keep the cache current.
+  """
   def base_domain do
-    # Precedence mirrors the driver settings above: an explicit app-env override
-    # (set from HOMELAB_BASE_DOMAIN in runtime.exs) wins, then the operator's
-    # `base_domain` Setting (from the setup wizard / Settings UI), then the
-    # placeholder default. Previously this read ONLY the app-env, which nothing
-    # set — so it was permanently "homelab.local" regardless of configuration,
-    # breaking every deployment domain, the registry, and the self-ingress route.
     Application.get_env(:homelab, :base_domain) ||
-      Homelab.Settings.get("base_domain") ||
+      Homelab.Settings.get_cached("base_domain") ||
+      Application.get_env(:homelab, :env_base_domain) ||
       "homelab.local"
   end
 
