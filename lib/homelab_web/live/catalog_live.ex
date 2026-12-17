@@ -1006,12 +1006,14 @@ defmodule HomelabWeb.CatalogLive do
               <label class="hl-field">
                 <span>Access <span class="hl-help ml-1">how it's reached</span></span>
                 <select id="deploy-access" name="exposure_mode" class="hl-input">
-                  <option value="public" selected>Reverse proxy — no auth</option>
-                  <option value="sso_protected">Reverse proxy — SSO</option>
-                  <option value="private">Reverse proxy — private (LAN)</option>
-                  <option value="host">Host ports (bind to host)</option>
-                  <option value="host_network">Host network (share the host's namespace)</option>
-                  <option value="service">Internal only (no external access)</option>
+                  <%!-- Opens on the template's exposure_mode: it is the app's default access. --%>
+                  <option
+                    :for={{value, label} <- deploy_access_options()}
+                    value={value}
+                    selected={value == to_string(@selected_template.exposure_mode)}
+                  >
+                    {label}
+                  </option>
                 </select>
                 <span class="hl-help">
                   Reverse proxy serves via Traefik at the domain above. Host ports bind the
@@ -1445,6 +1447,17 @@ defmodule HomelabWeb.CatalogLive do
   defp parse_port_params(ports_map), do: ConfigForm.parse_ports(ports_map)
 
   defp parse_volume_params(volumes_map), do: VolumeSpec.parse(volumes_map)
+
+  defp deploy_access_options do
+    [
+      {"public", "Reverse proxy — no auth"},
+      {"sso_protected", "Reverse proxy — SSO"},
+      {"private", "Reverse proxy — private (LAN)"},
+      {"host", "Host ports (bind to host)"},
+      {"host_network", "Host network (share the host's namespace)"},
+      {"service", "Internal only (no external access)"}
+    ]
+  end
 
   # `[]` here means "this template declares none", which is NOT the same as "no
   # override": `Access.effective_*` inherits only on nil, so storing [] would win over

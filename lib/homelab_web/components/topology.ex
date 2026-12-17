@@ -228,7 +228,7 @@ defmodule HomelabWeb.Topology do
         <%= if @mode == :editable && prop[:editable] && prop[:options] do %>
           <.property_select node_id={@node.id} prop={prop} on_change={@on_change} />
         <% else %>
-          <span class="hl-subtle text-[color:var(--ink-muted)]">{prop.value}</span>
+          <span class="hl-subtle text-[color:var(--ink-muted)]">{prop[:display] || prop.value}</span>
         <% end %>
       </div>
 
@@ -265,7 +265,9 @@ defmodule HomelabWeb.Topology do
         type="button"
         class="search-select-trigger hl-btn hl-btn-sm hl-btn-secondary"
       >
-        <span class="search-select-value">{display_option(@prop.options, @prop.value)}</span>
+        <span class="search-select-value">
+          {@prop[:display] || display_option(@prop.options, @prop.value)}
+        </span>
         <.icon name="hero-chevron-up-down-mini" class="size-3.5" />
       </button>
       <div class="search-select-dropdown hidden absolute right-0 top-full mt-1 z-50 w-48 overflow-hidden rounded-[var(--radius-md)] border border-[color:var(--line-strong)] bg-[var(--base-100)] shadow-[var(--shadow-overlay)]">
@@ -274,18 +276,16 @@ defmodule HomelabWeb.Topology do
           placeholder="Search..."
           class="search-select-input w-full border-0 border-b border-[color:var(--line)] bg-transparent px-3 py-2 text-xs text-[color:var(--ink)] focus:outline-none focus:ring-0"
         />
-        <div class="search-select-list max-h-40 overflow-y-auto py-1">
+        <%!-- The selection is `aria-selected`, which the hook moves on a pick: this element
+              is `phx-update="ignore"`, so the server's re-render never reaches it. --%>
+        <div class="search-select-list max-h-40 overflow-y-auto py-1" role="listbox">
           <button
             :for={{label, value} <- @prop.options}
             type="button"
+            role="option"
+            aria-selected={to_string(value == @prop.value)}
             data-value={value}
-            class={[
-              "search-select-option w-full cursor-pointer px-3 py-1.5 text-left text-xs transition-colors hover:bg-[var(--wash)]",
-              if(value == @prop.value,
-                do: "font-semibold text-[color:var(--primary-text)]",
-                else: "text-[color:var(--ink-muted)]"
-              )
-            ]}
+            class="search-select-option w-full cursor-pointer px-3 py-1.5 text-left text-xs text-[color:var(--ink-muted)] transition-colors hover:bg-[var(--wash)] aria-selected:font-semibold aria-selected:text-[color:var(--primary-text)]"
           >
             {label}
           </button>
@@ -331,6 +331,7 @@ defmodule HomelabWeb.Topology do
               e.stopPropagation()
               const value = opt.dataset.value
               valueDisplay.textContent = opt.textContent.trim()
+              options.forEach(o => o.setAttribute('aria-selected', String(o === opt)))
               close()
               this.pushEvent(el.dataset.event, {
                 node_id: el.dataset.nodeId,
@@ -396,7 +397,8 @@ defmodule HomelabWeb.Topology do
             %{
               key: "exposure",
               label: "Exposure",
-              value: format_exposure(exposure),
+              value: exposure,
+              display: format_exposure(exposure),
               editable: true,
               icon: "hero-lock-closed-mini",
               options: [
