@@ -2,6 +2,9 @@
    https://tailwindcss.com/docs/configuration */
 
 @import "tailwindcss" source(none);
+/* The design system's hl- rules sit in the components layer, so a Tailwind utility on the same
+   element (position, size, colour) still applies over them. */
+@import "./hiab.css" layer(components);
 @source "../css";
 @source "../js";
 @source "../../lib/homelab_web";
@@ -104,3 +107,139 @@
 
 /* Essential layout resets */
 html, body { height: 100%; margin: 0; }
+
+/* Outfit, the design system's typeface: one variable font covering weights 100 to 900, served from
+   priv/static/fonts with its licence (OFL.txt). */
+@font-face {
+  font-family: "Outfit";
+  src: url("/fonts/Outfit-Variable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* Design system tokens. They switch with the same data-theme attribute as the daisyUI themes above:
+   light by default, dark when data-theme is "dark", and dark when no theme is chosen and the system
+   prefers dark. --font-sans, --font-mono and --radius-sm/md/lg share their names with Tailwind's
+   theme variables, so Tailwind's font-sans, font-mono and rounded-sm/md/lg follow these values. */
+:root {
+  --font-sans: Outfit, ui-sans-serif, system-ui, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-full: 9999px;
+  --shadow-overlay: 0 24px 48px -12px rgb(0 0 0 / 0.45);
+  --mark-top: oklch(74% 0.16 30);
+  --mark-left: oklch(56% 0.22 29);
+  --mark-right: oklch(44% 0.18 28);
+  --mark-tape: oklch(98% 0.01 40);
+  --mark-tape-side: oklch(88% 0.05 35);
+  --success: oklch(68% 0.095 135);
+  --warning: oklch(79% 0.115 92);
+  --error: oklch(60% 0.11 42);
+  --info: oklch(66% 0.04 225);
+  --primary-content: oklch(99% 0.01 40);
+
+  --base-300: oklch(92% 0.012 60);
+  --base-200: oklch(96.5% 0.008 70);
+  --base-100: oklch(99.5% 0.003 70);
+  --ink: oklch(23% 0.03 30);
+  --ink-muted: oklch(45% 0.025 30);
+  --ink-on-wash: oklch(38% 0.025 30);
+  --ink-subtle: oklch(50% 0.025 32);
+  --ink-faint: oklch(76% 0.018 40);
+  --line: oklch(88% 0.015 50);
+  --line-strong: oklch(78% 0.022 45);
+  --wash: oklch(23% 0.03 30 / 0.05);
+  --primary: oklch(54% 0.22 29);
+  --primary-wash: oklch(54% 0.22 29 / 0.13);
+  --primary-mud: oklch(42% 0.06 29 / 0.13);
+  --primary-soft: oklch(54% 0.22 29 / 0.10);
+  --primary-text: oklch(49% 0.2 29);
+  --success-wash: oklch(55% 0.115 135 / 0.22);
+  --success-mud: oklch(46% 0.071 135 / 0.14);
+  --success-text: oklch(41% 0.11 135);
+  --warning-wash: oklch(55% 0.135 92 / 0.22);
+  --warning-mud: oklch(46% 0.086 92 / 0.14);
+  --warning-text: oklch(41% 0.11 92);
+  --error-wash: oklch(55% 0.13 42 / 0.22);
+  --error-mud: oklch(46% 0.083 42 / 0.14);
+  --error-text: oklch(41% 0.11 42);
+  --info-wash: oklch(55% 0.06 225 / 0.22);
+  --info-mud: oklch(46% 0.03 225 / 0.14);
+  --info-text: oklch(41% 0.06 225);
+  --shadow-action: 0 4px 12px -2px oklch(54% 0.22 29 / 0.3);
+}
+
+[data-theme=dark] {
+  --base-300: oklch(18% 0.012 30);
+  --base-200: oklch(22% 0.012 30);
+  --base-100: oklch(27% 0.015 30);
+  --ink: oklch(96% 0.008 60);
+  --ink-muted: oklch(76% 0.015 40);
+  --ink-on-wash: oklch(86% 0.012 40);
+  --ink-subtle: oklch(70% 0.015 40);
+  --ink-faint: oklch(48% 0.02 30);
+  --line: oklch(36% 0.02 30);
+  --line-strong: oklch(46% 0.022 30);
+  --wash: oklch(96% 0.008 60 / 0.06);
+  --primary: oklch(56% 0.22 29);
+  --primary-wash: oklch(56% 0.22 29 / 0.20);
+  --primary-mud: oklch(72% 0.05 29 / 0.16);
+  --primary-soft: oklch(56% 0.22 29 / 0.18);
+  --primary-text: oklch(77% 0.15 32);
+  --success-wash: oklch(68% 0.095 135 / 0.28);
+  --success-mud: oklch(78% 0.071 135 / 0.2);
+  --success-text: oklch(86% 0.095 135);
+  --warning-wash: oklch(79% 0.115 92 / 0.28);
+  --warning-mud: oklch(78% 0.086 92 / 0.2);
+  --warning-text: oklch(86% 0.115 92);
+  --error-wash: oklch(60% 0.11 42 / 0.28);
+  --error-mud: oklch(78% 0.083 42 / 0.2);
+  --error-text: oklch(86% 0.11 42);
+  --info-wash: oklch(66% 0.04 225 / 0.28);
+  --info-mud: oklch(78% 0.03 225 / 0.2);
+  --info-text: oklch(86% 0.04 225);
+  --shadow-action: 0 4px 12px -2px oklch(56% 0.22 29 / 0.35);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    --base-300: oklch(18% 0.012 30);
+    --base-200: oklch(22% 0.012 30);
+    --base-100: oklch(27% 0.015 30);
+    --ink: oklch(96% 0.008 60);
+    --ink-muted: oklch(76% 0.015 40);
+    --ink-on-wash: oklch(86% 0.012 40);
+    --ink-subtle: oklch(70% 0.015 40);
+    --ink-faint: oklch(48% 0.02 30);
+    --line: oklch(36% 0.02 30);
+    --line-strong: oklch(46% 0.022 30);
+    --wash: oklch(96% 0.008 60 / 0.06);
+    --primary: oklch(56% 0.22 29);
+    --primary-wash: oklch(56% 0.22 29 / 0.20);
+    --primary-mud: oklch(72% 0.05 29 / 0.16);
+    --primary-soft: oklch(56% 0.22 29 / 0.18);
+    --primary-text: oklch(77% 0.15 32);
+    --success-wash: oklch(68% 0.095 135 / 0.28);
+    --success-mud: oklch(78% 0.071 135 / 0.2);
+    --success-text: oklch(86% 0.095 135);
+    --warning-wash: oklch(79% 0.115 92 / 0.28);
+    --warning-mud: oklch(78% 0.086 92 / 0.2);
+    --warning-text: oklch(86% 0.115 92);
+    --error-wash: oklch(60% 0.11 42 / 0.28);
+    --error-mud: oklch(78% 0.083 42 / 0.2);
+    --error-text: oklch(86% 0.11 42);
+    --info-wash: oklch(66% 0.04 225 / 0.28);
+    --info-mud: oklch(78% 0.03 225 / 0.2);
+    --info-text: oklch(86% 0.04 225);
+    --shadow-action: 0 4px 12px -2px oklch(56% 0.22 29 / 0.35);
+  }
+}
