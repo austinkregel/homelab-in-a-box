@@ -4,6 +4,7 @@ defmodule HomelabWeb.SpaceLive do
   alias Homelab.Tenants
   alias Homelab.Deployments
   alias Homelab.Deployments.Access
+  alias HomelabWeb.DeploymentLifecycle
   alias HomelabWeb.DeploymentLive.Components, as: DeploymentComponents
 
   # The order the header states its counts in.
@@ -30,6 +31,7 @@ defmodule HomelabWeb.SpaceLive do
           |> assign(:deployments, deployments)
           |> assign(:counts, counts)
           |> assign(:editing, false)
+          |> DeploymentLifecycle.init()
 
         {:ok, socket}
 
@@ -42,17 +44,18 @@ defmodule HomelabWeb.SpaceLive do
   end
 
   @impl true
-  def handle_info(:refresh, socket) do
+  def handle_info(:refresh, socket), do: {:noreply, load_deployments(socket)}
+
+  defp load_deployments(socket) do
     deployments = Deployments.list_deployments_for_tenant(socket.assigns.space.id)
 
     counts =
       Enum.group_by(deployments, & &1.status)
       |> Map.new(fn {status, deps} -> {status, length(deps)} end)
 
-    {:noreply,
-     socket
-     |> assign(:deployments, deployments)
-     |> assign(:counts, counts)}
+    socket
+    |> assign(:deployments, deployments)
+    |> assign(:counts, counts)
   end
 
   @impl true
@@ -109,37 +112,18 @@ defmodule HomelabWeb.SpaceLive do
     end
   end
 
-  def handle_event("stop", %{"id" => id}, socket) do
-    deployment = Deployments.get_deployment!(String.to_integer(id))
+  def handle_event("stop", %{"id" => id}, socket), do: act(socket, id, :stop)
+  def handle_event("start", %{"id" => id}, socket), do: act(socket, id, :start)
+  def handle_event("restart", %{"id" => id}, socket), do: act(socket, id, :restart)
 
-    case Deployments.stop_deployment(deployment) do
-      {:ok, _} -> {:noreply, put_flash(socket, :info, "#{deployment.app_template.name} stopped.")}
-      {:error, _} -> {:noreply, put_flash(socket, :error, "Failed to stop.")}
-    end
+  @impl true
+  def handle_async({DeploymentLifecycle, _id} = key, result, socket) do
+    {:noreply, socket |> DeploymentLifecycle.finish(key, result) |> load_deployments()}
   end
 
-  def handle_event("start", %{"id" => id}, socket) do
+  defp act(socket, id, action) do
     deployment = Deployments.get_deployment!(String.to_integer(id))
-
-    case Deployments.start_deployment(deployment) do
-      {:ok, _} ->
-        {:noreply, put_flash(socket, :info, "#{deployment.app_template.name} starting.")}
-
-      {:error, _} ->
-        {:noreply, put_flash(socket, :error, "Failed to start.")}
-    end
-  end
-
-  def handle_event("restart", %{"id" => id}, socket) do
-    deployment = Deployments.get_deployment!(String.to_integer(id))
-
-    case Deployments.restart_deployment(deployment) do
-      {:ok, _} ->
-        {:noreply, put_flash(socket, :info, "#{deployment.app_template.name} restarting.")}
-
-      {:error, _} ->
-        {:noreply, put_flash(socket, :error, "Failed to restart.")}
-    end
+    {:noreply, DeploymentLifecycle.run(socket, deployment, action)}
   end
 
   @impl true
@@ -260,8 +244,9 @@ defmodule HomelabWeb.SpaceLive do
                 icon="hero-play-mini"
                 on_click="start"
                 phx-value-id={deployment.id}
+                disabled={DeploymentLifecycle.busy?(@lifecycle_pending, deployment.id)}
               >
-                Start
+                {DeploymentLifecycle.label(@lifecycle_pending, deployment.id, :start, "Start")}
               </:item>
               <:item
                 :if={deployment.status == :running}
@@ -269,8 +254,9 @@ defmodule HomelabWeb.SpaceLive do
                 icon="hero-stop-mini"
                 on_click="stop"
                 phx-value-id={deployment.id}
+                disabled={DeploymentLifecycle.busy?(@lifecycle_pending, deployment.id)}
               >
-                Stop
+                {DeploymentLifecycle.label(@lifecycle_pending, deployment.id, :stop, "Stop")}
               </:item>
               <:item
                 :if={deployment.status == :running && deployment.external_id}
@@ -278,8 +264,9 @@ defmodule HomelabWeb.SpaceLive do
                 icon="hero-arrow-path-mini"
                 on_click="restart"
                 phx-value-id={deployment.id}
+                disabled={DeploymentLifecycle.busy?(@lifecycle_pending, deployment.id)}
               >
-                Restart
+                {DeploymentLifecycle.label(@lifecycle_pending, deployment.id, :restart, "Restart")}
               </:item>
               <:item
                 id={"app-#{deployment.id}-details"}

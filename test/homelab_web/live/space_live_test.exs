@@ -131,7 +131,8 @@ defmodule HomelabWeb.SpaceLiveTest do
       |> stub(:undeploy, fn _spec -> :ok end)
 
       {:ok, view, _html} = live(conn, ~p"/spaces/#{tenant.id}")
-      html = render_click(view, "stop", %{"id" => to_string(dep.id)})
+      render_click(view, "stop", %{"id" => to_string(dep.id)})
+      html = render_async(view)
       assert html =~ "stopped"
     end
 
@@ -143,7 +144,8 @@ defmodule HomelabWeb.SpaceLiveTest do
       |> stub(:create_record, fn _zone, _record -> {:ok, %{id: "rec_1"}} end)
 
       {:ok, view, _html} = live(conn, ~p"/spaces/#{tenant.id}")
-      html = render_click(view, "start", %{"id" => to_string(dep.id)})
+      render_click(view, "start", %{"id" => to_string(dep.id)})
+      html = render_async(view)
       assert html =~ "starting" or html =~ dep.app_template.name
     end
 
@@ -152,8 +154,9 @@ defmodule HomelabWeb.SpaceLiveTest do
       |> stub(:restart, fn _dep -> :ok end)
 
       {:ok, view, _html} = live(conn, ~p"/spaces/#{tenant.id}")
-      html = render_click(view, "restart", %{"id" => to_string(dep.id)})
-      assert html =~ "restarting"
+      render_click(view, "restart", %{"id" => to_string(dep.id)})
+      html = render_async(view)
+      assert html =~ "restarted"
     end
   end
 
@@ -261,7 +264,8 @@ defmodule HomelabWeb.SpaceLiveTest do
       |> stub(:undeploy, fn _spec -> {:error, "failed to stop"} end)
 
       {:ok, view, _html} = live(conn, ~p"/spaces/#{tenant.id}")
-      html = render_click(view, "stop", %{"id" => to_string(dep.id)})
+      render_click(view, "stop", %{"id" => to_string(dep.id)})
+      html = render_async(view)
       assert html =~ "stopped"
     end
   end
@@ -284,8 +288,10 @@ defmodule HomelabWeb.SpaceLiveTest do
       |> stub(:restart, fn _dep -> {:error, "failed to restart"} end)
 
       {:ok, view, _html} = live(conn, ~p"/spaces/#{tenant.id}")
-      html = render_click(view, "restart", %{"id" => to_string(dep.id)})
+      render_click(view, "restart", %{"id" => to_string(dep.id)})
+      html = render_async(view)
       assert html =~ "Failed to restart"
+      assert html =~ "failed to restart"
     end
   end
 
@@ -367,7 +373,8 @@ defmodule HomelabWeb.SpaceLiveTest do
       |> stub(:create_record, fn _zone, _record -> {:ok, %{id: "r1"}} end)
 
       {:ok, view, _html} = live(conn, ~p"/spaces/#{tenant.id}")
-      html = render_click(view, "start", %{"id" => to_string(stopped.id)})
+      render_click(view, "start", %{"id" => to_string(stopped.id)})
+      html = render_async(view)
       assert html =~ "starting" or html =~ stopped.app_template.name
     end
   end

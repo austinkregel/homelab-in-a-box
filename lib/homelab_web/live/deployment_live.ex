@@ -17,6 +17,7 @@ defmodule HomelabWeb.DeploymentLive do
   alias Homelab.Storage
   alias Homelab.System.TraefikMetrics
   alias Homelab.Telemetry
+  alias HomelabWeb.DeploymentLifecycle
   alias HomelabWeb.RouteAccess
   alias HomelabWeb.SecretReveal
 
@@ -117,6 +118,7 @@ defmodule HomelabWeb.DeploymentLive do
       |> assign(:driving_release, nil)
       |> assign(:step_subjects, %{})
       |> assign(:tls, :idle)
+      |> DeploymentLifecycle.init()
 
     {:ok, socket}
   end
@@ -361,6 +363,20 @@ defmodule HomelabWeb.DeploymentLive do
   # free-text field beside it still works.
   def handle_async(:available_tags, {:exit, reason}, socket) do
     {:noreply, assign(socket, :available_tags, {:error, {:exit, reason}})}
+  end
+
+  def handle_async({DeploymentLifecycle, id} = key, result, socket) do
+    socket = DeploymentLifecycle.finish(socket, key, result)
+
+    if socket.assigns.deployment.id == id do
+      {:noreply,
+       socket
+       |> assign(:deployment, Deployments.get_deployment!(id))
+       |> assign_releases()
+       |> assign_derived()}
+    else
+      {:noreply, socket}
+    end
   end
 
   @impl true
@@ -781,41 +797,14 @@ defmodule HomelabWeb.DeploymentLive do
     end
   end
 
-  def handle_event("stop", _params, socket) do
-    case Deployments.stop_deployment(socket.assigns.deployment) do
-      {:ok, updated} ->
-        {:noreply,
-         socket
-         |> assign(:deployment, updated)
-         |> put_flash(:info, "Deployment stopped.")}
+  def handle_event("stop", _params, socket),
+    do: {:noreply, DeploymentLifecycle.run(socket, socket.assigns.deployment, :stop)}
 
-      {:error, _} ->
-        {:noreply, put_flash(socket, :error, "Failed to stop deployment.")}
-    end
-  end
+  def handle_event("start", _params, socket),
+    do: {:noreply, DeploymentLifecycle.run(socket, socket.assigns.deployment, :start)}
 
-  def handle_event("start", _params, socket) do
-    case Deployments.start_deployment(socket.assigns.deployment) do
-      {:ok, updated} ->
-        {:noreply,
-         socket
-         |> assign(:deployment, updated)
-         |> put_flash(:info, "Deployment started.")}
-
-      {:error, _} ->
-        {:noreply, put_flash(socket, :error, "Failed to start deployment.")}
-    end
-  end
-
-  def handle_event("restart", _params, socket) do
-    case Deployments.restart_deployment(socket.assigns.deployment) do
-      {:ok, _} ->
-        {:noreply, put_flash(socket, :info, "Deployment restarting.")}
-
-      {:error, _} ->
-        {:noreply, put_flash(socket, :error, "Failed to restart deployment.")}
-    end
-  end
+  def handle_event("restart", _params, socket),
+    do: {:noreply, DeploymentLifecycle.run(socket, socket.assigns.deployment, :restart)}
 
   def handle_event("redeploy", _params, socket) do
     case Deployments.redeploy(socket.assigns.deployment) do
@@ -1113,6 +1102,7 @@ defmodule HomelabWeb.DeploymentLive do
           tls={@tls}
           readiness={@readiness}
           resource_stats={@resource_stats}
+          lifecycle_pending={@lifecycle_pending}
         />
 
         <TopologyTab.tab

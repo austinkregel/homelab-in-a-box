@@ -71,11 +71,12 @@ defmodule Homelab.Infrastructure.GpuFacts do
   @doc """
   Checks a GPU request against the SWARM cluster before we deploy it.
 
-  Returns `:ok`, or `{:error, message}` naming the exact `daemon.json` change that
-  would make it schedulable. A probe failure (daemon unreachable) is NOT fatal: we
-  do not block a deploy because we could not ask. The task would then hang, which
-  is the status quo — refusing on a failed probe would turn a transient socket blip
-  into an outage.
+  Returns `:ok`, `{:error, message}` naming the exact `daemon.json` change that would
+  make it schedulable, or `{:error, {:gpu_check_failed, reason}}` when the nodes could
+  not be read. An unchecked request is refused like an unschedulable one: Swarm accepts
+  either and leaves the task `pending` with the app down (an update stops the old task
+  first). The refusal comes before the pull and before any service is touched, so what
+  is running keeps running.
   """
   def preflight_swarm(nil), do: :ok
 
@@ -89,9 +90,8 @@ defmodule Homelab.Infrastructure.GpuFacts do
           do: :ok,
           else: {:error, kind_mismatch_message(kind, kinds)}
 
-      # Could not ask. Do not block on a question we failed to pose.
-      {:error, _reason} ->
-        :ok
+      {:error, reason} ->
+        {:error, {:gpu_check_failed, reason}}
     end
   end
 
