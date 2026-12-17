@@ -5,6 +5,9 @@ defmodule Homelab.Services.MetricsCollector do
   metrics in state for retrieval via get_latest/0, and persists each snapshot
   into the `metric_samples` time-series table (Homelab.Telemetry) so the UI can
   render trends. Old samples are pruned on a slow schedule.
+
+  A snapshot carries Traefik's scrape under `:traefik`, or, when the scrape
+  failed, the reason under `:traefik_error` instead.
   """
 
   use GenServer
@@ -27,6 +30,27 @@ defmodule Homelab.Services.MetricsCollector do
     GenServer.call(__MODULE__, :get_latest)
   end
 
+  @doc """
+  The latest snapshot as `{:ok, snapshot}`, `{:ok, nil}` before the first poll has
+  finished, or `{:error, reason}` when the collector could not answer: `:noproc` when
+  it is not running, `:timeout` when it did not answer in time, or the reason it
+  stopped while answering. `error_message/1` says which, for people.
+  """
+  def fetch_latest do
+    {:ok, get_latest()}
+  catch
+    :exit, {reason, {GenServer, :call, _args}} -> {:error, reason}
+  end
+
+  @doc "Why `fetch_latest/0` got no answer, in a sentence."
+  def error_message(:noproc), do: "The metrics collector is not running."
+
+  def error_message(:timeout),
+    do: "The metrics collector did not answer within 5 seconds."
+
+  def error_message(reason),
+    do: "The metrics collector stopped while answering: #{Exception.format_exit(reason)}"
+
   @impl true
   def init(_opts) do
     schedule_poll()
@@ -38,13 +62,13 @@ defmodule Homelab.Services.MetricsCollector do
   def handle_info(:poll, _state) do
     metrics = Homelab.System.Metrics.collect()
 
-    traefik_metrics =
+    # A failed scrape leaves `:traefik` out and says why under `:traefik_error`, so no
+    # reader takes it for a Traefik that has served nothing.
+    combined =
       case Homelab.System.TraefikMetrics.collect() do
-        {:ok, data} -> data
-        {:error, _} -> %{}
+        {:ok, data} -> Map.put(metrics, :traefik, data)
+        {:error, reason} -> Map.put(metrics, :traefik_error, reason)
       end
-
-    combined = Map.put(metrics, :traefik, traefik_metrics)
 
     # Persist before broadcasting so a subscriber that reloads series on the
     # broadcast sees this tick's sample already written.

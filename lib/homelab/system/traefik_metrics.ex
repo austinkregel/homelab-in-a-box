@@ -62,6 +62,13 @@ defmodule Homelab.System.TraefikMetrics do
     end
   end
 
+  @doc "Why `collect/0` failed, in a sentence."
+  def error_message({:http_error, status}),
+    do: "Traefik answered HTTP #{status} at #{metrics_url()}."
+
+  def error_message({:connection_error, exception}),
+    do: "Could not connect to Traefik at #{metrics_url()}: #{Exception.message(exception)}."
+
   @doc """
   Stats for one service, by bare or provider-qualified name.
 
