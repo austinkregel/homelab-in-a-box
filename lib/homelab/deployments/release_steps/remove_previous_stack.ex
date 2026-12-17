@@ -59,6 +59,10 @@ defmodule Homelab.Deployments.ReleaseSteps.RemovePreviousStack do
     end)
     |> Enum.reduce_while(:ok, fn {step, records}, :ok ->
       case remove_all(Enum.reverse(records)) do
+        # Not under a lease: the step is another release's failed step, which its own
+        # runner never writes again; this is also called outside any release (the
+        # deployment's standalone deploy); and it records containers this call has just
+        # removed, which stays true whoever writes it.
         :ok ->
           _ = Releases.record_step_handle(step, %{"removed" => Enum.map(records, & &1["id"])})
           {:cont, :ok}

@@ -56,13 +56,13 @@ defmodule Homelab.Deployments.ReleaseSteps.SetAsideStack do
   @final [:completed, :compensated, :failed]
 
   @impl true
-  def run(step, _ctx) do
+  def run(step, ctx) do
     members = Enum.map(step.resource_handle["deployment_ids"], &Deployments.get_deployment!/1)
     donor = hd(members)
 
     with :ok <- check_specs(members, donor),
          :ok <- RemovePreviousStack.remove_left_behind(Enum.map(members, & &1.id)),
-         {:ok, handle} <- record(step, members),
+         {:ok, handle} <- record(step, members, ctx),
          :ok <- set_aside_all(handle) do
       {:ok, handle}
     end
@@ -91,10 +91,10 @@ defmodule Homelab.Deployments.ReleaseSteps.SetAsideStack do
 
   # A re-run after a crash keeps what the first attempt recorded: by then the containers
   # may already be stopped, renamed and stripped of their restart policy.
-  defp record(%{resource_handle: %{"rows" => _, "set_aside" => _} = handle}, _members),
+  defp record(%{resource_handle: %{"rows" => _, "set_aside" => _} = handle}, _members, _ctx),
     do: {:ok, Map.take(handle, ["deployment_ids", "rows", "set_aside"])}
 
-  defp record(step, members) do
+  defp record(step, members, ctx) do
     with {:ok, records} <- read_records(members) do
       handle = %{
         "deployment_ids" => Enum.map(members, & &1.id),
@@ -102,7 +102,7 @@ defmodule Homelab.Deployments.ReleaseSteps.SetAsideStack do
         "set_aside" => records
       }
 
-      _ = Releases.record_step_handle(step, handle)
+      _ = Releases.record_step_handle(step, handle, lease: ctx[:lease_owner])
       {:ok, handle}
     end
   end
