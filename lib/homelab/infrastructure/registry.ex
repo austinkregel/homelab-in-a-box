@@ -18,6 +18,7 @@ defmodule Homelab.Infrastructure.Registry do
   alias Homelab.Config
   alias Homelab.Docker.Client
   alias Homelab.Infrastructure
+  alias Homelab.Infrastructure.CertResolver
   alias Homelab.Infrastructure.Htpasswd
 
   @registry_name "homelab-registry"
@@ -211,8 +212,9 @@ defmodule Homelab.Infrastructure.Registry do
   end
 
   # Traefik Docker-provider routing labels. The wildcard cert covers the host, so
-  # only the router rule/entrypoint/certresolver + service port are needed. The
-  # explicit tls.domains asks Traefik to obtain the wildcard up front.
+  # only the router rule/entrypoint/TLS + service port are needed. The router names the
+  # ACME resolver only while ACME is ready (`CertResolver`), and the explicit
+  # tls.domains then asks Traefik to obtain the wildcard up front.
   defp registry_labels(router, host) do
     base_domain = Config.base_domain()
 
@@ -224,11 +226,11 @@ defmodule Homelab.Infrastructure.Registry do
       "traefik.http.routers.#{router}.rule" => "Host(`#{host}`)",
       "traefik.http.routers.#{router}.entrypoints" => "websecure",
       "traefik.http.routers.#{router}.tls" => "true",
-      "traefik.http.routers.#{router}.tls.certresolver" => "letsencrypt",
       "traefik.http.routers.#{router}.tls.domains[0].main" => base_domain,
       "traefik.http.routers.#{router}.tls.domains[0].sans" => "*.#{base_domain}",
       "traefik.http.services.#{router}.loadbalancer.server.port" => "5000"
     }
+    |> CertResolver.name_on_tls_routers()
   end
 
   # Uncompressed tar with a single `htpasswd` entry (the archive endpoint wants a
