@@ -820,64 +820,10 @@ defmodule HomelabWeb.DashboardLive do
     traefik = get_in(assigns.metrics || %{}, [:traefik]) || %{}
     has_traffic = map_size(traefik) > 0
 
-    summary =
-      if has_traffic do
-        Enum.reduce(traefik, %{requests: 0, bytes_in: 0, bytes_out: 0, errors: 0}, fn {_svc,
-                                                                                       stats},
-                                                                                      acc ->
-          %{
-            requests: acc.requests + (stats.requests_total || 0),
-            bytes_in: acc.bytes_in + (stats.requests_bytes_total || 0),
-            bytes_out: acc.bytes_out + (stats.responses_bytes_total || 0),
-            errors: acc.errors + (stats.error_count || 0)
-          }
-        end)
-      else
-        nil
-      end
-
-    per_deployment =
-      if has_traffic do
-        assigns.deployments
-        |> Enum.filter(&(&1.domain && &1.domain != ""))
-        |> Enum.map(fn d ->
-          svc_key = sanitize_domain_key(d.domain)
-          stats = find_service_stats(traefik, svc_key)
-          %{id: d.id, name: d.app_template.name, domain: d.domain, stats: stats}
-        end)
-        |> Enum.filter(fn d -> d.stats.requests_total > 0 end)
-      else
-        []
-      end
-
     rows =
-      if has_traffic do
-        Enum.map(per_deployment, fn d ->
-          %{
-            id: "dashboard-traffic-#{d.id}",
-            total?: false,
-            name: d.name,
-            domain: d.domain,
-            requests: d.stats.requests_total,
-            bytes_in: d.stats.requests_bytes_total,
-            bytes_out: d.stats.responses_bytes_total,
-            errors: d.stats.error_count
-          }
-        end) ++
-          [
-            # The summary sums every service Traefik meters, including routes that are
-            # not deployments (such as this app's own), so it is not a total of the
-            # rows above it.
-            Map.merge(summary, %{
-              id: "dashboard-traffic-total",
-              total?: true,
-              name: "All services",
-              domain: nil
-            })
-          ]
-      else
-        []
-      end
+      if has_traffic,
+        do: deployment_traffic_rows(traefik, assigns.deployments) ++ [traffic_total(traefik)],
+        else: []
 
     assigns =
       assigns
@@ -911,6 +857,48 @@ defmodule HomelabWeb.DashboardLive do
       </.table_well>
     </section>
     """
+  end
+
+  # One row per deployment with a domain that Traefik has counted requests for.
+  defp deployment_traffic_rows(traefik, deployments) do
+    deployments
+    |> Enum.filter(&(&1.domain && &1.domain != ""))
+    |> Enum.map(fn d -> {d, find_service_stats(traefik, sanitize_domain_key(d.domain))} end)
+    |> Enum.filter(fn {_d, stats} -> stats.requests_total > 0 end)
+    |> Enum.map(fn {d, stats} ->
+      %{
+        id: "dashboard-traffic-#{d.id}",
+        total?: false,
+        name: d.app_template.name,
+        domain: d.domain,
+        requests: stats.requests_total,
+        bytes_in: stats.requests_bytes_total,
+        bytes_out: stats.responses_bytes_total,
+        errors: stats.error_count
+      }
+    end)
+  end
+
+  # The total sums every service Traefik meters, including routes that are not
+  # deployments (such as this app's own), so it is not a total of the deployment rows.
+  defp traffic_total(traefik) do
+    summary =
+      Enum.reduce(traefik, %{requests: 0, bytes_in: 0, bytes_out: 0, errors: 0}, fn {_svc, stats},
+                                                                                    acc ->
+        %{
+          requests: acc.requests + (stats.requests_total || 0),
+          bytes_in: acc.bytes_in + (stats.requests_bytes_total || 0),
+          bytes_out: acc.bytes_out + (stats.responses_bytes_total || 0),
+          errors: acc.errors + (stats.error_count || 0)
+        }
+      end)
+
+    Map.merge(summary, %{
+      id: "dashboard-traffic-total",
+      total?: true,
+      name: "All services",
+      domain: nil
+    })
   end
 
   defp sanitize_domain_key(domain) do
