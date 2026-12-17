@@ -288,11 +288,10 @@ defmodule Homelab.Config do
   @doc """
   The forward-auth endpoint for `:sso_protected` routes.
 
-  This was hardcoded in TWO places — `SpecBuilder.exposure_middleware_labels/2` (the
-  Docker-label path that production actually uses) and `Gateways.Traefik.build_middlewares/2`
-  (the file-provider path) — naming a host, `authentik-proxy`, that this application
-  never provisions and gave the operator no way to change. Deployed workloads are named
-  `homelab_<tenant>_<app>`, so nothing deployed here could ever answer to it.
+  This was hardcoded in `SpecBuilder.exposure_middleware_labels/2`, naming a host,
+  `authentik-proxy`, that this application never provisions and gave the operator no way
+  to change. Deployed workloads are named `homelab_<tenant>_<app>`, so nothing deployed
+  here could ever answer to it.
 
   Making it a Setting does not make SSO work; it makes it *possible* to point at
   something that does. Traefik fails closed on an unreachable forwardAuth backend

@@ -20,6 +20,12 @@ defmodule HomelabWeb.DomainsLive do
   def mount(_params, _session, socket) do
     tenants = Tenants.list_active_tenants()
 
+    # The ACME notices read the provisioner's last ensure and the ACME email setting.
+    if connected?(socket) do
+      Phoenix.PubSub.subscribe(Homelab.PubSub, GatewayProvisioner.topic())
+      Homelab.Settings.subscribe()
+    end
+
     socket =
       socket
       |> assign(:page_title, "Domains & DNS")
@@ -347,6 +353,16 @@ defmodule HomelabWeb.DomainsLive do
     {:noreply, assign(socket, :syncing, false)}
   end
 
+  def handle_info({:gateway_ensured, result}, socket) do
+    {:noreply, assign_acme_notices(socket, result)}
+  end
+
+  # Every setting change arrives here; both reads are ETS lookups, and an unchanged assign
+  # renders nothing.
+  def handle_info({:setting_changed, _key}, socket) do
+    {:noreply, assign_acme_notices(socket, GatewayProvisioner.last_result())}
+  end
+
   defp end_recheck(socket), do: assign(socket, rechecking: false, recheck_ref: nil)
 
   defp load_all_data(socket) do
@@ -360,26 +376,31 @@ defmodule HomelabWeb.DomainsLive do
         |> Enum.map(&Map.put(&1, :zone_name, zone.name))
       end)
 
-    acme_email_set? = Homelab.Infrastructure.acme_email() != nil
-
     socket
     |> assign(:zones, zones)
     |> assign(:domains, domains)
     |> assign(:tls_tally, Enum.frequencies_by(domains, &tls_tone(tls_state(&1.tls))))
-    |> assign(:acme_email_set?, acme_email_set?)
-    |> assign(:acme_account_error, acme_account_error(acme_email_set?))
+    |> assign_acme_notices(GatewayProvisioner.last_result())
     |> assign(:dns_records, all_records)
     |> assign(:deployments_without_domain, deployments_without_domain)
+  end
+
+  defp assign_acme_notices(socket, last_ensure) do
+    acme_email_set? = Homelab.Infrastructure.acme_email() != nil
+
+    socket
+    |> assign(:acme_email_set?, acme_email_set?)
+    |> assign(:acme_account_error, acme_account_error(acme_email_set?, last_ensure))
   end
 
   # The gateway's last ensure stopped on the account Traefik already holds: while no ACME
   # email is set, `Infrastructure.adopt_registered_acme_email/0` reads it first, and an
   # error there fails the ensure before Traefik is touched. Adoption runs only while no
   # email is set, so once one is, an error left from before describes nothing.
-  defp acme_account_error(true = _acme_email_set?), do: nil
+  defp acme_account_error(true = _acme_email_set?, _last_ensure), do: nil
 
-  defp acme_account_error(false) do
-    case GatewayProvisioner.last_result() do
+  defp acme_account_error(false, last_ensure) do
+    case last_ensure do
       {:error, {kind, _} = error}
       when kind in [:acme_account_unreadable, :acme_account_unparseable] ->
         error

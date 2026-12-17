@@ -73,6 +73,15 @@ defmodule Homelab.Deployments.SpecBuilderTcpRoutesTest do
     spec.labels
   end
 
+  # Routers name the `letsencrypt` resolver only while `Infrastructure.acme_ready?/0`
+  # holds: an ACME email is set, and the base domain resolves (`:dns_readiness_check` is
+  # true in config/test.exs). Seeded into the settings cache, which these DB-free specs
+  # read through `get_cached/2`.
+  defp acme_ready do
+    :ets.insert(:homelab_settings_cache, {"acme_email", "ops@example.com"})
+    on_exit(fn -> :ets.delete(:homelab_settings_cache, "acme_email") end)
+  end
+
   describe "router and service labels" do
     test "a TCP route becomes a HostSNI router pointing at the container port" do
       labels = labels(build_deployment())
@@ -98,6 +107,7 @@ defmodule Homelab.Deployments.SpecBuilderTcpRoutesTest do
     # Without the ALPN option libpq 17 cannot complete a handshake at all: it advertises
     # the `postgresql` protocol and the shared entrypoint offers only h2/http1.1.
     test "the router carries the Postgres ALPN TLS options" do
+      acme_ready()
       labels = labels(build_deployment())
       router = "postgres-media-example-com-5432"
 
@@ -266,6 +276,8 @@ defmodule Homelab.Deployments.SpecBuilderTcpRoutesTest do
     end
 
     test "a host two labels down is not claimed by the wildcard" do
+      acme_ready()
+
       deployment =
         build_deployment(%{tcp_routes: [%{"host" => "db.lab.example.com", "port" => 5432}]})
 

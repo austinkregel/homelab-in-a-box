@@ -995,8 +995,10 @@ defmodule Homelab.Infrastructure do
   # resolver or a stored certificate is due for renewal, and it registers BEFORE it checks
   # that a challenge is configured, with whatever `acme.email` it was given, empty
   # included (`pkg/provider/acme/provider.go`, `getClient` and `initAccount`, v3.6.25).
-  # Every routed deployment's labels name `letsencrypt`, so a resolver defined while held
-  # back is an account registered with no contact, again on every attempt.
+  # A deployment's routers name `letsencrypt` when it is deployed while ACME is ready
+  # (`SpecBuilder`), and keep naming it after ACME is held back, because labels are fixed
+  # at container create. So a resolver defined while held back is an account registered
+  # with no contact, again on every attempt.
   defp acme_cmd(acme_email) when is_binary(acme_email) do
     # The recursive resolver(s) lego uses for its DNS-01 propagation pre-check.
     # On a DNSSEC-signed zone (e.g. any Cloudflare zone) the provider returns a
