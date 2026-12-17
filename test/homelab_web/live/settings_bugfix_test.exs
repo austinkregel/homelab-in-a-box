@@ -48,16 +48,29 @@ defmodule HomelabWeb.SettingsBugfixTest do
       assert Config.registry_ref_prefix() == "registry.saved.example.test"
     end
 
-    test "with nothing saved it is the placeholder default" do
+    test "a saved base domain wins over HOMELAB_BASE_DOMAIN" do
+      put_env_base_domain("env.example.test")
+      Settings.set("base_domain", "saved.example.test")
+
+      assert Config.base_domain() == "saved.example.test"
+    end
+
+    test "with nothing saved, HOMELAB_BASE_DOMAIN is used" do
+      put_env_base_domain("env.example.test")
+
+      assert Config.base_domain() == "env.example.test"
+    end
+
+    test "with neither, it is the placeholder default" do
+      put_env_base_domain(nil)
+
       assert Config.base_domain() == "homelab.local"
     end
 
-    test "HOMELAB_BASE_DOMAIN, set in the app env, outranks the saved setting" do
-      prev = Application.get_env(:homelab, :base_domain)
-      Application.put_env(:homelab, :base_domain, "env.example.test")
-      on_exit(fn -> Application.put_env(:homelab, :base_domain, prev) end)
-
+    test "clearing the saved one falls back to HOMELAB_BASE_DOMAIN" do
+      put_env_base_domain("env.example.test")
       Settings.set("base_domain", "saved.example.test")
+      Settings.delete("base_domain")
 
       assert Config.base_domain() == "env.example.test"
     end
@@ -387,6 +400,21 @@ defmodule HomelabWeb.SettingsBugfixTest do
       assert has_element?(view, "#registry-status #registry-state-error", "econnrefused")
       refute has_element?(view, "#registry-state", "Running")
     end
+  end
+
+  # HOMELAB_BASE_DOMAIN as config/runtime.exs stores it; `nil` for unset.
+  defp put_env_base_domain(domain) do
+    prev = Application.get_env(:homelab, :env_base_domain)
+
+    if domain,
+      do: Application.put_env(:homelab, :env_base_domain, domain),
+      else: Application.delete_env(:homelab, :env_base_domain)
+
+    on_exit(fn ->
+      if prev,
+        do: Application.put_env(:homelab, :env_base_domain, prev),
+        else: Application.delete_env(:homelab, :env_base_domain)
+    end)
   end
 
   defp inspect_registry(result) do

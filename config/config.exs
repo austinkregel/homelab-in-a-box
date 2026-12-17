@@ -11,9 +11,9 @@ config :homelab,
   ecto_repos: [Homelab.Repo, Homelab.ObanRepo],
   generators: [timestamp_type: :utc_datetime],
   # NOTE: :base_domain is not set here for the same reason as :orchestrator below:
-  # `Config.base_domain/0` reads the application env before the `base_domain` Setting,
-  # so a value here would hide the domain saved in Settings. Only HOMELAB_BASE_DOMAIN
-  # (config/runtime.exs) sets it.
+  # `Config.base_domain/0` reads it before the `base_domain` Setting, so a value here
+  # would hide the domain saved in Settings. It is a test-only override; the
+  # HOMELAB_BASE_DOMAIN fallback lives under :env_base_domain (config/runtime.exs).
   # NOTE: :orchestrator is deliberately NOT set here. `Config.active_driver/2` reads
   # the application env BEFORE Settings, so pinning it would override the operator's
   # choice in Settings → Orchestrator and make that control a no-op — leaving no way
