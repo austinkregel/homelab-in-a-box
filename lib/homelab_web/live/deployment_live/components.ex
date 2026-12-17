@@ -12,40 +12,15 @@ defmodule HomelabWeb.DeploymentLive.Components do
 
   def status_pill(assigns) do
     ~H"""
-    <span class={[
-      "inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1 rounded-full",
-      pill_classes(@status)
-    ]}>
-      <span class={["w-1.5 h-1.5 rounded-full", dot_color(@status)]}></span>
-      {format_status(@status)}
-    </span>
+    <.pill tone={pill_tone(@status)}>{format_status(@status)}</.pill>
     """
   end
 
-  defp pill_classes(:running), do: "bg-success/10 text-success"
-  defp pill_classes(:pending), do: "bg-warning/10 text-warning"
-  defp pill_classes(:deploying), do: "bg-info/10 text-info"
-  defp pill_classes(:failed), do: "bg-error/10 text-error"
-  defp pill_classes(:stopped), do: "bg-base-200 text-base-content/50"
-  defp pill_classes(:removing), do: "bg-error/10 text-error"
-  defp pill_classes(:completed), do: "bg-success/10 text-success"
-  defp pill_classes(:planning), do: "bg-info/10 text-info"
-  defp pill_classes(:provisioning), do: "bg-info/10 text-info"
-  defp pill_classes(:rolling_back), do: "bg-warning/10 text-warning"
-  defp pill_classes(:rolled_back), do: "bg-base-200 text-base-content/50"
-  defp pill_classes(:rollback_failed), do: "bg-error/10 text-error"
-  defp pill_classes(:compensating), do: "bg-warning/10 text-warning"
-  defp pill_classes(:compensated), do: "bg-base-200 text-base-content/50"
-  defp pill_classes(:skipped), do: "bg-base-200 text-base-content/50"
-  defp pill_classes(:superseded), do: "bg-base-200 text-base-content/50"
-  defp pill_classes(_), do: "bg-base-200 text-base-content/50"
-
-  defp dot_color(:running), do: "bg-success"
-  defp dot_color(:pending), do: "bg-warning"
-  defp dot_color(:deploying), do: "bg-info"
-  defp dot_color(:failed), do: "bg-error"
-  defp dot_color(:completed), do: "bg-success"
-  defp dot_color(_), do: "bg-base-content/30"
+  defp pill_tone(status) when status in [:running, :completed], do: "success"
+  defp pill_tone(status) when status in [:deploying, :planning, :provisioning], do: "info"
+  defp pill_tone(status) when status in [:pending, :rolling_back, :compensating], do: "warning"
+  defp pill_tone(status) when status in [:failed, :removing, :rollback_failed], do: "error"
+  defp pill_tone(_status), do: "neutral"
 
   def format_status(:running), do: "Running"
   def format_status(:pending), do: "Pending"
@@ -83,18 +58,15 @@ defmodule HomelabWeb.DeploymentLive.Components do
   def format_bytes(bytes) when is_number(bytes), do: "#{round(bytes)} B"
   def format_bytes(_), do: "—"
 
-  # The interaction half of every action button on this page: the cursor, the press, the
-  # in-flight state. Held in one place because it is the half that was missing — the
-  # buttons carried their colour and nothing else, so a click that enqueued an Oban job
-  # and returned looked exactly like a click that did nothing, on a default arrow cursor.
+  # The in-flight state of an action button on this page, on top of `hl-btn`'s own cursor,
+  # hover and disabled look. Without it a click that enqueued an Oban job and returned
+  # looked exactly like a click that did nothing.
   #
   # `phx-click-loading` is LiveView's own class, applied for as long as the event is
   # unacknowledged (the variant is declared in app.css). It covers the round trip; the
   # release card that appears afterwards covers the work.
   def action_button do
-    "rounded-lg font-medium cursor-pointer transition-all active:scale-[0.97] " <>
-      "phx-click-loading:opacity-60 phx-click-loading:cursor-wait phx-click-loading:scale-[0.97] " <>
-      "disabled:cursor-not-allowed disabled:opacity-50 disabled:active:scale-100"
+    "phx-click-loading:opacity-60 phx-click-loading:cursor-wait"
   end
 
   attr :id, :string, required: true
@@ -114,16 +86,12 @@ defmodule HomelabWeb.DeploymentLive.Components do
       phx-click="redeploy"
       disabled={not can_redeploy?(@release)}
       data-confirm="Re-run the deployment steps for this stack from the start?"
-      class={[
-        action_button(),
-        @size,
-        "shrink-0 inline-flex items-center gap-1.5 bg-primary text-primary-content hover:bg-primary/90"
-      ]}
+      class={["hl-btn hl-btn-primary shrink-0", action_button(), @size]}
     >
       <%= if can_redeploy?(@release) do %>
-        <.icon name="hero-arrow-path" class="size-4" /> Re-run deploy
+        <.icon name="hero-arrow-path" class="hl-icon size-4" /> Re-run deploy
       <% else %>
-        <.icon name="hero-arrow-path" class="size-4 animate-spin" />
+        <span class="hl-spin"><.icon name="hero-arrow-path" class="hl-icon size-4" /></span>
         {release_progress(@release, @subjects)}
       <% end %>
     </button>
