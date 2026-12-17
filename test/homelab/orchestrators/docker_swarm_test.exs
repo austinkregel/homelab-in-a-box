@@ -19,6 +19,7 @@ defmodule Homelab.Orchestrators.DockerSwarmTest do
   import Mox
 
   alias Homelab.Orchestrators.DockerSwarm
+  alias Homelab.SwarmDouble
 
   setup :verify_on_exit!
 
@@ -251,16 +252,18 @@ defmodule Homelab.Orchestrators.DockerSwarmTest do
     test "pulls the image, POSTs /services/create, and returns the new ID" do
       spec = build_spec()
 
-      expect(Homelab.Mocks.DockerClient, :post_stream, fn path, _opts ->
+      expect(Homelab.Mocks.DockerClient, :post_stream, fn path, opts ->
         assert path == "/images/create?fromImage=#{URI.encode(spec.image)}"
-        :ok
+        SwarmDouble.pull().(path, opts)
       end)
 
       expect(Homelab.Mocks.DockerClient, :post, fn "/services/create", body, _opts ->
-        # Body carries the translated service spec.
+        # Body carries the translated service spec, its image pinned to what was pulled.
         assert body["Name"] == spec.service_name
         assert body["Labels"] == spec.labels
-        assert get_in(body, ["TaskTemplate", "ContainerSpec", "Image"]) == spec.image
+
+        assert get_in(body, ["TaskTemplate", "ContainerSpec", "Image"]) ==
+                 spec.image <> "@" <> SwarmDouble.digest()
 
         assert get_in(body, ["TaskTemplate", "ContainerSpec", "Env"]) |> Enum.sort() ==
                  ["NODE_ENV=production", "PORT=8080"]
@@ -285,7 +288,7 @@ defmodule Homelab.Orchestrators.DockerSwarmTest do
 
     test "sets ContainerSpec User when the spec carries one (adopted uid:gid)" do
       test_pid = self()
-      stub(Homelab.Mocks.DockerClient, :post_stream, fn _path, _opts -> :ok end)
+      stub(Homelab.Mocks.DockerClient, :post_stream, SwarmDouble.pull())
 
       expect(Homelab.Mocks.DockerClient, :post, fn "/services/create", body, _opts ->
         send(test_pid, {:create_body, body})
@@ -301,7 +304,7 @@ defmodule Homelab.Orchestrators.DockerSwarmTest do
 
     test "publishes each port under its own transport, defaulting a protocol-less port to tcp" do
       test_pid = self()
-      stub(Homelab.Mocks.DockerClient, :post_stream, fn _path, _opts -> :ok end)
+      stub(Homelab.Mocks.DockerClient, :post_stream, SwarmDouble.pull())
 
       expect(Homelab.Mocks.DockerClient, :post, fn "/services/create", body, _opts ->
         send(test_pid, {:create_body, body})
@@ -351,7 +354,7 @@ defmodule Homelab.Orchestrators.DockerSwarmTest do
       # traefik.* stays OFF the container: Traefik skips a workload that carries both
       # providers' labels, so copying them here would un-route every Swarm service.
       test_pid = self()
-      stub(Homelab.Mocks.DockerClient, :post_stream, fn _path, _opts -> :ok end)
+      stub(Homelab.Mocks.DockerClient, :post_stream, SwarmDouble.pull())
 
       expect(Homelab.Mocks.DockerClient, :post, fn "/services/create", body, _opts ->
         send(test_pid, {:create_body, body})
@@ -388,7 +391,7 @@ defmodule Homelab.Orchestrators.DockerSwarmTest do
       # an unrecognised ContainerSpec key, so the wrong name is a service that starts
       # without the permission it asked for.
       test_pid = self()
-      stub(Homelab.Mocks.DockerClient, :post_stream, fn _path, _opts -> :ok end)
+      stub(Homelab.Mocks.DockerClient, :post_stream, SwarmDouble.pull())
 
       expect(Homelab.Mocks.DockerClient, :post, fn "/services/create", body, _opts ->
         send(test_pid, {:create_body, body})
@@ -418,7 +421,7 @@ defmodule Homelab.Orchestrators.DockerSwarmTest do
     # Traefik and every other tenant's routed workload share.
     test "an Internal-only datastore is NOT attached to the shared ingress network" do
       test_pid = self()
-      stub(Homelab.Mocks.DockerClient, :post_stream, fn _path, _opts -> :ok end)
+      stub(Homelab.Mocks.DockerClient, :post_stream, SwarmDouble.pull())
 
       expect(Homelab.Mocks.DockerClient, :post, fn "/services/create", body, _opts ->
         send(test_pid, {:create_body, body})
@@ -441,7 +444,7 @@ defmodule Homelab.Orchestrators.DockerSwarmTest do
 
     test "a ROUTED workload still joins ingress" do
       test_pid = self()
-      stub(Homelab.Mocks.DockerClient, :post_stream, fn _path, _opts -> :ok end)
+      stub(Homelab.Mocks.DockerClient, :post_stream, SwarmDouble.pull())
 
       expect(Homelab.Mocks.DockerClient, :post, fn "/services/create", body, _opts ->
         send(test_pid, {:create_body, body})
@@ -476,7 +479,7 @@ defmodule Homelab.Orchestrators.DockerSwarmTest do
     end
 
     test "falls back to a lowercase id key when ID is absent" do
-      stub(Homelab.Mocks.DockerClient, :post_stream, fn _path, _opts -> :ok end)
+      stub(Homelab.Mocks.DockerClient, :post_stream, SwarmDouble.pull())
 
       expect(Homelab.Mocks.DockerClient, :post, fn "/services/create", _body, _opts ->
         {:ok, %{"id" => "lower_id"}}
@@ -486,7 +489,7 @@ defmodule Homelab.Orchestrators.DockerSwarmTest do
     end
 
     test "a conflict whose in-place update fails propagates the error" do
-      stub(Homelab.Mocks.DockerClient, :post_stream, fn _path, _opts -> :ok end)
+      stub(Homelab.Mocks.DockerClient, :post_stream, SwarmDouble.pull())
 
       stub(Homelab.Mocks.DockerClient, :get, fn
         "/info", _opts ->
@@ -509,7 +512,7 @@ defmodule Homelab.Orchestrators.DockerSwarmTest do
     end
 
     test "propagates a non-conflict create error" do
-      stub(Homelab.Mocks.DockerClient, :post_stream, fn _path, _opts -> :ok end)
+      stub(Homelab.Mocks.DockerClient, :post_stream, SwarmDouble.pull())
 
       expect(Homelab.Mocks.DockerClient, :post, fn "/services/create", _body, _opts ->
         {:error, {:http_error, 500, %{}}}
@@ -587,7 +590,7 @@ defmodule Homelab.Orchestrators.DockerSwarmTest do
         build_spec()
         |> Map.put(:routing_networks, ["homelab-iab-internal"])
 
-      stub(Homelab.Mocks.DockerClient, :post_stream, fn _path, _opts -> :ok end)
+      stub(Homelab.Mocks.DockerClient, :post_stream, SwarmDouble.pull())
 
       expect(Homelab.Mocks.DockerClient, :post, fn "/services/create", body, _opts ->
         targets =
@@ -611,7 +614,7 @@ defmodule Homelab.Orchestrators.DockerSwarmTest do
         |> Map.put(:network_aliases, ["mysql"])
         |> Map.put(:routing_networks, ["homelab-iab-internal"])
 
-      stub(Homelab.Mocks.DockerClient, :post_stream, fn _path, _opts -> :ok end)
+      stub(Homelab.Mocks.DockerClient, :post_stream, SwarmDouble.pull())
 
       expect(Homelab.Mocks.DockerClient, :post, fn "/services/create", body, _opts ->
         assert get_in(body, ["TaskTemplate", "Networks"]) == [%{"Target" => "host"}]
@@ -631,7 +634,7 @@ defmodule Homelab.Orchestrators.DockerSwarmTest do
         {:ok, %{"Swarm" => %{"LocalNodeState" => "active", "ControlAvailable" => true}}}
       end)
 
-      stub(Homelab.Mocks.DockerClient, :post_stream, fn _path, _opts -> :ok end)
+      stub(Homelab.Mocks.DockerClient, :post_stream, SwarmDouble.pull())
 
       stub(Homelab.Mocks.DockerClient, :post, fn
         "/networks/create", body, _opts ->
@@ -658,7 +661,7 @@ defmodule Homelab.Orchestrators.DockerSwarmTest do
           {:error, {:not_found, %{}}}
       end)
 
-      stub(Homelab.Mocks.DockerClient, :post_stream, fn _path, _opts -> :ok end)
+      stub(Homelab.Mocks.DockerClient, :post_stream, SwarmDouble.pull())
 
       stub(Homelab.Mocks.DockerClient, :post, fn
         "/networks/create", body, _opts ->
@@ -694,7 +697,7 @@ defmodule Homelab.Orchestrators.DockerSwarmTest do
           {:ok, %{"Driver" => "bridge", "Containers" => %{"abc" => %{"Name" => "legacy-app"}}}}
       end)
 
-      stub(Homelab.Mocks.DockerClient, :post_stream, fn _path, _opts -> :ok end)
+      stub(Homelab.Mocks.DockerClient, :post_stream, SwarmDouble.pull())
 
       # Recreating would disconnect a running container, so the deploy stops instead.
       stub(Homelab.Mocks.DockerClient, :delete, fn path, _opts ->
@@ -711,7 +714,7 @@ defmodule Homelab.Orchestrators.DockerSwarmTest do
       test_pid = self()
       spec = build_spec() |> put_in([:labels, "traefik.enable"], "true")
 
-      stub(Homelab.Mocks.DockerClient, :post_stream, fn _path, _opts -> :ok end)
+      stub(Homelab.Mocks.DockerClient, :post_stream, SwarmDouble.pull())
 
       stub(Homelab.Mocks.DockerClient, :get, fn
         "/info", _opts ->
@@ -725,8 +728,12 @@ defmodule Homelab.Orchestrators.DockerSwarmTest do
            %{
              "ID" => "svc_existing",
              "Version" => %{"Index" => 11},
-             "UpdateStatus" => %{"State" => "completed"}
+             "PreviousSpec" => %{},
+             "UpdateStatus" => completed_status()
            }}
+
+        "/tasks?" <> _, _opts ->
+          {:ok, [running_task()]}
       end)
 
       stub(Homelab.Mocks.DockerClient, :post, fn
@@ -747,7 +754,9 @@ defmodule Homelab.Orchestrators.DockerSwarmTest do
       # And it must carry the CURRENT spec: a redeploy exists to change something, and
       # the labels are precisely what a Traefik-label fix needs rewritten.
       assert body["Labels"] == spec.labels
-      assert get_in(body, ["TaskTemplate", "ContainerSpec", "Image"]) == spec.image
+
+      assert get_in(body, ["TaskTemplate", "ContainerSpec", "Image"]) ==
+               spec.image <> "@" <> SwarmDouble.digest()
     end
 
     test "recreates a leftover EMPTY bridge network as an overlay" do
@@ -762,7 +771,7 @@ defmodule Homelab.Orchestrators.DockerSwarmTest do
           {:ok, %{"Driver" => "bridge", "Containers" => %{}}}
       end)
 
-      stub(Homelab.Mocks.DockerClient, :post_stream, fn _path, _opts -> :ok end)
+      stub(Homelab.Mocks.DockerClient, :post_stream, SwarmDouble.pull())
 
       stub(Homelab.Mocks.DockerClient, :delete, fn path, _opts ->
         send(test_pid, {:deleted, path})
@@ -852,17 +861,22 @@ defmodule Homelab.Orchestrators.DockerSwarmTest do
 
   describe "restart/1 (mocked daemon)" do
     test "increments ForceUpdate and POSTs the existing Spec at the current version" do
-      stub(Homelab.Mocks.DockerClient, :get, fn "/services/svc1", _opts ->
-        {:ok,
-         %{
-           "ID" => "svc1",
-           "UpdateStatus" => %{"State" => "completed"},
-           "Version" => %{"Index" => 7},
-           "Spec" => %{
-             "Name" => "svc1",
-             "TaskTemplate" => %{"ForceUpdate" => 2}
-           }
-         }}
+      stub(Homelab.Mocks.DockerClient, :get, fn
+        "/services/svc1", _opts ->
+          {:ok,
+           %{
+             "ID" => "svc1",
+             "UpdateStatus" => completed_status(),
+             "PreviousSpec" => %{},
+             "Version" => %{"Index" => 7},
+             "Spec" => %{
+               "Name" => "svc1",
+               "TaskTemplate" => %{"ForceUpdate" => 2}
+             }
+           }}
+
+        "/tasks?" <> _, _opts ->
+          {:ok, [running_task()]}
       end)
 
       expect(Homelab.Mocks.DockerClient, :post, fn path, body, _opts ->
@@ -875,14 +889,19 @@ defmodule Homelab.Orchestrators.DockerSwarmTest do
     end
 
     test "defaults ForceUpdate to 1 when none is present" do
-      stub(Homelab.Mocks.DockerClient, :get, fn _path, _opts ->
-        {:ok,
-         %{
-           "ID" => "svc1",
-           "UpdateStatus" => %{"State" => "completed"},
-           "Version" => %{"Index" => 1},
-           "Spec" => %{"Name" => "svc1", "TaskTemplate" => %{}}
-         }}
+      stub(Homelab.Mocks.DockerClient, :get, fn
+        "/tasks?" <> _, _opts ->
+          {:ok, [running_task()]}
+
+        _path, _opts ->
+          {:ok,
+           %{
+             "ID" => "svc1",
+             "UpdateStatus" => completed_status(),
+             "PreviousSpec" => %{},
+             "Version" => %{"Index" => 1},
+             "Spec" => %{"Name" => "svc1", "TaskTemplate" => %{}}
+           }}
       end)
 
       expect(Homelab.Mocks.DockerClient, :post, fn _path, body, _opts ->
@@ -970,6 +989,16 @@ defmodule Homelab.Orchestrators.DockerSwarmTest do
       "Status" => %{"State" => state}
     }
   end
+
+  # An update Swarm completed, and the task it started on the new spec, running.
+  defp completed_status,
+    do: %{
+      "State" => "completed",
+      "Message" => "update completed",
+      "StartedAt" => "2026-12-17T20:00:00Z"
+    }
+
+  defp running_task, do: Map.put(task("running", "running", "2026-12-17T20:00:01Z"), "Slot", 1)
 
   defp daemon(service, tasks) do
     stub(Homelab.Mocks.DockerClient, :get, fn
@@ -1337,7 +1366,7 @@ defmodule Homelab.Orchestrators.DockerSwarmTest do
   defp create_body_for(spec) do
     test_pid = self()
     stub(Homelab.Mocks.DockerClient, :get, fn _path, _opts -> {:ok, %{}} end)
-    stub(Homelab.Mocks.DockerClient, :post_stream, fn _path, _opts -> :ok end)
+    stub(Homelab.Mocks.DockerClient, :post_stream, SwarmDouble.pull())
 
     stub(Homelab.Mocks.DockerClient, :post, fn
       "/services/create", body, _opts ->

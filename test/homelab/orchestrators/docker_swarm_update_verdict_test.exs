@@ -138,7 +138,10 @@ defmodule Homelab.Orchestrators.DockerSwarmUpdateVerdictTest do
 
   describe "what the update asks Swarm for" do
     test "stop the old task first, and roll back to it, stopping first, if the new one fails" do
-      swarm = start_swarm([frame(status("completed", "update completed"), [], [])])
+      swarm =
+        start_swarm([
+          frame(status("completed", "update completed"), [new("t-new", "running")], ["t-new"])
+        ])
 
       spec = Map.put(spec(), :health_check, %{"Test" => ["CMD-SHELL", "true"]})
       assert {:ok, "svc1"} = DockerSwarm.deploy(spec)
@@ -160,7 +163,7 @@ defmodule Homelab.Orchestrators.DockerSwarmUpdateVerdictTest do
         %{posted: [], frames: frames, frame: nil}
       end)
 
-    stub(Homelab.Mocks.DockerClient, :post_stream, fn _path, _opts -> :ok end)
+    stub(Homelab.Mocks.DockerClient, :post_stream, Homelab.SwarmDouble.pull())
 
     stub(Homelab.Mocks.DockerClient, :post, fn
       "/services/create", _body, _opts ->
@@ -203,7 +206,10 @@ defmodule Homelab.Orchestrators.DockerSwarmUpdateVerdictTest do
   end
 
   defp frame_service(:unreachable), do: {:error, {:connection_error, :econnrefused}}
-  defp frame_service(frame), do: {:ok, service(frame.status)}
+  # Posting an update keeps the spec it replaced as `PreviousSpec` (swarmkit
+  # manager/controlapi/service.go, UpdateService).
+  defp frame_service(frame),
+    do: {:ok, Map.put(service(frame.status), "PreviousSpec", %{"Name" => "myapp"})}
 
   defp read_tasks(swarm, filters) do
     %{tasks: tasks, current: current} = Agent.get(swarm, & &1.frame)

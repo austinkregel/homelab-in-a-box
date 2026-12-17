@@ -16,6 +16,13 @@ defmodule Homelab.Behaviours.DockerClient do
   @callback get(path, opts) :: {:ok, term()} | {:error, term()}
   @callback post(path, body, opts) :: {:ok, term()} | {:error, term()}
   @callback delete(path, opts) :: {:ok, term()} | {:error, term()}
+
+  @doc """
+  POSTs to an endpoint that answers with a progress stream (an image pull) and returns
+  once the stream ends. With `on_event: fun` in `opts`, each decoded progress event is
+  handed to `fun`, and an event carrying `"error"` fails the call with
+  `{:error, {:pull_failed, message}}`.
+  """
   @callback post_stream(path, opts) :: :ok | {:error, term()}
   @callback stream_events(filters :: map(), opts) :: {:ok, term()} | {:error, term()}
 

@@ -128,26 +128,33 @@ defmodule Homelab.Orchestrators.DockerSwarmDaemonTest do
     end
   end
 
-  # What the call returned must be the verdict Swarm has recorded by then.
+  # The update's task exits 3, so Swarm rolls the update back, and the call reports that
+  # with why the new task failed, once the previous spec runs again.
   #
-  # Swarm does not always roll back an update whose new task failed: on docker 27.5.1 it
-  # recorded "update completed" in some runs of this very scenario, after placing a fresh
-  # task on the new spec (which runs, the poison being spent). Either way the call says
-  # what Swarm decided, and a rollback is reported with why the new task failed.
-  defp assert_swarm_verdict(id, result) do
-    assert {:ok, %{"UpdateStatus" => status}} = Client.get("/services/#{id}")
+  # On docker 27.5.1 Swarm records some of these rollbacks as "update completed" (see
+  # `DockerSwarm`'s `confirm_completed/3`): the service then holds the previous spec and
+  # no `PreviousSpec`. Either way the update failed.
+  defp assert_rolled_back(id, result) do
+    assert {:error, {:update_rolled_back, ^id, [_ | _] = reasons}} = result
+    assert Enum.all?(reasons, &(&1 =~ "failed: task: non-zero exit (3)")), inspect(reasons)
 
-    case status["State"] do
-      "rollback_completed" ->
-        assert {:error, {:update_rolled_back, ^id, [_ | _] = reasons}} = result
-        assert Enum.all?(reasons, &(&1 =~ "failed: task: non-zero exit (3)")), inspect(reasons)
+    assert {:ok, %{"UpdateStatus" => %{"State" => state}} = service} =
+             Client.get("/services/#{id}")
 
-      "completed" ->
-        assert result == {:ok, id}
-    end
+    assert state in ["rollback_completed", "completed"]
+    assert service["PreviousSpec"] == nil
+
+    assert {:ok, tasks} =
+             Client.get(
+               "/tasks?filters=" <>
+                 URI.encode(Jason.encode!(%{"service" => [id], "_up-to-date" => ["true"]}))
+             )
+
+    assert [%{"Status" => %{"State" => "running"}}] =
+             Enum.filter(tasks, &(&1["DesiredState"] == "running"))
   end
 
-  test "a restart returns Swarm's verdict on the update it posts", %{name: name} do
+  test "a restart whose new task fails is reported rolled back", %{name: name} do
     id = deploy_running!(spec(name))
     poison!(name)
 
@@ -157,13 +164,14 @@ defmodule Homelab.Orchestrators.DockerSwarmDaemonTest do
         error -> error
       end
 
-    assert_swarm_verdict(id, result)
+    assert_rolled_back(id, result)
   end
 
-  test "a publish returns Swarm's verdict on the update it posts", %{name: name} do
+  test "a publish whose new task fails is reported rolled back, and leaves the network off",
+       %{name: name} do
     id = deploy_running!(spec(name))
     network = "#{name}-routing"
-    attachable_network!(network)
+    network_id = attachable_network!(network)
     poison!(name)
 
     result =
@@ -172,7 +180,110 @@ defmodule Homelab.Orchestrators.DockerSwarmDaemonTest do
         {:error, {:ingress_update_failed, ^id, reason}} -> {:error, reason}
       end
 
-    assert_swarm_verdict(id, result)
+    assert_rolled_back(id, result)
+
+    assert {:ok, %{"Spec" => %{"TaskTemplate" => %{"Networks" => networks}}}} =
+             Client.get("/services/#{id}")
+
+    refute Enum.any?(networks, &(&1["Target"] == network_id))
+  end
+
+  # The update's task runs past Swarm's Monitor window (5s) and then exits 3, so Swarm
+  # records the update `completed` with the failed spec in place. Reading the service
+  # only after that (the interval below), the restart finds the ended task and rolls the
+  # service back with `rollback=previous`. Stop-first holds through both: no two of the
+  # service's containers ever run at once.
+  test "a restart whose new task fails after Swarm's monitor window is rolled back",
+       %{name: name} do
+    command = [
+      "sh",
+      "-c",
+      "trap 'exit 0' TERM; " <>
+        "[ -f /data/poison ] && { rm /data/poison; sleep 8; exit 3; }; " <>
+        "echo start #{name} >> /data/log; sleep 100000 & wait"
+    ]
+
+    id = deploy_running!(spec(name, %{command: command}))
+    poison!(name)
+
+    assert {:ok, before} = Client.get("/services/#{id}")
+    assert [first] = running_containers(id)
+
+    assert {:ok, events} =
+             Client.stream_events(%{
+               "type" => ["container"],
+               "event" => ["start", "die"],
+               "label" => ["com.docker.swarm.service.name=#{name}"]
+             })
+
+    Application.put_env(:homelab, :await_health_interval_ms, 20_000)
+    on_exit(fn -> Application.delete_env(:homelab, :await_health_interval_ms) end)
+
+    assert {:error, {:update_rolled_back, ^id, [_ | _] = reasons}} = DockerSwarm.restart(id)
+    assert Enum.all?(reasons, &(&1 =~ "failed: task: non-zero exit (3)")), inspect(reasons)
+
+    assert {:ok, now} = Client.get("/services/#{id}")
+    assert now["UpdateStatus"]["State"] in ["rollback_completed", "completed"]
+
+    assert now["Spec"]["TaskTemplate"]["ForceUpdate"] ==
+             before["Spec"]["TaskTemplate"]["ForceUpdate"]
+
+    assert [restored] = running_containers(id)
+    refute restored == first
+
+    received = events_until_start(events, restored)
+    Req.cancel_async_response(events)
+    assert most_running_at_once(first, received) == 1
+  end
+
+  defp running_containers(id) do
+    assert {:ok, tasks} =
+             Client.get(
+               "/tasks?filters=" <>
+                 URI.encode(Jason.encode!(%{"service" => [id], "_up-to-date" => ["true"]}))
+             )
+
+    for %{"DesiredState" => "running", "Status" => %{"State" => "running"} = status} <- tasks,
+        do: status["ContainerStatus"]["ContainerID"]
+  end
+
+  # The service's container events, up to and including the start of `container`.
+  defp events_until_start(events, container, acc \\ []) do
+    receive do
+      message ->
+        case Req.parse_message(events, message) do
+          {:ok, chunks} ->
+            received =
+              acc ++
+                for {:data, data} <- chunks,
+                    line <- String.split(data, "\n", trim: true),
+                    do: Jason.decode!(line)
+
+            if Enum.any?(received, &match?(%{"Action" => "start", "id" => ^container}, &1)),
+              do: received,
+              else: events_until_start(events, container, received)
+
+          :unknown ->
+            events_until_start(events, container, acc)
+        end
+    after
+      60_000 -> flunk("no start event for #{container} within 60s: #{inspect(acc)}")
+    end
+  end
+
+  # Containers running at once, counting from `first`, which ran before the events.
+  defp most_running_at_once(first, events) do
+    {_running, most} =
+      Enum.reduce(events, {MapSet.new([first]), 1}, fn
+        %{"Action" => "start", "id" => container}, {running, most} ->
+          running = MapSet.put(running, container)
+          {running, max(most, MapSet.size(running))}
+
+        %{"Action" => "die", "id" => container}, {running, most} ->
+          {MapSet.delete(running, container), most}
+      end)
+
+    most
   end
 
   test "a reconciler pass leaves a routed, running service as it is", %{name: name} do

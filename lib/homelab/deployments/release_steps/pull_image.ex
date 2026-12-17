@@ -15,7 +15,9 @@ defmodule Homelab.Deployments.ReleaseSteps.PullImage do
   `SpecBuilder.image_spec/1`, which needs no donor container, so a stack whose donor
   is not running is pulled the same way.
 
-  The handle records the image and the id it was pulled as. The deployment's container
+  The handle records the image and what `pull/1` identified it by (an image id on Docker
+  Engine, a digest-pinned reference on Docker Swarm; see
+  `Homelab.Behaviours.Orchestrator.pull/1`). The deployment's container
   step deploys that image (`pulled/2`) without pulling again, so a registry that fails
   after this step cannot fail the release once it has started replacing containers.
 
@@ -47,7 +49,7 @@ defmodule Homelab.Deployments.ReleaseSteps.PullImage do
 
   @doc """
   The image `release` pulled for `deployment_id`, from its completed `:pull_image` step:
-  `{:ok, %{image: ref, image_id: id}}`.
+  `{:ok, %{image: ref, image_id: pulled}}`, `pulled` being what `pull/1` returned.
 
   `{:error, {:image_not_pulled_by_release, deployment_id}}` when the release has no such
   step, or it has not completed: a container step with nothing pulled before it is a

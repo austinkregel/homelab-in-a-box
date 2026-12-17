@@ -37,7 +37,7 @@ defmodule Homelab.Deployments.SwarmRollbackRestoresStatusTest do
       Application.delete_env(:homelab, :await_health_timeout_ms)
     end)
 
-    stub(Homelab.Mocks.Orchestrator, :pull, fn spec -> {:ok, "sha256:" <> spec.image} end)
+    stub(Homelab.Mocks.Orchestrator, :pull, &DockerSwarm.pull/1)
     stub(Homelab.Mocks.Orchestrator, :deploy, &DockerSwarm.deploy/1)
     stub(Homelab.Mocks.Orchestrator, :get_service, &DockerSwarm.get_service/1)
 
@@ -97,7 +97,7 @@ defmodule Homelab.Deployments.SwarmRollbackRestoresStatusTest do
   defp swarm(app, frames) do
     {:ok, swarm} = Agent.start_link(fn -> %{posted?: false, frames: frames, frame: nil} end)
 
-    stub(Homelab.Mocks.DockerClient, :post_stream, fn _path, _opts -> :ok end)
+    stub(Homelab.Mocks.DockerClient, :post_stream, Homelab.SwarmDouble.pull())
 
     stub(Homelab.Mocks.DockerClient, :post, fn
       "/services/create", _body, _opts ->

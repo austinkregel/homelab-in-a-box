@@ -44,7 +44,7 @@ defmodule Homelab.Orchestrators.NetworkAliasTest do
   defp capture_create(create_path) do
     test = self()
 
-    stub(Homelab.Mocks.DockerClient, :post_stream, fn _path, _opts -> :ok end)
+    stub(Homelab.Mocks.DockerClient, :post_stream, Homelab.SwarmDouble.pull())
     stub(Homelab.Mocks.DockerClient, :delete, fn _path, _opts -> {:ok, %{}} end)
 
     stub(Homelab.Mocks.DockerClient, :get, fn
@@ -195,7 +195,7 @@ defmodule Homelab.Orchestrators.GpuPassthroughTest do
   defp capture_create(create_path) do
     test = self()
 
-    stub(Homelab.Mocks.DockerClient, :post_stream, fn _path, _opts -> :ok end)
+    stub(Homelab.Mocks.DockerClient, :post_stream, Homelab.SwarmDouble.pull())
     stub(Homelab.Mocks.DockerClient, :delete, fn _path, _opts -> {:ok, %{}} end)
 
     stub(Homelab.Mocks.DockerClient, :get, fn

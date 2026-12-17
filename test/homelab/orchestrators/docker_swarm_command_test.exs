@@ -24,7 +24,7 @@ defmodule Homelab.Orchestrators.DockerSwarmCommandTest do
     Process.put(:docker_client, Homelab.Mocks.DockerClient)
     test = self()
 
-    stub(Homelab.Mocks.DockerClient, :post_stream, fn _path, _opts -> :ok end)
+    stub(Homelab.Mocks.DockerClient, :post_stream, Homelab.SwarmDouble.pull())
 
     stub(Homelab.Mocks.DockerClient, :get, fn
       "/info", _opts ->
