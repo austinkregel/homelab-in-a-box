@@ -9,6 +9,7 @@ defmodule Homelab.Infrastructure do
   alias Homelab.Docker.Client
   alias Homelab.Networking.DnsReadiness
   alias Homelab.Networking.Hostname
+  alias Homelab.Services.ActivityLog
 
   @system_label "homelab.system"
   # The plane's own backbone (system services + the Traefik<->deployment routing
@@ -839,7 +840,7 @@ defmodule Homelab.Infrastructure do
             "is registered with it (#{@acme_storage})"
 
         Logger.info("Infrastructure: #{message}")
-        Homelab.Services.ActivityLog.info("infrastructure", message, %{email: saved})
+        ActivityLog.info("infrastructure", message, %{email: saved})
         :ok
 
       {:error, reason} ->
@@ -879,20 +880,20 @@ defmodule Homelab.Infrastructure do
   defp account_email(tar) do
     with {:ok, json} <- untar_one(tar),
          {:ok, store} <- decode_store(json) do
-      case store |> Map.get("letsencrypt") |> stored_email() do
-        {:ok, nil} ->
-          {:ok, nil}
-
-        {:ok, email} ->
-          if valid_acme_email?(email),
-            do: {:ok, email},
-            else: {:error, {:acme_account_email_invalid, email}}
-
-        :error ->
-          {:error, {:acme_account_unparseable, {:unexpected_shape, store}}}
-      end
+      store |> Map.get("letsencrypt") |> stored_email() |> checked_email(store)
     end
   end
+
+  defp checked_email({:ok, nil}, _store), do: {:ok, nil}
+
+  defp checked_email({:ok, email}, _store) do
+    if valid_acme_email?(email),
+      do: {:ok, email},
+      else: {:error, {:acme_account_email_invalid, email}}
+  end
+
+  defp checked_email(:error, store),
+    do: {:error, {:acme_account_unparseable, {:unexpected_shape, store}}}
 
   defp untar_one(tar) do
     case :erl_tar.extract({:binary, tar}, [:memory]) do

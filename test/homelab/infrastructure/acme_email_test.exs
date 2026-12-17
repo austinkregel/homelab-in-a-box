@@ -10,6 +10,7 @@ defmodule Homelab.Infrastructure.AcmeEmailTest do
   import Mox
 
   alias Homelab.Infrastructure
+  alias Homelab.Services.ActivityLog
   alias Homelab.Settings
 
   setup :verify_on_exit!
@@ -156,7 +157,7 @@ defmodule Homelab.Infrastructure.AcmeEmailTest do
       refute_received {:deleted, _}
 
       assert Enum.any?(
-               Homelab.Services.ActivityLog.recent(),
+               ActivityLog.recent(),
                &(&1.message =~ "Adopted admin@lab.example.com as the ACME email")
              )
     end
