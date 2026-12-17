@@ -133,38 +133,44 @@ defmodule Homelab.Deployments.ImageOverrideTest do
   end
 
   describe "SpecBuilder image_source" do
-    test "a catalog deployment must pull from a registry" do
-      assert {:ok, spec} = SpecBuilder.build(deployment())
-      assert spec.image_source == :registry
-    end
-
-    test "an adopted deployment may fall back to the local image" do
-      # An adopted container is by definition already running its image; there may be
-      # no registry that ever had it.
-      d = deployment(%{app_template: template(%{source: "adopted"})})
-      assert {:ok, spec} = SpecBuilder.build(d)
-      assert spec.image_source == :local
-    end
-
-    test "a Workbench-built deployment may fall back to the local image" do
-      d = deployment(%{app_template: template(%{source: "built"})})
-      assert {:ok, spec} = SpecBuilder.build(d)
-      assert spec.image_source == :local
-    end
-
-    test "a compose import must pull from a registry" do
-      d = deployment(%{app_template: template(%{source: "compose"})})
+    test "a template whose image a registry serves must pull from it" do
+      d = deployment(%{app_template: template(%{image_origin: :registry})})
       assert {:ok, spec} = SpecBuilder.build(d)
       assert spec.image_source == :registry
     end
 
-    test "an explicit override forces a registry pull even for an adopted app" do
+    test "a template whose image no registry has may run the host's copy" do
+      d = deployment(%{app_template: template(%{source: "adopted", image_origin: :host_only})})
+      assert {:ok, spec} = SpecBuilder.build(d)
+      assert spec.image_source == :host_only
+    end
+
+    test "a template whose origin is not established yet is asked about on a failed pull" do
+      for source <- ["seeded", "adopted", "built", "compose"] do
+        d = deployment(%{app_template: template(%{source: source, image_origin: nil})})
+        assert {:ok, spec} = SpecBuilder.build(d)
+        assert spec.image_source == {:undetermined, 1}
+      end
+    end
+
+    test "an adopted or built label alone does not make an image host-only" do
+      # An adopted `nginx:latest` and a Workbench build pushed to the self-hosted
+      # registry are both pullable; running the host's copy when their pull fails would
+      # report a stale image as deployed.
+      for source <- ["adopted", "built"] do
+        d = deployment(%{app_template: template(%{source: source, image_origin: :registry})})
+        assert {:ok, spec} = SpecBuilder.build(d)
+        assert spec.image_source == :registry
+      end
+    end
+
+    test "an explicit override forces a registry pull even for a host-only template" do
       # The rule that makes the version picker trustworthy: an operator who named a
       # ref wants THAT ref, and a stale local image reported as an upgrade is the
       # exact failure this feature exists to fix.
       d =
         deployment(%{
-          app_template: template(%{source: "adopted"}),
+          app_template: template(%{source: "adopted", image_origin: :host_only}),
           image_override: "gitlab/gitlab-ce:17.0.0"
         })
 

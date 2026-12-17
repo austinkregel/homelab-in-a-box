@@ -9,6 +9,7 @@ defmodule Homelab.Orchestrators.DockerSwarm do
 
   @behaviour Homelab.Behaviours.Orchestrator
 
+  alias Homelab.Deployments.ImageOrigin
   alias Homelab.Docker.Client
   alias Homelab.Docker.LogStream
   alias Homelab.Docker.Network
@@ -179,12 +180,16 @@ defmodule Homelab.Orchestrators.DockerSwarm do
     end
   end
 
+  @impl true
+  def pull(spec), do: pull_image(spec.image, image_source(spec))
+
   # See DockerEngine.image_source/1: absent means `:registry`, so a spec that does not
   # say fails closed rather than silently running whatever is in the local store.
   defp image_source(spec), do: Map.get(spec, :image_source, :registry)
 
-  # Images built in the Workbench live only in the local image store and have no
-  # registry to pull from, so skip the pull for the local-build namespace.
+  # Images built in the Workbench without the self-hosted registry live only in the
+  # local image store and have no registry to pull from, so skip the pull for the
+  # local-build namespace.
   defp pull_image("homelab-built/" <> _ = image, _source) do
     require Logger
     Logger.info("[DockerSwarm] Using locally-built image #{image} (skipping pull)")
@@ -204,20 +209,7 @@ defmodule Homelab.Orchestrators.DockerSwarm do
         :ok
 
       {:error, reason} ->
-        # See DockerEngine.pull_image/2: survivability is a property of the spec, not of
-        # what the daemon happens to hold. An adopted or locally-built image has no
-        # registry behind it; everything else must actually pull, or a version change
-        # reports success while running the image it was meant to replace.
-        if source == :local and Homelab.Docker.Image.present?(image) do
-          Logger.warning(
-            "[DockerSwarm] Could not pull #{image} (#{inspect(reason)}) — using the local image"
-          )
-
-          :ok
-        else
-          Logger.error("[DockerSwarm] Failed to pull image #{image}: #{inspect(reason)}")
-          {:error, {:pull_failed, image, reason}}
-        end
+        ImageOrigin.after_failed_pull(image, source, reason, "[DockerSwarm]")
     end
   end
 

@@ -1533,10 +1533,10 @@ defmodule Homelab.Orchestrators.DockerEngineTest do
                DockerEngine.deploy(base_spec())
     end
 
-    # An ADOPTED container is by definition already running its image, and a stack that
-    # builds its own has no registry to pull from. Failing the pull rolled the cutover
-    # back on an image the daemon was holding the whole time.
-    test "a pull failure is survivable for a :local image the daemon already holds" do
+    # An image no registry has (an adopted compose `build:` image, a bare image id) has
+    # nothing newer to fetch. Failing the pull rolled the cutover back on an image the
+    # daemon was holding the whole time.
+    test "a pull failure is survivable for a :host_only image the daemon already holds" do
       stub(Homelab.Mocks.DockerClient, :get, fn _path, _opts -> {:ok, %{}} end)
 
       stub(Homelab.Mocks.DockerClient, :post_stream, fn _path, _opts ->
@@ -1548,7 +1548,7 @@ defmodule Homelab.Orchestrators.DockerEngineTest do
         _path, _body, _opts -> {:ok, %{}}
       end)
 
-      assert {:ok, "c123"} = DockerEngine.deploy(base_spec(%{image_source: :local}))
+      assert {:ok, "c123"} = DockerEngine.deploy(base_spec(%{image_source: :host_only}))
     end
 
     test "a :registry image fails hard even when the daemon holds it locally" do

@@ -54,6 +54,14 @@ defmodule Homelab.Behaviours.Orchestrator do
   @callback undeploy(service_id()) :: :ok | {:error, term()}
 
   @doc """
+  Puts the spec's image on the host — the same pull `deploy/1` starts with, and with
+  the same meaning when it fails (`Homelab.Deployments.ImageOrigin`). For a caller that
+  has to do something irreversible to a running container before it can deploy, so the
+  image is known to be there first.
+  """
+  @callback pull(service_spec()) :: :ok | {:error, term()}
+
+  @doc """
   Grants external reachability by attaching the WORKLOAD to the shared ingress
   network — the one Traefik resolves backends on. Called only after the deployment
   is verified ready. Idempotent.

@@ -610,7 +610,7 @@ defmodule Homelab.Orchestrators.DockerSwarmTest do
                DockerSwarm.deploy(build_spec() |> Map.put(:image_source, :registry))
     end
 
-    test "a pull failure is survivable for a :local image the daemon already holds" do
+    test "a pull failure is survivable for a :host_only image the daemon already holds" do
       stub(Homelab.Mocks.DockerClient, :get, fn _path, _opts -> {:ok, %{}} end)
       stub(Homelab.Mocks.DockerClient, :post_stream, fn _path, _opts -> {:error, :nope} end)
 
@@ -619,7 +619,8 @@ defmodule Homelab.Orchestrators.DockerSwarmTest do
         _path, _body, _opts -> {:ok, %{}}
       end)
 
-      assert {:ok, "svc123"} = DockerSwarm.deploy(build_spec() |> Map.put(:image_source, :local))
+      assert {:ok, "svc123"} =
+               DockerSwarm.deploy(build_spec() |> Map.put(:image_source, :host_only))
     end
 
     test "a spec that does not declare an image source fails closed" do
