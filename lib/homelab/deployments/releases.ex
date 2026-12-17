@@ -9,7 +9,7 @@ defmodule Homelab.Deployments.Releases do
 
   alias Homelab.Repo
   alias Homelab.Crypto
-  alias Homelab.Deployments.{Deployment, Release, ReleaseStep, DeploymentSecret}
+  alias Homelab.Deployments.{Deployment, Release, ReleaseStep, DeploymentSecret, LeaseLostError}
 
   @default_lease_seconds 120
 
@@ -235,9 +235,21 @@ defmodule Homelab.Deployments.Releases do
   Compare-and-set the release status. Returns `{:ok, release}` if applied or
   `{:noop, release}` if another writer already advanced it. `opts` may carry
   `:error`, and `:lease_owner`/`:lease_expires_at` (pass `nil` to clear).
+
+  With `lease: owner`, the transition is written only while `owner` holds the release's
+  lease, and returns `{:lease_lost, holder}` otherwise, as `transition_step/4` does.
   """
   def transition_release(%Release{id: id}, to, from_states, opts \\ [])
       when is_atom(to) and is_list(from_states) do
+    write = fn -> update_release(id, to, from_states, opts) end
+
+    case Keyword.fetch(opts, :lease) do
+      {:ok, owner} -> id |> under_lease(owner, write) |> transitioned(&release_transitioned/1)
+      :error -> release_transitioned(write.())
+    end
+  end
+
+  defp update_release(id, to, from_states, opts) do
     set =
       [status: to, updated_at: naive_now()]
       |> put_kw(:error_message, Keyword.get(opts, :error))
@@ -249,6 +261,10 @@ defmodule Homelab.Deployments.Releases do
       |> where([r], r.id == ^id and r.status in ^from_states)
       |> Repo.update_all(set: set)
 
+    {count, id}
+  end
+
+  defp release_transitioned({count, id}) do
     release = get_release!(id)
 
     if count == 1 do
@@ -430,21 +446,29 @@ defmodule Homelab.Deployments.Releases do
   """
   def transition_step(step, to, from_states, opts \\ [])
 
-  def transition_step(%ReleaseStep{} = step, to, from_states, opts)
+  def transition_step(%ReleaseStep{release_id: release_id} = step, to, from_states, opts)
       when is_atom(to) and is_list(from_states) do
+    write = fn -> update_step(step, to, from_states, opts) end
+
     case Keyword.fetch(opts, :lease) do
-      {:ok, owner} -> transition_step_under_lease(step, to, from_states, owner, opts)
-      :error -> step |> update_step(to, from_states, opts) |> step_transitioned()
+      {:ok, owner} ->
+        release_id |> under_lease(owner, write) |> transitioned(&step_transitioned/1)
+
+      :error ->
+        step_transitioned(write.())
     end
   end
 
-  defp transition_step_under_lease(
-         %ReleaseStep{release_id: release_id} = step,
-         to,
-         from,
-         owner,
-         opts
-       ) do
+  # Runs `write` only while `owner` holds the release's lease: `{:ok, result}`, or
+  # `{:lease_lost, holder}` with whoever holds it now (or nil). The release row is locked
+  # `FOR SHARE` in the same transaction as the write, so `acquire_lease/3` cannot hand the
+  # lease to another runner between the check and the write. "Holds" means what it means
+  # to `renew_lease/3`: the lease names `owner`. A lease that has run out still names its
+  # owner until another runner takes it, and no other runner can be running before then.
+  defp under_lease(_release_id, nil, _write),
+    do: raise(ArgumentError, "a write under the lease needs the lease's owner, got nil")
+
+  defp under_lease(release_id, owner, write) do
     Repo.transaction(fn ->
       held =
         Release
@@ -453,13 +477,23 @@ defmodule Homelab.Deployments.Releases do
         |> select([r], r.id)
         |> Repo.one()
 
-      if held,
-        do: update_step(step, to, from, opts),
-        else: Repo.rollback({:lease_lost, lease_owner_of(release_id)})
+      if held, do: write.(), else: Repo.rollback({:lease_lost, lease_owner_of(release_id)})
     end)
     |> case do
-      {:ok, updated} -> step_transitioned(updated)
+      {:ok, _written} = ok -> ok
       {:error, {:lease_lost, _holder} = lost} -> lost
+    end
+  end
+
+  defp transitioned({:ok, written}, transitioned), do: transitioned.(written)
+  defp transitioned({:lease_lost, _holder} = lost, _transitioned), do: lost
+
+  # For a write a handler makes in the middle of its step, which has no result to report
+  # a lost lease through: the handler is stopped where it is, and the runner stands down.
+  defp under_lease!(release_id, owner, write) do
+    case under_lease(release_id, owner, write) do
+      {:ok, written} -> written
+      {:lease_lost, holder} -> raise LeaseLostError, release_id: release_id, holder: holder
     end
   end
 
@@ -510,19 +544,40 @@ defmodule Homelab.Deployments.Releases do
   `ReleaseRunner` persists a handler's handle only at the completion compare-and-set,
   which is correct for describing what a step CREATED — but useless for a fact the
   handler learned by observing the world BEFORE it changed it. A node that dies between
-  the side effect and that CAS has `reclaim_running_steps/1` return the step to
+  the side effect and that CAS has `reclaim_running_steps/2` return the step to
   `:pending` with its `resource_handle` untouched, so the re-run re-derives that fact
   from a world the first attempt already changed, and silently gets a different answer.
   `SyncDomain`'s created-vs-reclaimed is exactly that shape.
 
   Deliberately NOT a compare-and-set: it is called while the step is `:running` and
-  owned by this runner under a held lease, and it records something already true rather
-  than advancing state. A no-op on a missing step id keeps handlers callable with a bare
-  struct in unit tests.
-  """
-  def record_step_handle(%ReleaseStep{id: nil}, handle) when is_map(handle), do: handle
+  owned by this runner, and it records something already true rather than advancing
+  state. A no-op on a missing step id keeps handlers callable with a bare struct in unit
+  tests.
 
-  def record_step_handle(%ReleaseStep{id: id}, handle) when is_map(handle) do
+  A handler passes `lease: ctx.lease_owner`, and the handle is then merged only while
+  that runner holds the step's release's lease. Once another runner holds it, that runner
+  has put the step back and is running it itself, and reads this handle to decide what
+  its run and its compensation do; a write from the runner that lost it would land on
+  that run. A refused write raises `LeaseLostError`, which stops the handler where it is.
+  Without `:lease` the handle is merged unconditionally, for a step no runner is running:
+  `RemovePreviousStack.remove_left_behind/1` recording what it removed for another
+  release's failed step.
+  """
+  def record_step_handle(step, handle, opts \\ [])
+
+  def record_step_handle(%ReleaseStep{id: nil}, handle, _opts) when is_map(handle), do: handle
+
+  def record_step_handle(%ReleaseStep{id: id, release_id: release_id}, handle, opts)
+      when is_map(handle) do
+    write = fn -> merge_step_handle(id, handle) end
+
+    case Keyword.fetch(opts, :lease) do
+      {:ok, owner} -> under_lease!(release_id, owner, write)
+      :error -> write.()
+    end
+  end
+
+  defp merge_step_handle(id, handle) do
     merged = Map.merge(Repo.get!(ReleaseStep, id).resource_handle || %{}, handle)
 
     ReleaseStep
@@ -555,26 +610,38 @@ defmodule Homelab.Deployments.Releases do
 
   Broadcast on the release topics, so an open release card shows the note as it changes.
 
-  Like `record_step_handle/2`: not a CAS (the step is `:running` and owned by this
-  runner under a held lease), and a no-op on a bare struct so handlers stay callable in
-  unit tests.
+  Like `record_step_handle/3`: not a CAS (the step is `:running` and owned by this
+  runner), written only under the lease a handler names with `lease: ctx.lease_owner`,
+  raising `LeaseLostError` once another runner holds it, and a no-op on a bare struct so
+  handlers stay callable in unit tests. A note written after the lease has moved would
+  replace the new holder's note on its run of the step, or the reason it failed with.
   """
-  def record_step_note(%ReleaseStep{id: nil}, _note), do: :ok
+  def record_step_note(step, note, opts \\ [])
 
-  def record_step_note(%ReleaseStep{id: id} = step, note) when is_binary(note) do
-    ReleaseStep
-    |> where([s], s.id == ^id)
-    |> Repo.update_all(set: [reason_type: "note", reason_message: note, updated_at: naive_now()])
+  def record_step_note(%ReleaseStep{id: nil}, _note, _opts), do: :ok
+
+  def record_step_note(%ReleaseStep{release_id: release_id} = step, note, opts)
+      when is_binary(note) or is_nil(note) do
+    write = fn -> write_step_note(step, note) end
+
+    case Keyword.fetch(opts, :lease) do
+      {:ok, owner} -> under_lease!(release_id, owner, write)
+      :error -> write.()
+    end
 
     broadcast_step_changed(step)
   end
 
-  def record_step_note(%ReleaseStep{id: id} = step, nil) do
+  defp write_step_note(%ReleaseStep{id: id}, note) when is_binary(note) do
+    ReleaseStep
+    |> where([s], s.id == ^id)
+    |> Repo.update_all(set: [reason_type: "note", reason_message: note, updated_at: naive_now()])
+  end
+
+  defp write_step_note(%ReleaseStep{id: id}, nil) do
     ReleaseStep
     |> where([s], s.id == ^id and s.reason_type == "note")
     |> Repo.update_all(set: [reason_type: nil, reason_message: nil, updated_at: naive_now()])
-
-    broadcast_step_changed(step)
   end
 
   defp broadcast_step_changed(%ReleaseStep{release_id: release_id}) do

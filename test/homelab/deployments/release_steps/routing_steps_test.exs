@@ -15,7 +15,7 @@ defmodule Homelab.Deployments.ReleaseSteps.RoutingStepsTest do
   import Homelab.Factory
 
   alias Homelab.Deployments
-  alias Homelab.Deployments.ReleaseStep
+  alias Homelab.Deployments.{Releases, ReleaseStep}
   alias Homelab.Deployments.ReleaseSteps.{EnsureIngressProxy, PublishDns, SyncDomain}
   alias Homelab.Networking
 
@@ -33,21 +33,27 @@ defmodule Homelab.Deployments.ReleaseSteps.RoutingStepsTest do
     )
   end
 
-  defp ctx(deployment), do: %{release: nil, deployment: deployment}
+  @runner "routing-steps-runner"
+
+  # Names the runner a handler's mid-step writes are made under, as the runner's own
+  # context does.
+  defp ctx(deployment), do: %{release: nil, deployment: deployment, lease_owner: @runner}
   defp step(handle), do: %ReleaseStep{resource_handle: handle}
 
-  # A PERSISTED step, as the runner actually hands one to a handler. Load-bearing for
-  # the reclaim tests: a bare struct has no id, so nothing a handler writes to its own
-  # row can be read back.
+  # A PERSISTED step, as the runner actually hands one to a handler, with its release's
+  # lease held by the runner `ctx/1` names. Load-bearing for the reclaim tests: a bare
+  # struct has no id, so nothing a handler writes to its own row can be read back.
   defp persisted_step(deployment, type) do
     {:ok, release} =
-      Homelab.Deployments.Releases.plan_release(deployment, [%{type: type, resource_handle: %{}}])
+      Releases.plan_release(deployment, [%{type: type, resource_handle: %{}}])
+
+    {:ok, _} = Releases.acquire_lease(release, @runner)
 
     [step] = release.steps
     {release, step}
   end
 
-  # What `ReleaseRunner.reclaim_running_steps/1` leaves behind after a crashed node:
+  # What `ReleaseRunner.reclaim_running_steps/2` leaves behind after a crashed node:
   # the step goes back to `:pending` and is re-read from the database.
   defp reread(step), do: Repo.get!(ReleaseStep, step.id)
 
@@ -171,7 +177,7 @@ defmodule Homelab.Deployments.ReleaseSteps.RoutingStepsTest do
 
     # THE reclaim bug. `ReleaseRunner` persists a handle only at the completion CAS, so
     # a node that dies after the handler wrote the Domain row but before that CAS loses
-    # the provenance entirely — `reclaim_running_steps/1` returns the step to `:pending`
+    # the provenance entirely — `reclaim_running_steps/2` returns the step to `:pending`
     # with an EMPTY `resource_handle`, and the re-run reads a row that now exists and
     # concludes it was reclaimed. `compensate/2` then refuses to delete a row this
     # release did create, stranding the unique `fqdn` claim this step exists to protect.
@@ -284,7 +290,7 @@ defmodule Homelab.Deployments.ReleaseSteps.RoutingStepsTest do
 
     # The same account has to survive a crash. The retirement is observed BEFORE the
     # mutation and the returned handle is what the crash discards, so it is persisted
-    # through `record_step_handle/2` alongside the created-vs-reclaimed provenance —
+    # through `record_step_handle/3` alongside the created-vs-reclaimed provenance —
     # the re-run cannot re-derive it, because the first attempt already deleted the rows.
     test "the retirement record survives a step reclaimed after the sync ran" do
       app = routed_deployment("keep.example.test")
