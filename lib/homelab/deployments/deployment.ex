@@ -11,6 +11,9 @@ defmodule Homelab.Deployments.Deployment do
   alias Homelab.Networking.Hostname
 
   @statuses [:pending, :deploying, :running, :failed, :stopped, :removing]
+  # Why a stopped deployment is stopped, when something recorded it. `:operator`: the
+  # operator stopped it (`Deployments.stop_deployment/1`).
+  @stop_reasons [:operator]
   # Same set as AppTemplate.exposure_mode; stored as a string override here so a
   # single deployment can diverge from the (shared) template default.
   @exposure_modes ~w(private sso_protected public service host host_network)
@@ -22,6 +25,11 @@ defmodule Homelab.Deployments.Deployment do
 
   schema "deployments" do
     field :status, Ecto.Enum, values: @statuses, default: :pending
+    # Set only with `status: :stopped` and no container, and cleared by every write that
+    # gives the deployment a container or another status. A stop the operator made looks
+    # the same on `status`/`external_id` as a release that rolled back a first deploy, and
+    # a stack release starts the second but must leave the first stopped.
+    field :stop_reason, Ecto.Enum, values: @stop_reasons
     field :external_id, :string
     field :domain, :string
     field :env_overrides, :map, default: %{}
@@ -149,6 +157,27 @@ defmodule Homelab.Deployments.Deployment do
     |> foreign_key_constraint(:app_template_id)
     |> foreign_key_constraint(:network_parent_id)
     |> unique_constraint([:tenant_id, :app_template_id])
+    |> clear_stop_reason()
+  end
+
+  @doc """
+  Stops the deployment for `reason`: no container, status `:stopped`, and the reason
+  recorded. See the `:stop_reason` field.
+  """
+  def stop_changeset(deployment, reason) when reason in @stop_reasons do
+    change(deployment, status: :stopped, external_id: nil, stop_reason: reason)
+  end
+
+  @doc "True when the operator stopped this deployment and nothing has started it since."
+  def operator_stopped?(%__MODULE__{stop_reason: :operator}), do: true
+  def operator_stopped?(%__MODULE__{}), do: false
+
+  # A stop reason describes a deployment that is stopped with no container, so a write
+  # that leaves it in another status or names a container ends it.
+  defp clear_stop_reason(changeset) do
+    if get_field(changeset, :status) == :stopped and is_nil(get_field(changeset, :external_id)),
+      do: changeset,
+      else: put_change(changeset, :stop_reason, nil)
   end
 
   # `backend_scheme` decides whether Traefik dials the container over TLS. An unrecognised
@@ -723,6 +752,7 @@ defmodule Homelab.Deployments.Deployment do
     deployment
     |> cast(attrs, [:status, :error_message, :external_id])
     |> validate_inclusion(:status, @statuses)
+    |> clear_stop_reason()
   end
 
   def reconciled_changeset(deployment) do
