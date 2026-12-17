@@ -285,6 +285,23 @@ defmodule HomelabWeb.StorageLive do
 
   defp volume_option_label(%{name: name}), do: name
 
+  # The picker's options in order: a new volume derived from the deployment, every volume
+  # on the daemon as one group, then the typed-name mode.
+  defp volume_picker_options(assigns) do
+    on_host = Enum.map(volume_options(assigns), &{volume_option_label(&1), &1.name})
+
+    [{"New volume named after this deployment", ""}] ++
+      if(on_host == [], do: [], else: [{"On this host", on_host}]) ++
+      [{"Type a name…", @custom_source}]
+  end
+
+  defp deployment_options(deployments) do
+    Enum.map(deployments, fn deployment ->
+      {"#{deployment.app_template.name} (#{deployment.tenant && deployment.tenant.slug})",
+       deployment.id}
+    end)
+  end
+
   # What the picker and the text field mean together.
   #
   # A bind has no picker: its source is the host path, typed. For a named volume the
@@ -321,9 +338,21 @@ defmodule HomelabWeb.StorageLive do
 
   defp bar_tone(_), do: "bg-primary"
 
+  defp tabs, do: @tabs
+
   defp tab_label("disks"), do: "Disks"
   defp tab_label("volumes"), do: "Volumes"
   defp tab_label("mounts"), do: "Folder mounts"
+
+  defp tab_count("disks", assigns), do: length(assigns.disks)
+  defp tab_count("volumes", %{volumes: {:ok, volumes}}), do: length(volumes)
+  defp tab_count("volumes", _assigns), do: nil
+  defp tab_count("mounts", assigns), do: length(assigns.binds)
+
+  # Rows of a table whose records have no id of their own (disks, roots and folders are
+  # keyed by a path or a free-text name), paired with their position for the row's DOM id.
+  defp indexed(rows), do: Enum.with_index(rows)
+  defp unindex({row, _index}), do: row
 
   @impl true
   def render(assigns) do
@@ -336,82 +365,93 @@ defmodule HomelabWeb.StorageLive do
       notification_count={@notification_count}
       notifications={@notifications}
     >
-      <div class="space-y-8">
-        <%!-- Page header --%>
-        <div class="relative overflow-hidden rounded-lg bg-gradient-to-br from-primary/15 via-primary/5 to-transparent border border-primary/10 px-8 py-8">
-          <div class="absolute -top-20 -right-20 w-64 h-64 bg-primary/5 rounded-full blur-3xl"></div>
-          <div class="relative flex items-start justify-between gap-6">
-            <div>
-              <div class="flex items-center gap-3 mb-2">
-                <div class="w-10 h-10 rounded-lg bg-primary/20 flex items-center justify-center">
-                  <.icon name="hero-circle-stack-solid" class="size-5 text-primary" />
-                </div>
-                <h1 class="text-2xl font-bold text-base-content tracking-tight">Storage</h1>
-              </div>
-              <p class="text-sm text-base-content/50 max-w-2xl">
-                Physical disks, Docker's named volumes, and every host folder mounted into a
-                deployment — cross-referenced, so each one shows what is using it.
-              </p>
-            </div>
-            <button
-              type="button"
-              phx-click="refresh"
-              class="shrink-0 flex items-center gap-2 px-4 py-2 rounded-lg bg-base-100 border border-base-content/10 text-sm font-medium hover:bg-base-content/5 cursor-pointer"
-            >
-              <.icon name="hero-arrow-path" class={["size-4", @usage == :loading && "animate-spin"]} />
-              Refresh
-            </button>
-          </div>
-        </div>
-
-        <%!-- Summary row --%>
-        <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <.stat
-            label="Disks"
-            value={to_string(length(@disks))}
-            hint={"#{format_bytes(Enum.sum_by(@disks, & &1.used))} used"}
-          />
-          <.stat label="Volumes" value={volume_count(@volumes)} hint={usage_hint(@usage)} />
-          <.stat
-            label="Folder mounts"
-            value={to_string(length(@binds))}
-            hint={"across #{bind_consumer_count(@binds)} mounts"}
-          />
-          <.stat
-            label="Reclaimable"
-            value={reclaimable(@usage)}
-            hint="volumes nothing references"
-          />
-        </div>
-
-        <%!-- Tabs --%>
-        <div class="flex items-center gap-1 rounded-xl bg-base-200/60 p-1 w-fit">
+      <.page_header id="storage-header" title="Storage">
+        <:actions>
           <button
-            :for={tab <- ~w(disks volumes mounts)}
+            id="storage-refresh"
             type="button"
+            phx-click="refresh"
+            class="hl-btn hl-btn-secondary"
+          >
+            <span :if={@usage == :loading} id="storage-refresh-spinner" class="hl-spin">
+              <.icon name="hero-arrow-path" class="hl-icon size-4" />
+            </span>
+            <.icon :if={@usage != :loading} name="hero-arrow-path" class="hl-icon size-4" /> Refresh
+          </button>
+        </:actions>
+      </.page_header>
+
+      <div id="storage-stats" class="hl-grid">
+        <.stat_tile
+          id="stat-disks"
+          label="Disks"
+          value={to_string(length(@disks))}
+          hint={"#{format_bytes(Enum.sum_by(@disks, & &1.used))} used"}
+        />
+        <.stat_tile
+          id="stat-volumes"
+          label="Volumes"
+          value={volume_count(@volumes)}
+          hint={usage_hint(@usage)}
+        />
+        <.stat_tile
+          id="stat-mounts"
+          label="Folder mounts"
+          value={to_string(length(@binds))}
+          hint={"across #{bind_consumer_count(@binds)} mounts"}
+        />
+        <.stat_tile
+          id="stat-reclaimable"
+          label="Reclaimable"
+          value={reclaimable(@usage)}
+          hint="volumes nothing references"
+        />
+      </div>
+
+      <div class="hl-row justify-between">
+        <.segmented id="storage-tabs" label="Show" hang>
+          <:option
+            :for={tab <- tabs()}
+            id={"storage-tab-#{tab}"}
+            selected={@active_tab == tab}
             phx-click="switch_tab"
             phx-value-tab={tab}
-            class={[
-              "px-4 py-2 rounded-lg text-sm font-medium transition-all duration-200 cursor-pointer",
-              if(@active_tab == tab,
-                do: "bg-base-100 text-base-content shadow-sm",
-                else: "text-base-content/50 hover:text-base-content/70"
-              )
-            ]}
           >
             {tab_label(tab)}
-          </button>
-        </div>
+            <span :if={tab_count(tab, assigns)} class="tabular-nums">{tab_count(tab, assigns)}</span>
+          </:option>
+        </.segmented>
 
-        <%= case @active_tab do %>
-          <% "disks" -> %>
-            {render_disks(assigns)}
-          <% "volumes" -> %>
-            {render_volumes(assigns)}
-          <% _ -> %>
-            {render_mounts(assigns)}
-        <% end %>
+        <button
+          :if={@active_tab == "volumes"}
+          id="new-volume"
+          type="button"
+          phx-click="open_modal"
+          phx-value-modal="volume"
+          class="hl-btn hl-btn-secondary"
+        >
+          <.icon name="hero-plus" class="hl-icon size-4" />New volume
+        </button>
+        <button
+          :if={@active_tab == "mounts"}
+          id="add-mount"
+          type="button"
+          phx-click="open_modal"
+          phx-value-modal="mount"
+          class="hl-btn hl-btn-secondary"
+        >
+          <.icon name="hero-plus" class="hl-icon size-4" />Add mount
+        </button>
       </div>
+
+      <%= case @active_tab do %>
+        <% "disks" -> %>
+          {render_disks(assigns)}
+        <% "volumes" -> %>
+          {render_volumes(assigns)}
+        <% _ -> %>
+          {render_mounts(assigns)}
+      <% end %>
 
       {render_modals(assigns)}
     </Layouts.app>
@@ -422,55 +462,58 @@ defmodule HomelabWeb.StorageLive do
 
   defp render_disks(assigns) do
     ~H"""
-    <div class="space-y-4">
-      <div
+    <section id="storage-disks">
+      <.empty_state
         :if={@disks == []}
-        class="rounded-lg border border-base-content/[0.06] bg-base-100 px-6 py-12 text-center"
+        id="disks-empty"
+        icon="hero-server-stack"
+        title="No filesystems reported"
       >
-        <.icon name="hero-server-stack" class="size-8 text-base-content/15 mx-auto" />
-        <p class="text-sm text-base-content/40 mt-3">
-          <code class="text-xs">df</code>
-          reported no real filesystems. In a stripped container it may not be on PATH.
-        </p>
-      </div>
+        <code class="hl-mono">df</code>
+        reported no real filesystems. In a stripped container it may not be on PATH.
+      </.empty_state>
 
-      <div
-        :for={disk <- @disks}
-        class="rounded-lg border border-base-content/[0.06] bg-base-100 px-5 py-4"
+      <.table_well
+        :if={@disks != []}
+        id="disks-table"
+        rows={indexed(@disks)}
+        row_id={fn {_disk, index} -> "disk-#{index}" end}
+        row_item={&unindex/1}
       >
-        <div class="flex items-baseline justify-between gap-4 mb-3">
-          <p class="text-sm font-medium text-base-content font-mono truncate">{disk.mount}</p>
-          <p class="text-xs text-base-content/40 shrink-0">
-            {format_bytes(disk.used)} of {format_bytes(disk.total)}
-            <span class="ml-1 text-base-content/25">({Float.round(disk.percent, 1)}%)</span>
-          </p>
-        </div>
-        <div class="h-2 rounded-full bg-base-content/[0.06] overflow-hidden">
-          <div
-            class={["h-full rounded-full transition-all", bar_tone(disk.percent)]}
-            style={"width: #{min(disk.percent, 100)}%"}
-          >
-          </div>
-        </div>
-
-        <div :if={binds_on(@binds, disk) != []} class="mt-3 pt-3 border-t border-base-content/[0.06]">
-          <p class="text-[10px] font-semibold uppercase tracking-widest text-base-content/25 mb-2">
-            Mounted from here
-          </p>
-          <div class="flex flex-wrap gap-1.5">
-            <span
-              :for={bind <- binds_on(@binds, disk)}
-              class="px-2 py-1 rounded text-[11px] font-mono bg-base-content/[0.04] text-base-content/50"
+        <:col :let={disk} label="Disk" mono>{disk.mount}</:col>
+        <:col :let={disk} label="Use">
+          <div class="flex items-center gap-3">
+            <div
+              class="h-2 w-32 flex-none overflow-hidden rounded-full bg-base-100"
+              role="meter"
+              aria-label={"#{disk.mount} use"}
+              aria-valuemin="0"
+              aria-valuemax="100"
+              aria-valuenow={Float.round(disk.percent, 1)}
             >
-              {bind.source}
-              <span class="ml-1 text-base-content/30">
-                ({Enum.map_join(bind.consumers, ", ", & &1.name)})
-              </span>
-            </span>
+              <div
+                class={["h-full rounded-full", bar_tone(disk.percent)]}
+                style={"width: #{min(disk.percent, 100)}%"}
+              >
+              </div>
+            </div>
+            <span class="tabular-nums">{Float.round(disk.percent, 1)}%</span>
           </div>
-        </div>
-      </div>
-    </div>
+        </:col>
+        <:col :let={disk} label="Used" num>{format_bytes(disk.used)}</:col>
+        <:col :let={disk} label="Size" num>{format_bytes(disk.total)}</:col>
+        <:col :let={disk} label="Mounted from here">
+          <span :if={binds_on(@binds, disk) == []} class="text-ink-faint">—</span>
+          <div
+            :for={bind <- binds_on(@binds, disk)}
+            class="flex flex-wrap items-baseline gap-x-1.5"
+          >
+            <span class="hl-mono text-ink">{bind.source}</span>
+            <span class="hl-subtle">{Enum.map_join(bind.consumers, ", ", & &1.name)}</span>
+          </div>
+        </:col>
+      </.table_well>
+    </section>
     """
   end
 
@@ -478,127 +521,85 @@ defmodule HomelabWeb.StorageLive do
 
   defp render_volumes(assigns) do
     ~H"""
-    <div class="space-y-4">
-      <div class="flex items-center justify-between gap-4">
-        <p class="text-xs text-base-content/40">
-          <span :if={@usage == :loading}>
-            Asking the daemon for volume sizes — this can take a while on a big host.
-          </span>
-          <span :if={@usage != :loading}>
-            Sizes come from the daemon's own accounting; consumers come from this app's records.
-          </span>
-        </p>
-        <button
-          type="button"
-          phx-click="open_modal"
-          phx-value-modal="volume"
-          class="shrink-0 flex items-center gap-2 px-4 py-2 rounded-lg bg-primary text-primary-content text-sm font-medium hover:bg-primary/90 cursor-pointer"
-        >
-          <.icon name="hero-plus" class="size-4" /> New volume
-        </button>
-      </div>
+    <section id="storage-volumes" class="flex flex-col gap-4">
+      <p :if={@usage == :loading} id="volumes-sizing" class="hl-subtle">
+        Asking the daemon for volume sizes — this can take a while on a big host.
+      </p>
 
-      <div
+      <.notice
         :if={match?({:error, _}, @volumes)}
-        class="rounded-lg border border-error/20 bg-error/5 px-5 py-4 text-sm text-error"
+        id="volumes-error"
+        tone="error"
+        title="Could not list volumes"
       >
-        Could not list volumes: {inspect(elem(@volumes, 1))}
-      </div>
+        Refresh to ask the daemon again.
+        <:details>{inspect(elem(@volumes, 1))}</:details>
+      </.notice>
 
-      <div
+      <.empty_state
         :if={@volumes == {:ok, []}}
-        class="rounded-lg border border-base-content/[0.06] bg-base-100 px-6 py-12 text-center"
+        id="volumes-empty"
+        icon="hero-circle-stack"
+        title="No named volumes on this daemon yet"
       >
-        <.icon name="hero-circle-stack" class="size-8 text-base-content/15 mx-auto" />
-        <p class="text-sm text-base-content/40 mt-3">No named volumes on this daemon yet.</p>
-      </div>
+        New volume creates one.
+      </.empty_state>
 
-      <div
+      <.table_well
         :if={match?({:ok, [_ | _]}, @volumes)}
-        class="rounded-lg border border-base-content/[0.06] bg-base-100 overflow-hidden divide-y divide-base-content/[0.06]"
+        id="volumes-table"
+        rows={elem(@volumes, 1)}
+        row_id={&"volume-#{&1.name}"}
       >
-        <div
-          :for={volume <- elem(@volumes, 1)}
-          class="px-5 py-4 hover:bg-base-content/[0.02] flex items-start gap-4"
-        >
-          <div class="min-w-0 flex-1">
-            <div class="flex items-center gap-2 flex-wrap">
-              <span class="text-sm font-medium text-base-content font-mono truncate">
-                {volume.name}
-              </span>
-              <span
-                :if={volume.managed}
-                class="px-2 py-0.5 rounded text-[10px] font-medium bg-primary/15 text-primary"
-              >
-                managed
-              </span>
-              <span
-                :if={volume.adopted}
-                class="px-2 py-0.5 rounded text-[10px] font-medium bg-info/15 text-info"
-              >
-                adopted
-              </span>
-              <span
-                :if={volume.consumers == [] and volume.in_use == false}
-                class="px-2 py-0.5 rounded text-[10px] font-medium bg-warning/15 text-warning"
-              >
-                unreferenced
-              </span>
-            </div>
-
-            <p :if={volume.consumers == []} class="text-xs text-base-content/30 mt-1 italic">
-              No deployment mounts this.
-            </p>
-            <div :if={volume.consumers != []} class="mt-1.5 flex flex-wrap gap-1.5">
-              <.link
-                :for={consumer <- volume.consumers}
-                navigate={~p"/deployments/#{consumer.deployment_id}"}
-                class="px-2 py-0.5 rounded text-[11px] bg-base-content/[0.04] text-base-content/60 hover:bg-base-content/[0.08]"
-              >
-                {consumer.name}
-                <span class="text-base-content/30 font-mono">{consumer.container_path}</span>
-                <span :if={consumer.read_only} class="text-base-content/30">· ro</span>
-                <%!-- Which of these deployments the data belongs to. Every consumer read
-                      the same before, so "safe to delete" was a guess about which app
-                      would lose its data rather than only its mount. --%>
-                <span :if={consumer.borrowed} class="text-base-content/30">· borrowed</span>
-              </.link>
-            </div>
-            <p
-              :if={volume.consumers != [] and Enum.all?(volume.consumers, & &1.borrowed)}
-              class="mt-1 text-[11px] text-base-content/30"
-            >
-              Every deployment here only borrows this volume — nothing on this page owns it.
-            </p>
+        <:col :let={volume} label="Volume">
+          <div class="hl-mono break-all">{volume.name}</div>
+          <div class="hl-row mt-1 gap-1">
+            <span :if={volume.managed} class="hl-tag">Managed</span>
+            <span :if={volume.adopted} class="hl-tag">Adopted</span>
+            <span :if={app_count(volume.consumers) > 1} class="hl-tag">
+              Shared by {app_count(volume.consumers)} apps
+            </span>
+            <span :if={volume.consumers == [] and volume.in_use == false} class="text-xs">
+              <.state tone="warning">Unreferenced</.state>
+            </span>
           </div>
-
-          <div class="shrink-0 text-right">
-            <p class="text-sm text-base-content/70">{format_bytes(volume.size)}</p>
-            <p class="text-[11px] text-base-content/30">{volume.driver}</p>
-          </div>
-
+        </:col>
+        <:col :let={volume} label="Used by">
+          <p :if={volume.consumers == []} class="hl-subtle">No deployment mounts this.</p>
+          <.consumers consumers={volume.consumers} />
+          <p
+            :if={volume.consumers != [] and Enum.all?(volume.consumers, & &1.borrowed)}
+            class="hl-subtle mt-1"
+          >
+            Every deployment here borrows this volume; none of them owns it.
+          </p>
+        </:col>
+        <:col :let={volume} label="Size" num>
+          <span class={is_nil(volume.size) && "text-ink-faint"}>{format_bytes(volume.size)}</span>
+        </:col>
+        <:col :let={volume} label="Driver" mono>{volume.driver || "—"}</:col>
+        <:action :let={volume}>
           <button
+            id={"volume-#{volume.name}-mount"}
             type="button"
             phx-click="mount_volume"
             phx-value-name={volume.name}
-            class="shrink-0 p-2 rounded-lg text-base-content/25 hover:text-primary hover:bg-primary/10 cursor-pointer"
-            title="Mount this volume into a deployment"
+            class="hl-btn hl-btn-sm hl-btn-secondary"
           >
-            <.icon name="hero-squares-plus" class="size-4" />
+            Mount…
           </button>
-
           <button
+            id={"volume-#{volume.name}-delete"}
             type="button"
             phx-click="ask_delete_volume"
             phx-value-name={volume.name}
-            class="shrink-0 p-2 rounded-lg text-base-content/25 hover:text-error hover:bg-error/10 cursor-pointer"
-            title="Delete volume"
+            class="hl-btn hl-btn-sm hl-btn-danger"
           >
-            <.icon name="hero-trash" class="size-4" />
+            Delete…
           </button>
-        </div>
-      </div>
-    </div>
+        </:action>
+      </.table_well>
+    </section>
     """
   end
 
@@ -606,112 +607,114 @@ defmodule HomelabWeb.StorageLive do
 
   defp render_mounts(assigns) do
     ~H"""
-    <div class="space-y-6">
-      <%!-- Registered roots --%>
-      <div class="rounded-lg border border-base-content/[0.06] bg-base-100 overflow-hidden">
-        <div class="px-5 py-3 flex items-center justify-between border-b border-base-content/[0.06]">
-          <div>
-            <p class="text-sm font-medium text-base-content">Mount roots</p>
-            <p class="text-xs text-base-content/40 mt-0.5">
-              Host paths worth naming. The two built-ins are owned by Settings → Infrastructure.
-            </p>
-          </div>
-          <button
-            type="button"
-            phx-click="open_modal"
-            phx-value-modal="root"
-            class="shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-base-200 text-sm font-medium hover:bg-base-300 cursor-pointer"
-          >
-            <.icon name="hero-plus" class="size-4" /> Register
-          </button>
-        </div>
-        <div class="divide-y divide-base-content/[0.06]">
-          <div
-            :for={root <- @roots}
-            class="px-5 py-3 flex items-center gap-4 hover:bg-base-content/[0.02]"
-          >
-            <span class="text-sm text-base-content/70 w-40 shrink-0 truncate">{root.name}</span>
-            <span class="text-xs font-mono text-base-content/50 truncate flex-1">{root.path}</span>
-            <span
-              :if={root.builtin}
-              class="shrink-0 px-2 py-0.5 rounded text-[10px] bg-base-content/[0.06] text-base-content/40"
+    <section id="storage-mounts" class="flex flex-col gap-6">
+      <section id="mount-roots">
+        <.section_heading id="mount-roots-heading" title="Mount roots">
+          <:actions>
+            <button
+              id="register-root"
+              type="button"
+              phx-click="open_modal"
+              phx-value-modal="root"
+              class="hl-btn hl-btn-sm hl-btn-secondary"
             >
-              built-in
-            </span>
+              <.icon name="hero-plus" class="hl-icon size-4" />Register…
+            </button>
+          </:actions>
+        </.section_heading>
+        <p class="hl-subtle mb-3">
+          Names for host paths you mount from often. The built-in roots are set in
+          Settings → Infrastructure.
+        </p>
+        <.table_well
+          id="mount-roots-table"
+          rows={indexed(@roots)}
+          row_id={fn {_root, index} -> "mount-root-#{index}" end}
+          row_item={&unindex/1}
+        >
+          <:col :let={root} label="Name">
+            {root.name}
+            <span :if={root.builtin} class="hl-tag ml-2">Built-in</span>
+          </:col>
+          <:col :let={root} label="Host path" mono>{root.path}</:col>
+          <:action :let={root}>
             <button
               :if={not root.builtin}
               type="button"
               phx-click="delete_root"
               phx-value-name={root.name}
-              class="shrink-0 p-1.5 rounded text-base-content/25 hover:text-error hover:bg-error/10 cursor-pointer"
-              title="Forget this root"
+              class="hl-btn hl-btn-sm hl-btn-danger"
             >
-              <.icon name="hero-x-mark" class="size-4" />
+              Forget
             </button>
-          </div>
-        </div>
-      </div>
+          </:action>
+        </.table_well>
+      </section>
 
-      <%!-- Binds --%>
-      <div class="flex items-center justify-between gap-4">
-        <p class="text-xs text-base-content/40">
-          Every host folder a deployment mounts, and the disk it actually lands on.
-        </p>
-        <button
-          type="button"
-          phx-click="open_modal"
-          phx-value-modal="mount"
-          class="shrink-0 flex items-center gap-2 px-4 py-2 rounded-lg bg-primary text-primary-content text-sm font-medium hover:bg-primary/90 cursor-pointer"
+      <section id="folder-mounts">
+        <.section_heading id="folder-mounts-heading" title="Host folders" />
+
+        <.empty_state
+          :if={@binds == []}
+          id="binds-empty"
+          icon="hero-folder"
+          title="No deployment mounts a host folder"
         >
-          <.icon name="hero-plus" class="size-4" /> Add mount
-        </button>
-      </div>
+          Everything lives in named volumes.
+        </.empty_state>
 
-      <div
-        :if={@binds == []}
-        class="rounded-lg border border-base-content/[0.06] bg-base-100 px-6 py-12 text-center"
-      >
-        <.icon name="hero-folder" class="size-8 text-base-content/15 mx-auto" />
-        <p class="text-sm text-base-content/40 mt-3">
-          No deployment mounts a host folder. Everything lives in named volumes.
-        </p>
-      </div>
-
-      <div
-        :if={@binds != []}
-        class="rounded-lg border border-base-content/[0.06] bg-base-100 overflow-hidden divide-y divide-base-content/[0.06]"
-      >
-        <div :for={bind <- @binds} class="px-5 py-4 hover:bg-base-content/[0.02]">
-          <div class="flex items-start gap-4">
-            <div class="min-w-0 flex-1">
-              <p class="text-sm font-mono text-base-content truncate">{bind.source}</p>
-              <div class="flex items-center gap-2 mt-1 flex-wrap">
-                <span :if={bind.root} class="text-[11px] text-base-content/40">
-                  under {bind.root.name}
-                </span>
-                <span :if={bind.disk} class="text-[11px] text-base-content/40">
-                  on {bind.disk.mount} ({Float.round(bind.disk.percent, 0)}% full)
-                </span>
-                <span :if={is_nil(bind.disk)} class="text-[11px] text-warning">
-                  not on any filesystem this process can see
-                </span>
-              </div>
+        <.table_well
+          :if={@binds != []}
+          id="binds-table"
+          rows={indexed(@binds)}
+          row_id={fn {_bind, index} -> "bind-#{index}" end}
+          row_item={&unindex/1}
+        >
+          <:col :let={bind} label="Folder">
+            <div class="hl-mono break-all">{bind.source}</div>
+            <div
+              :if={bind.root || app_count(bind.consumers) > 1}
+              class="hl-row mt-1 gap-1"
+            >
+              <span :if={bind.root} class="hl-tag">Under {bind.root.name}</span>
+              <span :if={app_count(bind.consumers) > 1} class="hl-tag">
+                Shared by {app_count(bind.consumers)} apps
+              </span>
             </div>
+          </:col>
+          <:col :let={bind} label="Used by">
+            <.consumers consumers={bind.consumers} />
+          </:col>
+          <:col :let={bind} label="Disk">
+            <%= if bind.disk do %>
+              <span class="hl-mono text-ink">{bind.disk.mount}</span>
+              <div class="hl-subtle">{Float.round(bind.disk.percent, 0)}% full</div>
+            <% else %>
+              <.state tone="warning">Not on any filesystem this process can see</.state>
+            <% end %>
+          </:col>
+        </.table_well>
+      </section>
+    </section>
+    """
+  end
 
-            <div class="shrink-0 flex flex-wrap gap-1.5 justify-end max-w-md">
-              <.link
-                :for={consumer <- bind.consumers}
-                navigate={~p"/deployments/#{consumer.deployment_id}"}
-                class="px-2 py-0.5 rounded text-[11px] bg-base-content/[0.04] text-base-content/60 hover:bg-base-content/[0.08]"
-              >
-                {consumer.name}
-                <span class="text-base-content/30 font-mono">{consumer.container_path}</span>
-                <span :if={consumer.read_only} class="text-base-content/30">· ro</span>
-              </.link>
-            </div>
-          </div>
-        </div>
-      </div>
+  # The deployments that mount one volume or folder, each linking to its page, with where
+  # it mounts it and how.
+  attr :consumers, :list, required: true
+
+  defp consumers(assigns) do
+    ~H"""
+    <div :for={consumer <- @consumers} class="flex flex-wrap items-baseline gap-x-1.5">
+      <.link
+        navigate={~p"/deployments/#{consumer.deployment_id}"}
+        class="text-ink hover:underline"
+      >
+        {consumer.name}
+      </.link>
+      <span class="hl-mono hl-subtle">{consumer.container_path}</span>
+      <span :if={consumer.read_only} class="hl-subtle">· read-only</span>
+      <span :if={consumer.borrowed} class="hl-subtle">· borrowed</span>
     </div>
     """
   end
@@ -720,379 +723,335 @@ defmodule HomelabWeb.StorageLive do
 
   defp render_modals(assigns) do
     ~H"""
-    <%!-- The backdrop deliberately has NO phx-click of its own: a click inside the panel
-    bubbles up to it, so a backdrop handler would close the dialog on every keystroke's
-    surrounding click. `phx-click-away` on the panel covers the backdrop click correctly. --%>
-    <div
-      :if={@modal || @confirm_delete}
-      class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40"
-    >
-      <div
-        class="w-full max-w-lg rounded-lg bg-base-100 border border-base-content/10 shadow-xl overflow-hidden"
-        phx-click-away="close_modal"
-      >
-        <%= cond do %>
-          <% @confirm_delete -> %>
-            {render_confirm_delete(assigns)}
-          <% @modal == "volume" -> %>
-            {render_volume_modal(assigns)}
-          <% @modal == "mount" -> %>
-            {render_mount_modal(assigns)}
-          <% @modal == "root" -> %>
-            {render_root_modal(assigns)}
-          <% true -> %>
-        <% end %>
-      </div>
-    </div>
+    <%= cond do %>
+      <% @confirm_delete -> %>
+        {render_confirm_delete(assigns)}
+      <% @modal == "volume" -> %>
+        {render_volume_modal(assigns)}
+      <% @modal == "mount" -> %>
+        {render_mount_modal(assigns)}
+      <% @modal == "root" -> %>
+        {render_root_modal(assigns)}
+      <% true -> %>
+    <% end %>
     """
   end
 
   defp render_volume_modal(assigns) do
     ~H"""
-    <form phx-submit="create_volume" phx-change="volume_form_changed">
-      <div class="px-6 py-5 border-b border-base-content/[0.06]">
-        <h2 class="text-base font-semibold text-base-content">New volume</h2>
-        <p class="text-xs text-base-content/40 mt-1">
-          Created with <code>homelab.managed=true</code>, so the orphan sweep and the
-          adoption scan both recognise it as ours.
-        </p>
-      </div>
+    <.dialog
+      id="volume-dialog"
+      icon="hero-circle-stack"
+      title="New volume"
+      sub="Labelled homelab.managed=true, so the orphan sweep and the adoption scan both recognise it as ours."
+      on_cancel="close_modal"
+    >
+      <form
+        id="volume-form"
+        phx-submit="create_volume"
+        phx-change="volume_form_changed"
+        class="flex flex-col gap-3"
+      >
+        <.input
+          id="volume-name"
+          name="volume[name]"
+          value={@volume_form["name"]}
+          label="Name"
+          placeholder="media-cache"
+          autocomplete="off"
+          class="hl-input hl-mono"
+        />
 
-      <div class="px-6 py-5 space-y-5">
-        <div>
-          <label class="block text-xs font-medium text-base-content/60 mb-1.5">Name</label>
-          <input
-            type="text"
-            name="volume[name]"
-            value={@volume_form["name"]}
-            placeholder="media-cache"
-            autocomplete="off"
-            class="w-full px-3 py-2 rounded-lg bg-base-200/60 border border-base-content/10 text-sm font-mono focus:outline-none focus:border-primary/40"
-          />
-        </div>
-
-        <div class="space-y-2">
-          <label class="block text-xs font-medium text-base-content/60">Where the bytes go</label>
-          <label class="flex items-start gap-3 p-3 rounded-lg border border-base-content/10 cursor-pointer hover:bg-base-content/[0.02]">
-            <input
-              type="radio"
-              name="volume[backing]"
+        <fieldset id="volume-backing" class="hl-field">
+          <legend class="mb-1.5">Where the bytes go</legend>
+          <div class="flex flex-col gap-2">
+            <.backing_option
+              id="volume-backing-docker"
               value="docker"
               checked={@volume_form["backing"] != "folder"}
-              class="mt-0.5"
-            />
-            <span>
-              <span class="block text-sm text-base-content">Docker-managed</span>
-              <span class="block text-xs text-base-content/40 mt-0.5">
-                Docker picks the location under its data root. Only Docker can find it again.
-              </span>
-            </span>
-          </label>
-          <label class="flex items-start gap-3 p-3 rounded-lg border border-base-content/10 cursor-pointer hover:bg-base-content/[0.02]">
-            <input
-              type="radio"
-              name="volume[backing]"
+              title="Docker-managed"
+            >
+              Docker picks the location under its data root. Only Docker can find it again.
+            </.backing_option>
+            <.backing_option
+              id="volume-backing-folder"
               value="folder"
               checked={@volume_form["backing"] == "folder"}
-              class="mt-0.5"
-            />
-            <span>
-              <span class="block text-sm text-base-content">Backed by a host folder</span>
-              <span class="block text-xs text-base-content/40 mt-0.5">
-                A named volume whose bytes live in a folder you chose — so they can be backed
-                up, moved, or read with <code>ls</code>. The folder must already exist.
-              </span>
-            </span>
-          </label>
-        </div>
+              title="Backed by a host folder"
+            >
+              A named volume whose bytes live in a folder you chose, so they can be backed up,
+              moved, or read with <code class="hl-mono">ls</code>. The folder must already exist.
+            </.backing_option>
+          </div>
+        </fieldset>
 
         <div :if={@volume_form["backing"] == "folder"}>
-          <label class="block text-xs font-medium text-base-content/60 mb-1.5">Host folder</label>
-          <input
-            type="text"
+          <.input
+            id="volume-device"
             name="volume[device]"
             value={@volume_form["device"]}
+            label="Host folder"
             placeholder="/mnt/tank/media-cache"
             autocomplete="off"
-            class="w-full px-3 py-2 rounded-lg bg-base-200/60 border border-base-content/10 text-sm font-mono focus:outline-none focus:border-primary/40"
+            class="hl-input hl-mono"
           />
-          <p class="text-[11px] text-base-content/30 mt-1.5">
-            Registered roots: {Enum.map_join(@roots, " · ", & &1.path)}
+          <p class="hl-subtle">
+            Registered roots: <span class="hl-mono">{Enum.map_join(@roots, " · ", & &1.path)}</span>
           </p>
         </div>
 
-        <p :if={@form_error} class="text-xs text-error">{@form_error}</p>
-      </div>
+        <p :if={@form_error} id="volume-form-error" class="hl-err text-sm">{@form_error}</p>
+      </form>
+      <:actions>
+        <button id="volume-cancel" type="button" class="hl-btn" phx-click="close_modal">
+          Cancel
+        </button>
+        <button id="volume-submit" type="submit" form="volume-form" class="hl-btn hl-btn-primary">
+          Create volume
+        </button>
+      </:actions>
+    </.dialog>
+    """
+  end
 
-      <.modal_actions submit="Create volume" />
-    </form>
+  attr :id, :string, required: true
+  attr :value, :string, required: true
+  attr :checked, :boolean, required: true
+  attr :title, :string, required: true
+  slot :inner_block, required: true
+
+  defp backing_option(assigns) do
+    ~H"""
+    <label
+      id={@id}
+      class={[
+        "flex cursor-pointer items-start gap-3 rounded-md border p-3 transition-colors",
+        "hover:bg-wash",
+        if(@checked, do: "border-primary bg-primary-wash", else: "border-line-strong")
+      ]}
+    >
+      <input
+        type="radio"
+        name="volume[backing]"
+        value={@value}
+        checked={@checked}
+        class="mt-0.5 accent-primary"
+      />
+      <span>
+        <span class="block text-sm font-medium text-ink">{@title}</span>
+        <span class="mt-0.5 block text-xs font-normal text-ink-subtle">
+          {render_slot(@inner_block)}
+        </span>
+      </span>
+    </label>
     """
   end
 
   defp render_mount_modal(assigns) do
     ~H"""
-    <form phx-submit="attach_mount" phx-change="mount_form_changed">
-      <div class="px-6 py-5 border-b border-base-content/[0.06]">
-        <h2 class="text-base font-semibold text-base-content">Add a mount</h2>
-        <p class="text-xs text-base-content/40 mt-1">
-          The deployment is recreated so the container picks it up. Its existing volumes are
-          kept.
-        </p>
-      </div>
+    <.dialog
+      id="mount-dialog"
+      icon="hero-squares-plus"
+      title="Add a mount"
+      sub="The deployment is recreated so the container picks it up. Its existing volumes are kept."
+      on_cancel="close_modal"
+    >
+      <form
+        id="mount-form"
+        phx-submit="attach_mount"
+        phx-change="mount_form_changed"
+        class="flex flex-col gap-3"
+      >
+        <.input
+          id="mount-deployment"
+          type="select"
+          name="mount[deployment_id]"
+          label="Deployment"
+          prompt="Choose a deployment…"
+          options={deployment_options(@deployments)}
+          value={@mount_form["deployment_id"]}
+        />
 
-      <div class="px-6 py-5 space-y-4">
-        <div>
-          <label class="block text-xs font-medium text-base-content/60 mb-1.5">Deployment</label>
-          <select
-            name="mount[deployment_id]"
-            class="w-full px-3 py-2 rounded-lg bg-base-200/60 border border-base-content/10 text-sm focus:outline-none focus:border-primary/40"
-          >
-            <option value="">Choose a deployment…</option>
-            <option
-              :for={deployment <- @deployments}
-              value={deployment.id}
-              selected={@mount_form["deployment_id"] == deployment.id}
-            >
-              {deployment.app_template.name} ({deployment.tenant && deployment.tenant.slug})
-            </option>
-          </select>
-        </div>
-
-        <div>
-          <label class="block text-xs font-medium text-base-content/60 mb-1.5">Kind</label>
-          <select
-            name="mount[type]"
-            class="w-full px-3 py-2 rounded-lg bg-base-200/60 border border-base-content/10 text-sm focus:outline-none focus:border-primary/40"
-          >
-            <option value="bind" selected={@mount_form["type"] == "bind"}>
-              Host folder (bind)
-            </option>
-            <option value="volume" selected={@mount_form["type"] == "volume"}>
-              Named volume
-            </option>
-          </select>
-        </div>
+        <.input
+          id="mount-type"
+          type="select"
+          name="mount[type]"
+          label="Kind"
+          options={[{"Host folder (bind)", "bind"}, {"Named volume", "volume"}]}
+          value={@mount_form["type"]}
+        />
 
         <%!-- A named volume is CHOSEN from what the daemon actually has; a bind is typed,
               because a host path has no list to pick from. --%>
         <div :if={@mount_form["type"] == "volume"}>
-          <label class="block text-xs font-medium text-base-content/60 mb-1.5">Volume</label>
-          <select
+          <.input
+            id="mount-source-choice"
+            type="select"
             name="mount[source_choice]"
-            class="w-full px-3 py-2 rounded-lg bg-base-200/60 border border-base-content/10 text-sm focus:outline-none focus:border-primary/40"
-          >
-            <option value="" selected={@mount_form["source_choice"] == ""}>
-              New volume named after this deployment
-            </option>
-            <optgroup :if={volume_options(assigns) != []} label="On this host">
-              <option
-                :for={volume <- volume_options(assigns)}
-                value={volume.name}
-                selected={@mount_form["source_choice"] == volume.name}
-              >
-                {volume_option_label(volume)}
-              </option>
-            </optgroup>
-            <option
-              value={@custom_source}
-              selected={@mount_form["source_choice"] == @custom_source}
-            >
-              Type a name…
-            </option>
-          </select>
+            label="Volume"
+            options={volume_picker_options(assigns)}
+            value={@mount_form["source_choice"]}
+          />
 
-          <input
+          <.input
             :if={@mount_form["source_choice"] == @custom_source}
-            type="text"
+            id="mount-source-name"
             name="mount[source]"
             value={@mount_form["source"]}
             placeholder="media-cache"
             autocomplete="off"
-            class="w-full mt-2 px-3 py-2 rounded-lg bg-base-200/60 border border-base-content/10 text-sm font-mono focus:outline-none focus:border-primary/40"
+            aria-label="Volume name"
+            class="hl-input hl-mono"
           />
 
-          <p class="text-[11px] text-base-content/30 mt-1.5">
+          <p class="hl-subtle">
             Any volume on this host can go into any deployment — that is how one library
             serves several apps. Mark it read-only below unless this app should write to it.
           </p>
         </div>
 
-        <div :if={@mount_form["type"] != "volume"}>
-          <label class="block text-xs font-medium text-base-content/60 mb-1.5">Host path</label>
-          <input
-            type="text"
-            name="mount[source]"
-            value={@mount_form["source"]}
-            placeholder="/mnt/tank/media"
-            autocomplete="off"
-            class="w-full px-3 py-2 rounded-lg bg-base-200/60 border border-base-content/10 text-sm font-mono focus:outline-none focus:border-primary/40"
-          />
-        </div>
+        <.input
+          :if={@mount_form["type"] != "volume"}
+          id="mount-source-path"
+          name="mount[source]"
+          value={@mount_form["source"]}
+          label="Host path"
+          placeholder="/mnt/tank/media"
+          autocomplete="off"
+          class="hl-input hl-mono"
+        />
 
-        <div>
-          <label class="block text-xs font-medium text-base-content/60 mb-1.5">
-            Path inside the container
-          </label>
-          <input
-            type="text"
-            name="mount[container_path]"
-            value={@mount_form["container_path"]}
-            placeholder="/media"
-            autocomplete="off"
-            class="w-full px-3 py-2 rounded-lg bg-base-200/60 border border-base-content/10 text-sm font-mono focus:outline-none focus:border-primary/40"
-          />
-        </div>
+        <.input
+          id="mount-container-path"
+          name="mount[container_path]"
+          value={@mount_form["container_path"]}
+          label="Path inside the container"
+          placeholder="/media"
+          autocomplete="off"
+          class="hl-input hl-mono"
+        />
 
-        <label class="flex items-center gap-2 cursor-pointer">
-          <input type="hidden" name="mount[read_only]" value="false" />
-          <input
-            type="checkbox"
-            name="mount[read_only]"
-            value="true"
-            checked={@mount_form["read_only"] == "true"}
-            class="rounded"
-          />
-          <span class="text-sm text-base-content/70">Read-only</span>
-        </label>
+        <.input
+          id="mount-read-only"
+          type="checkbox"
+          name="mount[read_only]"
+          label="Read-only"
+          checked={@mount_form["read_only"] == "true"}
+        />
 
-        <p :if={@form_error} class="text-xs text-error">{@form_error}</p>
-      </div>
-
-      <.modal_actions submit="Add mount and recreate" />
-    </form>
+        <p :if={@form_error} id="mount-form-error" class="hl-err text-sm">{@form_error}</p>
+      </form>
+      <:actions>
+        <button id="mount-cancel" type="button" class="hl-btn" phx-click="close_modal">
+          Cancel
+        </button>
+        <button id="mount-submit" type="submit" form="mount-form" class="hl-btn hl-btn-primary">
+          Add mount and recreate
+        </button>
+      </:actions>
+    </.dialog>
     """
   end
 
   defp render_root_modal(assigns) do
     ~H"""
-    <form phx-submit="add_root">
-      <div class="px-6 py-5 border-b border-base-content/[0.06]">
-        <h2 class="text-base font-semibold text-base-content">Register a mount root</h2>
-        <p class="text-xs text-base-content/40 mt-1">
-          A name for a host path you mount from often. Metadata only — nothing on disk is
-          created or moved.
-        </p>
-      </div>
-
-      <div class="px-6 py-5 space-y-4">
-        <div>
-          <label class="block text-xs font-medium text-base-content/60 mb-1.5">Name</label>
-          <input
-            type="text"
-            name="root[name]"
-            placeholder="tank"
-            autocomplete="off"
-            class="w-full px-3 py-2 rounded-lg bg-base-200/60 border border-base-content/10 text-sm focus:outline-none focus:border-primary/40"
-          />
-        </div>
-        <div>
-          <label class="block text-xs font-medium text-base-content/60 mb-1.5">Host path</label>
-          <input
-            type="text"
-            name="root[path]"
-            placeholder="/mnt/tank"
-            autocomplete="off"
-            class="w-full px-3 py-2 rounded-lg bg-base-200/60 border border-base-content/10 text-sm font-mono focus:outline-none focus:border-primary/40"
-          />
-        </div>
-        <p :if={@form_error} class="text-xs text-error">{@form_error}</p>
-      </div>
-
-      <.modal_actions submit="Register" />
-    </form>
+    <.dialog
+      id="root-dialog"
+      icon="hero-folder"
+      title="Register a mount root"
+      sub="A name for a host path you mount from often. Nothing on disk is created or moved."
+      on_cancel="close_modal"
+    >
+      <form id="root-form" phx-submit="add_root" class="flex flex-col gap-3">
+        <.input
+          id="root-name"
+          name="root[name]"
+          value={@root_form["name"]}
+          label="Name"
+          placeholder="tank"
+          autocomplete="off"
+        />
+        <.input
+          id="root-path"
+          name="root[path]"
+          value={@root_form["path"]}
+          label="Host path"
+          placeholder="/mnt/tank"
+          autocomplete="off"
+          class="hl-input hl-mono"
+        />
+        <p :if={@form_error} id="root-form-error" class="hl-err text-sm">{@form_error}</p>
+      </form>
+      <:actions>
+        <button id="root-cancel" type="button" class="hl-btn" phx-click="close_modal">
+          Cancel
+        </button>
+        <button id="root-submit" type="submit" form="root-form" class="hl-btn hl-btn-primary">
+          Register
+        </button>
+      </:actions>
+    </.dialog>
     """
   end
 
   defp render_confirm_delete(assigns) do
     ~H"""
-    <div>
-      <div class="px-6 py-5 border-b border-base-content/[0.06]">
-        <h2 class="text-base font-semibold text-base-content">
-          Delete {@confirm_delete.name}?
-        </h2>
-      </div>
-
-      <div class="px-6 py-5 space-y-4">
-        <p class="text-sm text-base-content/60">
-          Docker refuses to delete a volume a <em>running</em>
-          container holds, and nothing else stands between this and the data.
-        </p>
-
-        <div
-          :if={@confirm_delete.consumers != []}
-          class="rounded-lg border border-error/20 bg-error/5 px-4 py-3"
+    <.dialog
+      id="delete-volume-dialog"
+      icon="hero-trash"
+      title={"Delete #{@confirm_delete.name}?"}
+      sub="Docker refuses to delete a volume a running container holds. Nothing else stands between this and the data."
+      on_cancel="close_modal"
+    >
+      <%= if @confirm_delete.consumers != [] do %>
+        <.notice
+          id="delete-volume-consumers"
+          tone="error"
+          title={
+            "#{length(@confirm_delete.consumers)} " <>
+              if(length(@confirm_delete.consumers) == 1,
+                do: "deployment still mounts it",
+                else: "deployments still mount it"
+              )
+          }
         >
-          <p class="text-xs font-medium text-error">
-            {length(@confirm_delete.consumers)} {if length(@confirm_delete.consumers) == 1,
-              do: "deployment still mounts it",
-              else: "deployments still mount it"}
-          </p>
-          <ul class="mt-2 space-y-1">
-            <li
-              :for={consumer <- @confirm_delete.consumers}
-              class="text-xs text-base-content/60"
-            >
-              {consumer.name}
-              <span class="font-mono text-base-content/40">{consumer.container_path}</span>
-              <span class="text-base-content/30">· {consumer.status}</span>
-            </li>
-          </ul>
-          <p class="text-[11px] text-base-content/40 mt-2">
-            A stopped deployment still owns its data. Deleting this destroys it.
-          </p>
-        </div>
-
-        <p
-          :if={@confirm_delete.consumers == []}
-          class="text-xs text-base-content/40"
-        >
+          A stopped deployment still owns its data. Deleting this destroys it.
+        </.notice>
+        <ul id="delete-volume-consumer-list" class="mt-3 flex flex-col gap-1">
+          <li
+            :for={consumer <- @confirm_delete.consumers}
+            class="flex flex-wrap items-baseline gap-x-1.5 text-ink"
+          >
+            {consumer.name}
+            <span class="hl-mono hl-subtle">{consumer.container_path}</span>
+            <span class="hl-subtle">· {consumer.status}</span>
+          </li>
+        </ul>
+      <% else %>
+        <p id="delete-volume-unclaimed" class="hl-muted">
           No deployment in this app's records mounts it. It may still belong to a container
           this app does not manage — check
-          <.link navigate={~p"/containers"} class="text-primary hover:underline">Containers</.link>
+          <.link navigate={~p"/containers"} class="text-primary-text hover:underline">
+            Containers
+          </.link>
           first.
         </p>
-      </div>
-
-      <div class="px-6 py-4 bg-base-200/40 flex items-center justify-end gap-2">
-        <button
-          type="button"
-          phx-click="close_modal"
-          class="px-4 py-2 rounded-lg text-sm font-medium text-base-content/60 hover:bg-base-content/5 cursor-pointer"
-        >
-          Cancel
+      <% end %>
+      <:actions>
+        <button id="delete-volume-cancel" type="button" class="hl-btn" phx-click="close_modal">
+          Keep it
         </button>
         <button
+          id="delete-volume-confirm"
           type="button"
           phx-click="delete_volume"
           phx-value-name={@confirm_delete.name}
-          class="px-4 py-2 rounded-lg bg-error text-error-content text-sm font-medium hover:bg-error/90 cursor-pointer"
+          class="hl-btn hl-btn-confirm"
         >
           Delete volume
         </button>
-      </div>
-    </div>
-    """
-  end
-
-  attr :submit, :string, required: true
-
-  defp modal_actions(assigns) do
-    ~H"""
-    <div class="px-6 py-4 bg-base-200/40 flex items-center justify-end gap-2">
-      <button
-        type="button"
-        phx-click="close_modal"
-        class="px-4 py-2 rounded-lg text-sm font-medium text-base-content/60 hover:bg-base-content/5 cursor-pointer"
-      >
-        Cancel
-      </button>
-      <button
-        type="submit"
-        class="px-4 py-2 rounded-lg bg-primary text-primary-content text-sm font-medium hover:bg-primary/90 cursor-pointer"
-      >
-        {@submit}
-      </button>
-    </div>
+      </:actions>
+    </.dialog>
     """
   end
 
@@ -1114,18 +1073,22 @@ defmodule HomelabWeb.StorageLive do
   defp binds_on(binds, disk),
     do: Enum.filter(binds, &(&1.disk && &1.disk.mount == disk.mount))
 
+  # How many deployments mount one volume or folder; one deployment mounting it at two
+  # paths is still one app.
+  defp app_count(consumers),
+    do: consumers |> Enum.uniq_by(& &1.deployment_id) |> length()
+
+  attr :id, :string, required: true
   attr :label, :string, required: true
   attr :value, :string, required: true
   attr :hint, :string, default: nil
 
-  defp stat(assigns) do
+  defp stat_tile(assigns) do
     ~H"""
-    <div class="rounded-lg border border-base-content/[0.06] bg-base-100 px-5 py-4">
-      <p class="text-[10px] font-semibold uppercase tracking-widest text-base-content/25">
-        {@label}
-      </p>
-      <p class="text-2xl font-bold text-base-content mt-1">{@value}</p>
-      <p :if={@hint} class="text-xs text-base-content/40 mt-0.5">{@hint}</p>
+    <div id={@id} class="hl-card hl-stat">
+      <span class="hl-caps">{@label}</span>
+      <strong>{@value}</strong>
+      <span :if={@hint} class="hl-subtle">{@hint}</span>
     </div>
     """
   end

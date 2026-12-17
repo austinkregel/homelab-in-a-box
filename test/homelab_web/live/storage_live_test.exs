@@ -91,7 +91,7 @@ defmodule HomelabWeb.StorageLiveTest do
 
       {:ok, view, _html} = live(conn, ~p"/storage?tab=volumes")
 
-      assert render(view) =~ "managed"
+      assert has_element?(view, "#volume-ours .hl-tag", "Managed")
     end
 
     # The confirm dialog exists to put the consumer list in front of the operator; a
@@ -240,7 +240,7 @@ defmodule HomelabWeb.StorageLiveTest do
 
       assert html =~ "Adoption root"
       assert html =~ "Managed root"
-      assert html =~ "built-in"
+      assert has_element?(view, "#mount-roots-table .hl-tag", "Built-in")
       refute html =~ "phx-value-name=\"Adoption root\""
     end
 
