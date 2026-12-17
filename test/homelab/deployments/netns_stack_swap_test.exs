@@ -143,9 +143,7 @@ defmodule Homelab.Deployments.NetnsStackSwapTest do
   # row, under its own name and restart policy, every child inside the running donor's
   # namespace, nothing else on the host, and no moment at which two containers of one
   # deployment ran together.
-  #
-  # `left_over` names containers the caller has already accounted for.
-  defp assert_previous_stack_serving(ctx, left_over \\ []) do
+  defp assert_previous_stack_serving(ctx) do
     %{daemon: daemon, donor: donor, children: children, before: before} = ctx
 
     assert snapshot(daemon, donor, children) == before
@@ -155,7 +153,7 @@ defmodule Homelab.Deployments.NetnsStackSwapTest do
              "#{id} is not in a live namespace: #{inspect(NetnsDaemon.containers(daemon))}"
     end
 
-    assert Enum.reject(containers(daemon), &(&1.id in left_over)) == ctx.containers_before
+    assert containers(daemon) == ctx.containers_before
 
     for child <- children do
       row = Deployments.get_deployment!(child.id)
@@ -394,15 +392,13 @@ defmodule Homelab.Deployments.NetnsStackSwapTest do
       assert Releases.get_release(release.id).status == :rolled_back
       assert Deployments.get_deployment!(new_child.id).external_id == nil
 
-      # `DockerEngine.deploy/1` leaves a created container whose first start failed, for
-      # any deployment; it never ran.
-      assert [%{id: never_started, state: "created"}] =
-               Enum.filter(
-                 NetnsDaemon.containers(ctx.daemon),
-                 &(&1.deployment_id == to_string(new_child.id))
-               )
+      # The container whose first start failed was removed.
+      assert Enum.filter(
+               NetnsDaemon.containers(ctx.daemon),
+               &(&1.deployment_id == to_string(new_child.id))
+             ) == []
 
-      assert_previous_stack_serving(ctx, [never_started])
+      assert_previous_stack_serving(ctx)
     end
 
     test "with companions beside the donor is refused", ctx do
