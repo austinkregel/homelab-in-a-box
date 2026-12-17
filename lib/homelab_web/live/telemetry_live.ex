@@ -89,20 +89,32 @@ defmodule HomelabWeb.TelemetryLive do
     :exit, reason -> {:error, reason}
   end
 
+  # Every chart reads the same table, so one failed read leaves no chart that can be
+  # trusted: the page shows the database's error in their place, and the next snapshot
+  # reads them all again.
   defp load_series(socket) do
     opts = [minutes: socket.assigns.window_minutes, points: @max_points]
 
     socket
-    |> assign(:cpu_series, safe_series(fn -> host_series("cpu_percent", opts) end))
-    |> assign(:mem_series, safe_series(fn -> host_series("memory_percent", opts) end))
+    |> assign(:cpu_series, host_series("cpu_percent", opts))
+    |> assign(:mem_series, host_series("memory_percent", opts))
     |> assign(:disk_series, load_disk_series(opts))
     |> assign(
       :docker_series,
-      safe_series(fn ->
-        Telemetry.bucketed_series([source: "docker", metric: "containers_running"] ++ opts)
-      end)
+      Telemetry.bucketed_series([source: "docker", metric: "containers_running"] ++ opts)
     )
     |> assign(:traefik_series, load_traefik_series(opts))
+    |> assign(:series_error, nil)
+  rescue
+    error in [DBConnection.ConnectionError, Postgrex.Error] ->
+      assign(socket,
+        cpu_series: [],
+        mem_series: [],
+        disk_series: [],
+        docker_series: [],
+        traefik_series: [],
+        series_error: Exception.message(error)
+      )
   end
 
   defp host_series(metric, opts),
@@ -110,37 +122,33 @@ defmodule HomelabWeb.TelemetryLive do
 
   # One entry per disk mount seen in the window. Subjects are stored as "disk:<mount>".
   defp load_disk_series(opts) do
-    safe_series(fn -> Telemetry.subjects("host", "disk_percent", opts) end)
+    "host"
+    |> Telemetry.subjects("disk_percent", opts)
     |> Enum.map(fn subject ->
       mount = String.replace_prefix(subject, "disk:", "")
 
       series =
-        safe_series(fn ->
-          Telemetry.bucketed_series(
-            [source: "host", subject: subject, metric: "disk_percent"] ++ opts
-          )
-        end)
+        Telemetry.bucketed_series(
+          [source: "host", subject: subject, metric: "disk_percent"] ++ opts
+        )
 
       %{mount: mount, series: series}
     end)
   end
 
   defp load_traefik_series(opts) do
-    safe_series(fn -> Telemetry.subjects("traefik", "requests_total", opts) end)
+    "traefik"
+    |> Telemetry.subjects("requests_total", opts)
     |> Enum.map(fn service ->
       requests =
-        safe_series(fn ->
-          Telemetry.bucketed_series(
-            [source: "traefik", subject: service, metric: "requests_total"] ++ opts
-          )
-        end)
+        Telemetry.bucketed_series(
+          [source: "traefik", subject: service, metric: "requests_total"] ++ opts
+        )
 
       errors =
-        safe_series(fn ->
-          Telemetry.bucketed_series(
-            [source: "traefik", subject: service, metric: "error_count"] ++ opts
-          )
-        end)
+        Telemetry.bucketed_series(
+          [source: "traefik", subject: service, metric: "error_count"] ++ opts
+        )
 
       %{
         service: service,
@@ -152,14 +160,6 @@ defmodule HomelabWeb.TelemetryLive do
     |> Enum.sort_by(& &1.requests_total, :desc)
   end
 
-  # Telemetry queries hit the DB; if it's unavailable (e.g. collector never ran)
-  # we degrade to empty rather than crashing the dashboard.
-  defp safe_series(fun) do
-    fun.()
-  rescue
-    _ -> []
-  end
-
   # The newest sample's value, not the newest bucket's average.
   defp last_value([]), do: nil
   defp last_value(series), do: List.last(series).last
@@ -168,15 +168,17 @@ defmodule HomelabWeb.TelemetryLive do
 
   @impl true
   def render(assigns) do
-    assigns =
-      assign(
-        assigns,
-        :range,
+    range =
+      if assigns.series_error do
+        "Metric history unavailable"
+      else
         range_text([
           assigns.cpu_series,
           assigns.mem_series | Enum.map(assigns.disk_series, & &1.series)
         ])
-      )
+      end
+
+    assigns = assign(assigns, :range, range)
 
     ~H"""
     <Layouts.app
@@ -215,8 +217,19 @@ defmodule HomelabWeb.TelemetryLive do
           </.segmented>
         </div>
 
+        <%!-- Every series is empty while there is an error, so no chart is drawn. --%>
+        <.notice
+          :if={@series_error}
+          id="telemetry-series-error"
+          tone="error"
+          title="Could not read the metric history"
+        >
+          The charts and traffic table are read again with the collector's next snapshot.
+          <:details>{@series_error}</:details>
+        </.notice>
+
         <%= if @metrics do %>
-          <section id="telemetry-host">
+          <section :if={!@series_error} id="telemetry-host">
             <.section_heading id="telemetry-host-heading" title="Host resources" />
             <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
               <.percent_card
@@ -260,6 +273,7 @@ defmodule HomelabWeb.TelemetryLive do
           </section>
         <% else %>
           <.empty_state
+            :if={!@series_error}
             id="telemetry-waiting"
             icon="hero-chart-bar"
             title="Waiting for the metrics collector to report its first snapshot"
@@ -340,7 +354,7 @@ defmodule HomelabWeb.TelemetryLive do
           </.kv_card>
         </section>
 
-        <section :if={@metrics} id="telemetry-traffic-section">
+        <section :if={@metrics && !@series_error} id="telemetry-traffic-section">
           <.section_heading id="telemetry-traffic-heading" title="Reverse-proxy traffic">
             <:actions>
               <span :if={@traefik_series != []} id="telemetry-traffic-count" class="hl-subtle">

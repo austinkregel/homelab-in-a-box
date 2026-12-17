@@ -19,6 +19,11 @@ defmodule HomelabWeb.DeploymentLive.TrafficTab do
 
   attr :deployment, :map, required: true
   attr :traffic, :map, required: true
+
+  attr :traffic_error, :string,
+    required: true,
+    doc: "why the metric history could not be read, or nil"
+
   attr :traffic_windows, :list, required: true
   attr :traffic_window, :integer, required: true
 
@@ -36,6 +41,17 @@ defmodule HomelabWeb.DeploymentLive.TrafficTab do
         </:fact>
         <:fact><span id="traffic-exposure">{exposure_label(@exposure)}</span></:fact>
       </.page_header>
+
+      <%!-- `traffic` is nil while there is an error, so no figure or chart is drawn. --%>
+      <.notice
+        :if={@traffic_error}
+        id="traffic-error"
+        tone="error"
+        title="Could not read the traffic history"
+      >
+        The window figures and charts are read again with the metrics collector's next snapshot.
+        <:details>{@traffic_error}</:details>
+      </.notice>
 
       <%= if @traffic do %>
         <%!-- Window figures are DIFFS of Traefik's counters across the selected window,
@@ -235,6 +251,7 @@ defmodule HomelabWeb.DeploymentLive.TrafficTab do
         </section>
       <% else %>
         <.empty_state
+          :if={!@traffic_error}
           id="traffic-unavailable"
           icon="hero-globe-alt"
           title={no_traffic_reason(@deployment, @exposure)}
