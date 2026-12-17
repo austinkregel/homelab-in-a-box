@@ -20,7 +20,7 @@ defmodule Homelab.Deployments.PullFailureTest do
   alias Homelab.Catalog.AppTemplate
   alias Homelab.Deployments
   alias Homelab.Deployments.{ImageOrigin, ReleaseRunner, Releases, SpecBuilder}
-  alias Homelab.Deployments.ReleaseSteps.DeployContainer
+  alias Homelab.Deployments.ReleaseSteps.PullImage
   alias Homelab.FakeRegistry
   alias Homelab.Orchestrators.DockerEngine
   alias Homelab.Registries.Distribution
@@ -246,7 +246,7 @@ defmodule Homelab.Deployments.PullFailureTest do
       deployment = deployment_running(%{source: "adopted", image: image}, %{domain: nil})
       daemon(true)
 
-      stub(Homelab.Mocks.Orchestrator, :deploy, &DockerEngine.deploy/1)
+      stub(Homelab.Mocks.Orchestrator, :pull, &DockerEngine.pull/1)
 
       stub(Homelab.Mocks.Orchestrator, :get_service, fn "old-container" ->
         {:ok, %{id: "old-container", state: :running}}
@@ -255,10 +255,13 @@ defmodule Homelab.Deployments.PullFailureTest do
       Application.put_env(:homelab, :ingress_proxy_ensurer, fn -> {:ok, :already_running} end)
       on_exit(fn -> Application.delete_env(:homelab, :ingress_proxy_ensurer) end)
 
-      step = %Homelab.Deployments.ReleaseStep{type: :app_container, resource_handle: %{}}
+      step = %Homelab.Deployments.ReleaseStep{
+        type: :pull_image,
+        resource_handle: %{"deployment_id" => deployment.id}
+      }
 
-      assert {:error, {:deploy_failed, id, {:pull_failed, ^image, @pull_reason}}} =
-               DeployContainer.run(step, %{release: nil, deployment: deployment})
+      assert {:error, {:image_not_pulled, id, {:pull_failed, ^image, @pull_reason}}} =
+               PullImage.run(step, %{release: nil, deployment: deployment})
 
       assert id == deployment.id
       refute_container_touched()

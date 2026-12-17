@@ -11,6 +11,7 @@ defmodule Homelab.Orchestrators.DockerSwarm do
 
   alias Homelab.Deployments.ImageOrigin
   alias Homelab.Docker.Client
+  alias Homelab.Docker.Image
   alias Homelab.Docker.LogStream
   alias Homelab.Docker.Network
   alias Homelab.Docker.RegistryAuth
@@ -363,7 +364,11 @@ defmodule Homelab.Orchestrators.DockerSwarm do
   end
 
   @impl true
-  def pull(spec), do: pull_image(spec.image, image_source(spec))
+  def pull(spec) do
+    with :ok <- pull_image(spec.image, image_source(spec)) do
+      Image.id(spec.image)
+    end
+  end
 
   # See DockerEngine.image_source/1: absent means `:registry`, so a spec that does not
   # say fails closed rather than silently running whatever is in the local store.

@@ -19,18 +19,36 @@ defmodule Homelab.Test.NetnsDaemon do
   How a created container behaves is planned per deployment with `plan/3`: its health
   statuses in order (`health: ["starting", "unhealthy"]`), a failed create or start.
   A container whose create carried a `Healthcheck` and has no plan reports `healthy`.
+
+  A pull puts the image in the daemon's store under a new image id the first time, and
+  keeps that id on every pull after, as a tag whose image has not changed does.
+  `retag/2` moves a tag to a new id. `fail_pull/4` makes a registry stop serving an image.
   """
 
   import Mox
 
   @doc "Starts an empty daemon."
   def start_link do
-    Agent.start_link(fn -> %{containers: %{}, next: 1, plans: %{}, overlap: [], log: []} end)
+    Agent.start_link(fn ->
+      %{
+        containers: %{},
+        next: 1,
+        plans: %{},
+        overlap: [],
+        log: [],
+        images: %{},
+        next_image: 1,
+        pulls: [],
+        failing_pulls: %{}
+      }
+    end)
   end
 
   @doc "Routes every `Homelab.Mocks.DockerClient` call to `daemon`."
   def stub!(daemon) do
-    stub(Homelab.Mocks.DockerClient, :post_stream, fn "/images/create" <> _, _opts -> :ok end)
+    stub(Homelab.Mocks.DockerClient, :post_stream, fn "/images/create?fromImage=" <> ref, _opts ->
+      pull(daemon, URI.decode(ref))
+    end)
 
     stub(Homelab.Mocks.DockerClient, :get, fn path, _opts -> get(daemon, path) end)
 
@@ -52,6 +70,9 @@ defmodule Homelab.Test.NetnsDaemon do
 
   defp get(daemon, "/containers/" <> rest),
     do: inspect_container(daemon, String.trim_trailing(rest, "/json"))
+
+  defp get(daemon, "/images/" <> rest),
+    do: inspect_image(daemon, rest |> String.trim_trailing("/json") |> URI.decode())
 
   defp post(daemon, ["containers", "create", "name=" <> name], body),
     do: run_hook_then_create(daemon, name, body)
@@ -95,6 +116,34 @@ defmodule Homelab.Test.NetnsDaemon do
       &Map.update(&1, :failing_removes, %{id => error}, fn f -> Map.put(f, id, error) end)
     )
   end
+
+  @doc """
+  Lets the next `after` pulls of `image` succeed (`after: 0` by default) and fails every
+  pull of it from then on with `error`, as a registry that stops serving it would.
+  """
+  def fail_pull(daemon, image, error, opts \\ []) do
+    Agent.update(
+      daemon,
+      &put_in(&1.failing_pulls[image], {Keyword.get(opts, :after, 0), error})
+    )
+  end
+
+  @doc "Points `image` at a new image id, as a pull of a tag that has moved would."
+  def retag(daemon, image) do
+    Agent.update(daemon, fn s ->
+      %{
+        s
+        | images: Map.put(s.images, image, image_id(s.next_image)),
+          next_image: s.next_image + 1
+      }
+    end)
+  end
+
+  @doc "The id the daemon's store holds `image` under, or nil."
+  def image_id_of(daemon, image), do: Agent.get(daemon, &Map.get(&1.images, image))
+
+  @doc "Every image pull asked of the daemon, in order, whether it succeeded or not."
+  def pulls(daemon), do: Agent.get(daemon, &Enum.reverse(&1.pulls))
 
   @doc "Stops a container, as `docker stop` would."
   def stop_container(daemon, id), do: stop(daemon, id)
@@ -152,6 +201,39 @@ defmodule Homelab.Test.NetnsDaemon do
   end
 
   defp not_found, do: {:error, {:not_found, %{"message" => "No such container"}}}
+
+  defp image_id(n), do: "sha256:image#{n}"
+
+  defp pull(daemon, image) do
+    Agent.get_and_update(daemon, fn s ->
+      s = %{s | pulls: [image | s.pulls]}
+
+      case Map.get(s.failing_pulls, image) do
+        {0, error} ->
+          {{:error, error}, s}
+
+        {remaining, error} ->
+          s = put_in(s.failing_pulls[image], {remaining - 1, error})
+          {:ok, store_image(s, image)}
+
+        nil ->
+          {:ok, store_image(s, image)}
+      end
+    end)
+  end
+
+  defp store_image(%{images: %{} = images} = s, image) when is_map_key(images, image), do: s
+
+  defp store_image(s, image) do
+    %{s | images: Map.put(s.images, image, image_id(s.next_image)), next_image: s.next_image + 1}
+  end
+
+  defp inspect_image(daemon, image) do
+    case image_id_of(daemon, image) do
+      nil -> {:error, {:not_found, %{"message" => "No such image: #{image}"}}}
+      id -> {:ok, %{"Id" => id, "RepoTags" => [image]}}
+    end
+  end
 
   defp inspect_container(daemon, ref) do
     Agent.get_and_update(daemon, fn s ->

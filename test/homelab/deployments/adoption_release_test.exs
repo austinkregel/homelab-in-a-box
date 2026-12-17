@@ -92,7 +92,7 @@ defmodule Homelab.Deployments.AdoptionReleaseTest do
     Application.put_env(:homelab, :await_health_interval_ms, 5)
 
     # The cutover pulls the replacement's image before it touches the original.
-    stub(Homelab.Mocks.Orchestrator, :pull, fn _spec -> :ok end)
+    stub(Homelab.Mocks.Orchestrator, :pull, fn spec -> {:ok, "sha256:" <> spec.image} end)
 
     on_exit(fn ->
       for k <- [

@@ -115,10 +115,13 @@ defmodule Homelab.Deployments.ReleaseSteps.AdoptContainerPullTest do
 
     stub(Homelab.Mocks.Orchestrator, :pull, fn spec ->
       send(test_pid, {:pulled, spec.image})
-      :ok
+      {:ok, "sha256:pulled"}
     end)
 
-    stub(Homelab.Mocks.Orchestrator, :deploy, fn _spec -> {:ok, "managed"} end)
+    # The replacement runs the image that was pulled, by its id.
+    stub(Homelab.Mocks.Orchestrator, :deploy, fn %{image_id: "sha256:pulled"} ->
+      {:ok, "managed"}
+    end)
 
     {s, ctx} = step(deployment)
     assert {:ok, %{"external_id" => "managed"}} = AdoptContainer.run(s, ctx)

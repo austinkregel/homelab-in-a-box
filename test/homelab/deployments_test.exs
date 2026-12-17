@@ -129,6 +129,7 @@ defmodule Homelab.DeploymentsTest do
              |> Enum.map(&{&1.stage, &1.type}) == [
                {:prepare, :ensure_ingress_proxy},
                {:prepare, :provision_credentials},
+               {:prepare, :pull_image},
                {:workload, :app_container},
                {:workload, :await_health},
                {:workload, :ensure_databases},
@@ -137,6 +138,11 @@ defmodule Homelab.DeploymentsTest do
                {:reachability, :publish_ingress},
                {:verification, :verify_public_url}
              ]
+
+      assert %{resource_handle: %{"deployment_id" => id}} =
+               Enum.find(release.steps, &(&1.type == :pull_image))
+
+      assert id == deployment.id
     end
 
     # The whole reason this is not `redeploy/1`. A version bump on an app must not take

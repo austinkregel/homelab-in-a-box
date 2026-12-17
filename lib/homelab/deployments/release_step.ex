@@ -22,10 +22,10 @@ defmodule Homelab.Deployments.ReleaseStep do
     # the proxy is a precondition of the route, not a product of it. Deliberately has
     # no compensation; see `ReleaseSteps.EnsureIngressProxy`.
     :ensure_ingress_proxy,
-    # Puts one deployment's image on the host before the release replaces anything. A
-    # netns stack plans one per member: re-creating the donor cuts every child off from
-    # the namespace it joined, so a child whose image cannot be pulled has to fail the
-    # release while the donor and its children are still the ones running.
+    # Puts one deployment's image on the host before the release replaces anything.
+    # Every release plans one per container it deploys, and each container step deploys
+    # the image its pull step pulled, so an image that cannot be pulled fails the release
+    # while every previous container is still the one running.
     :pull_image,
     :dependency_container,
     :await_health,
@@ -90,8 +90,8 @@ defmodule Homelab.Deployments.ReleaseStep do
   @statuses [:pending, :running, :completed, :compensating, :compensated, :failed, :skipped]
 
   # The lifecycle backbone, in execution order. `:dependencies` and `:namespace` are as
-  # wide as the deployment is, and so is `:prepare` on a netns stack (one `:pull_image`
-  # per member); the rest are singletons.
+  # wide as the deployment is, and so is `:prepare` (one `:pull_image` per container the
+  # release deploys); the rest are singletons.
   @stages [
     :prepare,
     :dependencies,
