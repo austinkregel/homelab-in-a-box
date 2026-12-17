@@ -361,16 +361,18 @@ defmodule HomelabWeb.SettingsLive do
   def handle_event("reclaim_deployment", %{"id" => id}, socket) do
     deployment = Homelab.Deployments.get_deployment!(String.to_integer(id))
 
+    # The re-deploy runs as a release, so the operator is taken to the deployment's
+    # Releases tab, which shows it live and how it ends.
     case Reclaim.reclaim(deployment) do
-      {:ok, reclaimed} ->
+      {:ok, release} ->
         {:noreply,
          socket
-         |> load_section_data("import")
          |> put_flash(
            :info,
-           "Reclaimed #{reclaimed.app_template.name} — recreated as container " <>
-             "#{String.slice(reclaimed.external_id || "", 0, 12)}."
-         )}
+           "#{deployment.app_template.name}: its Swarm service is removed and release " <>
+             "##{release.id} is planned to re-create it."
+         )
+         |> push_navigate(to: ~p"/deployments/#{deployment.id}?tab=releases")}
 
       {:error, reason} ->
         {:noreply, put_flash(socket, :error, "Could not reclaim it — #{reclaim_error(reason)}")}
@@ -1865,7 +1867,8 @@ defmodule HomelabWeb.SettingsLive do
   end
 
   defp reclaim_error({:redeploy_failed, reason}) do
-    "the Swarm service was removed, but the replacement did not start (#{inspect(reason)}). " <>
+    "the Swarm service was removed, but its re-deploy could not be planned " <>
+      "(#{inspect(reason)}). " <>
       "The deployment is no longer stranded — use Redeploy on its page once the cause is fixed."
   end
 

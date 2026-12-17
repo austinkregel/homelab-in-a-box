@@ -95,10 +95,11 @@ defmodule Homelab.Deployments.Reclaim do
   @doc """
   Migrates one stranded deployment onto the active orchestrator.
 
-  Removes the Swarm service, waits for its tasks to stop, then redeploys from the
-  deployment row. Returns `{:ok, deployment}`, or `{:error, reason}` with the service left
-  alone — a failure to remove must NOT fall through to a deploy, or the result is the
-  two-writer state this whole module exists to avoid.
+  Removes the Swarm service, waits for its tasks to stop, then plans the release that
+  re-deploys it from the deployment row (`Deployments.recreate_deployment/1`). Returns
+  `{:ok, release}`; the deploy's outcome is that release's. Or `{:error, reason}` with the
+  service left alone — a failure to remove must NOT fall through to a deploy, or the
+  result is the two-writer state this whole module exists to avoid.
   """
   def reclaim(%Deployment{external_id: nil}), do: {:error, :nothing_to_reclaim}
 
@@ -113,11 +114,23 @@ defmodule Homelab.Deployments.Reclaim do
       {:ok, deployment} = Deployments.update_deployment(deployment, %{external_id: nil})
 
       case Deployments.recreate_deployment(deployment) do
-        {:ok, _} ->
-          Logger.info("[reclaim] #{deployment.id} migrated off swarm service #{service_id}")
-          {:ok, Deployments.get_deployment!(deployment.id)}
+        {:ok, release} ->
+          Logger.info(
+            "[reclaim] #{deployment.id} removed from swarm service #{service_id}; " <>
+              "release #{release.id} re-creates it"
+          )
 
+          {:ok, release}
+
+        # The service is gone and nothing will re-create it, so the row says so.
         {:error, reason} ->
+          {:ok, _} =
+            Deployments.update_status(deployment, :failed,
+              error:
+                "Its Swarm service was removed, but its re-deploy could not be planned: " <>
+                  inspect(reason)
+            )
+
           {:error, {:redeploy_failed, reason}}
       end
     end

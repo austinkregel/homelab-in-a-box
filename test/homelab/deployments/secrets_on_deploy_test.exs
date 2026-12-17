@@ -3,9 +3,9 @@ defmodule Homelab.Deployments.SecretsOnDeployTest do
   Generated and adopted credentials must reach the container on EVERY deploy path.
 
   They used to be merged by the release-step handlers — `DeployContainer` and
-  `AdoptContainer` each did it themselves — which meant the two imperative paths
-  (`start_deployment/1` and `do_deploy/1`) silently did not. `recreate_deployment/1` is
-  `start_deployment/1`, and that is what every config save on the deployment page runs.
+  `AdoptContainer` each did it themselves — which meant the two imperative paths of the
+  time (`start_deployment/1` and `do_deploy/1`) silently did not. `recreate_deployment/1`
+  was `start_deployment/1`, and that was what every config save on the deployment page ran.
 
   So saving one env var recreated the container with every generated DB password and
   every adopted credential missing from its env, while pressing "Redeploy" (which plans

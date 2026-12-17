@@ -88,8 +88,7 @@ defmodule Homelab.Deployments.ReleaseSteps.GreenfieldTest do
     # out, and the rollback undeploys the container this step actually created — leaving
     # `{:stopped, nil}`, which `Reconciler.converge_one/2` skips forever.
     #
-    # The fallback is already written twice in `Deployments` (`start_deployment/1` and
-    # the reconciler's converge). `record_external_id/2` rather than
+    # The reconciler's converge carries the same fallback. `record_external_id/2` rather than
     # `ensure_external_id/2`: the id from `deploy/1` is the workload we just made, and
     # the stale one must be overwritten, not preserved.
     test "records the new container id when a running target no-ops the transition" do

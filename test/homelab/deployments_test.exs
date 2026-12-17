@@ -5,7 +5,7 @@ defmodule Homelab.DeploymentsTest do
   import Homelab.Factory
 
   alias Homelab.Deployments
-  alias Homelab.Deployments.Deployment
+  alias Homelab.Deployments.{Deployment, Release, ReleaseRunner, Releases}
 
   setup :set_mox_global
   setup :verify_on_exit!
@@ -673,30 +673,62 @@ defmodule Homelab.DeploymentsTest do
     end
   end
 
+  # Start plans a release; the container is deployed when the release runs. These run it
+  # the way the release queue would.
   describe "start_deployment/1" do
-    test "builds spec, deploys, and sets status to deploying" do
-      deployment = insert(:deployment, status: :stopped)
+    setup :release_orchestrator
 
-      Homelab.Mocks.Orchestrator
-      |> expect(:deploy, fn _spec -> {:ok, "container_123"} end)
+    test "plans a start release that deploys the container when it runs" do
+      deployment = insert(:deployment, status: :stopped, stop_reason: :operator)
 
-      assert {:ok, started} = Deployments.start_deployment(deployment)
+      assert {:ok, %Release{} = release} = Deployments.start_deployment(deployment)
+      assert release.plan["kind"] == "start"
+      assert Deployments.get_deployment!(deployment.id).status == :stopped
+
+      # Mox is strict: deploy is expected only now, so a deploy during planning fails.
+      expect(Homelab.Mocks.Orchestrator, :deploy, fn _spec -> {:ok, "container_123"} end)
+
+      assert ReleaseRunner.run(release.id, owner: "t") == :ok
+      assert Releases.get_release(release.id).status == :running
+
+      # The reconciler moves it on from :deploying once it sees the container up.
+      started = Deployments.get_deployment!(deployment.id)
       assert started.status == :deploying
       assert started.external_id == "container_123"
+      assert started.stop_reason == nil
     end
 
-    test "sets status to failed and returns error when orchestrator returns error" do
-      deployment = insert(:deployment, status: :stopped)
+    test "a deploy the orchestrator refuses rolls the release back and marks the row failed" do
+      deployment = insert(:deployment, status: :stopped, stop_reason: :operator)
+      {:ok, release} = Deployments.start_deployment(deployment)
 
-      Homelab.Mocks.Orchestrator
-      |> expect(:deploy, fn _spec -> {:error, "out of resources"} end)
+      expect(Homelab.Mocks.Orchestrator, :deploy, fn _spec -> {:error, "out of resources"} end)
 
-      assert {:error, "out of resources"} = Deployments.start_deployment(deployment)
+      assert {:cancel, _} = ReleaseRunner.run(release.id, owner: "t")
 
-      failed = Deployments.get_deployment!(deployment.id)
-      assert failed.status == :failed
-      assert failed.error_message != nil
+      release = Releases.get_release(release.id)
+      assert release.status == :rolled_back
+      assert release.error_message =~ "out of resources"
+
+      # The operator asked for it to run and it could not: it reads as failed, no longer
+      # as stopped by them.
+      row = Deployments.get_deployment!(deployment.id)
+      assert {row.status, row.external_id, row.stop_reason} == {:failed, nil, nil}
+      assert row.error_message =~ "out of resources"
     end
+  end
+
+  defp release_orchestrator(_ctx) do
+    Application.put_env(:homelab, :await_health_interval_ms, 1)
+    on_exit(fn -> Application.delete_env(:homelab, :await_health_interval_ms) end)
+
+    Homelab.Mocks.Orchestrator
+    |> stub(:pull, fn spec -> {:ok, "sha256:" <> spec.image} end)
+    |> stub(:get_service, fn id -> {:ok, %{id: id, state: :running, health: :healthy}} end)
+    |> stub(:publish, fn _id, _network -> :ok end)
+
+    stub(Homelab.Mocks.DnsProvider, :create_record, fn _zone, _record -> {:ok, %{id: "r1"}} end)
+    :ok
   end
 
   describe "restart_deployment/1" do
@@ -892,13 +924,17 @@ defmodule Homelab.DeploymentsTest do
     # the teardown bought nothing and cost minutes.
     #
     # Mox is strict: undeploy is not stubbed, so if the code calls it this test fails.
+    setup :release_orchestrator
+
     test "converges the live workload instead of tearing it down first" do
       deployment = insert(:deployment, status: :running, external_id: "old-123")
 
       Homelab.Mocks.Orchestrator
       |> expect(:deploy, fn _spec -> {:ok, "new-456"} end)
 
-      assert {:ok, recreated} = Deployments.recreate_deployment(deployment)
+      assert {:ok, %Release{} = release} = Deployments.recreate_deployment(deployment)
+      assert ReleaseRunner.run(release.id, owner: "t") == :ok
+      recreated = Deployments.get_deployment!(deployment.id)
 
       # DockerEngine hands back a new container id on converge; recording it is what
       # keeps logs/stop/reconcile from chasing a container that no longer exists.
@@ -915,14 +951,19 @@ defmodule Homelab.DeploymentsTest do
       Homelab.Mocks.Orchestrator
       |> expect(:deploy, fn _spec -> {:ok, "fresh-1"} end)
 
-      assert {:ok, recreated} = Deployments.recreate_deployment(deployment)
+      assert {:ok, %Release{} = release} = Deployments.recreate_deployment(deployment)
+      assert ReleaseRunner.run(release.id, owner: "t") == :ok
+
+      recreated = Deployments.get_deployment!(deployment.id)
       assert recreated.external_id == "fresh-1"
       assert recreated.status == :deploying
     end
   end
 
   describe "start_deployment/1 spec build failure" do
-    test "sets status to failed when spec build fails" do
+    # Nothing was deployed or planned, so the row stays as the operator left it and the
+    # reason goes back to the caller.
+    test "is refused with the build's reason before anything is planned" do
       template = insert(:app_template, required_env: ["NEEDED_VAR"])
 
       deployment =
@@ -931,9 +972,8 @@ defmodule Homelab.DeploymentsTest do
       assert {:error, {:missing_required_env, ["NEEDED_VAR"]}} =
                Deployments.start_deployment(deployment)
 
-      failed = Deployments.get_deployment!(deployment.id)
-      assert failed.status == :failed
-      assert failed.error_message =~ "missing_required_env"
+      assert Deployments.get_deployment!(deployment.id).status == :stopped
+      assert Releases.driving_release(deployment.id) == nil
     end
   end
 
