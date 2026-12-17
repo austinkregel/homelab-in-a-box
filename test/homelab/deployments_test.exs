@@ -649,6 +649,19 @@ defmodule Homelab.DeploymentsTest do
       assert {:ok, stopped} = Deployments.stop_deployment(deployment)
       assert stopped.status == :stopped
       assert stopped.external_id == nil
+      assert stopped.stop_reason == :operator
+    end
+
+    test "returns the orchestrator's error and leaves the row when the container stays" do
+      deployment = insert(:deployment, status: :running, external_id: "ext_123")
+
+      Homelab.Mocks.Orchestrator
+      |> expect(:undeploy, fn "ext_123" -> {:error, :daemon_unreachable} end)
+
+      assert Deployments.stop_deployment(deployment) == {:error, :daemon_unreachable}
+
+      row = Deployments.get_deployment!(deployment.id)
+      assert {row.status, row.external_id, row.stop_reason} == {:running, "ext_123", nil}
     end
 
     test "handles deployment with no external_id" do

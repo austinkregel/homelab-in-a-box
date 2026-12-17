@@ -585,17 +585,17 @@ defmodule Homelab.Deployments do
   release leaves a netns child stopped this way out (`netns_stack_steps/1`); starting it
   clears the mark.
   """
-  @spec stop_deployment(Deployment.t()) :: {:ok, Deployment.t()} | {:error, Ecto.Changeset.t()}
+  @spec stop_deployment(Deployment.t()) :: {:ok, Deployment.t()} | {:error, term()}
   def stop_deployment(%Deployment{} = deployment) do
     deployment = Repo.preload(deployment, [:tenant, :app_template])
 
-    if deployment.external_id do
-      _ = Homelab.Config.orchestrator().undeploy(deployment.external_id)
+    # A container the orchestrator could not remove may still be running, so the row
+    # keeps naming it and is not marked stopped.
+    with :ok <- undeploy_container(deployment) do
+      deployment
+      |> Deployment.stop_changeset(:operator)
+      |> Repo.update()
     end
-
-    deployment
-    |> Deployment.stop_changeset(:operator)
-    |> Repo.update()
   end
 
   @doc """
