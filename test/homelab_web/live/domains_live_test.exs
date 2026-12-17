@@ -890,7 +890,7 @@ defmodule HomelabWeb.DomainsLiveTest do
     test "does not write the lifecycle column while reporting", %{conn: conn, wildcarded_row: row} do
       _view = mounted_on_domains_tab(conn)
 
-      # `tls_status` is CertManager's; rendering must not touch it.
+      # `tls_status` is written only with a handshake; rendering must not touch it.
       assert Homelab.Repo.get!(Homelab.Networking.Domain, row.id).tls_status == :pending
     end
 
@@ -907,8 +907,8 @@ defmodule HomelabWeb.DomainsLiveTest do
 
       reloaded = Homelab.Repo.get!(Homelab.Networking.Domain, row.id)
       assert reloaded.tls_observed_status == :self_signed
-      # Still the observer's business only. The lifecycle column is untouched, so the
-      # domain stays in the retry queue.
+      # Decided from the same handshake: a pending domain serving the default certificate
+      # has never served a valid one, so it stays pending.
       assert reloaded.tls_status == :pending
     end
 
