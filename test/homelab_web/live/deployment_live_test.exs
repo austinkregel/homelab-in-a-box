@@ -208,8 +208,17 @@ defmodule HomelabWeb.DeploymentLiveTest do
       {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}")
       render_click(view, "switch_tab", %{"tab" => "releases"})
 
-      assert has_element?(view, "p.text-warning", "Traefik not ensured")
-      assert has_element?(view, "p.text-error", "boom")
+      assert has_element?(
+               view,
+               "#release-step-#{proxy.id} p.hl-step-note.hl-ink-warning",
+               "Traefik not ensured"
+             )
+
+      assert has_element?(
+               view,
+               "#release-step-#{container.id} p.hl-step-note.hl-ink-error",
+               "boom"
+             )
     end
 
     test "companion deployment surfaces the app's driving release", %{
