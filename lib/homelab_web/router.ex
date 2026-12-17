@@ -74,7 +74,6 @@ defmodule HomelabWeb.Router do
         {HomelabWeb.Live.Hooks, :system_status}
       ] do
       live "/", DashboardLive, :index
-      live "/catalog", CatalogLive, :index
       live "/deployments/:id", DeploymentLive, :show
       live "/domains", DomainsLive, :index
       live "/backups", BackupsLive, :index
@@ -92,9 +91,10 @@ defmodule HomelabWeb.Router do
   # deliberately fails open while setup is incomplete). `/settings/export` travels with
   # it because it dumps the instance's configuration as JSON.
   #
-  # The rest create or reconfigure real infrastructure: `/deploy/new` and `/workbench`
-  # both end in running a container image on the Docker host, and `/spaces/:id` is where
-  # a space and its deployments are edited and destroyed.
+  # The rest create or reconfigure real infrastructure: `/deploy/new`, `/workbench` and
+  # `/catalog` all end in running a container image on the Docker host (opening a Catalog
+  # result also writes an app template), and `/spaces/:id` is where a space and its
+  # deployments are edited and destroyed.
   #
   # `/storage` and `/containers` are here for a subtler reason than the others — most of
   # what they render is read-only. But `/storage` creates and deletes named volumes and
@@ -121,6 +121,7 @@ defmodule HomelabWeb.Router do
         {HomelabWeb.Live.Hooks, :system_status}
       ] do
       live "/settings", SettingsLive, :index
+      live "/catalog", CatalogLive, :index
       live "/workbench", WorkbenchLive, :index
       live "/storage", StorageLive, :index
       live "/containers", ContainersLive, :index

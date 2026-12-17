@@ -11,6 +11,7 @@ defmodule HomelabWeb.DeploymentLive.ReleasesTab do
   alias Homelab.Deployments.Release
   alias Homelab.Deployments.ReleaseStep
 
+  attr :admin?, :boolean, required: true, doc: "whether the viewer may re-run the deploy"
   attr :releases, :list, required: true
   attr :driving_release, :any, required: true
   attr :step_subjects, :map, required: true
@@ -33,7 +34,7 @@ defmodule HomelabWeb.DeploymentLive.ReleasesTab do
     <div id="releases-tab" class="space-y-8">
       <.page_header id="releases-header" title="Releases">
         <:fact :if={@current}>{header_fact(@current)}</:fact>
-        <:actions>
+        <:actions :if={@admin?}>
           <.redeploy_button
             id="releases-redeploy"
             release={@driving_release}

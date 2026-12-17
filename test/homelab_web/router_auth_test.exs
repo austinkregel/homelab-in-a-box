@@ -139,6 +139,7 @@ defmodule HomelabWeb.RouterAuthTest do
     # These end in running a container image on the Docker host.
     {:get, "/workbench"},
     {:get, "/deploy/new"},
+    {:get, "/catalog"},
     # Where a space and its deployments are edited and destroyed.
     {:get, "/spaces/:id"},
     # Starts, stops and restarts containers across every space.
@@ -170,7 +171,6 @@ defmodule HomelabWeb.RouterAuthTest do
   # privilege is granted or the box is changed.
   @member_routes [
     {:get, "/"},
-    {:get, "/catalog"},
     {:get, "/deployments/:id"},
     {:get, "/domains"},
     {:get, "/backups"},

@@ -27,8 +27,8 @@ defmodule HomelabWeb.SidebarMemberAccessTest do
   end
 
   @refused "That area is restricted to administrators."
-  @admin_paths ~w(/apps /workbench /deploy/new /containers /storage /spaces /settings)
-  @member_paths ~w(/ /catalog /domains /backups /telemetry /activity)
+  @admin_paths ~w(/apps /catalog /workbench /deploy/new /containers /storage /spaces /settings)
+  @member_paths ~w(/ /domains /backups /telemetry /activity)
 
   describe "a member" do
     setup %{conn: conn} do
@@ -44,7 +44,7 @@ defmodule HomelabWeb.SidebarMemberAccessTest do
     end
 
     test "is offered the destinations a member can open", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/catalog")
+      {:ok, view, _html} = live(conn, ~p"/activity")
 
       for path <- @member_paths do
         assert has_element?(view, ~s(#app-sidebar a.hl-nav[href="#{path}"])), "no link to #{path}"
@@ -52,7 +52,7 @@ defmodule HomelabWeb.SidebarMemberAccessTest do
     end
 
     test "is not offered a link to an admin destination", %{conn: conn, space: space} do
-      {:ok, view, _html} = live(conn, ~p"/catalog")
+      {:ok, view, _html} = live(conn, ~p"/activity")
 
       for path <- @admin_paths ++ ["/spaces/#{space.id}"] do
         refute has_element?(view, ~s(#app-sidebar a[href="#{path}"])), "offered #{path}"
@@ -60,7 +60,7 @@ defmodule HomelabWeb.SidebarMemberAccessTest do
     end
 
     test "sees each space as a row that is not a link", %{conn: conn, space: space} do
-      {:ok, view, _html} = live(conn, ~p"/catalog")
+      {:ok, view, _html} = live(conn, ~p"/activity")
 
       assert has_element?(view, "#sidebar-nav #sidebar-spaces", "Spaces")
       refute has_element?(view, "#sidebar-nav a#sidebar-spaces")

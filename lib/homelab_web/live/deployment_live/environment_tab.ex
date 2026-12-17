@@ -5,6 +5,7 @@ defmodule HomelabWeb.DeploymentLive.EnvironmentTab do
   """
   use HomelabWeb, :html
 
+  attr :admin?, :boolean, required: true, doc: "whether the viewer may edit the variables"
   attr :deployment, :map, required: true
   attr :env_edit_mode, :boolean, required: true
   attr :env_form, :any, required: true
@@ -25,7 +26,7 @@ defmodule HomelabWeb.DeploymentLive.EnvironmentTab do
       <.page_header id="env-header" title="Environment">
         <:fact>{count_label(length(@env), "variable")}</:fact>
         <:fact>{count_label(@secret_count, "secret")}</:fact>
-        <:actions>
+        <:actions :if={@admin?}>
           <%= if @env_edit_mode do %>
             <button
               id="env-add-var"

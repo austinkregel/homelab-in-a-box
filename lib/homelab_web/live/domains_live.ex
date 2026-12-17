@@ -1,6 +1,7 @@
 defmodule HomelabWeb.DomainsLive do
   use HomelabWeb, :live_view
 
+  alias Homelab.Accounts
   alias Homelab.Tenants
   alias Homelab.Networking
   alias Homelab.Networking.TlsObserver
@@ -9,6 +10,11 @@ defmodule HomelabWeb.DomainsLive do
 
   @tabs ~w(zones domains records)
 
+  # What a member may do here: read the tabs and re-check the certificates the Domains
+  # tab shows. Every other event changes a zone, a domain or a record, or imports zones
+  # from the registrar, and is refused to a member however it arrives.
+  @member_events ~w(switch_tab recheck_tls)
+
   @impl true
   def mount(_params, _session, socket) do
     tenants = Tenants.list_active_tenants()
@@ -16,6 +22,9 @@ defmodule HomelabWeb.DomainsLive do
     socket =
       socket
       |> assign(:page_title, "Domains & DNS")
+      # Members can open this page; changing DNS is for administrators, by the predicate
+      # the router's RequireAdmin uses.
+      |> assign(:admin?, Accounts.admin?(socket.assigns.current_user))
       |> assign(:tenants, tenants)
       |> assign(:active_tab, "zones")
       |> assign(:show_modal, nil)
@@ -39,6 +48,11 @@ defmodule HomelabWeb.DomainsLive do
   end
 
   @impl true
+  def handle_event(event, _params, %{assigns: %{admin?: false}} = socket)
+      when event not in @member_events do
+    {:noreply, put_flash(socket, :error, "Only an administrator can change domains and DNS.")}
+  end
+
   def handle_event("switch_tab", %{"tab" => tab}, socket) when tab in @tabs do
     {:noreply,
      socket
@@ -459,6 +473,7 @@ defmodule HomelabWeb.DomainsLive do
             <%= case @active_tab do %>
               <% "zones" -> %>
                 <button
+                  :if={@admin?}
                   id="sync-registrar"
                   type="button"
                   phx-click="sync_registrar"
@@ -471,6 +486,7 @@ defmodule HomelabWeb.DomainsLive do
                   />{if @syncing, do: "Syncing…", else: "Sync from registrar"}
                 </button>
                 <button
+                  :if={@admin?}
                   id="add-zone"
                   type="button"
                   phx-click="open_add_zone"
@@ -493,6 +509,7 @@ defmodule HomelabWeb.DomainsLive do
                   />{if @rechecking, do: "Checking…", else: "Re-check TLS"}
                 </button>
                 <button
+                  :if={@admin?}
                   id="add-domain"
                   type="button"
                   phx-click="open_add_domain"
@@ -502,6 +519,7 @@ defmodule HomelabWeb.DomainsLive do
                 </button>
               <% "records" -> %>
                 <button
+                  :if={@admin?}
                   id="add-record"
                   type="button"
                   phx-click="open_add_record"
@@ -530,11 +548,11 @@ defmodule HomelabWeb.DomainsLive do
 
       <%= case @active_tab do %>
         <% "zones" -> %>
-          <.zones_tab zones={@zones} />
+          <.zones_tab zones={@zones} admin?={@admin?} />
         <% "domains" -> %>
           <.domains_tab domains={@domains} />
         <% "records" -> %>
-          <.records_tab dns_records={@dns_records} />
+          <.records_tab dns_records={@dns_records} admin?={@admin?} />
       <% end %>
 
       <.dialog
@@ -699,6 +717,7 @@ defmodule HomelabWeb.DomainsLive do
   # --- Tab Components ---
 
   attr :zones, :list, required: true
+  attr :admin?, :boolean, required: true
 
   defp zones_tab(assigns) do
     ~H"""
@@ -709,7 +728,7 @@ defmodule HomelabWeb.DomainsLive do
       <:col :let={zone} label="Status">
         <.pill tone={sync_tone(zone.sync_status)}>{format_sync_status(zone.sync_status)}</.pill>
       </:col>
-      <:action :let={zone}>
+      <:action :let={zone} :if={@admin?}>
         <.overflow_menu id={"zone-#{zone.id}-menu"} label={"Actions for #{zone.name}"}>
           <:item
             id={"zone-#{zone.id}-edit"}
@@ -777,6 +796,7 @@ defmodule HomelabWeb.DomainsLive do
   end
 
   attr :dns_records, :list, required: true
+  attr :admin?, :boolean, required: true
 
   defp records_tab(assigns) do
     ~H"""
@@ -815,7 +835,7 @@ defmodule HomelabWeb.DomainsLive do
           </.state>
         </div>
       </:col>
-      <:action :let={record}>
+      <:action :let={record} :if={@admin?}>
         <.overflow_menu id={"record-#{record.id}-menu"} label={"Actions for #{record.name}"}>
           <:item
             id={"record-#{record.id}-edit"}

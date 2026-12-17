@@ -44,6 +44,7 @@ defmodule HomelabWeb.DeploymentSettings do
 
   @health_forms [{"true", "Shell"}, {"false", "Exec"}]
 
+  attr :admin?, :boolean, required: true, doc: "whether the viewer may delete the deployment"
   attr :form, SettingsForm, required: true
   attr :base, SettingsForm, required: true
   attr :deployment, :map, required: true
@@ -93,7 +94,7 @@ defmodule HomelabWeb.DeploymentSettings do
       <.runtime_group form={@form} deployment={@deployment} editing={@editing} />
       <.resources_group form={@form} base={@base} editing={@editing} gpu_kinds={@gpu_kinds} />
       <.health_group form={@form} editing={@editing} findings={@health_findings} />
-      <.danger_group deployment={@deployment} />
+      <.danger_group :if={@admin?} deployment={@deployment} />
     </.form>
 
     <div :if={@editing && @diff != []} class="sticky bottom-0 z-30">
