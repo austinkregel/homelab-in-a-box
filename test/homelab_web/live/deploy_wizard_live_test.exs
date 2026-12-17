@@ -52,8 +52,8 @@ defmodule HomelabWeb.DeployWizardLiveTest do
 
       assert html =~ "New Deployment"
       assert html =~ "Container"
-      assert html =~ "Compose Project"
-      assert html =~ "Swarm Stack"
+      assert html =~ "Compose project"
+      assert html =~ "Swarm stack"
     end
 
     test "shows step indicator", %{conn: conn} do
@@ -127,8 +127,8 @@ defmodule HomelabWeb.DeployWizardLiveTest do
 
       html = render(view)
       assert html =~ "Container"
-      assert html =~ "Compose Project"
-      assert html =~ "Swarm Stack"
+      assert html =~ "Compose project"
+      assert html =~ "Swarm stack"
     end
 
     test "back from network goes to app", %{conn: conn, template: template} do
@@ -951,8 +951,8 @@ defmodule HomelabWeb.DeployWizardLiveTest do
       |> element("[phx-click=update_auth][phx-value-auth=private]")
       |> render_click()
 
-      html = render(view)
-      assert html =~ "Private"
+      assert has_element?(view, "#wizard-auth-private", "Selected")
+      refute has_element?(view, "#wizard-auth-public", "Selected")
     end
 
     test "Host ports access reveals the host-binding step and hides the domain", %{
@@ -1117,10 +1117,10 @@ defmodule HomelabWeb.DeployWizardLiveTest do
       render_click(view, "add_companion_custom", %{"image" => "redis:7"})
       html = render(view)
       assert html =~ "redis"
+      assert has_element?(view, "#wizard-companions")
 
       render_click(view, "remove_companion_service", %{"name" => "redis"})
-      html = render(view)
-      refute html =~ "Companion Services"
+      refute has_element?(view, "#wizard-companions")
     end
 
     test "companion_search with empty query clears results", %{conn: conn, template: template} do
@@ -1640,7 +1640,7 @@ defmodule HomelabWeb.DeployWizardLiveTest do
       {:ok, _view, html} = live(conn, ~p"/deploy/new?step=invalid_step")
 
       assert html =~ "Container"
-      assert html =~ "Compose Project"
+      assert html =~ "Compose project"
     end
   end
 
