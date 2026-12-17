@@ -176,6 +176,20 @@ defmodule Homelab.Backups.Failure do
     }
   end
 
+  defp classify({:runner_exited, _reason}) do
+    %{
+      summary: "The process running this backup stopped before it finished.",
+      fix: "Run the backup again."
+    }
+  end
+
+  defp classify(:interrupted_by_restart) do
+    %{
+      summary: "Homelab restarted while this backup was running, so it did not finish.",
+      fix: "Run the backup again."
+    }
+  end
+
   defp classify({:archive_exception, message}) do
     %{summary: "The backup stopped on an unexpected error.", fix: first_line(message)}
   end

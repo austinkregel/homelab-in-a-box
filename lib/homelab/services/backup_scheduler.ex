@@ -1,11 +1,19 @@
 defmodule Homelab.Services.BackupScheduler do
   @moduledoc """
-  Periodically checks for due backup jobs and dispatches them
-  to the Task.Supervisor for execution.
+  Periodically checks for due backup jobs and runs each one as a task under
+  `Homelab.Backups.RunSupervisor`, watching it until it ends.
+
+  The scheduler is what knows a run ended without recording an outcome. A run that
+  exits abnormally is failed here with its exit reason; one that was in flight when
+  the scheduler (and with it every run, see `Homelab.Services.BackupSupervisor`) went
+  down is failed when the scheduler starts again. Without both, the job stayed
+  `:running` forever and "Back up now" stayed disabled with it.
   """
 
   use GenServer
   require Logger
+
+  alias Homelab.Backups
 
   @default_interval :timer.minutes(5)
 
@@ -26,17 +34,36 @@ defmodule Homelab.Services.BackupScheduler do
     interval = Keyword.get(opts, :interval, @default_interval)
     enabled = Keyword.get(opts, :enabled, true)
 
+    # No run can be in flight here. Runs are tasks under `Homelab.Backups.RunSupervisor`,
+    # which `Homelab.Services.BackupSupervisor` takes down and restarts with this process
+    # (one_for_all), and nothing but this process starts them. So a job still `:running`
+    # belongs to a run that died with the previous scheduler or the previous VM.
+    #
+    # That holds on ONE node. HIAB runs as one: `DNSCluster` (application.ex:21) is
+    # Phoenix's generated default, and DNS_CLUSTER_QUERY (config/runtime.exs:163) is
+    # neither documented nor set by docker-compose.prod.yml or build_from_scratch.sh.
+    # With several nodes sharing the database, this would fail runs still going on the
+    # others; the row would need to say which node owns a run.
+    _failed = Backups.fail_interrupted_runs()
+
     if enabled do
       jitter = :rand.uniform(:timer.seconds(8))
       Process.send_after(self(), :check_schedules, jitter)
     end
 
-    {:ok, %{interval: interval, enabled: enabled, last_check_at: nil, jobs_dispatched: 0}}
+    {:ok,
+     %{
+       interval: interval,
+       enabled: enabled,
+       last_check_at: nil,
+       jobs_dispatched: 0,
+       runs: %{}
+     }}
   end
 
   @impl true
   def handle_call(:status, _from, state) do
-    {:reply, state, state}
+    {:reply, Map.delete(state, :runs), state}
   end
 
   @impl true
@@ -50,19 +77,14 @@ defmodule Homelab.Services.BackupScheduler do
     now = DateTime.utc_now()
     due_jobs = Homelab.Backups.list_due_backups(now)
 
-    dispatched =
-      Enum.count(due_jobs, fn job ->
-        case Task.Supervisor.start_child(
-               Homelab.Workers.TaskSupervisor,
-               fn -> Homelab.Backups.execute_backup(job) end
-             ) do
-          {:ok, _pid} ->
-            true
+    runs =
+      Enum.reduce(due_jobs, state.runs, fn job, runs ->
+        task =
+          Task.Supervisor.async_nolink(Homelab.Backups.RunSupervisor, fn ->
+            Backups.execute_backup(job)
+          end)
 
-          {:error, reason} ->
-            Logger.error("Failed to dispatch backup job #{job.id}: #{inspect(reason)}")
-            false
-        end
+        Map.put(runs, task.ref, job.id)
       end)
 
     Process.send_after(self(), :check_schedules, state.interval)
@@ -71,7 +93,30 @@ defmodule Homelab.Services.BackupScheduler do
      %{
        state
        | last_check_at: DateTime.utc_now(),
-         jobs_dispatched: state.jobs_dispatched + dispatched
+         jobs_dispatched: state.jobs_dispatched + length(due_jobs),
+         runs: runs
      }}
+  end
+
+  # A run that returned recorded its own outcome, or found the job already started by
+  # another run.
+  def handle_info({ref, _result}, state) when is_map_key(state.runs, ref) do
+    Process.demonitor(ref, [:flush])
+    {:noreply, %{state | runs: Map.delete(state.runs, ref)}}
+  end
+
+  def handle_info({:DOWN, ref, :process, _pid, reason}, state)
+      when is_map_key(state.runs, ref) do
+    {job_id, runs} = Map.pop(state.runs, ref)
+
+    case Backups.fail_abandoned_run(job_id, reason) do
+      {:ok, _job} ->
+        Logger.error("Backup job #{job_id} stopped before it finished: #{inspect(reason)}")
+
+      {:error, :not_running} ->
+        :ok
+    end
+
+    {:noreply, %{state | runs: runs}}
   end
 end

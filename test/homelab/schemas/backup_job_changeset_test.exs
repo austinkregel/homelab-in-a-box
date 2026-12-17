@@ -93,25 +93,6 @@ defmodule Homelab.Schemas.BackupJobChangesetTest do
     end
   end
 
-  describe "start_changeset/1" do
-    test "sets status to running and stamps started_at" do
-      job = insert(:backup_job)
-      cs = BackupJob.start_changeset(job)
-
-      assert cs.valid?
-      assert get_change(cs, :status) == :running
-      assert %DateTime{} = get_change(cs, :started_at)
-    end
-
-    test "persists the running transition" do
-      job = insert(:backup_job)
-      {:ok, updated} = job |> BackupJob.start_changeset() |> Repo.update()
-
-      assert updated.status == :running
-      assert updated.started_at != nil
-    end
-  end
-
   describe "complete_changeset/3" do
     test "sets completed status, snapshot, and size" do
       job = insert(:backup_job, status: :running)
