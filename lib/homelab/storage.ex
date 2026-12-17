@@ -578,7 +578,7 @@ defmodule Homelab.Storage do
   defp update_volumes(deployment, volumes) do
     case Deployments.update_deployment(deployment, %{volumes_override: volumes}) do
       {:ok, updated} -> {:ok, updated}
-      {:error, %Ecto.Changeset{} = cs} -> {:error, HomelabWeb.ChangesetErrors.to_sentence(cs)}
+      {:error, %Ecto.Changeset{} = cs} -> {:error, Homelab.ChangesetErrors.to_sentence(cs)}
       {:error, reason} -> {:error, inspect(reason)}
     end
   end

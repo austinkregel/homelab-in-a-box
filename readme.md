@@ -357,7 +357,7 @@ Everything is scoped under its space. Writes are admin-gated because `POST /spac
 |---|---|
 | **General** | Instance name, base domain |
 | **Authentication** | OIDC issuer, client ID and secret, auto-provisioning, allowed emails, machine scope |
-| **Infrastructure** | Orchestrator, gateway, adoption and managed roots, GPU and daemon facts |
+| **Infrastructure** | Orchestrator, gateway, adoption and managed roots, daemon facts |
 | **DNS & Domains** | Registrar, public DNS provider, internal DNS provider, credentials, wildcard domains, the ACME email, and the DNS-01 credential in effect for TLS |
 | **Registry** | The self-hosted registry and pull-through mirror |
 | **Registries** | Docker Hub, GHCR, and ECR credentials |

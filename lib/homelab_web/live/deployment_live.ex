@@ -11,6 +11,8 @@ defmodule HomelabWeb.DeploymentLive do
   alias Homelab.Deployments.SpecBuilder
   alias Homelab.Deployments.VolumeSpec
   alias Homelab.Catalog.Tags
+  alias Homelab.Infrastructure.GpuFacts
+  alias Homelab.Orchestrators.DockerSwarm
   alias Homelab.Backups
   alias Homelab.Services.BackupScheduler
   alias Homelab.Services.MetricsCollector
@@ -93,7 +95,7 @@ defmodule HomelabWeb.DeploymentLive do
       |> assign(:known_volumes, [])
       |> assign(:known_volumes_error, nil)
       |> assign(:backup_jobs, [])
-      |> assign(:gpu_advertised_kinds, [])
+      |> assign(:gpu_advertised_kinds, unread_gpu_kinds())
       |> assign(:netns_candidates, [])
       |> assign(:netns_donor, nil)
       |> assign(:netns_children, [])
@@ -1379,15 +1381,21 @@ defmodule HomelabWeb.DeploymentLive do
     to_string(port && port["internal"])
   end
 
-  # Read from the CLUSTER rather than from our conventions: Swarm matches the kind
-  # byte-for-byte against daemon.json, so offering a guess would be offering a task
-  # that hangs pending.
+  # A GPU's resource kind is a Swarm placement fact; Docker Engine passes the device
+  # straight through and has no nodes to ask. Under Swarm the kinds are read from the
+  # CLUSTER rather than from our conventions: Swarm matches the kind byte-for-byte
+  # against daemon.json, so offering a guess would be offering a task that hangs
+  # pending. The result is `{:ok, kinds}` or `{:error, reason}`, and a failed read is
+  # shown as one.
   defp advertised_gpu_kinds do
-    case Homelab.Infrastructure.GpuFacts.advertised_kinds() do
-      {:ok, kinds} -> kinds
-      {:error, _reason} -> []
-    end
+    if swarm?(),
+      do: GpuFacts.advertised_kinds(),
+      else: :not_swarm
   end
+
+  defp unread_gpu_kinds, do: if(swarm?(), do: :not_read, else: :not_swarm)
+
+  defp swarm?, do: Homelab.Config.orchestrator() == DockerSwarm
 
   defp apply_config(deployment, attrs, stack? \\ false) do
     with {:ok, updated} <- Deployments.update_deployment(deployment, attrs),
@@ -1399,7 +1407,7 @@ defmodule HomelabWeb.DeploymentLive do
       # has ten — and collapsing them all to "Could not save the configuration." is why
       # choosing a network container read as a broken feature rather than a refused one.
       {:error, %Ecto.Changeset{} = changeset} ->
-        {:error, HomelabWeb.ChangesetErrors.to_sentence(changeset)}
+        {:error, Homelab.ChangesetErrors.to_sentence(changeset)}
 
       # The config IS saved — `update_deployment/2` committed before the plan was
       # refused — so this must not read as a failed save, or the operator retypes an

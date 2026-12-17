@@ -531,7 +531,7 @@ defmodule HomelabWeb.SettingsLiveTest do
     end
 
     # The handler answered every `{:error, changeset}` with "Failed to update role",
-    # which is the failure mode `HomelabWeb.ChangesetErrors` exists to fix: a refusal
+    # which is the failure mode `Homelab.ChangesetErrors` exists to fix: a refusal
     # nobody can read is indistinguishable from a broken feature.
     #
     # This matters most for the last-admin guard in `Accounts.update_user/2` — an

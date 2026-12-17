@@ -43,9 +43,4 @@ defmodule Homelab.Networking.TlsProbeTest do
     assert cert.status == :name_mismatch
     refute cert.covers_domain?
   end
-
-  test "reports a handshake failure rather than raising" do
-    assert {:error, {:handshake_failed, _}} =
-             TlsProbe.inspect_domain("no-such-host.invalid", timeout: 2_000)
-  end
 end

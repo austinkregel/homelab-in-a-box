@@ -249,10 +249,18 @@ defmodule Homelab.Deployments do
   """
   def transition_status(%Deployment{id: id}, to, from_states, opts \\ [])
       when is_atom(to) and is_list(from_states) do
+    external_id = Keyword.get(opts, :external_id)
+
     set =
       [status: to, updated_at: naive_now()]
       |> maybe_set(:error_message, Keyword.get(opts, :error))
-      |> maybe_set(:external_id, Keyword.get(opts, :external_id))
+      |> maybe_set(:external_id, external_id)
+
+    # See `Deployment`'s `:stop_reason`: it holds only while stopped with no container.
+    set =
+      if to == :stopped and is_nil(external_id),
+        do: set,
+        else: Keyword.put(set, :stop_reason, nil)
 
     {count, _} =
       Deployment
@@ -271,7 +279,7 @@ defmodule Homelab.Deployments do
   def ensure_external_id(%Deployment{id: id}, external_id) when is_binary(external_id) do
     Deployment
     |> where([d], d.id == ^id and is_nil(d.external_id))
-    |> Repo.update_all(set: [external_id: external_id, updated_at: naive_now()])
+    |> Repo.update_all(set: [external_id: external_id, stop_reason: nil, updated_at: naive_now()])
   end
 
   def ensure_external_id(_deployment, _external_id), do: {0, nil}
@@ -290,10 +298,31 @@ defmodule Homelab.Deployments do
   def record_external_id(%Deployment{id: id}, external_id) when is_binary(external_id) do
     Deployment
     |> where([d], d.id == ^id)
-    |> Repo.update_all(set: [external_id: external_id, updated_at: naive_now()])
+    |> Repo.update_all(set: [external_id: external_id, stop_reason: nil, updated_at: naive_now()])
   end
 
   def record_external_id(_deployment, _external_id), do: {0, nil}
+
+  @doc """
+  Records which donor CONTAINER a netns child was just created against, from the spec
+  it was deployed with. The child's create payload embeds that id, so once the donor is
+  re-created the child cannot be started again; recording it is what lets
+  `Netns.stale?/2` notice, since nothing else about the child's row changes when the
+  donor moves. A no-op for any other spec.
+  """
+  def record_netns_parent(%Deployment{id: id}, %{
+        netns_child: true,
+        network: "container:" <> parent_id
+      }) do
+    {1, _} =
+      Deployment
+      |> where([d], d.id == ^id)
+      |> Repo.update_all(set: [netns_parent_external_id: parent_id, updated_at: naive_now()])
+
+    :ok
+  end
+
+  def record_netns_parent(_deployment, _spec), do: :ok
 
   @doc """
   True when a deployment *should* carry a public Traefik route: it's in a reverse-
@@ -551,15 +580,22 @@ defmodule Homelab.Deployments do
     end
   end
 
-  @spec stop_deployment(Deployment.t()) :: {:ok, Deployment.t()} | {:error, Ecto.Changeset.t()}
+  @doc """
+  Removes the deployment's container and records that the operator stopped it. A stack
+  release leaves a netns child stopped this way out (`netns_stack_steps/1`); starting it
+  clears the mark.
+  """
+  @spec stop_deployment(Deployment.t()) :: {:ok, Deployment.t()} | {:error, term()}
   def stop_deployment(%Deployment{} = deployment) do
     deployment = Repo.preload(deployment, [:tenant, :app_template])
 
-    if deployment.external_id do
-      _ = Homelab.Config.orchestrator().undeploy(deployment.external_id)
+    # A container the orchestrator could not remove may still be running, so the row
+    # keeps naming it and is not marked stopped.
+    with :ok <- undeploy_container(deployment) do
+      deployment
+      |> Deployment.stop_changeset(:operator)
+      |> Repo.update()
     end
-
-    update_deployment(deployment, %{status: :stopped, external_id: nil})
   end
 
   @doc """
@@ -621,6 +657,7 @@ defmodule Homelab.Deployments do
           record_external_id(deployment, external_id)
       end
 
+      record_netns_parent(deployment, spec)
       {:ok, get_deployment!(deployment.id)}
     else
       {:error, reason} ->
@@ -1251,8 +1288,16 @@ defmodule Homelab.Deployments do
   # are proven. Re-creating the donor cuts the running children off from its namespace,
   # so a failure anywhere before that point brings the whole previous stack back, donor
   # first, rather than leaving some children on a donor that is gone.
+  #
+  # A child the operator stopped is not a member: it has no container to replace, and
+  # creating one would start what the operator stopped. Starting it later deploys it on
+  # its own into the donor's namespace as it is then (`start_deployment/1`).
   defp netns_stack_steps(%Deployment{} = donor) do
-    children = infrastructure_first(Netns.children(donor))
+    children =
+      donor
+      |> Netns.children()
+      |> Enum.reject(&Deployment.operator_stopped?/1)
+      |> infrastructure_first()
 
     # Each child's OWN name and URL: the donor carries its Traefik labels, but the name
     # being served belongs to the child.
