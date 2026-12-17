@@ -411,8 +411,9 @@ defmodule Homelab.Services.Reconciler do
   # ## Why a stack whose newest release failed is not re-driven
   #
   # A stack release re-creates the donor before it reaches the children, so one that
-  # fails on a child (a pull that fails, say) settles with the donor re-created and the
-  # children still pinned to the old one. Re-driving that stack plans the same release
+  # fails on a child (a replacement that never turns healthy, say; every image is pulled
+  # before the donor is touched) settles with the donor re-created and the children still
+  # pinned to the old one. Re-driving that stack plans the same release
   # again: it re-creates the donor, restarting everything in its namespace, and fails the
   # same way, on every pass. So a stale pin left by a failed release is reported once, on
   # the child, and the stack waits for an operator to deploy it again. A release that then

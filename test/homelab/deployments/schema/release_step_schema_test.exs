@@ -314,6 +314,7 @@ defmodule Homelab.Deployments.ReleaseStepSchemaTest do
                # :ensure_datastore_grants stayed unreachable while being registered and
                # implemented — which is why the routed steps are asserted here too.
                :ensure_ingress_proxy,
+               :pull_image,
                :dependency_container,
                :await_health,
                :ensure_datastore_grants,

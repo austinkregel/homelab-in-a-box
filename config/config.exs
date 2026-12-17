@@ -55,6 +55,8 @@ config :homelab, :release_step_handlers, %{
   provision_credentials: Homelab.Deployments.ReleaseSteps.ProvisionCredentials,
   # The shared ingress proxy, ensured before any container of a routed release exists.
   ensure_ingress_proxy: Homelab.Deployments.ReleaseSteps.EnsureIngressProxy,
+  # A netns stack's images, pulled before the donor or any child is replaced.
+  pull_image: Homelab.Deployments.ReleaseSteps.PullImage,
   dependency_container: Homelab.Deployments.ReleaseSteps.DeployContainer,
   # Applies the credentials ProvisionCredentials only *declared*: a datastore whose
   # volume already has data ignores MARIADB_USER/PASSWORD entirely (init runs once,

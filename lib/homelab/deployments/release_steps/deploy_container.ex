@@ -130,20 +130,24 @@ defmodule Homelab.Deployments.ReleaseSteps.DeployContainer do
     end
   end
 
-  # Same shape `do_deploy/1` wrote: a terminal status plus the reason, so the failure
-  # is legible on the deployment page and not only in the release's step row.
-  #
-  # Only for a deployment with no container. One that has a container keeps naming it:
-  # every failure here happens before the orchestrator replaces anything (a spec that
-  # will not build, an image that will not pull), or else inside a replace, which brings
-  # the old container back before it returns (see `restore_status_if_running/2`). The
-  # failure itself is on the release, the Activity log and the rollback notification.
-  defp mark_failed(%{external_id: nil} = deployment, reason) do
+  @doc """
+  Records a deploy that failed on the deployment row, in the shape `do_deploy/1` wrote:
+  a terminal status plus the reason, so the failure is legible on the deployment page
+  and not only in the release's step row. `ReleaseSteps.PullImage` uses it for a pull
+  that fails before this step runs.
+
+  Only for a deployment with no container. One that has a container keeps naming it:
+  every failure here happens before the orchestrator replaces anything (a spec that
+  will not build, an image that will not pull), or else inside a replace, which brings
+  the old container back before it returns (see `restore_status_if_running/2`). The
+  failure itself is on the release, the Activity log and the rollback notification.
+  """
+  def mark_failed(%{external_id: nil} = deployment, reason) do
     _ = Deployments.update_status(deployment, :failed, error: inspect(reason))
     :ok
   end
 
-  defp mark_failed(_deployment, _reason), do: :ok
+  def mark_failed(_deployment, _reason), do: :ok
 
   # A failed replace stops the previous container and, on DockerEngine, starts it
   # again before the deploy returns. The stop reaches the Docker event listener, which
