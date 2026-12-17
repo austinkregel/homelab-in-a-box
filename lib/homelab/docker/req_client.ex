@@ -4,7 +4,7 @@ defmodule Homelab.Docker.ReqClient do
   `config :homelab, :docker_socket`, or over TCP to the base URL a test configures.
 
   It has no daemon of its own to fall back on. `config/config.exs` sets the socket to
-  `/var/run/docker.sock` (`config/runtime.exs` takes `DOCKER_SOCKET` when bootstrapping);
+  `/var/run/docker.sock` (`config/runtime.exs` takes `DOCKER_SOCKET` when it is set);
   the test environment sets none, so a test reaches a daemon only through the base URL it
   configures, and a request with neither raises.
 

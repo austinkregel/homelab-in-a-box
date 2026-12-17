@@ -412,7 +412,7 @@ Set in `.env`; compose loads the whole file into the container.
 | `PHX_SERVER` | `true` in the image |
 | `PHX_SCHEME` / `PHX_PORT` | `https` / `443` |
 | `PORT` | `4000` |
-| `DOCKER_SOCKET` | `/var/run/docker.sock` |
+| `DOCKER_SOCKET` | `/var/run/docker.sock` — the Docker daemon's Unix socket inside the container, used with or without `BOOTSTRAP`. A blank value stops the boot. |
 | `SECRET_KEY_BASE` | Generated once and persisted to the secrets volume. Set it explicitly only to manage it as a Docker/Swarm secret — **it must never change**, because it also encrypts every credential in the database. |
 | `HOMELAB_SECRETS_DIR` | `/run/secrets` |
 | `HOMELAB_IMAGE_TAG` | `latest`. Pin a release for reproducible deploys. |
