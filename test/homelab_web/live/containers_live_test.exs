@@ -117,7 +117,7 @@ defmodule HomelabWeb.ContainersLiveTest do
       html = render(view)
 
       assert html =~ "redis-stray"
-      assert html =~ "no folder mounts at all"
+      assert html =~ "No folder mounts at all"
     end
 
     test "explains why a bind outside the adoption root is not importable", %{conn: conn} do
@@ -127,7 +127,7 @@ defmodule HomelabWeb.ContainersLiveTest do
 
       {:ok, view, _html} = live(conn, ~p"/containers")
 
-      assert render(view) =~ "no folder mount under /srv/homelab"
+      assert render(view) =~ "No folder mount under /srv/homelab"
     end
 
     test "hides a container carrying the homelab.managed label", %{conn: conn} do
