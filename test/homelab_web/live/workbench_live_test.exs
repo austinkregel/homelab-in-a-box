@@ -98,7 +98,7 @@ defmodule HomelabWeb.WorkbenchLiveTest do
 
       assert html =~ "extra.txt"
       # Quota bar shows some usage against the 1 GB quota.
-      assert html =~ "/ 1.0 GB"
+      assert html =~ "of 1.0 GB"
 
       # And it can be deleted again.
       html = render_click(view, "delete_workspace_file", %{"name" => "extra.txt"})
