@@ -30,10 +30,11 @@ defmodule HomelabWeb.TelemetryLiveTest do
 
   describe "mount" do
     test "renders the telemetry page with the window selector", %{conn: conn} do
-      {:ok, _view, html} = live(conn, ~p"/telemetry")
+      {:ok, view, html} = live(conn, ~p"/telemetry")
 
       assert html =~ "Telemetry"
-      assert html =~ "Host, container, and traffic metrics over time."
+      assert has_element?(view, "#telemetry-header h1", "Telemetry")
+      assert has_element?(view, "#telemetry-window")
       assert html =~ "30m"
       assert html =~ "3h"
       assert html =~ "24h"
@@ -100,8 +101,8 @@ defmodule HomelabWeb.TelemetryLiveTest do
       html = view |> element("button", "24h") |> render_click()
 
       assert html =~ "Telemetry"
-      # The 24h button now carries the active (primary) styling.
-      assert html =~ "bg-primary text-primary-content"
+      # The 24h option is now the selected one.
+      assert has_element?(view, "#telemetry-window-1440[aria-selected=true]")
     end
   end
 end

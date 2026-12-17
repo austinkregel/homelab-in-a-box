@@ -27,9 +27,9 @@ defmodule HomelabWeb.ActivityLiveTest do
       assert html =~ "Activity Log"
     end
 
-    test "shows page description", %{conn: conn} do
-      {:ok, _view, html} = live(conn, ~p"/activity")
-      assert html =~ "Recent activity across your homelab"
+    test "shows the page header", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/activity")
+      assert has_element?(view, "#activity-header h1", "Activity Log")
     end
 
     test "shows empty state when no activities", %{conn: conn} do
@@ -54,8 +54,9 @@ defmodule HomelabWeb.ActivityLiveTest do
     end
 
     test "shows resource type", %{conn: conn} do
-      {:ok, _view, html} = live(conn, ~p"/activity")
-      assert html =~ "deployment"
+      {:ok, view, _html} = live(conn, ~p"/activity")
+      assert has_element?(view, ".hl-item-sub", "Deployment")
+      assert has_element?(view, ".hl-item-sub", "Backup")
     end
 
     test "shows user email", %{conn: conn, user: user} do
@@ -126,7 +127,7 @@ defmodule HomelabWeb.ActivityLiveTest do
 
       {:ok, view, _html} = live(conn, ~p"/activity")
 
-      assert has_element?(view, "[class*='text-error']")
+      assert has_element?(view, ".hl-item-status.hl-ink-error")
       assert render(view) =~ "Image pull failed"
     end
 
