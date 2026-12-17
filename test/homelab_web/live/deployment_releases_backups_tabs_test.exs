@@ -9,6 +9,8 @@ defmodule HomelabWeb.DeploymentReleasesBackupsTabsTest do
   import Homelab.Factory
   import Mox
 
+  alias Homelab.Backups
+  alias Homelab.Backups.Failure
   alias Homelab.Deployments.Releases
 
   setup :set_mox_global
@@ -215,6 +217,113 @@ defmodule HomelabWeb.DeploymentReleasesBackupsTabsTest do
       assert has_element?(view, "#releases-driving #release-#{release.id}-row")
       refute has_element?(view, "#releases-current")
       refute has_element?(view, "#releases-empty")
+    end
+  end
+
+  describe "backups tab with no backups" do
+    test "shows the header with Back up now and an empty state", %{conn: conn, deployment: dep} do
+      view = open(conn, dep, "backups")
+
+      assert has_element?(view, "#backups-header h1", "Backups")
+      assert has_element?(view, "#backups-header #backup-now[phx-click=trigger_backup]")
+      assert has_element?(view, "#backups-empty", "No backups yet")
+      refute has_element?(view, "#backups-history")
+      refute has_element?(view, "#backups-last")
+    end
+  end
+
+  describe "backups tab with history" do
+    test "each run shows when it started, its result, size and duration", %{
+      conn: conn,
+      deployment: dep
+    } do
+      started = ~U[2026-12-15 04:07:00Z]
+
+      completed =
+        insert(:backup_job,
+          deployment: dep,
+          status: :completed,
+          scheduled_at: started,
+          started_at: started,
+          completed_at: DateTime.add(started, 420),
+          size_bytes: 2_147_483_648
+        )
+
+      view = open(conn, dep, "backups")
+      row = "#backups-table #backup-job-#{completed.id}"
+
+      assert has_element?(view, "#backups-history h2", "History")
+      assert has_element?(view, "#backups-history .hl-subtle", "1 run")
+      assert has_element?(view, "#{row} td", "Dec 15, 04:07")
+      assert has_element?(view, "#{row} .hl-pill.hl-success", "Completed")
+      assert has_element?(view, "#{row} td.hl-num", "2.0 GB")
+      assert has_element?(view, "#{row} td.hl-num", "7 min")
+      assert has_element?(view, "#backups-last", "Last backup Dec 15, 04:14")
+      refute has_element?(view, "#backups-empty")
+    end
+
+    test "a failed run shows its stored reason on the row", %{conn: conn, deployment: dep} do
+      failed =
+        insert(:backup_job,
+          deployment: dep,
+          status: :failed,
+          started_at: ~U[2026-12-14 04:07:00Z],
+          completed_at: ~U[2026-12-14 04:07:10Z],
+          error_message: Failure.to_message(:no_target_configured)
+        )
+
+      %{summary: summary, fix: fix} = Failure.describe(:no_target_configured)
+
+      view = open(conn, dep, "backups")
+      failure = "#backup-job-#{failed.id} #backup-job-#{failed.id}-failure"
+
+      assert has_element?(view, "#backup-job-#{failed.id} .hl-pill.hl-error", "Failed")
+      assert has_element?(view, "#{failure} p.hl-ink-error", summary)
+      assert has_element?(view, "#{failure} p.hl-subtle", fix)
+      assert has_element?(view, "#backup-job-#{failed.id} td.hl-num", "10 s")
+      refute has_element?(view, "#backups-last")
+    end
+
+    test "a queued run says when it is due, and an unfinished one has no size or duration", %{
+      conn: conn,
+      deployment: dep
+    } do
+      queued =
+        insert(:backup_job,
+          deployment: dep,
+          status: :pending,
+          scheduled_at: ~U[2026-12-18 04:00:00Z]
+        )
+
+      running =
+        insert(:backup_job,
+          deployment: dep,
+          status: :running,
+          scheduled_at: ~U[2026-12-17 04:00:00Z],
+          started_at: ~U[2026-12-17 04:00:05Z]
+        )
+
+      view = open(conn, dep, "backups")
+
+      assert has_element?(view, "#backup-job-#{queued.id} .hl-pill.hl-warning", "Pending")
+      assert has_element?(view, "#backup-job-#{queued.id} p", "Queued for Dec 18, 04:00")
+      assert has_element?(view, "#backup-job-#{running.id} .hl-pill.hl-info", "In progress")
+      assert has_element?(view, "#backup-job-#{running.id} td", "Dec 17, 04:00")
+
+      for job <- [queued, running] do
+        refute has_element?(view, "#backup-job-#{job.id} td.hl-num", ~r/\d/)
+        assert has_element?(view, "#backup-job-#{job.id} td.hl-num", "—")
+      end
+
+      assert has_element?(view, "#backups-history .hl-subtle", "2 runs")
+    end
+
+    test "Back up now queues a run", %{conn: conn, deployment: dep} do
+      view = open(conn, dep, "backups")
+
+      view |> element("#backup-now") |> render_click()
+
+      assert [_job] = Backups.list_backup_jobs_for_deployment(dep.id)
     end
   end
 end
