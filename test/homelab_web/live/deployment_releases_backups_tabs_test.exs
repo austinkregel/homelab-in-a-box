@@ -1,0 +1,220 @@
+defmodule HomelabWeb.DeploymentReleasesBackupsTabsTest do
+  @moduledoc """
+  What the Releases and Backups tabs of the deployment page show for each state their
+  data can be in: nothing yet, in progress, succeeded, failed, and with history.
+  """
+  use HomelabWeb.ConnCase, async: false
+
+  import Phoenix.LiveViewTest
+  import Homelab.Factory
+  import Mox
+
+  alias Homelab.Deployments.Releases
+
+  setup :set_mox_global
+  setup :verify_on_exit!
+
+  setup do
+    Homelab.Mocks.Orchestrator
+    |> stub(:list_services, fn -> {:ok, []} end)
+    |> stub(:driver_id, fn -> "docker" end)
+    |> stub(:display_name, fn -> "Docker" end)
+    |> stub(:stats, fn _id -> {:error, :not_found} end)
+    |> stub(:logs, fn _id, _opts -> {:ok, []} end)
+    |> stub(:list_volumes, fn -> {:ok, []} end)
+
+    Homelab.Mocks.Gateway
+    |> stub(:driver_id, fn -> "traefik" end)
+    |> stub(:display_name, fn -> "Traefik" end)
+
+    tenant = insert(:tenant)
+    template = insert(:app_template)
+
+    deployment =
+      insert(:deployment,
+        tenant: tenant,
+        app_template: template,
+        status: :running,
+        external_id: "container_rb"
+      )
+
+    {:ok, tenant: tenant, template: template, deployment: deployment}
+  end
+
+  defp open(conn, deployment, tab) do
+    {:ok, view, _html} = live(conn, ~p"/deployments/#{deployment.id}?tab=#{tab}")
+    view
+  end
+
+  defp finish(release, status, opts \\ []) do
+    {:ok, release} =
+      Releases.transition_release(release, status, [:planning, :provisioning], opts)
+
+    release
+  end
+
+  describe "releases tab with no releases" do
+    test "shows the header with Re-run deploy and an empty state", %{conn: conn, deployment: dep} do
+      view = open(conn, dep, "releases")
+
+      assert has_element?(view, "#releases-header h1", "Releases")
+      assert has_element?(view, "#releases-header #releases-redeploy", "Re-run deploy")
+      assert has_element?(view, "#releases-empty", "No releases yet")
+      refute has_element?(view, "#releases-current")
+      refute has_element?(view, "#releases-history")
+      refute has_element?(view, "#releases-header .hl-header-facts")
+    end
+  end
+
+  describe "releases tab with a release in progress" do
+    test "the release is a row with its steps open beneath it", %{conn: conn, deployment: dep} do
+      {:ok, release} =
+        Releases.plan_release(dep, [
+          %{stage: :workload, type: :app_container},
+          %{stage: :workload, type: :await_health},
+          %{stage: :naming, type: :publish_dns}
+        ])
+
+      [container, health, dns] = Enum.sort_by(release.steps, & &1.position)
+      {:ok, _} = Releases.transition_step(container, :completed, [:pending])
+      {:ok, _} = Releases.transition_step(health, :running, [:pending])
+
+      view = open(conn, dep, "releases")
+      row = "#releases-current #release-#{release.id} #release-#{release.id}-row"
+
+      assert has_element?(view, "#releases-current h2", "In progress")
+      assert has_element?(view, "#{row} .hl-item-status.hl-ink-info[aria-label='Planning']")
+      assert has_element?(view, "#{row} .hl-item-id", "##{release.id}")
+      assert has_element?(view, "#{row} .hl-item-title", "Deploy")
+      assert has_element?(view, "#{row} .hl-item-sub", "3 steps")
+      assert has_element?(view, "#{row} #release-#{release.id}-menu")
+
+      assert has_element?(view, "#releases-header .hl-header-facts", "Planning ##{release.id}")
+
+      steps = "#release-#{release.id}-steps"
+      refute has_element?(view, "#{steps}.hidden")
+      assert has_element?(view, "#{steps} p.hl-caps", "Workload")
+      assert has_element?(view, "#{steps} p.hl-caps", "Naming")
+
+      assert has_element?(
+               view,
+               "#{steps} #release-step-#{container.id}.hl-step-done",
+               "Completed"
+             )
+
+      assert has_element?(view, "#{steps} #release-step-#{health.id}.hl-step-running .hl-spin")
+      assert has_element?(view, "#{steps} #release-step-#{dns.id}.hl-step-pending", "Pending")
+
+      assert has_element?(view, "#releases-redeploy[disabled]")
+    end
+
+    test "a skipped step says why on its own line", %{conn: conn, deployment: dep} do
+      {:ok, release} = Releases.plan_release(dep, [%{stage: :naming, type: :publish_dns}])
+      [dns] = release.steps
+
+      {:ok, _} =
+        Releases.transition_step(dns, :skipped, [:pending],
+          reason: {"skipped", "it holds no domain to resolve"}
+        )
+
+      view = open(conn, dep, "releases")
+
+      assert has_element?(
+               view,
+               "#release-step-#{dns.id}.hl-step-skipped p.hl-step-note",
+               "it holds no domain to resolve"
+             )
+
+      refute has_element?(view, "#release-step-#{dns.id} p.hl-ink-error")
+      refute has_element?(view, "#release-step-#{dns.id} p.hl-ink-warning")
+    end
+  end
+
+  describe "releases tab with finished releases" do
+    test "a succeeded release is what is running now", %{conn: conn, deployment: dep} do
+      {:ok, release} =
+        Releases.plan_release(dep, [%{type: :app_container}], plan: %{"kind" => "reconfigure"})
+
+      release = finish(release, :running)
+
+      view = open(conn, dep, "releases")
+      row = "#release-#{release.id}-row"
+
+      assert has_element?(view, "#releases-current h2", "Running now")
+      assert has_element?(view, "#{row} .hl-item-status.hl-ink-success[aria-label='Succeeded']")
+      assert has_element?(view, "#{row} .hl-item-title", "Config change")
+
+      assert has_element?(
+               view,
+               "#releases-header .hl-header-facts",
+               "Running ##{release.id} since"
+             )
+
+      refute has_element?(view, "#releases-redeploy[disabled]")
+    end
+
+    test "a failed release says why on its row", %{conn: conn, deployment: dep} do
+      {:ok, release} = Releases.plan_release(dep, [%{type: :app_container}])
+      release = finish(release, :failed, error: "Container unhealthy after 120 s")
+
+      view = open(conn, dep, "releases")
+      row = "#release-#{release.id}-row"
+
+      assert has_element?(view, "#releases-current h2", "Latest")
+      assert has_element?(view, "#{row} .hl-item-status.hl-ink-error[aria-label='Failed']")
+      assert has_element?(view, "#{row} .hl-item-sub", "Container unhealthy after 120 s")
+      assert has_element?(view, "#releases-header .hl-header-facts", "Failed ##{release.id}")
+    end
+
+    test "earlier releases are history rows whose steps open from the menu", %{
+      conn: conn,
+      deployment: dep
+    } do
+      {:ok, older} = Releases.plan_release(dep, [%{type: :app_container}])
+      older = finish(older, :running)
+
+      {:ok, newer} =
+        Releases.plan_release(dep, [%{type: :adopt_container}], plan: %{"kind" => "adoption"})
+
+      view = open(conn, dep, "releases")
+
+      assert has_element?(view, "#releases-current #release-#{newer.id}")
+      refute has_element?(view, "#releases-current #release-#{older.id}")
+      assert has_element?(view, "#release-#{newer.id}-row .hl-item-title", "Adoption")
+
+      assert has_element?(view, "#releases-history #release-#{older.id}-row")
+      assert has_element?(view, "#release-#{older.id}-steps.hidden")
+      [step] = older.steps
+      assert has_element?(view, "#release-#{older.id}-steps #release-step-#{step.id}")
+
+      assert has_element?(
+               view,
+               "#release-#{older.id}-menu-menu[role=menu] #release-#{older.id}-toggle-steps",
+               "Steps"
+             )
+    end
+  end
+
+  describe "releases tab for a companion" do
+    test "shows the app release that provisions it", %{
+      conn: conn,
+      tenant: tenant,
+      template: template
+    } do
+      app = insert(:deployment, tenant: tenant, app_template: template, status: :failed)
+      companion = insert(:deployment, tenant: tenant, status: :pending)
+
+      {:ok, release} =
+        Releases.plan_release(app, [
+          %{type: :dependency_container, resource_handle: %{"deployment_id" => companion.id}}
+        ])
+
+      view = open(conn, companion, "releases")
+
+      assert has_element?(view, "#releases-driving h2", "Provisioned as part of another release")
+      assert has_element?(view, "#releases-driving #release-#{release.id}-row")
+      refute has_element?(view, "#releases-current")
+      refute has_element?(view, "#releases-empty")
+    end
+  end
+end

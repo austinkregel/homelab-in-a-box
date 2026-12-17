@@ -1,13 +1,14 @@
 defmodule HomelabWeb.DeploymentLive.ReleasesTab do
   @moduledoc """
-  The Releases tab of a deployment: its release history, each release's steps grouped
-  by stage, and the re-run control. A companion with no release of its own shows the
-  app release that provisions it.
+  The Releases tab of a deployment: the latest release with its steps grouped by stage,
+  the releases before it, and the re-run control. A companion with no release of its own
+  shows the app release that provisions it.
   """
   use HomelabWeb, :html
 
   import HomelabWeb.DeploymentLive.Components
 
+  alias Homelab.Deployments.Release
   alias Homelab.Deployments.ReleaseStep
 
   attr :releases, :list, required: true
@@ -15,52 +16,219 @@ defmodule HomelabWeb.DeploymentLive.ReleasesTab do
   attr :step_subjects, :map, required: true
 
   def tab(assigns) do
+    {current, history} =
+      case assigns.releases do
+        [latest | earlier] -> {latest, earlier}
+        [] -> {assigns.driving_release, []}
+      end
+
+    assigns =
+      assign(assigns,
+        current: current,
+        history: history,
+        companion?: assigns.releases == [] && assigns.driving_release != nil
+      )
+
     ~H"""
-    <div id="releases-tab" class="space-y-4">
-      <div class="flex items-center justify-between">
-        <p class="text-xs text-base-content/40">
-          Each release runs an ordered set of steps. A failed step stops the deploy — fix the cause and re-run.
-        </p>
-        <.redeploy_button
-          id="releases-redeploy"
-          release={@driving_release}
-          size="px-3 py-1.5 text-xs"
-          subjects={@step_subjects}
-        />
-      </div>
+    <div id="releases-tab" class="space-y-8">
+      <.page_header id="releases-header" title="Releases">
+        <:fact :if={@current}>{header_fact(@current)}</:fact>
+        <:actions>
+          <.redeploy_button
+            id="releases-redeploy"
+            release={@driving_release}
+            size="h-9 px-4 text-sm"
+            subjects={@step_subjects}
+          />
+        </:actions>
+      </.page_header>
 
-      <%!-- App deployments have their own release history. --%>
-      <.release_card :for={release <- @releases} release={release} subjects={@step_subjects} />
+      <section :if={@current && !@companion?} id="releases-current">
+        <.section_heading title={current_heading(@current)} />
+        <.item_list>
+          <.release_entry release={@current} subjects={@step_subjects} expanded />
+        </.item_list>
+      </section>
 
-      <%!-- Companion deployments (db/redis) have no release of their own —
-            surface the app's release that provisions them, so their state and
-            errors are visible instead of a bare "no releases yet". --%>
-      <div :if={@releases == [] && @driving_release} id="releases-driving">
-        <p class="text-xs text-base-content/50 mb-2">
-          This deployment is provisioned as part of another release:
-        </p>
-        <.release_card release={@driving_release} subjects={@step_subjects} />
-      </div>
+      <section :if={@companion?} id="releases-driving">
+        <.section_heading title="Provisioned as part of another release" />
+        <.item_list>
+          <.release_entry release={@current} subjects={@step_subjects} expanded />
+        </.item_list>
+      </section>
 
-      <p
-        :if={@releases == [] && is_nil(@driving_release)}
+      <section :if={@history != []} id="releases-history">
+        <.section_heading title="History" />
+        <.item_list>
+          <.release_entry
+            :for={release <- @history}
+            release={release}
+            subjects={@step_subjects}
+            expanded={false}
+          />
+        </.item_list>
+      </section>
+
+      <.empty_state
+        :if={is_nil(@current)}
         id="releases-empty"
-        class="text-sm text-base-content/50 py-4"
+        icon="hero-rocket-launch"
+        title="No releases yet"
       >
-        No releases yet. Multi-step deploys and adoptions appear here as they run.
-      </p>
+        Each deploy, config change and adoption is listed here with its steps as it runs.
+      </.empty_state>
     </div>
     """
   end
 
-  # Icon for a release step's status.
-  defp step_icon(:completed), do: {"hero-check-circle", "text-success"}
-  defp step_icon(:running), do: {"hero-arrow-path", "text-info animate-spin"}
-  defp step_icon(:failed), do: {"hero-exclamation-circle", "text-error"}
-  defp step_icon(:compensating), do: {"hero-arrow-uturn-left", "text-warning"}
-  defp step_icon(:compensated), do: {"hero-arrow-uturn-left", "text-base-content/40"}
-  defp step_icon(:skipped), do: {"hero-minus-circle", "text-base-content/40"}
-  defp step_icon(_pending), do: {"hero-clock", "text-base-content/30"}
+  # The release the page is about, stated the way it is: a succeeded release is what is
+  # running now; anything else is named by its state.
+  defp header_fact(%Release{status: :running} = release),
+    do: "Running ##{release.id} since #{format_time(release.inserted_at)}"
+
+  defp header_fact(%Release{} = release),
+    do: "#{release_word(release.status)} ##{release.id} · #{format_time(release.inserted_at)}"
+
+  defp current_heading(%Release{status: :running}), do: "Running now"
+
+  defp current_heading(%Release{} = release) do
+    if Release.terminal?(release), do: "Latest", else: "In progress"
+  end
+
+  defp format_time(datetime), do: Calendar.strftime(datetime, "%b %-d, %H:%M")
+
+  # One release: its row, then its steps. The steps of the release the page is about are
+  # open; earlier releases open theirs from the row's menu.
+  attr :release, :map, required: true
+  attr :subjects, :map, required: true
+  attr :expanded, :boolean, required: true
+
+  defp release_entry(assigns) do
+    assigns = assign(assigns, :steps_id, "release-#{assigns.release.id}-steps")
+
+    ~H"""
+    <div id={"release-#{@release.id}"} class="border-t border-[color:var(--line)] first:border-t-0">
+      <% {tone, icon} = release_tone(@release.status) %>
+      <.list_item
+        id={"release-#{@release.id}-row"}
+        tone={tone}
+        status={release_word(@release.status)}
+        status_icon={icon}
+        ident={"##{@release.id}"}
+      >
+        <:title>{release_kind(@release)}</:title>
+        <:sub>{release_sub(@release)}</:sub>
+        <:meta>{format_time(@release.inserted_at)}</:meta>
+        <:actions>
+          <.overflow_menu
+            id={"release-#{@release.id}-menu"}
+            label={"Actions for release ##{@release.id}"}
+            menu_label={"Release ##{@release.id}"}
+          >
+            <:item
+              id={"release-#{@release.id}-toggle-steps"}
+              icon="hero-document-text"
+              on_click={JS.toggle(to: "##{@steps_id}")}
+              aria-controls={@steps_id}
+            >
+              Steps
+            </:item>
+          </.overflow_menu>
+        </:actions>
+      </.list_item>
+
+      <div
+        id={@steps_id}
+        class={["border-t border-[color:var(--line)] pb-2", !@expanded && "hidden"]}
+      >
+        <div :for={{stage, steps} <- staged_steps(@release)}>
+          <p :if={stage} class="hl-caps px-4 pt-3 pb-1">{stage_label(stage)}</p>
+          <ol class="hl-steps">
+            <li
+              :for={step <- steps}
+              id={"release-step-#{step.id}"}
+              class={["hl-step", step_class(step.status)]}
+            >
+              <span :if={step.status == :running} class="hl-spin">
+                <.icon name="hero-arrow-path" class="hl-icon size-4" />
+              </span>
+              <.icon
+                :if={step.status != :running}
+                name={step_icon(step.status)}
+                class={["hl-icon size-4", step_icon_tone(step.status)]}
+              />
+              <div class="hl-step-body">
+                <div class="hl-step-line">
+                  <span class="hl-step-title">{step_headline(step, @release, @subjects)}</span>
+                  <span class="hl-subtle">{format_status(step.status)}</span>
+                </div>
+                <p
+                  :if={step.reason_message}
+                  class={["hl-step-note break-words", note_tone(step.reason_type)]}
+                >
+                  {step.reason_message}
+                </p>
+              </div>
+            </li>
+          </ol>
+        </div>
+      </div>
+    </div>
+    """
+  end
+
+  # What a release's state is called on its row, and the tone and icon it is drawn with.
+  # `:running` is the saga having reached its goal, so its row reads as succeeded.
+  defp release_word(:running), do: "Succeeded"
+  defp release_word(status), do: format_status(status)
+
+  defp release_tone(:running), do: {"success", nil}
+  defp release_tone(:failed), do: {"error", nil}
+  defp release_tone(:rollback_failed), do: {"error", nil}
+  defp release_tone(:rolling_back), do: {"warning", nil}
+  defp release_tone(:rolled_back), do: {"subtle", "hero-arrow-uturn-left-mini"}
+  defp release_tone(:superseded), do: {"subtle", "hero-minus-circle-mini"}
+  defp release_tone(_in_flight), do: {"info", "hero-arrow-path-mini"}
+
+  # A release that stopped says why; one that did not says how many steps it planned.
+  defp release_sub(%Release{error_message: message}) when is_binary(message) and message != "",
+    do: message
+
+  defp release_sub(%Release{} = release) do
+    count = length(release.steps)
+    steps = "#{count} #{if count == 1, do: "step", else: "steps"}"
+
+    case release.lease_owner do
+      nil -> steps
+      owner -> "#{steps} · lease #{owner}"
+    end
+  end
+
+  defp step_class(:completed), do: "hl-step-done"
+  defp step_class(:running), do: "hl-step-running"
+  defp step_class(:failed), do: "hl-step-failed"
+  defp step_class(:skipped), do: "hl-step-skipped"
+  defp step_class(:pending), do: "hl-step-pending"
+  defp step_class(_compensation), do: nil
+
+  defp step_icon(:completed), do: "hero-check-circle"
+  defp step_icon(:failed), do: "hero-exclamation-circle"
+  defp step_icon(:compensating), do: "hero-arrow-uturn-left"
+  defp step_icon(:compensated), do: "hero-arrow-uturn-left"
+  defp step_icon(:skipped), do: "hero-minus-circle"
+  defp step_icon(_pending), do: "hero-clock"
+
+  # Done, failed, skipped and pending are coloured by their `hl-step-*` class; the two
+  # compensation states have none, so their icon carries the tone.
+  defp step_icon_tone(:compensating), do: "hl-ink-warning"
+  defp step_icon_tone(:compensated), do: "hl-ink-subtle"
+  defp step_icon_tone(_status), do: nil
+
+  # A step's message is styled by what KIND of message it is: a failure, a condition
+  # that did not hold, or a note from a step that succeeded anyway.
+  defp note_tone("error"), do: "hl-ink-error"
+  defp note_tone("note"), do: "hl-ink-warning"
+  defp note_tone(_skipped), do: nil
 
   # The steps in lifecycle order, grouped by stage. Releases planned before stages
   # existed carry none, and render as one flat list.
@@ -93,102 +261,14 @@ defmodule HomelabWeb.DeploymentLive.ReleasesTab do
   defp stage_label(:verification), do: "Verification"
   defp stage_label(_stage), do: "Steps"
 
-  # A step's message is styled by what KIND of message it is: a failure, a condition
-  # that did not hold, or a note from a step that succeeded anyway.
-  defp reason_classes("error"), do: "text-error"
-  defp reason_classes("note"), do: "text-warning"
-  defp reason_classes(_skipped), do: "text-base-content/50"
-
   # What KIND of event this release was, which its steps cannot say: a config save and a
   # first deploy of an app with no companions plan an identical list. Only the planner
   # knew, so it writes `plan["kind"]` and this reads it back.
   #
-  # Unlabelled means a plain deploy — every release planned before this badge existed,
-  # plus `deploy_release/2` itself, which needs no badge because it is the default thing
-  # a release is.
-  defp release_kind(%{plan: %{"kind" => "reconfigure"}}),
-    do: {"Config change", "bg-info/10 text-info"}
-
-  defp release_kind(%{plan: %{"kind" => "adoption"}}),
-    do: {"Adoption", "bg-secondary/10 text-secondary"}
-
-  defp release_kind(_release), do: {"Deploy", "bg-base-content/5 text-base-content/50"}
-
-  # One release: header (status + kind + time + lease), any release-level error, then the
-  # ordered steps with per-step status and error.
-  attr :release, :map, required: true
-  attr :subjects, :map, default: %{}
-
-  defp release_card(assigns) do
-    ~H"""
-    <div
-      id={"release-#{@release.id}"}
-      class="rounded-lg bg-base-100 border border-base-content/5 overflow-hidden"
-    >
-      <div class="flex items-center justify-between px-4 py-3 border-b border-base-content/5">
-        <div class="flex items-center gap-3">
-          <.status_pill status={@release.status} />
-          <% {kind_label, kind_class} = release_kind(@release) %>
-          <span class={["text-[11px] font-medium px-2 py-0.5 rounded-full", kind_class]}>
-            {kind_label}
-          </span>
-          <span class="text-xs text-base-content/40">
-            {Calendar.strftime(@release.inserted_at, "%b %d, %Y %H:%M")}
-          </span>
-        </div>
-        <span :if={@release.lease_owner} class="text-[11px] text-base-content/40 font-mono">
-          lease: {@release.lease_owner}
-        </span>
-      </div>
-
-      <div
-        :if={@release.error_message}
-        class={[
-          "px-4 py-2 text-xs border-b",
-          if(@release.status == :superseded,
-            do: "bg-base-200/50 text-base-content/50 border-base-content/5",
-            else: "bg-error/5 text-error border-error/10"
-          )
-        ]}
-      >
-        {@release.error_message}
-      </div>
-
-      <div :for={{stage, steps} <- staged_steps(@release)}>
-        <p
-          :if={stage}
-          class="px-4 pt-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-base-content/40"
-        >
-          {stage_label(stage)}
-        </p>
-        <ul class="divide-y divide-base-content/5">
-          <li
-            :for={step <- steps}
-            id={"release-step-#{step.id}"}
-            class="flex items-start gap-3 px-4 py-2.5"
-          >
-            <% {icon, icon_class} = step_icon(step.status) %>
-            <.icon name={icon} class={["size-4 mt-0.5 shrink-0", icon_class]} />
-            <div class="min-w-0">
-              <p class="text-sm text-base-content">
-                {humanize_step(step.type)}
-                <% subject = step_subject(step, @release, @subjects) %>
-                <span :if={subject} class="font-medium text-base-content/70 break-all">
-                  — {subject}
-                </span>
-                <span class="text-xs text-base-content/40">· {format_status(step.status)}</span>
-              </p>
-              <p
-                :if={step.reason_message}
-                class={["text-xs mt-0.5 break-words", reason_classes(step.reason_type)]}
-              >
-                {step.reason_message}
-              </p>
-            </div>
-          </li>
-        </ul>
-      </div>
-    </div>
-    """
-  end
+  # Unlabelled means a plain deploy — every release planned before the kind was recorded,
+  # plus `deploy_release/2` itself, which records none because it is the default thing a
+  # release is.
+  defp release_kind(%{plan: %{"kind" => "reconfigure"}}), do: "Config change"
+  defp release_kind(%{plan: %{"kind" => "adoption"}}), do: "Adoption"
+  defp release_kind(_release), do: "Deploy"
 end
