@@ -30,442 +30,427 @@ defmodule HomelabWeb.SettingsLive.DnsSection do
   attr :pihole_api_key_set?, :boolean, required: true
 
   def section(assigns) do
+    assigns =
+      assign(
+        assigns,
+        :clear_cloudflare?,
+        assigns.selected_registrar == "cloudflare" and assigns.cloudflare_token_set?
+      )
+
     ~H"""
-    <div class="p-4 space-y-6">
-      <%!-- The `:if`-gated credential blocks below (Cloudflare token, the Namecheap
-            fields) follow the selects as they change, before anything is saved. --%>
+    <div id="dns-section" class="hl-settings">
+      <%!-- The `:if`-gated credential rows below (Cloudflare token, the Namecheap fields)
+            follow the selects as they change, before anything is saved. --%>
       <.form
         for={%{}}
         id="settings-form"
         phx-change="settings_change"
         phx-submit="save_settings"
-        class="space-y-6"
+        class="hl-settings"
       >
-        <%!-- Registrar --%>
-        <div>
-          <h2 class="text-lg font-semibold text-base-content mb-2">Domain Registrar</h2>
-          <p class="text-sm text-base-content/50 mb-4">
-            Sync your domain list from a registrar to automatically create DNS zones.
-          </p>
-          <div class="space-y-4 max-w-md">
-            <div>
-              <label class="block text-sm font-medium text-base-content/70 mb-1.5">
-                Registrar Provider
-              </label>
-              <select
-                name="dns[registrar]"
-                class="w-full rounded-lg bg-base-200 border-0 text-sm text-base-content py-2.5 px-3 focus:ring-2 focus:ring-primary/50"
-              >
-                <option value="">None</option>
-                <option
-                  :for={mod <- @registrar_options}
-                  value={mod.driver_id()}
-                  selected={@selected_registrar == mod.driver_id()}
-                >
-                  {mod.display_name()}
-                </option>
-              </select>
-            </div>
-            <div :if={@selected_registrar == "cloudflare"}>
-              <label class="block text-sm font-medium text-base-content/70 mb-1.5">
-                Cloudflare API Token
-              </label>
-              <input
-                id="dns-cloudflare-api-token-registrar"
-                type="password"
-                name="dns[cloudflare_api_token]"
-                phx-update="ignore"
-                placeholder={if(@cloudflare_token_set?, do: "••••••••", else: "Enter API token")}
-                class="w-full rounded-lg bg-base-200 border-0 text-sm text-base-content py-2.5 px-3 focus:ring-2 focus:ring-primary/50"
-              />
-              <p class="text-xs text-base-content/35 mt-1">
-                Used for both registrar sync and public DNS record management.
-              </p>
-              <%!-- A blank secret field means "unchanged" (the value is never rendered),
-                    so this is the only way to actually remove a stored credential —
-                    including one already revoked at the provider. --%>
-              <button
-                :if={@cloudflare_token_set?}
-                type="button"
-                phx-click="clear_setting"
-                phx-value-key="cloudflare_api_token"
-                data-confirm="Remove the stored Cloudflare API token?"
-                class="mt-1 text-xs text-error/70 hover:text-error transition-colors cursor-pointer"
-              >
-                Clear stored token
-              </button>
-            </div>
-
-            <div :if={@selected_registrar == "namecheap"} class="space-y-3">
-              <div>
-                <label class="block text-sm font-medium text-base-content/70 mb-1.5">
-                  API Username
-                </label>
-                <input
-                  type="text"
-                  name="dns[namecheap_api_user]"
-                  value={@namecheap_api_user}
-                  placeholder="Your Namecheap username"
-                  class="w-full rounded-lg bg-base-200 border-0 text-sm text-base-content py-2.5 px-3 focus:ring-2 focus:ring-primary/50"
-                />
-              </div>
-              <div>
-                <label class="block text-sm font-medium text-base-content/70 mb-1.5">
-                  API Key
-                </label>
-                <input
-                  id="dns-namecheap-api-key"
-                  type="password"
-                  name="dns[namecheap_api_key]"
-                  phx-update="ignore"
-                  placeholder={
-                    if(@namecheap_api_key_set?, do: "••••••••", else: "Enter Namecheap API key")
-                  }
-                  class="w-full rounded-lg bg-base-200 border-0 text-sm text-base-content py-2.5 px-3 focus:ring-2 focus:ring-primary/50"
-                />
-              </div>
-              <div>
-                <label class="block text-sm font-medium text-base-content/70 mb-1.5">
-                  Whitelisted Client IP
-                </label>
-                <input
-                  type="text"
-                  name="dns[namecheap_client_ip]"
-                  value={@namecheap_client_ip}
-                  placeholder="e.g. 203.0.113.5"
-                  class="w-full rounded-lg bg-base-200 border-0 text-sm text-base-content py-2.5 px-3 focus:ring-2 focus:ring-primary/50"
-                />
-                <p class="text-xs text-base-content/35 mt-1">
-                  The IP address whitelisted in your Namecheap API settings.
-                </p>
-              </div>
-              <label class="flex items-center gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  name="dns[namecheap_use_sandbox]"
-                  value="true"
-                  checked={@namecheap_use_sandbox == "true"}
-                  class="rounded border-base-content/20"
-                />
-                <span class="text-sm text-base-content/60">
-                  Use sandbox API (for testing)
-                </span>
-              </label>
-            </div>
-          </div>
-        </div>
-
-        <hr class="border-base-content/[0.06]" />
-
-        <%!-- Public DNS --%>
-        <div>
-          <h2 class="text-lg font-semibold text-base-content mb-2">Public DNS Provider</h2>
-          <p class="text-sm text-base-content/50 mb-4">
-            Manages external DNS records so your domains resolve from the internet.
-          </p>
-          <div class="space-y-4 max-w-md">
-            <div>
-              <label class="block text-sm font-medium text-base-content/70 mb-1.5">
-                Provider
-              </label>
-              <select
-                name="dns[public_dns_provider]"
-                class="w-full rounded-lg bg-base-200 border-0 text-sm text-base-content py-2.5 px-3 focus:ring-2 focus:ring-primary/50"
-              >
-                <option value="">None</option>
-                <option
-                  :for={mod <- Enum.filter(@dns_provider_options, &(&1.scope() == :public))}
-                  value={mod.driver_id()}
-                  selected={@selected_public_dns == mod.driver_id()}
-                >
-                  {mod.display_name()}
-                </option>
-              </select>
-            </div>
-            <div :if={@selected_public_dns == "cloudflare" and @selected_registrar != "cloudflare"}>
-              <label class="block text-sm font-medium text-base-content/70 mb-1.5">
-                Cloudflare API Token
-              </label>
-              <input
-                id="dns-cloudflare-api-token-public"
-                type="password"
-                name="dns[cloudflare_api_token]"
-                phx-update="ignore"
-                placeholder={if(@cloudflare_token_set?, do: "••••••••", else: "Enter API token")}
-                class="w-full rounded-lg bg-base-200 border-0 text-sm text-base-content py-2.5 px-3 focus:ring-2 focus:ring-primary/50"
-              />
-              <p class="text-xs text-base-content/35 mt-1">
-                Required to create and manage DNS records via the Cloudflare API.
-              </p>
-            </div>
-            <p
-              :if={@selected_public_dns == "cloudflare" and @selected_registrar == "cloudflare"}
-              class="text-xs text-base-content/50"
+        <.settings_group id="dns-registrar" title="Domain registrar">
+          <.setting_row
+            id="setting-dns-registrar"
+            label="Registrar provider"
+            help="Syncs your domain list and creates DNS zones from it."
+          >
+            <select
+              id="dns-registrar-select"
+              name="dns[registrar]"
+              aria-label="Registrar provider"
+              class="hl-input"
             >
-              Using the Cloudflare API token configured in the registrar section above.
-            </p>
-          </div>
-        </div>
+              <option value="">None</option>
+              <option
+                :for={mod <- @registrar_options}
+                value={mod.driver_id()}
+                selected={@selected_registrar == mod.driver_id()}
+              >
+                {mod.display_name()}
+              </option>
+            </select>
+          </.setting_row>
 
-        <hr class="border-base-content/[0.06]" />
+          <.setting_row
+            :if={@selected_registrar == "cloudflare"}
+            id="setting-dns-cloudflare-token-registrar"
+            label="Cloudflare API token"
+            help="Used for registrar sync and public DNS records."
+          >
+            <input
+              id="dns-cloudflare-api-token-registrar"
+              type="password"
+              name="dns[cloudflare_api_token]"
+              phx-update="ignore"
+              placeholder={if(@cloudflare_token_set?, do: "••••••••", else: "Enter API token")}
+              aria-label="Cloudflare API token"
+              class="hl-input"
+            />
+          </.setting_row>
 
-        <%!-- TLS / ACME --%>
-        <div>
-          <h2 class="text-lg font-semibold text-base-content mb-2">TLS Certificates</h2>
-          <p class="text-sm text-base-content/50 mb-4">
-            The reverse proxy requests a wildcard <code>*.{Homelab.Config.base_domain()}</code>
-            certificate from Let's Encrypt over the DNS-01 challenge, using Cloudflare.
-            Without a token it is never provisioned and nothing is reachable by name.
-          </p>
-
-          <div class={[
-            "rounded-lg border p-4 mb-4",
-            @acme_token_source && "border-success/20 bg-success/5",
-            is_nil(@acme_token_source) && "border-warning/20 bg-warning/5"
-          ]}>
-            <div class="flex items-center gap-2 mb-1">
-              <.icon
-                name={
-                  if(@acme_token_source,
-                    do: "hero-check-circle-solid",
-                    else: "hero-exclamation-triangle-solid"
-                  )
-                }
-                class={[
-                  "size-4",
-                  @acme_token_source && "text-success",
-                  is_nil(@acme_token_source) && "text-warning"
-                ]}
-              />
-              <span class="text-sm font-medium text-base-content">
-                {acme_source_label(@acme_token_source)}
-              </span>
-            </div>
-            <p class="text-xs text-base-content/50">
-              {acme_source_detail(@acme_token_source)}
-            </p>
-          </div>
-
-          <div class="space-y-4 max-w-md">
-            <div>
-              <label class="block text-sm font-medium text-base-content/70 mb-1.5">
-                ACME DNS API Token
-              </label>
+          <%= if @selected_registrar == "namecheap" do %>
+            <.setting_row id="setting-dns-namecheap-user" label="API username">
               <input
-                id="dns-acme-dns-api-token"
-                type="password"
-                name="dns[acme_dns_api_token]"
-                phx-update="ignore"
-                placeholder={if(@acme_token_set?, do: "••••••••", else: "Leave blank to reuse")}
-                class="w-full rounded-lg bg-base-200 border-0 text-sm text-base-content py-2.5 px-3 focus:ring-2 focus:ring-primary/50"
+                type="text"
+                id="dns-namecheap-api-user"
+                name="dns[namecheap_api_user]"
+                value={@namecheap_api_user}
+                placeholder="Your Namecheap username"
+                aria-label="API username"
+                class="hl-input"
               />
-              <p class="text-xs text-base-content/35 mt-1">
-                Optional. Needs <code>Zone:Read</code>
-                and <code>Zone:DNS:Edit</code>. Set this only when the
-                Cloudflare token above cannot edit DNS records — a registrar-only token
-                is often read-only, and Let's Encrypt will reject it.
-              </p>
-              <button
-                :if={@acme_token_set?}
-                type="button"
-                id="clear-acme-dns-api-token"
-                phx-click="clear_setting"
-                phx-value-key="acme_dns_api_token"
-                class="text-xs text-error/70 hover:text-error mt-1.5 transition-colors"
+            </.setting_row>
+            <.setting_row id="setting-dns-namecheap-key" label="API key">
+              <input
+                id="dns-namecheap-api-key"
+                type="password"
+                name="dns[namecheap_api_key]"
+                phx-update="ignore"
+                placeholder={
+                  if(@namecheap_api_key_set?, do: "••••••••", else: "Enter Namecheap API key")
+                }
+                aria-label="Namecheap API key"
+                class="hl-input"
+              />
+            </.setting_row>
+            <.setting_row
+              id="setting-dns-namecheap-client-ip"
+              label="Whitelisted client IP"
+              help="The IP address whitelisted in your Namecheap API settings."
+            >
+              <input
+                type="text"
+                id="dns-namecheap-client-ip"
+                name="dns[namecheap_client_ip]"
+                value={@namecheap_client_ip}
+                placeholder="e.g. 203.0.113.5"
+                aria-label="Whitelisted client IP"
+                class="hl-input hl-mono"
+              />
+            </.setting_row>
+            <.setting_row
+              id="setting-dns-namecheap-sandbox"
+              label="Use sandbox API"
+              help="Sends registrar requests to Namecheap's sandbox, for testing."
+            >
+              <.form_switch
+                id="dns-namecheap-use-sandbox"
+                name="dns[namecheap_use_sandbox]"
+                checked={@namecheap_use_sandbox == "true"}
+                label="Use sandbox API"
+              />
+            </.setting_row>
+          <% end %>
+        </.settings_group>
+
+        <.settings_group id="dns-public" title="Public DNS">
+          <.setting_row
+            id="setting-dns-public-provider"
+            label="Provider"
+            help={public_provider_help(@selected_public_dns, @selected_registrar)}
+          >
+            <select
+              id="dns-public-provider-select"
+              name="dns[public_dns_provider]"
+              aria-label="Public DNS provider"
+              class="hl-input"
+            >
+              <option value="">None</option>
+              <option
+                :for={mod <- Enum.filter(@dns_provider_options, &(&1.scope() == :public))}
+                value={mod.driver_id()}
+                selected={@selected_public_dns == mod.driver_id()}
               >
-                Clear
-              </button>
-            </div>
-          </div>
-        </div>
+                {mod.display_name()}
+              </option>
+            </select>
+          </.setting_row>
+          <.setting_row
+            :if={@selected_public_dns == "cloudflare" and @selected_registrar != "cloudflare"}
+            id="setting-dns-cloudflare-token-public"
+            label="Cloudflare API token"
+            help="Required to create and manage DNS records through the Cloudflare API."
+          >
+            <input
+              id="dns-cloudflare-api-token-public"
+              type="password"
+              name="dns[cloudflare_api_token]"
+              phx-update="ignore"
+              placeholder={if(@cloudflare_token_set?, do: "••••••••", else: "Enter API token")}
+              aria-label="Cloudflare API token"
+              class="hl-input"
+            />
+          </.setting_row>
+        </.settings_group>
 
-        <hr class="border-base-content/[0.06]" />
+        <.settings_group
+          id="dns-tls"
+          title="TLS certificates"
+          description={
+            "Wildcard *.#{Homelab.Config.base_domain()} from Let's Encrypt, issued over DNS-01."
+          }
+        >
+          <.setting_row
+            id="setting-dns-acme-source"
+            label="DNS-01 credential"
+            help={acme_source_detail(@acme_token_source)}
+          >
+            <.pill id="dns-acme-source" tone={if(@acme_token_source, do: "success", else: "warning")}>
+              {acme_source_label(@acme_token_source)}
+            </.pill>
+          </.setting_row>
+          <.setting_row
+            id="setting-dns-acme-token"
+            label="ACME DNS API token"
+            help="Optional. Needs Zone:Read and Zone:DNS:Edit. Set it only when the Cloudflare token cannot edit DNS records; a registrar-only token is often read-only and Let's Encrypt rejects it."
+          >
+            <input
+              id="dns-acme-dns-api-token"
+              type="password"
+              name="dns[acme_dns_api_token]"
+              phx-update="ignore"
+              placeholder={if(@acme_token_set?, do: "••••••••", else: "Leave blank to reuse")}
+              aria-label="ACME DNS API token"
+              class="hl-input"
+            />
+          </.setting_row>
+        </.settings_group>
 
-        <%!-- Internal DNS --%>
-        <div>
-          <h2 class="text-lg font-semibold text-base-content mb-2">Internal DNS Provider</h2>
-          <p class="text-sm text-base-content/50 mb-4">
-            Manages LAN DNS records so your services resolve internally without hairpin NAT.
-          </p>
-          <div class="space-y-4 max-w-md">
-            <div>
-              <label class="block text-sm font-medium text-base-content/70 mb-1.5">
-                Provider
-              </label>
-              <select
-                name="dns[internal_dns_provider]"
-                class="w-full rounded-lg bg-base-200 border-0 text-sm text-base-content py-2.5 px-3 focus:ring-2 focus:ring-primary/50"
+        <.settings_group id="dns-internal" title="Internal DNS">
+          <.setting_row
+            id="setting-dns-internal-provider"
+            label="Provider"
+            help="Manages LAN DNS records so your services resolve inside the network without hairpin NAT."
+          >
+            <select
+              id="dns-internal-provider-select"
+              name="dns[internal_dns_provider]"
+              aria-label="Internal DNS provider"
+              class="hl-input"
+            >
+              <option value="">None</option>
+              <option
+                :for={mod <- Enum.filter(@dns_provider_options, &(&1.scope() == :internal))}
+                value={mod.driver_id()}
+                selected={@selected_internal_dns == mod.driver_id()}
               >
-                <option value="">None</option>
-                <option
-                  :for={mod <- Enum.filter(@dns_provider_options, &(&1.scope() == :internal))}
-                  value={mod.driver_id()}
-                  selected={@selected_internal_dns == mod.driver_id()}
-                >
-                  {mod.display_name()}
-                </option>
-              </select>
-            </div>
+                {mod.display_name()}
+              </option>
+            </select>
+          </.setting_row>
+        </.settings_group>
 
-            <%!-- UniFi settings --%>
-            <div class="rounded-lg border border-base-content/[0.06] p-4 space-y-3">
-              <h3 class="text-sm font-semibold text-base-content flex items-center gap-2">
-                <.icon name="hero-wifi" class="size-4 text-primary" /> UniFi Network
-              </h3>
-              <div>
-                <label class="block text-xs font-medium text-base-content/60 mb-1">
-                  Controller URL
-                </label>
-                <input
-                  type="url"
-                  name="dns[unifi_host]"
-                  value={@unifi_host}
-                  placeholder="https://192.168.1.1"
-                  class="w-full rounded-lg bg-base-200 border-0 text-sm text-base-content py-2 px-3 focus:ring-2 focus:ring-primary/50"
-                />
-              </div>
-              <div>
-                <label class="block text-xs font-medium text-base-content/60 mb-1">
-                  API Key
-                </label>
-                <input
-                  id="dns-unifi-api-key"
-                  type="password"
-                  name="dns[unifi_api_key]"
-                  phx-update="ignore"
-                  placeholder={if(@unifi_api_key_set?, do: "••••••••", else: "UniFi API key")}
-                  class="w-full rounded-lg bg-base-200 border-0 text-sm text-base-content py-2 px-3 focus:ring-2 focus:ring-primary/50"
-                />
-              </div>
-              <div class="grid grid-cols-2 gap-3">
-                <div>
-                  <label class="block text-xs font-medium text-base-content/60 mb-1">Site</label>
-                  <input
-                    type="text"
-                    name="dns[unifi_site]"
-                    value={@unifi_site}
-                    placeholder="default"
-                    class="w-full rounded-lg bg-base-200 border-0 text-sm text-base-content py-2 px-3 focus:ring-2 focus:ring-primary/50"
-                  />
-                </div>
-                <div>
-                  <label class="block text-xs font-medium text-base-content/60 mb-1">
-                    API Version
-                  </label>
-                  <select
-                    name="dns[unifi_api_version]"
-                    class="w-full rounded-lg bg-base-200 border-0 text-sm text-base-content py-2 px-3 focus:ring-2 focus:ring-primary/50"
-                  >
-                    <option value="auto" selected={@unifi_api_version == "auto"}>
-                      Auto-detect
-                    </option>
-                    <option value="new" selected={@unifi_api_version == "new"}>
-                      New (10.1+)
-                    </option>
-                    <option value="legacy" selected={@unifi_api_version == "legacy"}>
-                      Legacy (8.x+)
-                    </option>
-                  </select>
-                </div>
-              </div>
-              <label class="flex items-center gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  name="dns[unifi_skip_tls_verify]"
-                  value="true"
-                  checked={@unifi_skip_tls_verify == "true"}
-                  class="rounded border-base-content/20"
-                />
-                <span class="text-xs text-base-content/60">
-                  Skip TLS verification (for self-signed certs)
-                </span>
-              </label>
-            </div>
+        <.settings_group id="dns-unifi" title="UniFi Network">
+          <.setting_row id="setting-dns-unifi-host" label="Controller URL">
+            <input
+              type="url"
+              id="dns-unifi-host"
+              name="dns[unifi_host]"
+              value={@unifi_host}
+              placeholder="https://192.168.1.1"
+              aria-label="Controller URL"
+              class="hl-input hl-mono"
+            />
+          </.setting_row>
+          <.setting_row id="setting-dns-unifi-key" label="API key">
+            <input
+              id="dns-unifi-api-key"
+              type="password"
+              name="dns[unifi_api_key]"
+              phx-update="ignore"
+              placeholder={if(@unifi_api_key_set?, do: "••••••••", else: "UniFi API key")}
+              aria-label="UniFi API key"
+              class="hl-input"
+            />
+          </.setting_row>
+          <.setting_row id="setting-dns-unifi-site" label="Site">
+            <input
+              type="text"
+              id="dns-unifi-site"
+              name="dns[unifi_site]"
+              value={@unifi_site}
+              placeholder="default"
+              aria-label="Site"
+              class="hl-input"
+            />
+          </.setting_row>
+          <.setting_row id="setting-dns-unifi-api-version" label="API version">
+            <select
+              id="dns-unifi-api-version"
+              name="dns[unifi_api_version]"
+              aria-label="API version"
+              class="hl-input"
+            >
+              <option value="auto" selected={@unifi_api_version == "auto"}>Auto-detect</option>
+              <option value="new" selected={@unifi_api_version == "new"}>New (10.1+)</option>
+              <option value="legacy" selected={@unifi_api_version == "legacy"}>
+                Legacy (8.x+)
+              </option>
+            </select>
+          </.setting_row>
+          <.setting_row
+            id="setting-dns-unifi-skip-tls"
+            label="Skip TLS verification"
+            help="For a controller with a self-signed certificate."
+          >
+            <.form_switch
+              id="dns-unifi-skip-tls-verify"
+              name="dns[unifi_skip_tls_verify]"
+              checked={@unifi_skip_tls_verify == "true"}
+              label="Skip TLS verification"
+            />
+          </.setting_row>
+        </.settings_group>
 
-            <%!-- Which of this host's addresses every A record points at. Offered as a
-                  choice rather than detected, because a multi-homed host has no single
-                  right answer: sending clients to the LAN, a VPN or a management network
-                  is a decision about the network, not a fact about it. Interfaces are
-                  named because `192.168.0.0/22` and `10.244.0.0/16` do not say which is
-                  which, and that is the whole distinction being made. --%>
-            <div class="rounded-lg border border-base-content/[0.06] p-4 space-y-3">
-              <h3 class="text-sm font-semibold text-base-content flex items-center gap-2">
-                <.icon name="hero-map-pin" class="size-4 text-primary" /> Record address
-              </h3>
-              <div>
-                <label class="block text-xs font-medium text-base-content/60 mb-1">
-                  Point records at
-                </label>
-                <select
-                  id="dns-publish-address"
-                  name={"dns[#{Homelab.Networking.publish_address_setting()}]"}
-                  class="w-full rounded-lg bg-base-200 border-0 text-sm text-base-content py-2 px-3 focus:ring-2 focus:ring-primary/50"
-                >
-                  <option value="" selected={@dns_publish_address in [nil, ""]}>
-                    Detect automatically{if @detected_publish_address,
-                      do: " — #{@detected_publish_address}",
-                      else: ""}
-                  </option>
-                  <option
-                    :for={address <- @host_addresses}
-                    value={address.address}
-                    selected={@dns_publish_address == address.address}
-                  >
-                    {address.interface} — {address.address} ({address.cidr})
-                  </option>
-                </select>
-                <p class="text-[11px] text-base-content/40 mt-1 leading-relaxed">
-                  Every app's A record resolves to this. Docker's own bridges are left out —
-                  nothing outside this host can reach one.
-                </p>
-                <%!-- A stored address the host no longer holds resolves to nothing, so
-                      `host_ip/0` falls back to detection. Say so, or the page shows a
-                      selection that is not what is being published. --%>
-                <p
-                  :if={@dns_publish_address not in [nil, ""] and stale_publish_address?(assigns)}
-                  class="text-[11px] text-warning mt-1 leading-relaxed"
-                >
-                  {@dns_publish_address} is not on this host any more — records are using {@detected_publish_address ||
-                    "no address"} until you pick another.
-                </p>
-              </div>
-            </div>
+        <%!-- Which of this host's addresses every A record points at. Offered as a choice
+              rather than detected, because a multi-homed host has no single right answer:
+              sending clients to the LAN, a VPN or a management network is a decision about
+              the network, not a fact about it. Interfaces are named because
+              `192.168.0.0/22` and `10.244.0.0/16` do not say which is which, and that is
+              the whole distinction being made. --%>
+        <.settings_group id="dns-record-address" title="Record address">
+          <.setting_row
+            id="setting-dns-publish-address"
+            label="Point records at"
+            help="Every app's A record points here. Docker bridges are excluded."
+          >
+            <select
+              id="dns-publish-address"
+              name={"dns[#{Homelab.Networking.publish_address_setting()}]"}
+              aria-label="Point records at"
+              class="hl-input"
+            >
+              <option value="" selected={@dns_publish_address in [nil, ""]}>
+                Detect automatically{if @detected_publish_address,
+                  do: " — #{@detected_publish_address}",
+                  else: ""}
+              </option>
+              <option
+                :for={address <- @host_addresses}
+                value={address.address}
+                selected={@dns_publish_address == address.address}
+              >
+                {address.interface} — {address.address} ({address.cidr})
+              </option>
+            </select>
+            <%!-- A stored address the host no longer holds resolves to nothing, so
+                  `host_ip/0` falls back to detection. Say so, or the page shows a
+                  selection that is not what is being published. --%>
+            <:note :if={@dns_publish_address not in [nil, ""] and stale_publish_address?(assigns)}>
+              <.state id="dns-publish-address-stale" tone="warning">
+                {@dns_publish_address} is not on this host any more — records are using {@detected_publish_address ||
+                  "no address"} until you pick another.
+              </.state>
+            </:note>
+          </.setting_row>
+        </.settings_group>
 
-            <%!-- Pi-hole settings --%>
-            <div class="rounded-lg border border-base-content/[0.06] p-4 space-y-3">
-              <h3 class="text-sm font-semibold text-base-content flex items-center gap-2">
-                <.icon name="hero-shield-check" class="size-4 text-warning" /> Pi-hole (fallback)
-              </h3>
-              <div>
-                <label class="block text-xs font-medium text-base-content/60 mb-1">
-                  Pi-hole URL
-                </label>
-                <input
-                  type="url"
-                  name="dns[pihole_url]"
-                  value={@pihole_url}
-                  placeholder="http://192.168.1.2:8053"
-                  class="w-full rounded-lg bg-base-200 border-0 text-sm text-base-content py-2 px-3 focus:ring-2 focus:ring-primary/50"
-                />
-              </div>
-              <div>
-                <label class="block text-xs font-medium text-base-content/60 mb-1">
-                  API Key
-                </label>
-                <input
-                  id="dns-pihole-api-key"
-                  type="password"
-                  name="dns[pihole_api_key]"
-                  phx-update="ignore"
-                  placeholder={if(@pihole_api_key_set?, do: "••••••••", else: "Pi-hole API key")}
-                  class="w-full rounded-lg bg-base-200 border-0 text-sm text-base-content py-2 px-3 focus:ring-2 focus:ring-primary/50"
-                />
-              </div>
-            </div>
-          </div>
-        </div>
+        <.settings_group id="dns-pihole" title="Pi-hole (fallback)">
+          <.setting_row id="setting-dns-pihole-url" label="Pi-hole URL">
+            <input
+              type="url"
+              id="dns-pihole-url"
+              name="dns[pihole_url]"
+              value={@pihole_url}
+              placeholder="http://192.168.1.2:8053"
+              aria-label="Pi-hole URL"
+              class="hl-input hl-mono"
+            />
+          </.setting_row>
+          <.setting_row id="setting-dns-pihole-key" label="API key">
+            <input
+              id="dns-pihole-api-key"
+              type="password"
+              name="dns[pihole_api_key]"
+              phx-update="ignore"
+              placeholder={if(@pihole_api_key_set?, do: "••••••••", else: "Pi-hole API key")}
+              aria-label="Pi-hole API key"
+              class="hl-input"
+            />
+          </.setting_row>
+        </.settings_group>
       </.form>
+
+      <%!-- A blank secret field means "unchanged" (the value is never rendered), so these
+            are the only way to remove a stored credential — including one already revoked
+            at the provider. --%>
+      <.settings_group
+        :if={@clear_cloudflare? or @acme_token_set?}
+        id="dns-danger"
+        title="Danger"
+        danger
+      >
+        <.setting_row
+          :if={@clear_cloudflare?}
+          id="setting-dns-clear-cloudflare"
+          label="Clear the Cloudflare API token"
+          help={clear_cloudflare_help(@acme_token_source)}
+        >
+          <button
+            type="button"
+            id="clear-cloudflare-api-token"
+            phx-click="clear_setting"
+            phx-value-key="cloudflare_api_token"
+            data-confirm="Remove the stored Cloudflare API token?"
+            class="hl-btn hl-btn-danger"
+          >
+            Clear stored token
+          </button>
+        </.setting_row>
+        <.setting_row
+          :if={@acme_token_set?}
+          id="setting-dns-clear-acme"
+          label="Clear the ACME DNS API token"
+          help={clear_acme_help(@acme_token_source, @cloudflare_token_set?)}
+        >
+          <button
+            type="button"
+            id="clear-acme-dns-api-token"
+            phx-click="clear_setting"
+            phx-value-key="acme_dns_api_token"
+            class="hl-btn hl-btn-danger"
+          >
+            Clear stored token
+          </button>
+        </.setting_row>
+      </.settings_group>
     </div>
+    """
+  end
+
+  # A switch that posts with the form. `<.switch>` is a button driven by its own event;
+  # this is the checkbox itself, so an unchecked box posts nothing, as the DNS save
+  # expects. The drawn switch follows the checkbox through `peer-checked`.
+  attr :id, :string, required: true
+  attr :name, :string, required: true
+  attr :checked, :boolean, required: true
+  attr :label, :string, required: true
+
+  defp form_switch(assigns) do
+    ~H"""
+    <label class="inline-flex cursor-pointer">
+      <input
+        type="checkbox"
+        id={@id}
+        name={@name}
+        value="true"
+        role="switch"
+        checked={@checked}
+        aria-label={@label}
+        class="peer sr-only"
+      />
+      <span
+        class={[
+          "hl-switch",
+          "peer-checked:border-primary peer-checked:bg-primary",
+          "peer-checked:after:bg-primary-content peer-checked:after:[transform:translateX(16px)]",
+          "peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2",
+          "peer-focus-visible:outline-primary-text"
+        ]}
+        aria-hidden="true"
+      >
+      </span>
+    </label>
     """
   end
 
@@ -473,13 +458,22 @@ defmodule HomelabWeb.SettingsLive.DnsSection do
     not Enum.any?(assigns.host_addresses, &(&1.address == assigns.dns_publish_address))
   end
 
-  defp acme_source_label(:env), do: "Using the TRAEFIK_DNS_API_TOKEN environment variable"
-  defp acme_source_label(:acme_setting), do: "Using the ACME DNS API token below"
-  defp acme_source_label(:cloudflare_setting), do: "Using the Cloudflare API token above"
-  defp acme_source_label(nil), do: "No DNS-01 credential — TLS is not being issued"
+  @public_help "Manages external DNS records so your domains resolve from the internet."
+
+  defp public_provider_help("cloudflare", "cloudflare"),
+    do: @public_help <> " Uses the Cloudflare API token above."
+
+  defp public_provider_help(_public, _registrar), do: @public_help
+
+  defp acme_source_label(:env), do: "TRAEFIK_DNS_API_TOKEN"
+  defp acme_source_label(:acme_setting), do: "ACME DNS API token"
+  defp acme_source_label(:cloudflare_setting), do: "Cloudflare API token"
+  defp acme_source_label(nil), do: "None"
 
   defp acme_source_detail(:env),
-    do: "An environment variable set at boot takes precedence over anything stored here."
+    do:
+      "The TRAEFIK_DNS_API_TOKEN environment variable. Set at boot, it takes precedence " <>
+        "over anything stored here."
 
   defp acme_source_detail(:acme_setting),
     do: "Set explicitly for ACME, so the Cloudflare token above is left for DNS records."
@@ -487,10 +481,27 @@ defmodule HomelabWeb.SettingsLive.DnsSection do
   defp acme_source_detail(:cloudflare_setting),
     do:
       "The same token used for DNS records. Let's Encrypt needs Zone:Read and " <>
-        "Zone:DNS:Edit — if it is missing either, set a dedicated token below."
+        "Zone:DNS:Edit; if either is missing, set a dedicated token below."
 
   defp acme_source_detail(nil),
     do:
-      "Add a Cloudflare API token above, or a dedicated one below. The proxy retries " <>
-        "every 5 minutes, so no restart is needed."
+      "TLS is not being issued. Add a Cloudflare API token above, or a dedicated one " <>
+        "below. The proxy retries every 5 minutes, so no restart is needed."
+
+  defp clear_cloudflare_help(:cloudflare_setting),
+    do:
+      "Removes it from this instance. Registrar sync and public DNS records stop, and so " <>
+        "do certificates unless a dedicated ACME token is set."
+
+  defp clear_cloudflare_help(_source),
+    do: "Removes it from this instance. Registrar sync and public DNS records stop."
+
+  defp clear_acme_help(:env, _cloudflare_set?),
+    do: "Removes it from this instance. Certificates keep using TRAEFIK_DNS_API_TOKEN."
+
+  defp clear_acme_help(_source, true),
+    do: "Removes it from this instance. Certificates fall back to the Cloudflare API token."
+
+  defp clear_acme_help(_source, false),
+    do: "Removes it from this instance. With no other token, certificates stop being issued."
 end

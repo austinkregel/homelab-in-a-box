@@ -13,54 +13,63 @@ defmodule HomelabWeb.SettingsLive.AuthenticationSection do
   attr :forward_auth_address, :string, required: true
 
   def section(assigns) do
-    ~H"""
-    <div class="p-4">
-      <h2 class="text-lg font-semibold text-base-content mb-4">Authentication</h2>
+    assigns =
+      assign(
+        assigns,
+        :default_forward_auth_address,
+        Homelab.Config.default_forward_auth_address()
+      )
 
-      <div class="rounded-lg border border-warning/20 bg-warning/10 px-3 py-2.5 mb-4 max-w-md">
-        <p class="text-[11px] text-base-content/70 leading-snug">
-          Setting an issuer and client ID turns OIDC enforcement ON for every route. If the
-          provider is unreachable or the client is wrong, the only way back in is
-          <strong>break-glass</strong>
-          — arm it before you save, or you can be locked out of
-          the page that would fix this. Discovery is checked on save for exactly that reason.
-        </p>
-      </div>
+    ~H"""
+    <div id="authentication-section" class="hl-settings">
+      <.notice
+        id="oidc-lockout-warning"
+        tone="warning"
+        icon="hero-exclamation-triangle"
+        title="Saving an issuer and client ID turns on sign-in for every route"
+      >
+        Arm break-glass before you save. If the provider is unreachable or the client is wrong,
+        it is the only way back in.
+      </.notice>
 
       <.form
         for={%{}}
         id="settings-form"
         phx-change="settings_change"
         phx-submit="save_settings"
+        class="hl-settings"
       >
-        <div id="oidc-settings" class="space-y-4 max-w-md">
-          <div>
-            <label class="block text-sm font-medium text-base-content/70 mb-1.5">
-              OIDC Issuer URL
-            </label>
+        <.settings_group id="oidc-settings" title="OIDC provider">
+          <.setting_row
+            id="setting-oidc-issuer"
+            label="Issuer URL"
+            help="The base URL only. Discovery adds /.well-known/openid-configuration."
+          >
             <input
               type="url"
+              id="oidc-issuer"
               name="oidc[issuer]"
               value={@oidc_issuer}
               placeholder="https://auth.example.com"
-              class="w-full rounded-lg bg-base-200 border-0 text-sm text-base-content py-2.5 px-3"
+              aria-label="Issuer URL"
+              class="hl-input hl-mono"
             />
-            <p class="text-[10px] text-base-content/40 mt-1">
-              The base URL only. Discovery appends <code>/.well-known/openid-configuration</code>
-              itself, so don't include it.
-            </p>
-          </div>
-          <div>
-            <label class="block text-sm font-medium text-base-content/70 mb-1.5">Client ID</label>
+          </.setting_row>
+          <.setting_row id="setting-oidc-client-id" label="Client ID">
             <input
               type="text"
+              id="oidc-client-id"
               name="oidc[client_id]"
               value={@oidc_client_id}
-              class="w-full rounded-lg bg-base-200 border-0 text-sm text-base-content py-2.5 px-3"
+              aria-label="Client ID"
+              class="hl-input hl-mono"
             />
-          </div>
-          <div>
-            <label class="block text-sm font-medium text-base-content/70 mb-1.5">Client Secret</label>
+          </.setting_row>
+          <.setting_row
+            id="setting-oidc-client-secret"
+            label="Client secret"
+            help="Stored encrypted. Leave it blank to keep the current one."
+          >
             <input
               id="oidc-client-secret"
               type="password"
@@ -70,72 +79,62 @@ defmodule HomelabWeb.SettingsLive.AuthenticationSection do
               placeholder={
                 if @oidc_client_secret_placeholder != "", do: "•••••••• (unchanged)", else: "secret"
               }
-              class="w-full rounded-lg bg-base-200 border-0 text-sm text-base-content py-2.5 px-3"
+              aria-label="Client secret"
+              class="hl-input"
             />
-            <p class="text-[10px] text-base-content/40 mt-1">
-              Stored encrypted. Leave blank to keep the existing one.
-            </p>
+          </.setting_row>
+          <%!-- `setting_row` takes its help as plain text; the URI here is mono. --%>
+          <div id="setting-oidc-redirect-uri" class="hl-setting">
+            <div>
+              <div class="hl-setting-label">Redirect URI</div>
+              <div class="hl-setting-help">
+                Register this exact URI with the provider; it is compared byte for byte.
+                <span id="oidc-redirect-uri" class="hl-mono break-all">{@oidc_redirect_uri}</span>
+              </div>
+            </div>
+            <div class="hl-setting-control"></div>
           </div>
-
-          <div class="rounded-lg bg-base-200/60 px-3 py-2">
-            <p class="text-[10px] text-base-content/50 leading-snug">
-              Register this exact redirect URI with the provider — OIDC compares it
-              byte-for-byte:
-            </p>
-            <code class="text-[11px] font-mono text-base-content break-all">
-              {@oidc_redirect_uri}
-            </code>
-          </div>
-
-          <div
-            :if={@oidc_check}
-            class={[
-              "rounded-lg px-3 py-2 text-xs",
-              if(@oidc_check.ok?,
-                do: "border border-success/20 bg-success/5 text-success",
-                else: "border border-error/20 bg-error/5 text-error"
-              )
-            ]}
+          <.setting_row
+            id="setting-oidc-test"
+            label="Test discovery"
+            help="Checks that the issuer answers at its discovery address. Saving runs the same check and is refused if it fails."
           >
-            {@oidc_check.message}
-          </div>
-
-          <div class="flex gap-3">
             <button
               type="button"
+              id="test-oidc-discovery"
               phx-click="test_oidc"
-              class="px-4 py-2.5 rounded-lg text-sm font-medium text-base-content/60 hover:text-base-content hover:bg-base-content/5 transition-colors cursor-pointer"
+              class="hl-btn hl-btn-sm hl-btn-secondary"
             >
               Test discovery
             </button>
-          </div>
-        </div>
+            <:note :if={@oidc_check}>
+              <.state id="oidc-check-result" tone={if(@oidc_check.ok?, do: "success", else: "error")}>
+                {@oidc_check.message}
+              </.state>
+            </:note>
+          </.setting_row>
+        </.settings_group>
 
-        <div class="mt-8 pt-6 border-t border-base-content/5">
-          <h3 class="text-sm font-semibold text-base-content mb-1.5">Forward authentication</h3>
-          <p class="text-xs text-base-content/50 mb-4 max-w-md leading-snug">
-            The endpoint Traefik asks about each request on a route set to <strong>Reverse proxy — SSO</strong>. This is a separate component from the
-            OIDC provider above: it answers a subrequest with 200 or 401 from a session
-            cookie, which an OIDC authorization server does not do on its own.
-          </p>
-
-          <div id="forward-auth-settings" class="space-y-3 max-w-md">
-            <div>
-              <input
-                type="text"
-                name="forward_auth[forward_auth_address]"
-                value={@forward_auth_address}
-                placeholder={Homelab.Config.default_forward_auth_address()}
-                class="w-full rounded-lg bg-base-200 border-0 text-sm font-mono text-base-content py-2.5 px-3 placeholder:text-base-content/25 focus:ring-2 focus:ring-primary/50"
-              />
-              <p class="text-[10px] text-base-content/40 mt-1">
-                Blank restores the default shown above. Traefik fails closed on an
-                unreachable endpoint, so a route set to SSO returns 502/500 rather than
-                serving unauthenticated traffic.
-              </p>
-            </div>
-          </div>
-        </div>
+        <.settings_group id="forward-auth-settings" title="Forward auth">
+          <.setting_row
+            id="setting-forward-auth-address"
+            label="Forward auth address"
+            help="Traefik asks this address about each request on a route set to SSO. While it is unreachable, those routes return 502 or 500 instead of serving without sign-in. Blank restores the default."
+          >
+            <input
+              type="text"
+              id="forward-auth-address"
+              name="forward_auth[forward_auth_address]"
+              value={@forward_auth_address}
+              placeholder={@default_forward_auth_address}
+              aria-label="Forward auth address"
+              class="hl-input hl-mono"
+            />
+            <:note :if={@forward_auth_address == @default_forward_auth_address}>
+              <span id="forward-auth-default">Default address</span>
+            </:note>
+          </.setting_row>
+        </.settings_group>
       </.form>
     </div>
     """
