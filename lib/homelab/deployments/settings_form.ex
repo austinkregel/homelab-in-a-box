@@ -930,6 +930,7 @@ defmodule Homelab.Deployments.SettingsForm do
       {"CPU shares", &blank_dash(&1.cpu_shares)},
       {"GPU", &gpu_label/1},
       {"Health check", &health_label/1},
+      {"Backend protocol", &scheme_label/1},
       {"Sticky sessions", &if(&1.sticky, do: "on", else: "off")},
       {"Ports", &ports_label/1},
       {"Routes", &routes_label/1},
@@ -944,6 +945,10 @@ defmodule Homelab.Deployments.SettingsForm do
   defp namespace_label(%{namespace: "own"}), do: "its own network"
   defp namespace_label(%{namespace: "host"}), do: "the host's network"
   defp namespace_label(%{donor_id: id}), do: "through deployment ##{id}"
+
+  # Read through `scheme/1`, the same rule the save applies, so the sheet names the
+  # protocol that will be stored.
+  defp scheme_label(%{backend_scheme: value}), do: value |> scheme() |> String.upcase()
 
   defp auth_label(%{auth: "public"}), do: "none"
   defp auth_label(%{auth: "sso_protected"}), do: "SSO"

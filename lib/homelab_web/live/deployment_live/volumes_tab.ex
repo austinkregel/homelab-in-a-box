@@ -400,6 +400,13 @@ defmodule HomelabWeb.DeploymentLive.VolumesTab do
           name={"volumes[#{@idx}][borrowed]"}
           value={to_string(@vol["borrowed"] == true)}
         />
+        <%!-- Whether the catalog marks the mount optional or required. Nothing here edits
+              it, so it is carried like `borrowed`. --%>
+        <input
+          type="hidden"
+          name={"volumes[#{@idx}][optional]"}
+          value={to_string(@vol["optional"] == true)}
+        />
 
         <label class="hl-field">
           Mount path
@@ -425,7 +432,7 @@ defmodule HomelabWeb.DeploymentLive.VolumesTab do
           <% end %>
         </.notice>
 
-        <label :if={@kind != "bind"} class="hl-field">
+        <label class="hl-field">
           Description
           <input
             id={"volume-row-#{@idx}-description"}

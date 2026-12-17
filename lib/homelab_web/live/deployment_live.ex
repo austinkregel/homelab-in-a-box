@@ -76,6 +76,7 @@ defmodule HomelabWeb.DeploymentLive do
       |> assign(:volumes_edit_mode, false)
       |> assign(:volumes_rows, [])
       |> assign(:known_volumes, [])
+      |> assign(:backup_jobs, [])
       |> assign(:gpu_advertised_kinds, [])
       |> assign(:netns_candidates, [])
       |> assign(:netns_donor, nil)
@@ -157,6 +158,8 @@ defmodule HomelabWeb.DeploymentLive do
           Homelab.Services.DockerEventListener.topic()
         )
 
+        Phoenix.PubSub.subscribe(Homelab.PubSub, Backups.topic(deployment.id))
+
         socket
         |> load_resource_stats()
         |> load_traffic_stats()
@@ -171,6 +174,8 @@ defmodule HomelabWeb.DeploymentLive do
   # land where they say they do. An unknown or missing tab falls back to overview
   # rather than rendering a page with no visible panel.
   defp apply_tab(socket, tab) when tab in @tabs do
+    socket = if tab == "backups", do: assign_backup_jobs(socket), else: socket
+
     socket =
       if tab == "logs" do
         send(self(), :load_logs)
@@ -187,6 +192,14 @@ defmodule HomelabWeb.DeploymentLive do
   end
 
   defp apply_tab(socket, _tab), do: apply_tab(socket, "overview")
+
+  defp assign_backup_jobs(socket) do
+    assign(
+      socket,
+      :backup_jobs,
+      Backups.list_backup_jobs_for_deployment(socket.assigns.deployment.id)
+    )
+  end
 
   # Loads the release history where this deployment is the app, plus the single
   # "driving" release that governs its lifecycle (the app's release even when
@@ -253,6 +266,16 @@ defmodule HomelabWeb.DeploymentLive do
      |> assign_releases()
      |> assign_derived()}
   end
+
+  # The topic is this deployment's alone. The runs are re-read only while the Backups tab
+  # shows them; opening the tab reads them afresh.
+  def handle_info(
+        {:backup_job_changed, _deployment_id},
+        %{assigns: %{active_tab: "backups"}} = socket
+      ),
+      do: {:noreply, assign_backup_jobs(socket)}
+
+  def handle_info({:backup_job_changed, _deployment_id}, socket), do: {:noreply, socket}
 
   def handle_info(:poll_logs, socket) do
     socket =
@@ -1081,7 +1104,7 @@ defmodule HomelabWeb.DeploymentLive do
           known_volumes={@known_volumes}
         />
 
-        <BackupsTab.tab :if={@active_tab == "backups"} deployment={@deployment} />
+        <BackupsTab.tab :if={@active_tab == "backups"} jobs={@backup_jobs} />
 
         <ReleasesTab.tab
           :if={@active_tab == "releases"}

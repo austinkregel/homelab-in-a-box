@@ -209,7 +209,7 @@ defmodule HomelabWeb.DeploymentVolumesTabTest do
       assert has_element?(view, "select#volume-row-1-source")
       assert has_element?(view, "input#volume-row-2-source[value='/media/Movies']")
       assert has_element?(view, "#volume-row-0-description")
-      refute has_element?(view, "#volume-row-2-description")
+      assert has_element?(view, "#volume-row-2-description")
     end
 
     test "switching the kind swaps the source field", %{view: view} do
