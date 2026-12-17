@@ -978,23 +978,9 @@ defmodule HomelabWeb.DeployWizardLive do
 
       # The saga, not `deploy_now/1`: it re-deploys the netns donor first (re-deriving
       # its kill-switch env from the new child) and records `netns_parent_external_id`.
-      case Homelab.Deployments.create_and_deploy_release(attrs) do
-        {:ok, %{deployment: _deployment, release: _release}} ->
-          {:noreply,
-           socket
-           |> put_flash(:info, "#{template.name} deployment started!")
-           |> push_navigate(to: ~p"/")}
-
-        # `inspect(changeset.errors)` put a keyword list on screen with its `%{count}`
-        # placeholders still unresolved. Same messages, rendered as a sentence.
-        {:error, %Ecto.Changeset{} = changeset} ->
-          {:noreply,
-           put_flash(socket, :error, "Deployment failed: #{changeset_message(changeset)}")}
-
-        {:error, reason} ->
-          {:noreply,
-           put_flash(socket, :error, "Deployment failed: #{deploy_error_message(reason)}")}
-      end
+      attrs
+      |> Homelab.Deployments.create_and_deploy_release()
+      |> deploy_reply(socket, template)
     end
   end
 
@@ -1211,6 +1197,23 @@ defmodule HomelabWeb.DeployWizardLive do
            |> push_navigate(to: ~p"/")}
       end
     end
+  end
+
+  defp deploy_reply({:ok, %{deployment: _deployment, release: _release}}, socket, template) do
+    {:noreply,
+     socket
+     |> put_flash(:info, "#{template.name} deployment started!")
+     |> push_navigate(to: ~p"/")}
+  end
+
+  # `inspect(changeset.errors)` put a keyword list on screen with its `%{count}`
+  # placeholders still unresolved. Same messages, rendered as a sentence.
+  defp deploy_reply({:error, %Ecto.Changeset{} = changeset}, socket, _template) do
+    {:noreply, put_flash(socket, :error, "Deployment failed: #{changeset_message(changeset)}")}
+  end
+
+  defp deploy_reply({:error, reason}, socket, _template) do
+    {:noreply, put_flash(socket, :error, "Deployment failed: #{deploy_error_message(reason)}")}
   end
 
   defp compose_failure_message([]), do: "Could not start the deployment."
