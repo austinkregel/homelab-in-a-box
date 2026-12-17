@@ -38,7 +38,7 @@ defmodule HomelabWeb.BackupsLiveTest do
 
     test "shows backup now button", %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/backups")
-      assert has_element?(view, "button", "Backup Now")
+      assert has_element?(view, "#backup-now-button", "Back up now")
     end
 
     test "shows empty state when no backups", %{conn: conn} do
@@ -251,9 +251,9 @@ defmodule HomelabWeb.BackupsLiveTest do
   end
 
   describe "page header" do
-    test "shows page description", %{conn: conn} do
-      {:ok, _view, html} = live(conn, ~p"/backups")
-      assert html =~ "Which apps are protected"
+    test "shows the page title in the header", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/backups")
+      assert has_element?(view, "#backups-header h1", "Backups")
     end
   end
 

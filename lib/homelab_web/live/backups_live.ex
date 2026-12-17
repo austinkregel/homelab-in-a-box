@@ -131,308 +131,244 @@ defmodule HomelabWeb.BackupsLive do
       notification_count={@notification_count}
       notifications={@notifications}
     >
-      <div class="space-y-10">
-        <%!-- Page header --%>
-        <div class="relative overflow-hidden rounded-2xl bg-gradient-to-br from-primary/15 via-primary/5 to-transparent border border-primary/10 px-8 py-8">
-          <div class="absolute -top-20 -right-20 w-64 h-64 bg-primary/5 rounded-full blur-3xl"></div>
-          <div class="relative flex items-start justify-between">
-            <div>
-              <div class="flex items-center gap-3 mb-2">
-                <div class="w-10 h-10 rounded-xl bg-primary/20 flex items-center justify-center">
-                  <.icon name="hero-archive-box-solid" class="size-5 text-primary" />
-                </div>
-                <h1 class="text-2xl font-bold text-base-content tracking-tight">Backups</h1>
-              </div>
-              <p class="text-sm text-base-content/50 max-w-lg leading-relaxed mt-1">
-                Which apps are protected, what the repository actually holds, and every backup run.
+      <.page_header id="backups-header" title="Backups">
+        <:actions>
+          <div id="backup-now" class="hl-more">
+            <button
+              id="backup-now-button"
+              type="button"
+              class="hl-btn hl-btn-primary hl-btn-lifted"
+              phx-click="toggle_backup_dropdown"
+              aria-haspopup="menu"
+              aria-expanded={to_string(@show_backup_dropdown)}
+              aria-controls="backup-dropdown"
+            >
+              <.icon name="hero-plus" class="hl-icon size-4" />Back up now<.icon
+                name="hero-chevron-down-mini"
+                class="hl-icon size-4"
+              />
+            </button>
+            <div
+              :if={@show_backup_dropdown}
+              id="backup-dropdown"
+              class="hl-menu whitespace-nowrap"
+              role="menu"
+              aria-label="Back up an app"
+            >
+              <button
+                :for={d <- @deployments}
+                id={"backup-now-#{d.id}"}
+                type="button"
+                role="menuitem"
+                phx-click="trigger_backup"
+                phx-value-deployment_id={d.id}
+              >
+                {d.app_template.name} ({d.tenant.name})
+              </button>
+              <p :if={@deployments == []} id="backup-dropdown-empty" class="hl-subtle px-3 py-2">
+                Nothing is deployed yet.
               </p>
             </div>
-            <div class="relative">
-              <button
-                type="button"
-                phx-click="toggle_backup_dropdown"
-                class="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-primary text-primary-content text-sm font-semibold shadow-md shadow-primary/25 hover:shadow-lg hover:shadow-primary/30 hover:-translate-y-0.5 transition-all duration-200 cursor-pointer"
-              >
-                <.icon name="hero-plus-mini" class="size-4" />
-                <span>Backup Now</span>
-                <.icon name="hero-chevron-down-mini" class="size-4" />
-              </button>
-              <div
-                :if={@show_backup_dropdown}
-                class="absolute right-0 mt-2 w-64 rounded-xl border border-base-content/[0.08] bg-base-100 shadow-xl py-2 z-10"
-              >
-                <button
-                  :for={d <- @deployments}
-                  type="button"
-                  phx-click="trigger_backup"
-                  phx-value-deployment_id={d.id}
-                  class="w-full text-left px-4 py-2.5 text-sm text-base-content hover:bg-base-content/[0.05] transition-colors cursor-pointer"
-                >
-                  {d.app_template.name} ({d.tenant.name})
-                </button>
-              </div>
-            </div>
           </div>
-        </div>
+        </:actions>
+      </.page_header>
 
-        <%!-- Coverage: every app and whether anything protects it --%>
-        <div>
-          <div class="flex items-baseline justify-between mb-3">
-            <h2 class="text-sm font-semibold text-base-content">Coverage</h2>
-            <span class="text-xs text-base-content/40">
+      <section id="coverage" aria-labelledby="coverage-heading">
+        <.section_heading id="coverage-heading" title="Coverage">
+          <:actions :if={@coverage != []}>
+            <span id="coverage-count" class="hl-subtle">
               {Enum.count(@coverage, &(&1.state == :protected))} of {length(@coverage)} protected
             </span>
-          </div>
+          </:actions>
+        </.section_heading>
 
-          <div
-            :if={@coverage == []}
-            class="rounded-2xl border border-base-content/[0.06] bg-base-100 px-6 py-10 text-center"
-          >
-            <p class="text-sm text-base-content/50">Nothing is deployed yet.</p>
-          </div>
+        <.table_well
+          :if={@coverage != []}
+          id="coverage-table"
+          rows={@coverage}
+          row_id={&"coverage-#{&1.deployment.id}"}
+        >
+          <:col :let={row} label="App">
+            <.link navigate={~p"/deployments/#{row.deployment.id}?tab=backups"}>
+              {row.deployment.app_template.name}
+            </.link>
+          </:col>
+          <:col :let={row} label="Space">{row.deployment.tenant.name}</:col>
+          <:col :let={row} label="Last backup">
+            <span class={row.last_completed_at && "hl-mono"}>{last_backup_label(row)}</span>
+          </:col>
+          <:col :let={row} label="Status">
+            <.pill tone={coverage_tone(row.state)}>{coverage_label(row.state)}</.pill>
+          </:col>
+        </.table_well>
 
-          <div
-            :if={@coverage != []}
-            class="rounded-2xl border border-base-content/[0.06] bg-base-100 divide-y divide-base-content/[0.04] overflow-hidden"
-          >
-            <div :for={row <- @coverage} class="flex items-center gap-4 px-4 py-3">
-              <.link
-                navigate={~p"/deployments/#{row.deployment.id}?tab=backups"}
-                class="flex-1 min-w-0"
-              >
-                <p class="text-sm font-medium text-base-content truncate">
-                  {row.deployment.app_template.name}
-                </p>
-                <p class="text-xs text-base-content/35 truncate">{row.deployment.tenant.name}</p>
-              </.link>
-              <span class="text-xs text-base-content/40 hidden sm:block">
-                {last_backup_label(row)}
-              </span>
-              <span class={[
-                "text-[11px] font-medium px-2.5 py-1 rounded-full flex-shrink-0",
-                coverage_classes(row.state)
-              ]}>
-                {coverage_label(row.state)}
-              </span>
-            </div>
-          </div>
-        </div>
+        <.empty_state
+          :if={@coverage == []}
+          id="coverage-empty"
+          icon="hero-shield-check"
+          title="Nothing is deployed yet"
+        >
+          Each app you deploy appears here with whether a backup protects it.
+        </.empty_state>
+      </section>
 
-        <%!-- What is actually in the repository, including snapshots nothing points at --%>
-        <div>
-          <div class="flex items-baseline justify-between mb-3">
-            <h2 class="text-sm font-semibold text-base-content">In the repository</h2>
-            <span
-              :if={is_tuple(@snapshots) and elem(@snapshots, 0) == :ok}
-              class="text-xs text-base-content/40"
-            >
-              {Enum.count(elem(@snapshots, 1), &(&1.state == :orphaned))} with no deployment
+      <section id="repository" aria-labelledby="repository-heading">
+        <.section_heading id="repository-heading" title="Repository">
+          <:actions :if={match?({:ok, _}, @snapshots)}>
+            <span id="repository-count" class="hl-subtle">
+              {snapshot_count(@snapshots)}
             </span>
-          </div>
+          </:actions>
+        </.section_heading>
 
-          <div class="rounded-2xl border border-base-content/[0.06] bg-base-100 overflow-hidden">
-            <p
-              :if={@snapshots == :loading}
-              class="px-6 py-10 text-center text-sm text-base-content/40"
+        <div :if={@snapshots == :loading} id="repository-loading" class="hl-table-well">
+          <p class="hl-row hl-muted px-4 py-3">
+            <span class="hl-spin"><.icon name="hero-arrow-path" class="hl-icon size-4" /></span>
+            Reading the backup repository…
+          </p>
+        </div>
+
+        <.notice
+          :if={match?({:error, _}, @snapshots)}
+          id="repository-error"
+          tone="error"
+          title="Could not read the repository"
+        >
+          Check the backup destination under Settings → Backups.
+          <:details>{inspect(elem(@snapshots, 1))}</:details>
+        </.notice>
+
+        <.table_well
+          :if={match?({:ok, [_ | _]}, @snapshots)}
+          id="repository-table"
+          rows={Enum.with_index(elem(@snapshots, 1))}
+          row_id={fn {_snapshot, index} -> "snapshot-#{index}" end}
+          row_item={fn {snapshot, _index} -> snapshot end}
+        >
+          <:col :let={snapshot} label="Snapshot" mono>{snapshot.key}</:col>
+          <:col :let={snapshot} label="Size" num>
+            <span class="whitespace-nowrap">{format_size(snapshot.bytes)}</span>
+          </:col>
+          <:col :let={snapshot} label="Status">
+            <.pill :if={snapshot.state == :orphaned} tone="warning">No deployment</.pill>
+            <.pill :if={snapshot.state != :orphaned} tone="neutral">Tracked</.pill>
+          </:col>
+        </.table_well>
+
+        <.empty_state
+          :if={@snapshots == {:ok, []}}
+          id="repository-empty"
+          icon="hero-archive-box"
+          title="The repository holds no snapshots"
+        >
+          Back up now writes the first one.
+        </.empty_state>
+      </section>
+
+      <section id="history" aria-labelledby="history-heading">
+        <.section_heading id="history-heading" title="History">
+          <:actions :if={@backups != []}>
+            <span id="history-count" class="hl-subtle">
+              {length(@backups)} {if length(@backups) == 1, do: "run", else: "runs"}
+            </span>
+          </:actions>
+        </.section_heading>
+
+        <.table_well
+          :if={@backups != []}
+          id="backup-runs"
+          rows={@backups}
+          row_id={&"backup-#{&1.id}"}
+        >
+          <:col :let={backup} label="App">{backup.deployment.app_template.name}</:col>
+          <:col :let={backup} label="Space">{backup.deployment.tenant.name}</:col>
+          <:col :let={backup} label="Status">
+            <.status_pill status={backup.status} />
+            <.failure_detail
+              :if={backup.status == :failed}
+              id={"backup-error-#{backup.id}"}
+              message={backup.error_message}
+            />
+          </:col>
+          <:col :let={backup} label="Size" num>
+            <% size = format_size(backup.size_bytes) %>
+            <span class={["whitespace-nowrap", size == "—" && "hl-ink-faint"]}>{size}</span>
+          </:col>
+          <:col :let={backup} label="Created">
+            <span class="whitespace-nowrap">{format_datetime(backup.scheduled_at)}</span>
+          </:col>
+          <:action :let={backup}>
+            <button
+              :if={backup.status == :completed && backup.snapshot_id}
+              id={"restore-#{backup.id}"}
+              type="button"
+              class="hl-btn hl-btn-sm hl-btn-secondary"
+              phx-click="restore"
+              phx-value-backup_id={backup.id}
             >
-              Reading the backup repository…
-            </p>
+              Restore
+            </button>
+            <button
+              :if={backup.status != :running}
+              id={"delete-backup-#{backup.id}"}
+              type="button"
+              class="hl-btn hl-btn-sm hl-btn-danger"
+              phx-click="delete_backup"
+              phx-value-backup_id={backup.id}
+              data-confirm="Delete this backup job record? The remote snapshot is not deleted."
+            >
+              Delete
+            </button>
+          </:action>
+        </.table_well>
 
-            <div :if={match?({:error, _}, @snapshots)} class="px-6 py-10 text-center">
-              <p class="text-sm text-base-content/50 mb-1">Could not read the repository.</p>
-              <p class="text-xs text-base-content/35 font-mono">{inspect(elem(@snapshots, 1))}</p>
-            </div>
-
-            <%= if match?({:ok, _}, @snapshots) do %>
-              <p
-                :if={elem(@snapshots, 1) == []}
-                class="px-6 py-10 text-center text-sm text-base-content/40"
-              >
-                The repository holds no snapshots.
-              </p>
-              <div :if={elem(@snapshots, 1) != []} class="divide-y divide-base-content/[0.04]">
-                <div :for={snapshot <- elem(@snapshots, 1)} class="flex items-center gap-4 px-4 py-3">
-                  <span class="text-xs text-base-content/70 flex-1 min-w-0 truncate font-mono">
-                    {snapshot.key}
-                  </span>
-                  <span class="text-xs text-base-content/40 hidden sm:block">
-                    {format_size(snapshot.bytes)}
-                  </span>
-                  <span class={[
-                    "text-[11px] font-medium px-2.5 py-1 rounded-full flex-shrink-0",
-                    if(snapshot.state == :orphaned,
-                      do: "bg-warning/10 text-warning",
-                      else: "bg-base-200 text-base-content/50"
-                    )
-                  ]}>
-                    {if snapshot.state == :orphaned, do: "no deployment", else: "tracked"}
-                  </span>
-                </div>
-              </div>
-            <% end %>
-          </div>
-        </div>
-
-        <%!-- Backups table --%>
-        <div class="rounded-2xl border border-base-content/[0.06] bg-base-100 overflow-hidden">
-          <div :if={@backups == []} class="px-6 py-16 text-center">
-            <div class="mx-auto w-14 h-14 rounded-2xl bg-base-200/80 flex items-center justify-center mb-4">
-              <.icon name="hero-archive-box" class="size-6 text-base-content/20" />
-            </div>
-            <p class="text-sm font-medium text-base-content/60 mb-1">No backups yet</p>
-            <p class="text-xs text-base-content/35 leading-relaxed max-w-[280px] mx-auto mb-4">
-              Backups are created automatically on schedule or trigger one manually above.
-            </p>
-          </div>
-
-          <div :if={@backups != []}>
-            <table class="w-full">
-              <thead>
-                <tr class="border-b border-base-content/[0.06]">
-                  <th class="text-left text-[11px] font-semibold uppercase tracking-wider text-base-content/35 px-6 py-3">
-                    App
-                  </th>
-                  <th class="text-left text-[11px] font-semibold uppercase tracking-wider text-base-content/35 px-6 py-3">
-                    Space
-                  </th>
-                  <th class="text-left text-[11px] font-semibold uppercase tracking-wider text-base-content/35 px-6 py-3">
-                    Status
-                  </th>
-                  <th class="text-left text-[11px] font-semibold uppercase tracking-wider text-base-content/35 px-6 py-3">
-                    Size
-                  </th>
-                  <th class="text-left text-[11px] font-semibold uppercase tracking-wider text-base-content/35 px-6 py-3">
-                    Created
-                  </th>
-                  <th class="text-left text-[11px] font-semibold uppercase tracking-wider text-base-content/35 px-6 py-3">
-                    Actions
-                  </th>
-                </tr>
-              </thead>
-              <tbody class="divide-y divide-base-content/[0.04]">
-                <%= for backup <- @backups do %>
-                  <tr class="hover:bg-base-content/[0.02] transition-colors">
-                    <td class="px-6 py-4">
-                      <span class="text-sm font-medium text-base-content">
-                        {backup.deployment.app_template.name}
-                      </span>
-                    </td>
-                    <td class="px-6 py-4">
-                      <span class="text-sm text-base-content/50">
-                        {backup.deployment.tenant.name}
-                      </span>
-                    </td>
-                    <td class="px-6 py-4">
-                      <.status_pill status={backup.status} />
-                    </td>
-                    <td class="px-6 py-4">
-                      <span class="text-sm text-base-content/50">
-                        {format_size(backup.size_bytes)}
-                      </span>
-                    </td>
-                    <td class="px-6 py-4">
-                      <span class="text-sm text-base-content/50">
-                        {format_datetime(backup.scheduled_at)}
-                      </span>
-                    </td>
-                    <td class="px-6 py-4">
-                      <button
-                        :if={backup.status == :completed && backup.snapshot_id}
-                        type="button"
-                        phx-click="restore"
-                        phx-value-backup_id={backup.id}
-                        class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-primary hover:bg-primary/10 transition-colors cursor-pointer"
-                      >
-                        <.icon name="hero-arrow-path" class="size-3.5" /> Restore
-                      </button>
-                      <span
-                        :if={backup.status != :completed || !backup.snapshot_id}
-                        class="text-sm text-base-content/25"
-                      >
-                        —
-                      </span>
-                      <button
-                        :if={backup.status != :running}
-                        type="button"
-                        phx-click="delete_backup"
-                        phx-value-backup_id={backup.id}
-                        data-confirm="Delete this backup job record? The remote snapshot is not deleted."
-                        class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-error hover:bg-error/10 transition-colors cursor-pointer"
-                      >
-                        <.icon name="hero-trash" class="size-3.5" /> Delete
-                      </button>
-                    </td>
-                  </tr>
-                  <%!-- The reason a run failed was stored and never shown, so a red
-                        pill was the whole of the explanation. --%>
-                  <tr :if={backup.status == :failed} id={"backup-error-#{backup.id}"}>
-                    <td colspan="6" class="px-6 pb-4 pt-0">
-                      <.failure_detail message={backup.error_message} />
-                    </td>
-                  </tr>
-                <% end %>
-              </tbody>
-            </table>
-          </div>
-        </div>
-      </div>
+        <.empty_state
+          :if={@backups == []}
+          id="backups-empty"
+          icon="hero-archive-box"
+          title="No backups yet"
+        >
+          Back up now archives an app's data to the backup destination.
+        </.empty_state>
+      </section>
     </Layouts.app>
     """
   end
 
+  # Why a run failed, as `Backups.execute_backup/1` stored it: the condition, the next
+  # action when there is one, and the original term behind Details.
+  attr :id, :string, required: true
   attr :message, :string, default: nil
 
   defp failure_detail(assigns) do
     assigns = assign(assigns, :failure, Failure.from_message(assigns.message))
 
     ~H"""
-    <div class="rounded-xl border border-error/20 bg-error/[0.04] px-4 py-3">
-      <div class="flex items-start gap-2.5">
-        <.icon name="hero-exclamation-triangle" class="size-4 text-error shrink-0 mt-0.5" />
-        <div class="min-w-0 space-y-1.5">
-          <p class="text-sm text-error font-medium leading-snug">{@failure.summary}</p>
-          <p :if={@failure.fix} class="text-xs text-base-content/60 leading-relaxed">
-            {@failure.fix}
-          </p>
-          <details :if={@failure.detail != ""} class="group">
-            <summary class="text-xs text-base-content/40 cursor-pointer hover:text-base-content/60 transition-colors">
-              Details
-            </summary>
-            <code class="block mt-1.5 text-[11px] font-mono text-base-content/60 break-all whitespace-pre-wrap">
-              {@failure.detail}
-            </code>
-          </details>
-        </div>
-      </div>
+    <div id={@id} class="mt-1 max-w-md space-y-1 text-xs leading-4">
+      <p class="hl-ink-error">{@failure.summary}</p>
+      <p :if={@failure.fix} class="hl-subtle">{@failure.fix}</p>
+      <details :if={@failure.detail != ""}>
+        <summary class="hl-subtle cursor-pointer">Details</summary>
+        <code class="hl-mono break-all whitespace-pre-wrap">{@failure.detail}</code>
+      </details>
     </div>
     """
   end
 
+  attr :status, :atom, required: true
+
   defp status_pill(assigns) do
     ~H"""
-    <span class={[
-      "inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1 rounded-full",
-      pill_classes(@status)
-    ]}>
-      <span class={["w-1.5 h-1.5 rounded-full", dot_color(@status)]}></span>
-      {format_status(@status)}
-    </span>
+    <.pill tone={status_tone(@status)}>{format_status(@status)}</.pill>
     """
   end
 
-  defp pill_classes(:completed), do: "bg-success/10 text-success"
-  defp pill_classes(:running), do: "bg-info/10 text-info"
-  defp pill_classes(:in_progress), do: "bg-info/10 text-info"
-  defp pill_classes(:failed), do: "bg-error/10 text-error"
-  defp pill_classes(:pending), do: "bg-warning/10 text-warning"
-  defp pill_classes(_), do: "bg-base-200 text-base-content/50"
-
-  defp dot_color(:completed), do: "bg-success"
-  defp dot_color(:running), do: "bg-info"
-  defp dot_color(:in_progress), do: "bg-info"
-  defp dot_color(:failed), do: "bg-error"
-  defp dot_color(:pending), do: "bg-warning"
-  defp dot_color(_), do: "bg-base-content/30"
+  defp status_tone(:completed), do: "success"
+  defp status_tone(:running), do: "info"
+  defp status_tone(:in_progress), do: "info"
+  defp status_tone(:failed), do: "error"
+  defp status_tone(:pending), do: "warning"
+  defp status_tone(_), do: "neutral"
 
   defp format_status(:completed), do: "Completed"
   defp format_status(:running), do: "In progress"
@@ -441,15 +377,27 @@ defmodule HomelabWeb.BackupsLive do
   defp format_status(:pending), do: "Pending"
   defp format_status(status), do: to_string(status)
 
-  defp coverage_label(:protected), do: "protected"
-  defp coverage_label(:unverified), do: "never succeeded"
-  defp coverage_label(:unprotected), do: "unprotected"
+  defp coverage_label(:protected), do: "Protected"
+  defp coverage_label(:unverified), do: "Never succeeded"
+  defp coverage_label(:unprotected), do: "Unprotected"
 
-  defp coverage_classes(:protected), do: "bg-success/10 text-success"
-  defp coverage_classes(:unverified), do: "bg-warning/10 text-warning"
-  defp coverage_classes(:unprotected), do: "bg-error/10 text-error"
+  # A deployment whose every run failed is no more protected than one never backed up.
+  defp coverage_tone(:protected), do: "success"
+  defp coverage_tone(:unverified), do: "error"
+  defp coverage_tone(:unprotected), do: "error"
 
-  defp last_backup_label(%{last_completed_at: nil, jobs: []}), do: "never run"
-  defp last_backup_label(%{last_completed_at: nil}), do: "no successful run"
+  defp last_backup_label(%{last_completed_at: nil, jobs: []}), do: "Never run"
+  defp last_backup_label(%{last_completed_at: nil}), do: "No successful run"
   defp last_backup_label(%{last_completed_at: at}), do: Calendar.strftime(at, "%Y-%m-%d %H:%M")
+
+  defp snapshot_count({:ok, snapshots}) do
+    total = length(snapshots)
+    orphaned = Enum.count(snapshots, &(&1.state == :orphaned))
+    noun = if total == 1, do: "snapshot", else: "snapshots"
+
+    case orphaned do
+      0 -> "#{total} #{noun}"
+      _ -> "#{total} #{noun} · #{orphaned} with no deployment"
+    end
+  end
 end
