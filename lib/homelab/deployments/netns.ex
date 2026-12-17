@@ -129,8 +129,12 @@ defmodule Homelab.Deployments.Netns do
   on every reconcile pass, and a per-child inspect would not be free.
 
   Not stale when either id is missing — a child that has never been deployed, or a donor
-  with no container yet, is a state the release saga owns, not a drift to correct.
+  with no container yet, is a state the release saga owns, not a drift to correct. Nor
+  when the child has no container: the pin describes the container it was created as,
+  and a child with none (stopped, say) is created against the donor it finds when it is
+  next deployed.
   """
+  def stale?(%Deployment{external_id: nil}, _donor), do: false
   def stale?(%Deployment{netns_parent_external_id: nil}, _donor), do: false
   def stale?(_child, nil), do: false
   def stale?(_child, %Deployment{external_id: nil}), do: false
