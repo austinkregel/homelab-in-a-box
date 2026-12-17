@@ -14,6 +14,7 @@ defmodule HomelabWeb.TelemetryLive do
   alias Homelab.Telemetry
   alias Homelab.Tenants
   alias Homelab.System.DockerDisk
+  alias Homelab.System.TraefikMetrics
 
   # Look-back windows offered by the selector: {label, minutes}.
   @windows [{"30m", 30}, {"3h", 180}, {"24h", 1440}]
@@ -31,8 +32,6 @@ defmodule HomelabWeb.TelemetryLive do
   def mount(_params, _session, socket) do
     if connected?(socket) do
       Phoenix.PubSub.subscribe(Homelab.PubSub, "metrics:update")
-      # `/system/df` can be slow, so fetch it off the mount path once connected.
-      send(self(), :load_docker_disk)
     end
 
     socket =
@@ -41,8 +40,9 @@ defmodule HomelabWeb.TelemetryLive do
       |> assign(:tenants, Tenants.list_active_tenants())
       |> assign(:windows, @windows)
       |> assign(:window_minutes, 30)
+      |> assign(:retention_days, Telemetry.retention_days())
       |> assign_latest_metrics()
-      |> assign(:docker_disk, :loading)
+      |> load_docker_disk()
       |> load_series()
 
     {:ok, socket}
@@ -51,10 +51,6 @@ defmodule HomelabWeb.TelemetryLive do
   @impl true
   def handle_info({:metrics, metrics}, socket) do
     {:noreply, socket |> assign(metrics: metrics, collector_error: nil) |> load_series()}
-  end
-
-  def handle_info(:load_docker_disk, socket) do
-    {:noreply, assign(socket, :docker_disk, DockerDisk.collect())}
   end
 
   def handle_info(_msg, socket), do: {:noreply, socket}
@@ -66,11 +62,33 @@ defmodule HomelabWeb.TelemetryLive do
   end
 
   def handle_event("refresh_docker_disk", _params, socket) do
-    send(self(), :load_docker_disk)
-    {:noreply, assign(socket, :docker_disk, :loading)}
+    {:noreply, load_docker_disk(socket)}
+  end
+
+  @impl true
+  def handle_async(:docker_disk, {:ok, result}, socket) do
+    {:noreply, assign(socket, :docker_disk, result)}
+  end
+
+  def handle_async(:docker_disk, {:exit, reason}, socket) do
+    {:noreply, assign(socket, :docker_disk, {:exit, reason})}
   end
 
   # --- Data loading ---------------------------------------------------------
+
+  # `/system/df` can take up to 30 seconds on a large host, so it is read in a task and
+  # the page keeps answering meanwhile. `docker_disk` is :loading until the read answers,
+  # then `{:ok, summary}`, `{:error, reason}` when the daemon could not report it, or
+  # `{:exit, reason}` when the read itself crashed.
+  defp load_docker_disk(socket) do
+    if connected?(socket) do
+      socket
+      |> assign(:docker_disk, :loading)
+      |> start_async(:docker_disk, fn -> DockerDisk.collect() end)
+    else
+      assign(socket, :docker_disk, :loading)
+    end
+  end
 
   # `metrics` is nil both before the collector's first poll and when the collector
   # could not answer; `collector_error` says which.
@@ -223,6 +241,26 @@ defmodule HomelabWeb.TelemetryLive do
           <:details>{@series_error}</:details>
         </.notice>
 
+        <.notice
+          :if={@metrics && @metrics[:history_error]}
+          id="telemetry-history-error"
+          tone="error"
+          title="Could not save the latest snapshot to the metric history"
+        >
+          The charts and traffic table stop at the last snapshot saved.
+          <:details>{@metrics[:history_error]}</:details>
+        </.notice>
+
+        <.notice
+          :if={@metrics && @metrics[:prune_error]}
+          id="telemetry-prune-error"
+          tone="error"
+          title={"Could not delete metric samples older than #{@retention_days} days"}
+        >
+          They stay in the database, and it keeps growing, until the collector's next cleanup succeeds.
+          <:details>{@metrics[:prune_error]}</:details>
+        </.notice>
+
         <%= if @metrics do %>
           <section :if={!@series_error} id="telemetry-host">
             <.section_heading id="telemetry-host-heading" title="Host resources" />
@@ -355,6 +393,17 @@ defmodule HomelabWeb.TelemetryLive do
                     <:details>{DockerDisk.error_message(reason)}</:details>
                   </.notice>
                 </div>
+              <% {:exit, reason} -> %>
+                <div class="p-3">
+                  <.notice
+                    id="telemetry-docker-storage-error"
+                    tone="error"
+                    title="Could not read Docker disk usage"
+                  >
+                    The read stopped before the daemon answered. Refresh to read it again.
+                    <:details>{Exception.format_exit(reason)}</:details>
+                  </.notice>
+                </div>
             <% end %>
           </.kv_card>
         </section>
@@ -367,8 +416,20 @@ defmodule HomelabWeb.TelemetryLive do
               </span>
             </:actions>
           </.section_heading>
+          <%!-- The table is read from the history, so what was recorded before the scrape
+                failed is still listed beneath the error. --%>
+          <.notice
+            :if={@metrics[:traefik_error]}
+            id="telemetry-traffic-error"
+            tone="error"
+            title="Could not read Traefik's metrics"
+          >
+            Traffic is recorded again once the metrics collector can scrape Traefik.
+            <:details>{TraefikMetrics.error_message(@metrics[:traefik_error])}</:details>
+          </.notice>
           <%= if @traefik_series == [] do %>
             <.empty_state
+              :if={!@metrics[:traefik_error]}
               id="telemetry-traffic-empty"
               icon="hero-globe-alt"
               title="No traffic metrics yet"

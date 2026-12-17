@@ -11,6 +11,7 @@ defmodule HomelabWeb.DashboardLive do
   alias Homelab.System.TraefikMetrics
   alias Homelab.Telemetry
   alias Homelab.Services.ActivityLog
+  alias Homelab.Services.MetricsCollector
   alias HomelabWeb.DeploymentLive.Components, as: DeploymentComponents
 
   # Trend window for the host charts: seeded from persisted samples on mount, then
@@ -50,6 +51,7 @@ defmodule HomelabWeb.DashboardLive do
       |> assign(:mem_series, [])
       |> assign(:disk_series, [])
       |> assign(:disk_mount, nil)
+      |> assign(:series_error, nil)
       |> load_dashboard_data()
       |> load_metrics()
       |> load_metric_series()
@@ -64,12 +66,13 @@ defmodule HomelabWeb.DashboardLive do
      |> load_dashboard_data()}
   end
 
+  # The broadcast comes from the collector, so it is answering.
   def handle_info({:metrics, metrics}, socket) do
-    {:noreply, socket |> assign(:metrics, metrics) |> append_series(metrics)}
+    {:noreply, socket |> assign(metrics: metrics, collector_error: nil) |> append_series(metrics)}
   end
 
   def handle_info({:metrics_update, metrics}, socket) do
-    {:noreply, socket |> assign(:metrics, metrics) |> append_series(metrics)}
+    {:noreply, socket |> assign(metrics: metrics, collector_error: nil) |> append_series(metrics)}
   end
 
   def handle_info({:activity_event, event}, socket) do
@@ -159,25 +162,24 @@ defmodule HomelabWeb.DashboardLive do
     |> assign(:total_deployments, length(deployments))
   end
 
+  # `metrics` is nil both before the collector's first poll and when the collector
+  # could not answer; `collector_error` says which.
   defp load_metrics(socket) do
-    metrics =
-      try do
-        case Homelab.Services.MetricsCollector.get_latest() do
-          nil -> nil
-          m -> m
-        end
-      rescue
-        _ -> nil
-      catch
-        :exit, _ -> nil
-      end
+    case MetricsCollector.fetch_latest() do
+      {:ok, metrics} ->
+        assign(socket, metrics: metrics, collector_error: nil)
 
-    assign(socket, :metrics, metrics)
+      {:error, reason} ->
+        assign(socket, metrics: nil, collector_error: MetricsCollector.error_message(reason))
+    end
   end
 
   # Seeds the three host charts with every persisted sample in the window. Disk tracks
   # the busiest mount at load time (stored in :disk_mount so live appends stay on the
   # same series).
+  #
+  # A failed read leaves no chart that can be trusted, so the page shows the database's
+  # error in their place, and the next snapshot reads them again.
   defp load_metric_series(socket) do
     mount = busiest_mount(socket.assigns.metrics)
     opts = [minutes: @series_window_minutes]
@@ -195,17 +197,26 @@ defmodule HomelabWeb.DashboardLive do
     |> assign(:mem_series, Telemetry.host_series("memory_percent", opts))
     |> assign(:disk_series, disk)
     |> assign(:disk_mount, mount)
+    |> assign(:series_error, nil)
   rescue
-    # DB unavailable (e.g. collector never ran in a test) — leave series empty.
-    _ -> socket
+    error in [DBConnection.ConnectionError, Postgrex.Error] ->
+      assign(socket,
+        cpu_series: [],
+        mem_series: [],
+        disk_series: [],
+        disk_mount: nil,
+        series_error: Exception.message(error)
+      )
   end
 
   # Appends the latest broadcast values to the in-memory chart series, stamped with the
   # time they arrived, and drops points that have left the window. The first tick that
   # carries disk data (when we had none at mount) re-seeds from the DB so the chart
-  # starts with history rather than a single point.
+  # starts with history rather than a single point, and so does every tick after a
+  # failed read.
   defp append_series(socket, metrics) do
-    if is_nil(socket.assigns.disk_mount) and not is_nil(busiest_mount(metrics)) do
+    if socket.assigns.series_error ||
+         (is_nil(socket.assigns.disk_mount) and not is_nil(busiest_mount(metrics))) do
       load_metric_series(socket)
     else
       now = DateTime.utc_now()
@@ -336,7 +347,38 @@ defmodule HomelabWeb.DashboardLive do
         </.item_list>
       </section>
 
-      <section :if={@metrics} id="dashboard-host">
+      <.notice
+        :if={@collector_error}
+        id="dashboard-collector-error"
+        tone="error"
+        title="Could not get a snapshot from the metrics collector"
+      >
+        Host and traffic figures appear once it reports one.
+        <:details>{@collector_error}</:details>
+      </.notice>
+
+      <%!-- Every host series is empty while there is an error, so no chart is drawn. --%>
+      <.notice
+        :if={@series_error}
+        id="dashboard-series-error"
+        tone="error"
+        title="Could not read the metric history"
+      >
+        The host charts are read again with the collector's next snapshot.
+        <:details>{@series_error}</:details>
+      </.notice>
+
+      <.notice
+        :if={@metrics && @metrics[:history_error]}
+        id="dashboard-history-error"
+        tone="error"
+        title="Could not save the latest snapshot to the metric history"
+      >
+        Snapshots that were not saved are left out of the host charts when the page is reloaded.
+        <:details>{@metrics[:history_error]}</:details>
+      </.notice>
+
+      <section :if={@metrics && !@series_error} id="dashboard-host">
         <.section_heading id="dashboard-host-heading" title="Host">
           <:actions><span class="hl-subtle">Last 30 minutes</span></:actions>
         </.section_heading>
@@ -874,8 +916,11 @@ defmodule HomelabWeb.DashboardLive do
   attr :metrics, :any, required: true
   attr :deployments, :list, required: true
 
+  # A snapshot whose scrape failed carries the reason under `:traefik_error` and no
+  # `:traefik`, so the section says why instead of drawing a table.
   defp traffic_overview(assigns) do
-    traefik = get_in(assigns.metrics || %{}, [:traefik]) || %{}
+    metrics = assigns.metrics || %{}
+    traefik = Map.get(metrics, :traefik, %{})
     has_traffic = map_size(traefik) > 0
 
     rows =
@@ -886,14 +931,24 @@ defmodule HomelabWeb.DashboardLive do
     assigns =
       assigns
       |> assign(:has_traffic, has_traffic)
+      |> assign(:traefik_error, Map.get(metrics, :traefik_error))
       |> assign(:rows, rows)
 
     ~H"""
-    <section :if={@has_traffic} id="dashboard-traffic">
+    <section :if={@has_traffic || @traefik_error} id="dashboard-traffic">
       <.section_heading id="dashboard-traffic-heading" title="Traffic">
         <:actions><span class="hl-subtle">Since Traefik last restarted</span></:actions>
       </.section_heading>
-      <.table_well id="dashboard-traffic-rows" rows={@rows} row_id={& &1.id}>
+      <.notice
+        :if={@traefik_error}
+        id="dashboard-traffic-error"
+        tone="error"
+        title="Could not read Traefik's metrics"
+      >
+        The traffic table is read again with the metrics collector's next snapshot.
+        <:details>{TraefikMetrics.error_message(@traefik_error)}</:details>
+      </.notice>
+      <.table_well :if={@has_traffic} id="dashboard-traffic-rows" rows={@rows} row_id={& &1.id}>
         <:col :let={row} label="App">
           <div class={row.total? && "font-semibold"}>{row.name}</div>
           <div :if={row.domain} class="hl-mono hl-subtle">{row.domain}</div>

@@ -1,7 +1,7 @@
 defmodule Homelab.Services.MetricsCollectorTest do
   # DataCase, not ExUnit.Case: the collector persists from its own process, so it
   # needs the sandbox in shared mode to reach the test's transaction. Without an
-  # owner the poll's insert_all raises and persist_snapshot/1 swallows it.
+  # owner the poll's insert_all raises and the snapshot carries it as `:history_error`.
   use Homelab.DataCase, async: false
 
   alias Homelab.Services.MetricsCollector
