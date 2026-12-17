@@ -130,20 +130,27 @@ defmodule HomelabWeb.DeploymentLive.Components do
     """
   end
 
-  # Re-run is offered only when no release is in flight — a live saga must not be
-  # re-driven, and the one-active-per-deployment constraint would reject the plan.
-  defp can_redeploy?(nil), do: true
+  @doc """
+  Whether "Re-run deploy" is offered for the release driving a deployment.
 
-  defp can_redeploy?(%Release{} = r), do: Release.terminal?(r)
+  Re-run is offered only when no release is in flight — a live saga must not be
+  re-driven, and the one-active-per-deployment constraint would reject the plan.
+  """
+  def can_redeploy?(nil), do: true
 
-  defp can_redeploy?(_), do: false
+  def can_redeploy?(%Release{} = r), do: Release.terminal?(r)
 
-  # "Deploying 3/7 · Container healthy — gluetun" beats a spinner: the steps are already
-  # in the release and the operator's next question is always which one is taking this
-  # long — which on a stack release means which MEMBER, since six of the seven steps
-  # share a label. Falls back to the release's own status once every step is done but the
-  # saga has not settled.
-  defp release_progress(%Release{} = release, subjects) do
+  def can_redeploy?(_), do: false
+
+  @doc """
+  What a release in flight is doing, such as "3/7 · Container healthy — gluetun".
+
+  The steps are already in the release and the operator's next question is always which
+  one is taking this long — which on a stack release means which MEMBER, since six of the
+  seven steps share a label. Falls back to the release's own status once every step is
+  done but the saga has not settled.
+  """
+  def release_progress(%Release{} = release, subjects) do
     steps = Enum.sort_by(release.steps, & &1.position)
     done = Enum.count(steps, &(&1.status in [:completed, :skipped]))
 
@@ -153,7 +160,7 @@ defmodule HomelabWeb.DeploymentLive.Components do
     end
   end
 
-  defp release_progress(_release, _subjects), do: "Working…"
+  def release_progress(_release, _subjects), do: "Working…"
 
   defp next_pending_or_running(steps) do
     Enum.find(steps, &(&1.status == :running)) || Enum.find(steps, &(&1.status == :pending))

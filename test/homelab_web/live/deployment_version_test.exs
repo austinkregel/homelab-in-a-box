@@ -247,10 +247,11 @@ defmodule HomelabWeb.DeploymentVersionTest do
 
   describe "the overview no longer dead-ends" do
     test "the image links to where it can be changed", %{conn: conn, deployment: deployment} do
-      {:ok, _view, html} = live(conn, ~p"/deployments/#{deployment.id}")
+      {:ok, view, _html} = live(conn, ~p"/deployments/#{deployment.id}")
 
-      assert html =~ "gitlab/gitlab-ce:16.11.0"
-      assert html =~ "Change →"
+      assert has_element?(view, "#overview-image", "gitlab/gitlab-ce:16.11.0")
+      view |> element("#overview-change-image") |> render_click()
+      assert_patched(view, ~p"/deployments/#{deployment.id}?tab=settings")
     end
   end
 end
