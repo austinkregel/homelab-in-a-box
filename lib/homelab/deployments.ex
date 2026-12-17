@@ -9,6 +9,7 @@ defmodule Homelab.Deployments do
   import Ecto.Query
   require Logger
   alias Homelab.Repo
+  alias Homelab.Backups
   alias Homelab.Deployments.Datastore
   alias Homelab.Deployments.Deployment
   alias Homelab.Deployments.Netns
@@ -176,6 +177,14 @@ defmodule Homelab.Deployments do
   end
 
   def create_deployment(attrs) do
+    attrs
+    |> insert_deployment()
+    |> announce_deployment_change()
+  end
+
+  # Without the announcement, for `create_and_deploy_release/2`, which inserts inside a
+  # transaction and announces once it commits.
+  defp insert_deployment(attrs) do
     %Deployment{}
     |> Deployment.changeset(attrs)
     |> Repo.insert()
@@ -184,6 +193,15 @@ defmodule Homelab.Deployments do
       error -> error
     end
   end
+
+  # The Backups page has a row per deployment. A write here, unlike a backup job's, is
+  # announced nowhere else, so the page would not know one was created or deleted.
+  defp announce_deployment_change({:ok, %Deployment{id: id}} = result) do
+    :ok = Backups.announce_deployment_change(id)
+    result
+  end
+
+  defp announce_deployment_change(error), do: error
 
   def update_deployment(%Deployment{} = deployment, attrs) do
     deployment
@@ -525,7 +543,7 @@ defmodule Homelab.Deployments do
   def delete_deployment(%Deployment{} = deployment) do
     case Netns.children(Repo.preload(deployment, :network_children)) do
       [] ->
-        Repo.delete(deployment)
+        deployment |> Repo.delete() |> announce_deployment_change()
 
       children ->
         {:error, {:netns_donor_in_use, Enum.map(children, & &1.id)}}
@@ -620,7 +638,7 @@ defmodule Homelab.Deployments do
   defp do_destroy(deployment) do
     case undeploy_container(deployment) do
       :ok ->
-        Repo.delete(deployment)
+        deployment |> Repo.delete() |> announce_deployment_change()
 
       {:error, reason} ->
         _ = update_status(deployment, :failed, error: "Undeploy failed: #{inspect(reason)}")
@@ -712,7 +730,7 @@ defmodule Homelab.Deployments do
   """
   def create_and_deploy_release(attrs, companions \\ []) when is_list(companions) do
     Repo.transaction(fn ->
-      with {:ok, deployment} <- create_deployment(attrs),
+      with {:ok, deployment} <- insert_deployment(attrs),
            deployment = get_deployment!(deployment.id),
            # The same set `plan_deploy_release/3` will plan, built by the same function, so
            # the pre-flight cannot check a different set from the one that gets deployed.
@@ -729,7 +747,8 @@ defmodule Homelab.Deployments do
       end
     end)
     |> case do
-      {:ok, %{release: release} = result} ->
+      {:ok, %{deployment: deployment, release: release} = result} ->
+        announce_deployment_change({:ok, deployment})
         ReleaseRunner.enqueue_or_log(release)
         {:ok, result}
 

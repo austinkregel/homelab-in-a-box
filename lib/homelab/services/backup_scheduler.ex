@@ -3,9 +3,11 @@ defmodule Homelab.Services.BackupScheduler do
   Periodically checks for due backup jobs and runs each one as a task under
   `Homelab.Backups.RunSupervisor`, watching it until it ends.
 
-  The scheduler is what knows a run ended without recording an outcome. A run that
-  exits abnormally is failed here with its exit reason, or, when it had already recorded
-  its outcome and crashed announcing it, reported on the activity feed. A run that was
+  The scheduler is what knows a run ended without recording an outcome. A run tells it
+  when it has started its job. A run that started its job and exits abnormally is failed
+  here with its exit reason, or, when it had already recorded its outcome and crashed
+  announcing it, reported on the activity feed. A run that exits abnormally before
+  starting its job is reported on the feed and its job left alone. A run that was
   in flight when the scheduler (and with it every run, see
   `Homelab.Services.BackupSupervisor`) went down is failed when the scheduler starts
   again. Without both failures, the job stayed `:running` forever and "Back up now"
@@ -81,12 +83,8 @@ defmodule Homelab.Services.BackupScheduler do
 
     runs =
       Enum.reduce(due_jobs, state.runs, fn job, runs ->
-        task =
-          Task.Supervisor.async_nolink(Homelab.Backups.RunSupervisor, fn ->
-            Backups.execute_backup(job)
-          end)
-
-        Map.put(runs, task.ref, job.id)
+        task = dispatch(job, self())
+        Map.put(runs, task.ref, %{job_id: job.id, pid: task.pid, started?: false})
       end)
 
     Process.send_after(self(), :check_schedules, state.interval)
@@ -100,6 +98,14 @@ defmodule Homelab.Services.BackupScheduler do
      }}
   end
 
+  # A run sends this the moment `start_backup/1` gives it the job, before it does
+  # anything that can fail. A process's messages and its exit reach the scheduler in the
+  # order it sent them, so this always arrives before the run's result or :DOWN.
+  def handle_info({:run_started, pid}, state) do
+    {ref, run} = Enum.find(state.runs, fn {_ref, run} -> run.pid == pid end)
+    {:noreply, %{state | runs: Map.put(state.runs, ref, %{run | started?: true})}}
+  end
+
   # A run that returned recorded its own outcome, or found the job already started by
   # another run.
   def handle_info({ref, _result}, state) when is_map_key(state.runs, ref) do
@@ -107,18 +113,35 @@ defmodule Homelab.Services.BackupScheduler do
     {:noreply, %{state | runs: Map.delete(state.runs, ref)}}
   end
 
+  # A job is dispatched again by every check that reads it while it is still `:pending`,
+  # including one that reads it before the run dispatched by the previous check has
+  # started it. Only the run that started the job may fail it: the job is failed by id,
+  # so a second run that exited before starting would fail the first while it writes.
   def handle_info({:DOWN, ref, :process, _pid, reason}, state)
       when is_map_key(state.runs, ref) do
-    {job_id, runs} = Map.pop(state.runs, ref)
+    {run, runs} = Map.pop(state.runs, ref)
 
-    case Backups.fail_abandoned_run(job_id, reason) do
-      {:ok, _job} ->
-        Logger.error("Backup job #{job_id} stopped before it finished: #{inspect(reason)}")
+    if run.started? do
+      case Backups.fail_abandoned_run(run.job_id, reason) do
+        {:ok, _job} ->
+          Logger.error("Backup job #{run.job_id} stopped before it finished: #{inspect(reason)}")
 
-      {:error, :not_running} ->
-        :ok = Backups.report_run_crash(job_id, reason)
+        {:error, :not_running} ->
+          :ok = Backups.report_run_crash(run.job_id, :after_outcome, reason)
+      end
+    else
+      :ok = Backups.report_run_crash(run.job_id, :before_start, reason)
     end
 
     {:noreply, %{state | runs: runs}}
+  end
+
+  defp dispatch(job, scheduler) do
+    Task.Supervisor.async_nolink(Homelab.Backups.RunSupervisor, fn ->
+      with {:ok, running_job} <- Backups.start_backup(job) do
+        send(scheduler, {:run_started, self()})
+        Backups.run_backup(running_job)
+      end
+    end)
   end
 end
