@@ -6,14 +6,18 @@ defmodule Homelab.SwarmDouble do
   Until an update is posted, the service and its tasks are what `start/1` was given.
   After, every read of the service takes the next frame of the script, and the last
   frame repeats. A frame says what `UpdateStatus` is, which tasks exist, and which of
-  them run the service's current spec (what `_up-to-date` answers).
+  them run the service's current spec (what `_up-to-date` answers). Once an update is
+  posted the service carries a `PreviousSpec`, as Swarm's does; a frame can override
+  any field of the service (`frame/4`), `"PreviousSpec" => nil` for one Swarm rolled
+  back.
 
   Options:
 
     * `:service`: the service as inspected before any update. Needs `"ID"`.
     * `:tasks`: its tasks before any update. Default `[]`.
     * `:frames`: the script after an update is posted. Default: one frame that reports
-      the update completed, with the tasks unchanged.
+      the update completed, with the tasks unchanged and all of them on the current
+      spec.
     * `:networks`: network name => ID, for `/networks/<name>`. Others are not found.
       `:any` answers every name with an overlay network.
     * `:containers`: container ID => its inspect body.
@@ -29,14 +33,11 @@ defmodule Homelab.SwarmDouble do
     service = Keyword.fetch!(opts, :service)
     tasks = Keyword.get(opts, :tasks, [])
 
-    frames =
-      Keyword.get(opts, :frames, [
-        frame(%{"State" => "completed", "Message" => "update completed"}, tasks, [])
-      ])
+    frames = Keyword.get_lazy(opts, :frames, fn -> [completed(tasks)] end)
 
     {:ok, swarm} =
       Agent.start_link(fn ->
-        %{service: service, tasks: tasks, posted: [], frames: frames, frame: nil}
+        %{service: service, tasks: tasks, posted: [], paths: [], frames: frames, frame: nil}
       end)
 
     networks = Keyword.get(opts, :networks, %{})
@@ -44,15 +45,15 @@ defmodule Homelab.SwarmDouble do
     on_read = Keyword.get(opts, :on_read, fn -> :ok end)
     id = service["ID"]
 
-    stub(Homelab.Mocks.DockerClient, :post_stream, fn _path, _opts -> :ok end)
+    stub(Homelab.Mocks.DockerClient, :post_stream, pull())
 
     stub(Homelab.Mocks.DockerClient, :post, fn
       "/services/create", _body, _opts ->
         {:error, {:conflict, %{"message" => "name conflicts with an existing object"}}}
 
-      "/services/" <> rest, body, _opts ->
+      "/services/" <> rest = path, body, _opts ->
         assert rest =~ "/update?version="
-        Agent.update(swarm, &%{&1 | posted: &1.posted ++ [body]})
+        Agent.update(swarm, &%{&1 | posted: &1.posted ++ [body], paths: &1.paths ++ [path]})
         {:ok, %{}}
     end)
 
@@ -98,11 +99,54 @@ defmodule Homelab.SwarmDouble do
     swarm
   end
 
-  @doc "A frame of the script: `UpdateStatus`, the tasks, and the IDs `_up-to-date` names."
-  def frame(status, tasks, current), do: %{status: status, tasks: tasks, current: current}
+  @digest "sha256:9a4f0e8f5d6b0d2c6f0c1b5e7a3d2c1b0a9f8e7d6c5b4a39281706f5e4d3c2b1"
+
+  @doc "The digest `pull/0` reports, unless given another."
+  def digest, do: @digest
+
+  @doc """
+  A `post_stream` stub for an image pull that succeeds and reports `digest`, as the
+  daemon's progress stream does ("Digest: sha256:…"). A caller that passes no
+  `:on_event` reads none of the stream, as with the real client.
+  """
+  def pull(digest \\ @digest) do
+    fn "/images/create?" <> _, opts ->
+      case opts[:on_event] do
+        nil -> :ok
+        on_event -> on_event.(%{"status" => "Digest: " <> digest})
+      end
+
+      :ok
+    end
+  end
+
+  @doc """
+  A frame of the script: `UpdateStatus`, the tasks, the IDs `_up-to-date` names, and
+  fields of the service that differ from what `start/1` was given.
+  """
+  def frame(status, tasks, current, service \\ %{}),
+    do: %{status: status, tasks: tasks, current: current, service: service}
+
+  # The default script: Swarm completed the update, and the tasks `start/1` was given run
+  # the current spec. The update started after the newest of them was created.
+  defp completed(tasks) do
+    started_at =
+      tasks
+      |> Enum.map(& &1["CreatedAt"])
+      |> Enum.max(fn -> "2026-01-01T00:00:00Z" end)
+
+    frame(
+      %{"State" => "completed", "Message" => "update completed", "StartedAt" => started_at},
+      tasks,
+      Enum.map(tasks, & &1["ID"])
+    )
+  end
 
   @doc "The bodies of the updates posted, in order."
   def posted(swarm), do: Agent.get(swarm, & &1.posted)
+
+  @doc "The paths the updates were posted to, query included, in order."
+  def posted_paths(swarm), do: Agent.get(swarm, & &1.paths)
 
   @doc "The frames not read yet."
   def frames_left(swarm), do: Agent.get(swarm, & &1.frames)
@@ -145,7 +189,14 @@ defmodule Homelab.SwarmDouble do
     end)
   end
 
-  defp after_update(service, frame), do: Map.put(service, "UpdateStatus", frame.status)
+  # Posting an update keeps the spec it replaced as `PreviousSpec` (swarmkit
+  # manager/controlapi/service.go, UpdateService).
+  defp after_update(service, frame) do
+    service
+    |> Map.put("PreviousSpec", service["Spec"] || %{})
+    |> Map.put("UpdateStatus", frame.status)
+    |> Map.merge(frame.service)
+  end
 
   defp read_tasks(swarm, filters) do
     {tasks, current} =

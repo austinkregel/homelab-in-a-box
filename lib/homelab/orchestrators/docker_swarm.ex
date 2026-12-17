@@ -60,18 +60,75 @@ defmodule Homelab.Orchestrators.DockerSwarm do
          # DockerEngine.deploy/1 documents: a long image pull leaves a wide window in
          # which a freshly-created (empty) network can be swept by a racing cleanup or
          # prune before anything attaches to it.
-         :ok <- pull_image(spec.image, image_source(spec)),
+         {:ok, image} <- service_image(spec),
          :ok <- ensure_networks(spec) do
-      body = build_service_create_payload(spec)
+      auth = registry_auth_opts(spec.image)
+      spec = %{spec | image: image}
 
-      case Client.post("/services/create", body, registry_auth_opts(spec.image)) do
+      case Client.post("/services/create", build_service_create_payload(spec), auth) do
         {:ok, %{"ID" => id}} -> {:ok, id}
         {:ok, body} when is_map(body) -> {:ok, body["ID"] || body["id"]}
-        {:error, {:conflict, _}} -> converge_existing(spec)
+        {:error, {:conflict, _}} -> converge_existing(spec, auth)
         {:error, reason} -> {:error, reason}
       end
     end
   end
+
+  # The image the service runs, pinned to the digest that was pulled.
+  #
+  # Swarm does not pin a tag itself: the daemon resolves a service's image to a digest
+  # only for API versions below 1.30 (moby daemon/cluster/services.go, CreateService and
+  # UpdateService, `queryRegistry`); `docker service create` pins on the client side.
+  # Each node otherwise pulls the tag when it starts a task, and gets whatever the
+  # registry serves then. A pinned `name:tag@sha256:…` runs the same image on every
+  # node, and on every later restart or publish, which post the stored spec again.
+  #
+  # With an `:image_id` (the release's `:pull_image` step ran `pull/1`) that is the
+  # pulled image, without pulling again. Without one, the image is pulled here.
+  defp service_image(%{image_id: pulled} = spec) when is_binary(pulled),
+    do: pulled_image(spec.image, pulled)
+
+  defp service_image(spec) do
+    case pull_image(spec.image, image_source(spec)) do
+      {:ok, {:digest, digest}} -> pin(spec.image, digest)
+      {:ok, :local} -> {:ok, spec.image}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # `pulled` is what `pull/1` returned: the pinned reference of an image pulled from a
+  # registry, or the id of one that came from none (see `pull/1`). The latter has no
+  # digest to pin; the reference must still name that image when the service is posted.
+  defp pulled_image(image, "sha256:" <> _ = id) do
+    case Image.id(image) do
+      {:ok, ^id} -> {:ok, image}
+      {:ok, current} -> {:error, {:image_changed_since_pull, image, id, current}}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp pulled_image(image, pinned) do
+    with [_name, digest] <- String.split(pinned, "@", parts: 2),
+         {:ok, ^pinned} <- pin(image, digest) do
+      {:ok, pinned}
+    else
+      _ -> {:error, {:spec_image_not_pulled, image, pinned}}
+    end
+  end
+
+  # `image@digest`. An image that already names a digest keeps it, and must be the one
+  # the pull resolved.
+  defp pin(image, digest) do
+    case String.split(image, "@", parts: 2) do
+      [_name] -> {:ok, image <> "@" <> digest}
+      [_name, ^digest] -> {:ok, image}
+      [_name, named] -> {:error, {:pulled_digest_differs, image, named, digest}}
+    end
+  end
+
+  # What the service shows as its image: the reference without the digest it was
+  # pinned to, which is the image the deployment names.
+  defp unpinned(image), do: image |> String.split("@", parts: 2) |> hd()
 
   defp preflight_gpu(spec) do
     case GpuFacts.preflight_swarm(Map.get(spec, :gpu)) do
@@ -139,11 +196,11 @@ defmodule Homelab.Orchestrators.DockerSwarm do
   #
   # The deploy returns Swarm's verdict on the update, not just its acceptance: see
   # `await_update/2`.
-  defp converge_existing(spec) do
+  defp converge_existing(spec, auth) do
     require Logger
     Logger.info("[DockerSwarm] Service #{spec.service_name} exists — updating it in place")
 
-    with :ok <- update(spec.service_name, spec) do
+    with :ok <- post_spec(spec.service_name, spec, auth) do
       wait = waiting(Map.get(spec, :on_wait))
       verdict = await_update(spec.service_name, wait)
       done_waiting(wait)
@@ -157,7 +214,8 @@ defmodule Homelab.Orchestrators.DockerSwarm do
   # manager/controlapi/service.go, UpdateService). Swarm's updater then sets it to
   # `updating` and, under `build_update_config/0`, ends it in one of:
   #
-  #   * `completed`: every task runs the new spec. The deploy succeeded.
+  #   * `completed`: Swarm says every task runs the new spec. That is checked against the
+  #     service and its tasks before the deploy succeeds (`confirm_completed/3`).
   #   * `rollback_completed`: a new task failed, and Swarm put the previous spec back.
   #     Swarm can write this before the task it put back is running (on docker 27.5.1
   #     that task was still `preparing`), so the deploy waits for that task too
@@ -188,7 +246,8 @@ defmodule Homelab.Orchestrators.DockerSwarm do
     end
   end
 
-  defp update_verdict(%{"ID" => id}, %{"State" => "completed"}, _wait), do: {:ok, id}
+  defp update_verdict(current, %{"State" => "completed"} = status, wait),
+    do: confirm_completed(current, status, wait)
 
   defp update_verdict(%{"ID" => id}, %{"State" => state}, wait)
        when state in ["updating", "rollback_started"],
@@ -230,6 +289,120 @@ defmodule Homelab.Orchestrators.DockerSwarm do
 
         true ->
           await_update_again(id, wait)
+      end
+    else
+      {:error, reason} -> {:error, {:update_verdict_unknown, id, reason}}
+    end
+  end
+
+  # `completed` is not taken on its own word.
+  #
+  # Swarm can write it for an update it rolled back. Its updater rolls back by putting
+  # the previous spec in place and clearing `PreviousSpec` (swarmkit
+  # manager/orchestrator/update/updater.go, rollbackUpdate), the only code that clears
+  # it; posting an update always sets it (manager/controlapi/service.go, UpdateService).
+  # The rollback's updater ends it with `completeUpdate`, which writes
+  # `rollback_completed`. An updater is started with a copy of the service (`Supervisor`
+  # `Update`), and one whose copy was read while the rollback was still
+  # `rollback_started` finds every task clean and takes the shortcut at the top of
+  # `Run`, which checks the state on that copy. Its `completeUpdate` reads the service
+  # again and writes `completed` over any state but `rollback_started`, so over the
+  # `rollback_completed` just written. On docker 27.5.1 a failed publish ended that way
+  # in 2 runs of 14, the daemon logging "starting rollback" and then "update ...
+  # complete" twice, 4ms apart. A `completed` service with no `PreviousSpec` therefore
+  # runs the previous spec, and is handled as the rollback it is (`await_previous/3`).
+  #
+  # Otherwise the service holds the spec this update posted (`confirm_posted/3`).
+  defp confirm_completed(%{"ID" => id} = current, status, wait) do
+    if current["PreviousSpec"] == nil,
+      do: await_previous(id, status, wait),
+      else: confirm_posted(current, status, wait)
+  end
+
+  # The update succeeds once its tasks show the posted spec running: every slot has a
+  # task on the current spec (what `_up-to-date` answers) in `running`, which for a
+  # healthchecked task means healthy. A task this update created on that spec that ended
+  # instead failed the update after Swarm stopped counting failures (its Monitor
+  # window), so Swarm left the failed spec in place, and it is rolled back here
+  # (`roll_back/3`).
+  defp confirm_posted(%{"ID" => id} = current, status, wait) do
+    with {:ok, started_at} <- parse_time(status["StartedAt"]),
+         {:ok, up_to_date} <- list_tasks(%{"service" => [id], "_up-to-date" => ["true"]}),
+         {:ok, this_update} <- created_since(up_to_date, started_at) do
+      cond do
+        ended?(this_update) -> roll_back(current, ended(this_update), wait)
+        every_slot_running?(up_to_date, replicas(current["Spec"])) -> {:ok, id}
+        true -> await_update_again(id, wait)
+      end
+    else
+      {:error, reason} -> {:error, {:update_verdict_unknown, id, reason}}
+    end
+  end
+
+  # One task per slot that Swarm means to run, each of them `running`.
+  defp every_slot_running?(tasks, replicas) do
+    active = Enum.filter(tasks, &(&1["DesiredState"] in @active_desired_states))
+
+    length(active) == replicas and Enum.all?(active, &(task_state(&1) == "running")) and
+      Enum.all?(Enum.frequencies_by(active, & &1["Slot"]), fn {_slot, n} -> n == 1 end)
+  end
+
+  # Swarm's own way back: `rollback=previous` puts `PreviousSpec` in place, marks the
+  # update `rollback_started`, and its updater then runs the service's `RollbackConfig`
+  # (manager/controlapi/service.go, UpdateService; updater.go, Run): the same stop-first
+  # rollback Swarm runs for a failure it counts itself. The body is the current spec only
+  # because the daemon validates one; Swarm takes the previous spec instead.
+  #
+  # `reasons` are why the update failed. The rollback's own tasks give none.
+  defp roll_back(%{"ID" => id} = service, reasons, wait) do
+    path =
+      "/services/#{id}/update?version=#{get_in(service, ["Version", "Index"])}&rollback=previous"
+
+    case Client.post(path, service["Spec"], []) do
+      {:ok, _} -> await_rollback(id, reasons, wait)
+      {:error, reason} -> {:error, {:rollback_not_started, id, reason, reasons}}
+    end
+  end
+
+  # The rollback this driver started. Its result is the update's failure either way;
+  # what that failure says depends on whether the previous version runs again. The
+  # rollback can end `completed` for the reason `confirm_completed/3` gives, so that
+  # state is read as the rollback's end too.
+  defp await_rollback(id, reasons, wait) do
+    case read_service(id) do
+      {:ok, %{"UpdateStatus" => %{"State" => "rollback_started"}}} ->
+        after_interval(id, wait, &await_rollback(id, reasons, &1))
+
+      {:ok, %{"UpdateStatus" => %{"State" => state} = status}}
+      when state in ["rollback_completed", "completed"] ->
+        await_restored(id, status, reasons, wait)
+
+      {:ok, %{"UpdateStatus" => %{"State" => state} = status}} ->
+        {:error, {:update_not_completed, id, state, status["Message"]}}
+
+      {:ok, service} ->
+        {:error, {:update_not_completed, id, nil, inspect(service["UpdateStatus"])}}
+
+      {:error, reason} ->
+        {:error, {:update_verdict_unknown, id, reason}}
+    end
+  end
+
+  defp await_restored(id, status, reasons, wait) do
+    with {:ok, started_at} <- parse_time(status["StartedAt"]),
+         {:ok, current} <- list_tasks(%{"service" => [id], "_up-to-date" => ["true"]}),
+         {:ok, previous} <- created_since(current, started_at),
+         {:ok, service} <- read_service(id) do
+      cond do
+        ended?(previous) ->
+          {:error,
+           {:previous_not_restored, id, ended(previous), {:update_rolled_back, id, reasons}}}
+
+        every_slot_running?(current, replicas(service["Spec"])) ->
+          {:error, {:update_rolled_back, id, reasons}}
+
+        true ->
+          after_interval(id, wait, &await_rollback(id, reasons, &1))
       end
     else
       {:error, reason} -> {:error, {:update_verdict_unknown, id, reason}}
@@ -369,12 +542,15 @@ defmodule Homelab.Orchestrators.DockerSwarm do
     end
   end
 
-  # Reads the service again after the interval the release's AwaitHealth step polls at.
-  defp await_update_again(id, wait) do
+  defp await_update_again(id, wait), do: after_interval(id, wait, &await_update(id, &1))
+
+  # Reads the service again (`next`) after the interval the release's AwaitHealth step
+  # polls at.
+  defp after_interval(id, wait, next) do
     case report_waiting(id, wait) do
       {:ok, wait} ->
         Process.sleep(Application.get_env(:homelab, :await_health_interval_ms, 3_000))
-        await_update(id, wait)
+        next.(wait)
 
       {:error, reason} ->
         {:error, {:update_verdict_unknown, id, reason}}
@@ -465,10 +641,18 @@ defmodule Homelab.Orchestrators.DockerSwarm do
     end
   end
 
+  # What a release deploys later (`:image_id`, see `service_image/1`): for an image pulled
+  # from a registry, the reference pinned to the digest this pull resolved, which is the
+  # one the daemon records for it (moby distribution/pull_v2.go and
+  # daemon/containerd/image_pull.go both report it as "Digest: …"). An image no registry
+  # serves (a local build, or a host-only image whose pull failed) has no digest, and
+  # is named by its id on this host.
   @impl true
   def pull(spec) do
-    with :ok <- pull_image(spec.image, image_source(spec)) do
-      Image.id(spec.image)
+    case pull_image(spec.image, image_source(spec)) do
+      {:ok, {:digest, digest}} -> pin(spec.image, digest)
+      {:ok, :local} -> Image.id(spec.image)
+      {:error, reason} -> {:error, reason}
     end
   end
 
@@ -482,23 +666,50 @@ defmodule Homelab.Orchestrators.DockerSwarm do
   defp pull_image("homelab-built/" <> _ = image, _source) do
     require Logger
     Logger.info("[DockerSwarm] Using locally-built image #{image} (skipping pull)")
-    :ok
+    {:ok, :local}
   end
 
+  # `{:ok, {:digest, digest}}` with the digest the pull reported, `{:ok, :local}` for an
+  # image the host holds and no registry serves (`ImageOrigin.after_failed_pull/4`).
   defp pull_image(image, source) do
     require Logger
     Logger.info("[DockerSwarm] Pulling image #{image}...")
+    ref = make_ref()
+    on_event = &report_digest(ref, &1)
 
     case Client.post_stream(
            "/images/create?fromImage=#{URI.encode(image)}",
-           registry_auth_opts(image)
+           [on_event: on_event] ++ registry_auth_opts(image)
          ) do
       :ok ->
         Logger.info("[DockerSwarm] Image #{image} pulled successfully")
-        :ok
+        pulled_digest(image, ref)
 
       {:error, reason} ->
-        ImageOrigin.after_failed_pull(image, source, reason, "[DockerSwarm]")
+        with :ok <- ImageOrigin.after_failed_pull(image, source, reason, "[DockerSwarm]"),
+             do: {:ok, :local}
+    end
+  end
+
+  defp report_digest(ref, %{"status" => "Digest: " <> digest}),
+    do: send(self(), {:pulled_digest, ref, digest})
+
+  defp report_digest(_ref, _event), do: :ok
+
+  # The pull reports the digest once, before its stream ends.
+  defp pulled_digest(image, ref) do
+    case collect_digests(ref, []) do
+      [digest] -> {:ok, {:digest, digest}}
+      [] -> {:error, {:pull_reported_no_digest, image}}
+      digests -> {:error, {:pull_reported_digests, image, digests}}
+    end
+  end
+
+  defp collect_digests(ref, acc) do
+    receive do
+      {:pulled_digest, ^ref, digest} -> collect_digests(ref, Enum.uniq(acc ++ [digest]))
+    after
+      0 -> acc
     end
   end
 
@@ -615,12 +826,14 @@ defmodule Homelab.Orchestrators.DockerSwarm do
   end
 
   @impl true
-  def update(service_id, spec) do
+  def update(service_id, spec), do: post_spec(service_id, spec, registry_auth_opts(spec.image))
+
+  defp post_spec(service_id, spec, auth) do
     with :ok <- preflight_entrypoint(spec),
          {:ok, existing} <- read_service(service_id) do
       spec
       |> build_service_update_payload()
-      |> post_update(existing, registry_auth_opts(spec.image))
+      |> post_update(existing, auth)
     end
   end
 
@@ -1120,7 +1333,7 @@ defmodule Homelab.Orchestrators.DockerSwarm do
          state: state,
          health: health,
          replicas: replicas,
-         image: container_spec["Image"] || "",
+         image: unpinned(container_spec["Image"] || ""),
          labels: spec["Labels"] || %{}
        }}
     end
