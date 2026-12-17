@@ -234,7 +234,8 @@ defmodule Homelab.Deployments.NetnsStoppedChildTest do
       {:ok, release} = Deployments.redeploy(Deployments.get_deployment!(ctx.donor.id))
       assert run(release).status == :running
 
-      assert {:ok, _} = Deployments.start_deployment(Deployments.get_deployment!(radarr.id))
+      {:ok, started} = Deployments.start_deployment(Deployments.get_deployment!(radarr.id))
+      assert run(started).status == :running
 
       donor = Deployments.get_deployment!(ctx.donor.id)
       radarr = Deployments.get_deployment!(radarr.id)
@@ -247,7 +248,8 @@ defmodule Homelab.Deployments.NetnsStoppedChildTest do
 
     test "is in the next stack release once the operator has started it", ctx do
       [sonarr, radarr] = ctx.children
-      assert {:ok, _} = Deployments.start_deployment(Deployments.get_deployment!(radarr.id))
+      {:ok, started} = Deployments.start_deployment(Deployments.get_deployment!(radarr.id))
+      assert run(started).status == :running
 
       {:ok, release} = Deployments.redeploy(Deployments.get_deployment!(ctx.donor.id))
 

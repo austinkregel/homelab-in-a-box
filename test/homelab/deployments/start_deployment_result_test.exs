@@ -1,8 +1,8 @@
 defmodule Homelab.Deployments.StartDeploymentResultTest do
   @moduledoc """
-  `start_deployment/1` says which of its two paths it took: the deployment, reloaded,
-  when it deployed the container itself; the release, when the deployment is a netns
-  donor with containers in its namespace and its whole stack's release was planned.
+  `start_deployment/1` returns the release it planned: the deployment's own, or, for a
+  netns donor with containers in its namespace, its whole stack's. Nothing is deployed
+  until that release runs.
   """
 
   use Homelab.DataCase, async: false
@@ -16,15 +16,16 @@ defmodule Homelab.Deployments.StartDeploymentResultTest do
   setup :set_mox_global
   setup :verify_on_exit!
 
-  test "a deployment started on its own comes back as the deployment" do
+  test "a deployment started on its own comes back as its own start release" do
     deployment = insert(:deployment, status: :stopped)
 
-    expect(Homelab.Mocks.Orchestrator, :deploy, fn _spec -> {:ok, "container_1"} end)
+    expect(Homelab.Mocks.Orchestrator, :deploy, 0, fn _spec -> {:ok, "never"} end)
 
-    assert {:ok, %Deployment{id: id, status: :deploying, external_id: "container_1"}} =
+    assert {:ok, %Release{deployment_id: id, plan: %{"kind" => "start"}}} =
              Deployments.start_deployment(deployment)
 
     assert id == deployment.id
+    assert %Deployment{status: :stopped, external_id: nil} = Deployments.get_deployment!(id)
   end
 
   test "a donor with containers in its namespace comes back as its stack's release" do

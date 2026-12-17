@@ -117,6 +117,11 @@ defmodule Homelab.Deployments.NetnsDonorPathsTest do
     Releases.get_release(release.id)
   end
 
+  defp run_release(release) do
+    ReleaseRunner.run(release.id, owner: "t")
+    Releases.get_release(release.id)
+  end
+
   # Runs whatever release is now driving `deployment_id`, the way the release queue
   # would. Returns it, or nil when nothing was planned.
   defp run_driving_release(deployment_id) do
@@ -227,8 +232,10 @@ defmodule Homelab.Deployments.NetnsDonorPathsTest do
       [old_sonarr, radarr_id] = ctx.before.children
       {:ok, sonarr} = Deployments.update_status(sonarr, :failed, error: "exited")
 
-      assert {:ok, _} = Deployments.start_deployment(sonarr)
-      assert Releases.active_release_driving(sonarr.id) == nil
+      assert {:ok, release} = Deployments.start_deployment(sonarr)
+      assert release.deployment_id == sonarr.id
+      assert release.plan["kind"] == "start"
+      assert run_release(release).status == :running
 
       stack = assert_stack_serving(ctx.daemon, ctx.donor, ctx.children)
       assert stack.donor == ctx.before.donor
@@ -351,7 +358,8 @@ defmodule Homelab.Deployments.NetnsDonorPathsTest do
       })
 
       {:ok, sonarr} = Deployments.update_status(sonarr, :failed, error: "exited")
-      assert {:error, _} = Deployments.start_deployment(sonarr)
+      assert {:ok, release} = Deployments.start_deployment(sonarr)
+      assert run_release(release).status == :rolled_back
 
       # The container the finished swap proved is the one serving again, and the
       # leftover from before the swap is gone without ever having been started.

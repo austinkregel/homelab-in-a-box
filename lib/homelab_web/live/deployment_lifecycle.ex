@@ -2,17 +2,18 @@ defmodule HomelabWeb.DeploymentLifecycle do
   @moduledoc """
   Start, Stop and Restart of a deployment, run as a task of the page that asked.
 
-  Each one waits on the orchestrator. Start pulls the image; Stop waits out the
-  container's stop timeout; on Swarm, Start and Restart return only once Swarm has
-  decided the update (stop-first, then the new task's health), which can be minutes.
-  Run in the LiveView's own process, that wait froze the page: no clicks, no refresh,
-  no live updates until it ended.
+  Stop and Restart wait on the orchestrator. Stop waits out the container's stop
+  timeout; on Swarm, Restart returns only once Swarm has decided the update (stop-first,
+  then the new task's health), which can be minutes. Run in the LiveView's own process,
+  that wait froze the page: no clicks, no refresh, no live updates until it ended.
+  Start only plans a release and runs the same way.
 
   So the call runs under `start_async/3`, keyed `{#{inspect(__MODULE__)}, deployment_id}`.
   `@lifecycle_pending` maps a deployment id to the action running for it, which the
   page renders as a disabled control naming the action, and `finish/3` turns the
-  result into a flash. Start on a netns donor with containers in its namespace plans
-  the stack's release instead of starting a container, and the flash says so.
+  result into a flash. Start plans a release (the deployment's own, or for a netns
+  donor with containers in its namespace the whole stack's) and returns once it is
+  planned, and the flash says so.
 
   The task belongs to the page, as the call did when it ran in the page's process:
   closing the page mid-call ends it.
@@ -62,11 +63,7 @@ defmodule HomelabWeb.DeploymentLifecycle do
 
     case result do
       {:ok, {:ok, %Release{}}} ->
-        put_flash(
-          socket,
-          :info,
-          "#{name}: release started for the whole network group, watch the Releases tab."
-        )
+        put_flash(socket, :info, "#{name}: release planned, watch the Releases tab.")
 
       {:ok, {:ok, %Deployment{}}} ->
         put_flash(socket, :info, done(action, name))
@@ -101,7 +98,6 @@ defmodule HomelabWeb.DeploymentLifecycle do
   defp progressive(:stop), do: "stopping"
   defp progressive(:restart), do: "restarting"
 
-  defp done(:start, name), do: "#{name} starting."
   defp done(:stop, name), do: "#{name} stopped."
   defp done(:restart, name), do: "#{name} restarted."
 

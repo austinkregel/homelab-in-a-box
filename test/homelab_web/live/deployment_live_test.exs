@@ -737,17 +737,21 @@ defmodule HomelabWeb.DeploymentLiveTest do
       assert has_element?(view, "button", "Start")
     end
 
-    test "start starts a stopped deployment", %{conn: conn, stopped_deployment: dep} do
-      Homelab.Mocks.Orchestrator
-      |> expect(:deploy, fn _spec -> {:ok, "new_container_id"} end)
+    test "start plans a release for a stopped deployment", %{
+      conn: conn,
+      stopped_deployment: dep
+    } do
+      alias Homelab.Deployments.Releases
 
-      Homelab.Mocks.DnsProvider
-      |> stub(:create_record, fn _zone, _record -> {:ok, %{id: "rec_1"}} end)
+      # The release deploys when it runs, not during the click.
+      expect(Homelab.Mocks.Orchestrator, :deploy, 0, fn _spec -> {:ok, "never"} end)
 
       {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}")
       render_click(view, "start", %{})
-      html = render_async(view)
-      assert html =~ "started" or html =~ "Started" or html =~ dep.app_template.name
+      render_async(view)
+
+      assert %{plan: %{"kind" => "start"}} = Releases.driving_release(dep.id)
+      assert has_element?(view, "#flash-info", "release planned, watch the Releases tab.")
     end
   end
 
@@ -2196,7 +2200,7 @@ defmodule HomelabWeb.DeploymentLiveTest do
   end
 
   describe "start event on deployment page" do
-    test "starts a stopped deployment from detail page", %{
+    test "the planned start shows on the Releases tab as a Start", %{
       conn: conn,
       tenant: tenant,
       template: template
@@ -2209,41 +2213,35 @@ defmodule HomelabWeb.DeploymentLiveTest do
           external_id: "start_detail_container"
         )
 
-      Homelab.Mocks.Orchestrator
-      |> expect(:deploy, fn _spec -> {:ok, "new_id"} end)
-
-      Homelab.Mocks.DnsProvider
-      |> stub(:create_record, fn _zone, _record -> {:ok, %{id: "r1"}} end)
-
       {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}")
       render_click(view, "start", %{})
-      html = render_async(view)
-      assert html =~ "started" or html =~ "Started" or html =~ dep.app_template.name
+      render_async(view)
+
+      release = Homelab.Deployments.Releases.driving_release(dep.id)
+      render_click(view, "switch_tab", %{"tab" => "releases"})
+
+      assert has_element?(view, "#release-#{release.id}-row .hl-item-title", "Start")
     end
 
-    test "start failure still succeeds with status update", %{
+    test "a start whose spec cannot be built fails the click and plans nothing", %{
       conn: conn,
-      tenant: tenant,
-      template: template
+      tenant: tenant
     } do
       dep =
         insert(:deployment,
           tenant: tenant,
-          app_template: template,
+          app_template: insert(:app_template, name: "Needy", required_env: ["API_KEY"]),
           status: :stopped,
           external_id: "start_fail_detail"
         )
 
-      Homelab.Mocks.Orchestrator
-      |> expect(:deploy, fn _spec -> {:error, "deploy failed"} end)
-
-      Homelab.Mocks.DnsProvider
-      |> stub(:create_record, fn _zone, _record -> {:ok, %{id: "r1"}} end)
-
       {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}")
       render_click(view, "start", %{})
-      html = render_async(view)
-      assert html =~ "started" or html =~ "Started" or html =~ dep.app_template.name
+      render_async(view)
+
+      assert has_element?(view, "#flash-error", "Failed to start Needy")
+      assert has_element?(view, "#flash-error", "missing_required_env")
+      assert Homelab.Deployments.Releases.driving_release(dep.id) == nil
     end
   end
 
