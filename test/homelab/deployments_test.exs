@@ -709,7 +709,7 @@ defmodule Homelab.DeploymentsTest do
       Homelab.Mocks.Orchestrator
       |> expect(:restart, fn "ext_123" -> {:error, "service not found"} end)
 
-      assert {:error, :restart_failed} = Deployments.restart_deployment(deployment)
+      assert {:error, "service not found"} = Deployments.restart_deployment(deployment)
     end
   end
 

@@ -572,14 +572,19 @@ defmodule Homelab.Deployments do
   A container that an earlier stack swap of this deployment left behind is removed
   first (`RemovePreviousStack.remove_left_behind/1`), so the deploy cannot take it for
   an interrupted replace and put it back.
+
+  Returns `{:ok, %Deployment{}}` (reloaded) when the container itself was deployed, and
+  `{:ok, %Release{}}` when the stack's release was planned instead, so a caller can say
+  which of the two happened.
   """
-  @spec start_deployment(Deployment.t()) :: {:ok, Deployment.t()} | {:error, term()}
+  @spec start_deployment(Deployment.t()) ::
+          {:ok, Deployment.t() | Release.t()} | {:error, term()}
   def start_deployment(%Deployment{} = deployment) do
     deployment = Repo.preload(deployment, [:tenant, :app_template])
 
     if hosts_containers?(deployment) do
-      with {:ok, _release} <- redeploy_netns_stack(deployment) do
-        {:ok, get_deployment!(deployment.id)}
+      with {:ok, %Release{} = release} <- redeploy_netns_stack(deployment) do
+        {:ok, release}
       end
     else
       deploy_alone(deployment)
@@ -624,17 +629,18 @@ defmodule Homelab.Deployments do
     end
   end
 
+  @doc """
+  Restarts a deployment's workload. On Swarm this returns once Swarm has decided the
+  update, so a failure carries Swarm's verdict (rolled back, paused, ...) as the reason.
+  """
   @spec restart_deployment(Deployment.t()) ::
-          {:ok, Deployment.t()} | {:error, :not_deployed | :restart_failed}
+          {:ok, Deployment.t()} | {:error, :not_deployed | term()}
   def restart_deployment(%Deployment{external_id: nil}), do: {:error, :not_deployed}
 
   def restart_deployment(%Deployment{} = deployment) do
     case Homelab.Config.orchestrator().restart(deployment.external_id) do
-      :ok ->
-        update_status(deployment, :deploying)
-
-      {:error, _reason} ->
-        {:error, :restart_failed}
+      :ok -> update_status(deployment, :deploying)
+      {:error, reason} -> {:error, reason}
     end
   end
 
