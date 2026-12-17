@@ -215,22 +215,21 @@ defmodule Homelab.Networking.TlsObserverEdgesTest do
                outcomes["refused.example.org"]
 
       assert {:tls_observed_status, _} = List.keyfind(changeset.errors, :tls_observed_status, 0)
-      assert log =~ "could not record refused.example.org"
+      assert log =~ "could not record refused.example.org: Tls observed status is invalid"
+
+      assert TlsObserver.write_failures(outcomes) ==
+               [{"refused.example.org", "Tls observed status is invalid"}]
 
       assert reload(bad).tls_observed_status == nil
       assert reload(fine).tls_observed_status == :valid
     end
 
     test "a write the database refuses is a failure named for that domain" do
-      bad = insert(:domain, fqdn: "toolong.example.org", tls_status: :pending)
+      bad = insert(:domain, fqdn: "refused-db.example.org", tls_status: :pending)
       fine = insert(:domain, fqdn: "fine2.example.org", tls_status: :pending)
 
-      # `tls_issuer` is varchar(255).
-      stage(%{
-        "toolong.example.org" =>
-          {:ok,
-           %{TlsProbeStub.healthy("toolong.example.org") | issuer: String.duplicate("x", 300)}}
-      })
+      refuse_domain_updates("refused-db.example.org")
+      stage(:healthy)
 
       log =
         capture_log([level: :error], fn ->
@@ -239,11 +238,67 @@ defmodule Homelab.Networking.TlsObserverEdgesTest do
 
       assert_received {:outcomes, outcomes}
 
-      assert %{recorded: {:error, %Postgrex.Error{}}} = outcomes["toolong.example.org"]
-      assert log =~ "could not record toolong.example.org"
+      assert %{recorded: {:error, %Postgrex.Error{}}} = outcomes["refused-db.example.org"]
+      assert log =~ "could not record refused-db.example.org"
+
+      assert [{"refused-db.example.org", reason}] = TlsObserver.write_failures(outcomes)
+      assert reason =~ "domain write refused"
 
       assert reload(bad).tls_observed_status == nil
       assert reload(fine).tls_observed_status == :valid
     end
+  end
+
+  describe "a certificate with long names" do
+    test "an issuer and a matched name longer than 255 characters are recorded" do
+      domain = insert(:domain, fqdn: "longnames.example.org", tls_status: :pending)
+
+      # Neither has a length limit in X.509.
+      issuer =
+        "CN=Example Organization Validation Secure Server Certification Authority 2026, " <>
+          "OU=Certificate Services for Internal and Partner Infrastructure, " <>
+          "OU=Issued under the Example Group Public Key Infrastructure Policy, " <>
+          "O=Example Holdings International Limited Liability Company, " <>
+          "L=Saint Petersburg, ST=Florida, C=US"
+
+      matched_name = String.duplicate("a", 63) <> "." <> String.duplicate("b", 250)
+
+      stage(%{
+        "longnames.example.org" =>
+          {:ok,
+           %{
+             TlsProbeStub.healthy("longnames.example.org")
+             | issuer: issuer,
+               matched_name: matched_name
+           }}
+      })
+
+      assert %{"longnames.example.org" => %{recorded: :ok}} = TlsObserver.observe_all()
+
+      recorded = reload(domain)
+      assert String.length(issuer) > 255
+      assert recorded.tls_issuer == issuer
+      assert recorded.tls_matched_name == matched_name
+      assert recorded.tls_observed_status == :valid
+    end
+  end
+
+  # Changed inside the test's sandbox transaction, so the trigger is rolled back with it.
+  defp refuse_domain_updates(fqdn) do
+    Repo.query!("""
+    CREATE FUNCTION refuse_domain_update() RETURNS trigger AS $$
+    BEGIN
+      IF NEW.fqdn = '#{fqdn}' THEN
+        RAISE EXCEPTION 'domain write refused';
+      END IF;
+      RETURN NEW;
+    END
+    $$ LANGUAGE plpgsql
+    """)
+
+    Repo.query!("""
+    CREATE TRIGGER refuse_domain_update BEFORE UPDATE ON domains
+    FOR EACH ROW EXECUTE FUNCTION refuse_domain_update()
+    """)
   end
 end

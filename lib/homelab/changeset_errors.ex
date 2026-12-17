@@ -1,4 +1,4 @@
-defmodule HomelabWeb.ChangesetErrors do
+defmodule Homelab.ChangesetErrors do
   @moduledoc """
   Turns a changeset's errors into something an operator can act on.
 
