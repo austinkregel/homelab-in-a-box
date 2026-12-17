@@ -4,8 +4,10 @@ defmodule HomelabWeb.SettingsLive do
   alias Homelab.Tenants
   alias Homelab.Settings
   alias Homelab.Accounts
+  alias Homelab.Auth.OidcDiscovery
   alias Homelab.Docker.Client, as: DockerClient
   alias Homelab.Infrastructure.DaemonFacts
+  alias Homelab.Networking.Hostname
   alias Homelab.Deployments.{Adoption, AdoptionPolicy, PermanentHome, Reclaim}
   alias Homelab.Infrastructure.SwarmSettings
   alias Homelab.Orchestrators.DockerSwarm
@@ -184,13 +186,7 @@ defmodule HomelabWeb.SettingsLive do
       |> shown("oidc", "issuer", socket.assigns.oidc_issuer)
       |> String.trim()
 
-    check =
-      case verify_issuer(issuer) do
-        :ok -> %{ok?: true, message: "Discovery succeeded — the provider is reachable."}
-        {:error, message} -> %{ok?: false, message: message}
-      end
-
-    {:noreply, assign(socket, :oidc_check, check)}
+    {:noreply, assign(socket, :oidc_check, oidc_check(issuer))}
   end
 
   def handle_event("enable_registry", _params, socket) do
@@ -217,14 +213,24 @@ defmodule HomelabWeb.SettingsLive do
     {:noreply, load_section_data(socket, "registry")}
   end
 
+  # A container that could not be removed may still be serving, so the registry stays
+  # enabled and the flash names the container.
   def handle_event("disable_registry", _params, socket) do
-    Settings.set("registry_enabled", "false")
-    _ = Homelab.Infrastructure.Registry.teardown()
+    socket =
+      case Homelab.Infrastructure.Registry.teardown() do
+        :ok ->
+          Settings.set("registry_enabled", "false")
+          put_flash(socket, :info, "Registry stopped. Data volumes were kept.")
 
-    {:noreply,
-     socket
-     |> load_section_data("registry")
-     |> put_flash(:info, "Registry stopped. Data volumes were kept.")}
+        {:error, {container, reason}} ->
+          put_flash(
+            socket,
+            :error,
+            "The registry was not stopped: #{container} could not be removed (#{inspect(reason)})."
+          )
+      end
+
+    {:noreply, load_section_data(socket, "registry")}
   end
 
   def handle_event("run_discovery", _params, socket) do
@@ -558,6 +564,7 @@ defmodule HomelabWeb.SettingsLive do
     socket
     |> assign(:settings_params, %{})
     |> assign(:swarm_errors, %{})
+    |> assign(:base_domain_error, nil)
     |> assign(:settings_rev, (socket.assigns[:settings_rev] || 0) + 1)
   end
 
@@ -776,16 +783,32 @@ defmodule HomelabWeb.SettingsLive do
          socket
        ) do
     wildcard = Map.get(general, "wildcard_domains", "")
-    Settings.set("instance_name", name)
-    Settings.set("base_domain", domain)
-    Settings.set("wildcard_domains", wildcard)
 
-    {:ok,
-     socket
-     |> assign(:instance_name, name)
-     |> assign(:base_domain, domain)
-     |> assign(:wildcard_domains, wildcard)
-     |> put_flash(:info, "General settings saved!")}
+    # Every route, the registry and the wildcard certificate are built from this, so it is
+    # stored the way `Hostname` normalizes it, and a value that is not a hostname is
+    # refused rather than saved.
+    if Hostname.valid?(domain) do
+      domain = Hostname.normalize(domain)
+      Settings.set("instance_name", name)
+      Settings.set("base_domain", domain)
+      Settings.set("wildcard_domains", wildcard)
+
+      {:ok,
+       socket
+       |> assign(:instance_name, name)
+       |> assign(:base_domain, domain)
+       |> assign(:wildcard_domains, wildcard)
+       |> assign(:base_domain_error, nil)
+       |> put_flash(:info, "General settings saved!")}
+    else
+      {:error,
+       socket
+       |> assign(
+         :base_domain_error,
+         "Enter a hostname with at least two labels, such as lab.example.com."
+       )
+       |> put_flash(:error, "Nothing was changed — the base domain is not a hostname.")}
+    end
   end
 
   # Saving an issuer + client id turns OIDC enforcement on for every route. If the issuer
@@ -912,23 +935,14 @@ defmodule HomelabWeb.SettingsLive do
   # The username is required by the registry's htpasswd, so a blank one is never written.
   # A blank host IP is a choice: the operator creates the registry's A records themselves.
   defp save_group(%{id: :self_hosted_registry}, params, socket) do
-    case String.trim(params["username"] || "") do
-      "" -> :ok
-      username -> Settings.set("registry_username", username)
-    end
-
-    if (params["password"] || "") != "",
-      do: Settings.set("registry_password", params["password"], encrypt: true)
-
-    put_setting(params, "host_ip", "registry_host_ip")
-
-    case save_registry_mirror(params["mirror_enabled"]) do
-      :ok ->
-        {:ok,
-         socket
-         |> load_section_data("registry")
-         |> put_flash(:info, "Registry settings saved.")}
-
+    with :ok <- save_registry_credentials(params),
+         put_setting(params, "host_ip", "registry_host_ip"),
+         :ok <- save_registry_mirror(params["mirror_enabled"]) do
+      {:ok,
+       socket
+       |> load_section_data("registry")
+       |> put_flash(:info, "Registry settings saved.")}
+    else
       {:error, message} ->
         {:error,
          socket
@@ -993,6 +1007,49 @@ defmodule HomelabWeb.SettingsLive do
     end
   end
 
+  # The running registry checks pushes and pulls against the htpasswd file it was created
+  # with, so while it is enabled a credential change re-provisions it with the new pair
+  # first, and the pair is written only when that worked. While it is disabled only the
+  # settings are written, and `enable_registry` provisions with them.
+  defp save_registry_credentials(params) do
+    saved = {Settings.get("registry_username"), Settings.get("registry_password")}
+
+    wanted = {
+      non_blank(String.trim(params["username"] || ""), elem(saved, 0)),
+      non_blank(params["password"] || "", elem(saved, 1))
+    }
+
+    result =
+      if wanted != saved and Settings.get("registry_enabled") == "true",
+        do: reprovision_registry(wanted),
+        else: :ok
+
+    with :ok <- result do
+      {username, password} = wanted
+      if username != elem(saved, 0), do: Settings.set("registry_username", username)
+
+      if password != elem(saved, 1),
+        do: Settings.set("registry_password", password, encrypt: true)
+
+      :ok
+    end
+  end
+
+  defp non_blank("", saved), do: saved
+  defp non_blank(value, _saved), do: value
+
+  defp reprovision_registry(credentials) do
+    case Homelab.Infrastructure.Registry.ensure_registry(credentials) do
+      {:ok, _} ->
+        :ok
+
+      {:error, reason} ->
+        {:error,
+         "The registry could not be re-provisioned with the new credentials, so they were " <>
+           "not saved: #{inspect(reason)}"}
+    end
+  end
+
   # While the registry is enabled the switch starts or removes the mirror container, so
   # the setting never says something the host is not doing; a failure leaves the setting
   # as it was. While it is disabled only the setting is written, and `enable_registry`
@@ -1041,8 +1098,9 @@ defmodule HomelabWeb.SettingsLive do
      |> put_flash(:info, "Registry settings saved!")}
   end
 
-  # Persisted to Settings AND put_env for immediate effect this run (the modules read the
-  # ETS-cached setting first, which set/3 populates). A blank root is left as it is.
+  # Takes effect at once: the roots are read from the cached setting first, which set/3
+  # updates, and only then from HOMELAB_ADOPTION_ROOT / HOMELAB_MANAGED_ROOT. A blank root
+  # is left as it is.
   defp save_storage_root(key, name, params, socket) do
     root = String.trim(params[key] || "")
 
@@ -1052,7 +1110,6 @@ defmodule HomelabWeb.SettingsLive do
 
       String.starts_with?(root, "/") ->
         Settings.set(key, root, category: "infrastructure")
-        Application.put_env(:homelab, String.to_existing_atom(key), root)
         {:ok, storage_roots_saved(socket)}
 
       true ->
@@ -1587,6 +1644,7 @@ defmodule HomelabWeb.SettingsLive do
       general_form={@general_form}
       instance_name={shown(@settings_params, "general", "instance_name", @instance_name)}
       base_domain={shown(@settings_params, "general", "base_domain", @base_domain)}
+      base_domain_error={@base_domain_error}
       wildcard_domains={shown(@settings_params, "general", "wildcard_domains", @wildcard_domains)}
       tls_enforced?={@tls_enforced?}
     />
@@ -1617,15 +1675,31 @@ defmodule HomelabWeb.SettingsLive do
     end
   end
 
+  # `verify_issuer/1` passes an empty issuer because saving one turns enforcement off. A
+  # test of one has nothing to discover, so it is not a success.
+  defp oidc_check(""), do: %{ok?: false, message: "Enter an issuer URL to test."}
+
+  defp oidc_check(issuer) do
+    case verify_issuer(issuer) do
+      :ok -> %{ok?: true, message: "Discovery succeeded — the provider is reachable."}
+      {:error, message} -> %{ok?: false, message: message}
+    end
+  end
+
   # Clearing the issuer turns enforcement OFF, which is a legitimate thing to do -- it is
   # how you get back to no-auth -- so an empty issuer passes.
   defp verify_issuer(""), do: :ok
   defp verify_issuer(nil), do: :ok
 
+  # Sign-in is the authorization code flow, so an issuer whose document rules it out
+  # fails here as if discovery had.
   defp verify_issuer(issuer) do
-    case Homelab.Auth.OidcDiscovery.discover(issuer) do
-      {:ok, _discovery} ->
+    case discover_code_flow(issuer) do
+      :ok ->
         :ok
+
+      {:error, {:code_flow_unsupported, reason}} ->
+        {:error, reason}
 
       {:error, {:http_error, status}} ->
         {:error,
@@ -1638,6 +1712,12 @@ defmodule HomelabWeb.SettingsLive do
 
       {:error, reason} ->
         {:error, "Discovery failed: #{inspect(reason)}"}
+    end
+  end
+
+  defp discover_code_flow(issuer) do
+    with {:ok, discovery} <- OidcDiscovery.discover(issuer) do
+      OidcDiscovery.check_code_flow(discovery)
     end
   end
 

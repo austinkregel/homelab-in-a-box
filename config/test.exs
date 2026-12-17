@@ -87,6 +87,11 @@ config :homelab,
   # they did with no daemon. Docker-focused tests opt in per process with
   # `Process.put(:docker_client, Homelab.Mocks.DockerClient)`.
   docker_client: Homelab.Docker.UnavailableClient,
+  # As if the container were started with HOMELAB_BASE_DOMAIN=homelab.local (what
+  # config/runtime.exs stores it as): the app refuses to start with no base domain, and
+  # a saved `base_domain` Setting still wins over this. Tests of the unconfigured case
+  # delete it.
+  env_base_domain: "homelab.local",
   # Never open a real TLS connection from a test that merely mounts a page.
   tls_probe: Homelab.Networking.TlsProbeStub,
   # Nor a real DNS query: the ACME gate asks whether the base domain resolves on every

@@ -29,16 +29,20 @@ defmodule HomelabWeb.AuthController do
         |> redirect(to: "/setup")
       end
     else
-      case OidcDiscovery.discover(issuer) do
-        {:ok, discovery} ->
-          state = Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
-          redirect_uri = Phoenix.VerifiedRoutes.unverified_url(conn, "/auth/oidc/callback")
+      # An issuer that cannot do the code flow answers the callback with an error and no
+      # code, and the callback's redirect to "/" comes straight back here: a loop with no
+      # message. So it is treated like an issuer that cannot be reached.
+      with {:ok, discovery} <- OidcDiscovery.discover(issuer),
+           :ok <- OidcDiscovery.check_code_flow(discovery) do
+        state = Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
+        redirect_uri = Phoenix.VerifiedRoutes.unverified_url(conn, "/auth/oidc/callback")
 
-          conn
-          |> put_session(:oidc_state, state)
-          |> redirect(
-            external: build_authorization_url(discovery, client_id, redirect_uri, state)
-          )
+        conn
+        |> put_session(:oidc_state, state)
+        |> redirect(external: build_authorization_url(discovery, client_id, redirect_uri, state))
+      else
+        {:error, {:code_flow_unsupported, reason}} ->
+          oidc_unavailable(conn, reason)
 
         {:error, _reason} ->
           # Provider unreachable. Redirecting to "/" would bounce straight back
@@ -152,9 +156,10 @@ defmodule HomelabWeb.AuthController do
     )
   end
 
-  # The OIDC provider is unreachable. If break-glass is configured, send the
-  # operator there (the only non-looping way back in); otherwise there is no way
-  # to authenticate, so surface that plainly instead of bouncing forever.
+  # The OIDC provider is unreachable, or cannot sign anyone in the way this app does. If
+  # break-glass is configured, send the operator there (the only non-looping way back
+  # in); otherwise there is no way to authenticate, so surface that plainly instead of
+  # bouncing forever.
   defp oidc_unavailable(conn, detail) do
     if BreakGlass.enabled?() do
       conn
@@ -165,7 +170,7 @@ defmodule HomelabWeb.AuthController do
       |> put_resp_content_type("text/plain")
       |> send_resp(
         503,
-        "OIDC provider is unreachable (#{detail}) and break-glass is not configured. " <>
+        "OIDC provider is unavailable (#{detail}) and break-glass is not configured. " <>
           "Set HOMELAB_BREAKGLASS_TOKEN to recover access."
       )
     end

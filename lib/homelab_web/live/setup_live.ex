@@ -7,6 +7,7 @@ defmodule HomelabWeb.SetupLive do
   alias Homelab.Settings
   alias Homelab.Auth.OidcDiscovery
   alias Homelab.Docker.Client, as: DockerClient
+  alias Homelab.Networking.Hostname
   alias Homelab.Tenants
   alias Homelab.Tenants.Tenant
 
@@ -148,19 +149,32 @@ defmodule HomelabWeb.SetupLive do
 
   @impl true
   # Step 1: Welcome
+  # The base domain is stored the way `Hostname` normalizes it, and a value that is not a
+  # hostname keeps the wizard on this step with an error on the field.
   def handle_event(
         "save_step_1",
-        %{"step1" => %{"instance_name" => name, "base_domain" => domain}},
+        %{"step1" => %{"instance_name" => name, "base_domain" => domain} = params},
         socket
       ) do
-    Settings.set("instance_name", name)
-    Settings.set("base_domain", domain)
+    if Hostname.valid?(domain) do
+      domain = Hostname.normalize(domain)
+      Settings.set("instance_name", name)
+      Settings.set("base_domain", domain)
 
-    {:noreply,
-     socket
-     |> assign(:instance_name, name)
-     |> assign(:base_domain, domain)
-     |> push_patch(to: ~p"/setup?step=2")}
+      {:noreply,
+       socket
+       |> assign(:instance_name, name)
+       |> assign(:base_domain, domain)
+       |> push_patch(to: ~p"/setup?step=2")}
+    else
+      # String-keyed, as the template reads the field: `@step1_form["base_domain"]`.
+      errors = [
+        {"base_domain",
+         {"Enter a hostname with at least two labels, such as lab.example.com.", []}}
+      ]
+
+      {:noreply, assign(socket, :step1_form, to_form(params, as: :step1, errors: errors))}
+    end
   end
 
   def handle_event("validate_step_1", %{"step1" => params}, socket) do

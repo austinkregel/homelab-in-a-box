@@ -29,12 +29,19 @@ defmodule Homelab.Infrastructure.Registry do
 
   @doc """
   Provisions (or re-provisions) the read-write registry: generates the htpasswd
-  file from the stored credentials, creates the container, uploads the auth file,
-  starts it, wires Traefik, and best-effort creates the DNS record.
+  file from `credentials` (the stored ones by default), creates the container,
+  uploads the auth file, starts it, wires Traefik, and best-effort creates the DNS
+  record.
+
+  The registry reads its htpasswd only from the file uploaded here, so new
+  credentials take effect only through this.
   """
-  def ensure_registry do
-    case Config.registry_credentials() do
-      {username, password} ->
+  @spec ensure_registry({String.t() | nil, String.t() | nil} | nil) ::
+          {:ok, :started} | {:error, term()}
+  def ensure_registry(credentials \\ Config.registry_credentials()) do
+    case credentials do
+      {username, password}
+      when is_binary(username) and username != "" and is_binary(password) and password != "" ->
         with :ok <- Infrastructure.ensure_internal_network(),
              {:ok, htpasswd} <- Htpasswd.generate(username, password),
              :ok <- recreate_registry(htpasswd) do
@@ -43,7 +50,7 @@ defmodule Homelab.Infrastructure.Registry do
           {:ok, :started}
         end
 
-      nil ->
+      _missing ->
         {:error, :missing_credentials}
     end
   end
@@ -92,22 +99,34 @@ defmodule Homelab.Infrastructure.Registry do
   mirror that is already gone counts as removed.
   """
   @spec remove_proxy() :: :ok | {:error, term()}
-  def remove_proxy do
-    case Client.delete("/containers/#{@proxy_name}?force=true") do
+  def remove_proxy, do: remove_container(@proxy_name)
+
+  @doc """
+  Stops and removes both registry containers (does not delete data volumes). Both
+  removals are attempted; a container that is already gone counts as removed.
+
+  Returns `{:error, {container_name, reason}}` for the first container that could not
+  be removed.
+  """
+  @spec teardown() :: :ok | {:error, {String.t(), term()}}
+  def teardown do
+    [@registry_name, @proxy_name]
+    |> Enum.map(fn name -> {name, remove_container(name)} end)
+    |> Enum.find_value(:ok, fn
+      {_name, :ok} -> nil
+      {name, {:error, reason}} -> {:error, {name, reason}}
+    end)
+  end
+
+  # --- internals ---
+
+  defp remove_container(name) do
+    case Client.delete("/containers/#{name}?force=true") do
       {:ok, _} -> :ok
       {:error, {:not_found, _}} -> :ok
       {:error, reason} -> {:error, reason}
     end
   end
-
-  @doc "Stops and removes both registry containers (does not delete data volumes)."
-  def teardown do
-    _ = Client.delete("/containers/#{@registry_name}?force=true")
-    _ = Client.delete("/containers/#{@proxy_name}?force=true")
-    :ok
-  end
-
-  # --- internals ---
 
   # Recreate the RW registry: create (not started) → upload htpasswd → start.
   defp recreate_registry(htpasswd) do
