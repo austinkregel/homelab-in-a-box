@@ -308,10 +308,10 @@ defmodule HomelabWeb.SettingsLiveTest do
 
     test "switch to infrastructure section", %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/settings")
-      html = render_click(view, "switch_section", %{"section" => "infrastructure"})
-      assert html =~ "Docker Connection"
-      assert html =~ "Container Orchestrator"
-      assert html =~ "Reverse Proxy"
+      render_click(view, "switch_section", %{"section" => "infrastructure"})
+      assert has_element?(view, "#infra-docker-connection h2", "Docker connection")
+      assert has_element?(view, "#infra-orchestrator", "Container orchestrator")
+      assert has_element?(view, "#infra-gateway", "Reverse proxy")
     end
 
     test "switch to dns section", %{conn: conn} do
@@ -688,9 +688,9 @@ defmodule HomelabWeb.SettingsLiveTest do
 
     test "renders an empty orphan panel when the reconciler is not running", %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/settings")
-      html = render_click(view, "switch_section", %{"section" => "infrastructure"})
+      render_click(view, "switch_section", %{"section" => "infrastructure"})
       # No orphan rows, no crash — list_orphans/0 returns [] when not running.
-      refute html =~ "Orphaned containers"
+      refute has_element?(view, "#orphans")
     end
   end
 
@@ -1582,7 +1582,7 @@ defmodule HomelabWeb.SettingsLiveTest do
 
       # Honesty: no fabricated editable settings, and it says where the real ones live.
       assert html =~ "daemon.json"
-      assert html =~ "Live restore: off"
+      assert has_element?(view, "#daemon-live-restore-state", "Off")
       refute has_element?(view, "#swarm-settings")
       refute html =~ "Swarm cluster"
     end

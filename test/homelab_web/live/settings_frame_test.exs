@@ -183,12 +183,12 @@ defmodule HomelabWeb.SettingsFrameTest do
       render_click(view, "switch_section", %{"section" => "infrastructure"})
 
       view
-      |> element("input[name='sweep_mode'][value='paused']")
+      |> element("button[phx-click='save_sweep_mode'][phx-value-mode='paused']")
       |> render_click()
 
       assert Settings.get("reconciler_sweep_mode") == "paused"
-      assert has_element?(view, "input[name='sweep_mode'][value='paused'][checked]")
-      refute has_element?(view, "#settings-form input[name='sweep_mode']")
+      assert has_element?(view, "#sweep-mode-paused[aria-pressed='true']")
+      refute has_element?(view, "#settings-form button[phx-click='save_sweep_mode']")
       refute has_element?(view, "#settings-savebar")
     end
 
