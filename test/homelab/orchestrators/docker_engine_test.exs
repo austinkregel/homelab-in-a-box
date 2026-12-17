@@ -479,6 +479,11 @@ defmodule Homelab.Orchestrators.DockerEngineTest do
         end
       end)
 
+      # The container never started, so it is removed.
+      expect(Homelab.Mocks.DockerClient, :delete, fn "/containers/cid?force=true", _opts ->
+        {:ok, %{}}
+      end)
+
       spec = base_spec(%{routing_networks: ["homelab-iab-internal"]})
 
       assert {:error, {:network_attach_failed, "homelab-iab-internal", _}} =
@@ -1062,6 +1067,11 @@ defmodule Homelab.Orchestrators.DockerEngineTest do
         end
       end)
 
+      # The container never started, so it is removed.
+      expect(Homelab.Mocks.DockerClient, :delete, fn "/containers/cid?force=true", _opts ->
+        {:ok, %{}}
+      end)
+
       spec = base_spec(%{routing_networks: ["homelab-iab-internal"]})
 
       assert {:error, {:network_attach_failed, "homelab-iab-internal", :network_gone}} =
@@ -1084,6 +1094,11 @@ defmodule Homelab.Orchestrators.DockerEngineTest do
           String.ends_with?(path, "/connect") -> {:error, :boom}
           true -> {:ok, %{}}
         end
+      end)
+
+      # The container never started, so it is removed.
+      expect(Homelab.Mocks.DockerClient, :delete, fn "/containers/cid?force=true", _opts ->
+        {:ok, %{}}
       end)
 
       spec = base_spec(%{bridge_networks: ["shared_net"]})
@@ -1628,6 +1643,11 @@ defmodule Homelab.Orchestrators.DockerEngineTest do
           String.ends_with?(path, "/start") -> {:error, {:http_error, 500, %{}}}
           true -> {:ok, %{}}
         end
+      end)
+
+      # The container never started, so it is removed.
+      expect(Homelab.Mocks.DockerClient, :delete, fn "/containers/cid?force=true", _opts ->
+        {:ok, %{}}
       end)
 
       assert {:error, {:http_error, 500, %{}}} = DockerEngine.deploy(base_spec())
