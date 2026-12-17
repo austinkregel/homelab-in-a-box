@@ -196,7 +196,7 @@ defmodule HomelabWeb.SettingsLive.DnsSection do
           <.setting_row
             id="setting-dns-acme-email"
             label="ACME email"
-            help="Let's Encrypt registers the certificate account with this address."
+            help="Let's Encrypt registers the certificate account with this address. An account Traefik already holds keeps the address it was registered with."
           >
             <input
               type="email"

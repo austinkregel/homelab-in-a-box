@@ -14,6 +14,9 @@ defmodule Homelab.Infrastructure.AcmeEmailTest do
 
   setup :verify_on_exit!
 
+  @env ["CF_DNS_API_TOKEN=cf-token-xyz"]
+  @acme_archive "/containers/homelab-traefik/archive?path=%2Fletsencrypt%2Facme.json"
+
   setup do
     Process.put(:docker_client, Homelab.Mocks.DockerClient)
 
@@ -128,6 +131,155 @@ defmodule Homelab.Infrastructure.AcmeEmailTest do
     end
   end
 
+  # An install from before the setting: Traefik registered its account as admin@<base
+  # domain> and keeps that account (Traefik reuses a stored account that has an email).
+  describe "ensure_traefik/0 on an install whose Traefik already holds an account" do
+    setup do
+      {:ok, _} = Infrastructure.put_acme_email("admin@lab.example.com")
+      {running_cmd, _log} = with_log(&created_traefik_cmd/0)
+      :ok = forget_acme_email()
+
+      {:ok, running_cmd: running_cmd}
+    end
+
+    test "adopts the account's address, records it, and leaves the proxy running", %{
+      running_cmd: running_cmd
+    } do
+      stub_running_traefik(running_cmd, @env, {:ok, acme_tar(store("admin@lab.example.com"))})
+      stub_no_recreate()
+
+      assert {:ok, :already_running} = Infrastructure.ensure_traefik()
+
+      assert_received :acme_json_read
+      assert Infrastructure.acme_email() == "admin@lab.example.com"
+      assert Settings.get(Infrastructure.acme_email_setting()) == "admin@lab.example.com"
+      refute_received {:deleted, _}
+
+      assert Enum.any?(
+               Homelab.Services.ActivityLog.recent(),
+               &(&1.message =~ "Adopted admin@lab.example.com as the ACME email")
+             )
+    end
+
+    test "an operator's later address replaces it, and the account is not read again", %{
+      running_cmd: running_cmd
+    } do
+      stub_running_traefik(running_cmd, @env, {:ok, acme_tar(store("admin@lab.example.com"))})
+      stub_no_recreate()
+      {:ok, :already_running} = Infrastructure.ensure_traefik()
+      assert_received :acme_json_read
+
+      {:ok, _} = Infrastructure.put_acme_email("ops@example.com")
+
+      test_pid = self()
+
+      stub(Homelab.Mocks.DockerClient, :delete, fn path, _opts ->
+        send(test_pid, {:deleted, path})
+        {:ok, %{}}
+      end)
+
+      stub_create(test_pid)
+
+      Infrastructure.ensure_traefik()
+
+      refute_received :acme_json_read
+      assert Infrastructure.acme_email() == "ops@example.com"
+      assert_received {:deleted, "/containers/homelab-traefik?force=true"}
+      assert_received {:create, body}
+      assert "--certificatesresolvers.letsencrypt.acme.email=ops@example.com" in body["Cmd"]
+    end
+
+    test "an account Traefik registered with no contact has nothing to adopt", %{
+      running_cmd: running_cmd
+    } do
+      stub_running_traefik(running_cmd, @env, {:ok, acme_tar(store(""))})
+      stub_no_recreate()
+
+      {_result, _log} = with_log(&Infrastructure.ensure_traefik/0)
+
+      assert_received :acme_json_read
+      assert Infrastructure.acme_email() == nil
+    end
+
+    test "an empty acme.json has nothing to adopt", %{running_cmd: running_cmd} do
+      stub_running_traefik(running_cmd, @env, {:ok, acme_tar("")})
+      stub_no_recreate()
+
+      {_result, _log} = with_log(&Infrastructure.ensure_traefik/0)
+
+      assert Infrastructure.acme_email() == nil
+    end
+
+    test "an acme.json Docker cannot hand over fails the ensure with a named error", %{
+      running_cmd: running_cmd
+    } do
+      stub_running_traefik(running_cmd, @env, {:error, {:connection_error, :econnrefused}})
+      stub_no_recreate()
+
+      assert {:error, {:acme_account_unreadable, {:connection_error, :econnrefused}}} =
+               Infrastructure.ensure_traefik()
+
+      assert Infrastructure.acme_email() == nil
+      refute_received {:deleted, _}
+      refute_received {:create, _}
+    end
+
+    test "an acme.json that is not JSON fails the ensure with a named error", %{
+      running_cmd: running_cmd
+    } do
+      stub_running_traefik(running_cmd, @env, {:ok, acme_tar("{not json")})
+      stub_no_recreate()
+
+      assert {:error, {:acme_account_unparseable, %Jason.DecodeError{}}} =
+               Infrastructure.ensure_traefik()
+
+      assert Infrastructure.acme_email() == nil
+      refute_received {:create, _}
+    end
+
+    test "an archive that is not a tar fails the ensure with a named error", %{
+      running_cmd: running_cmd
+    } do
+      stub_running_traefik(running_cmd, @env, {:ok, "definitely not a tar archive"})
+      stub_no_recreate()
+
+      assert {:error, {:acme_account_unparseable, _reason}} = Infrastructure.ensure_traefik()
+      assert Infrastructure.acme_email() == nil
+    end
+
+    test "an account address the setting would refuse fails with a named error", %{
+      running_cmd: running_cmd
+    } do
+      stub_running_traefik(running_cmd, @env, {:ok, acme_tar(store("admin@localhost"))})
+      stub_no_recreate()
+
+      assert {:error, {:acme_account_email_invalid, "admin@localhost"}} =
+               Infrastructure.ensure_traefik()
+
+      assert Infrastructure.acme_email() == nil
+    end
+  end
+
+  describe "ensure_traefik/0 on an install with no account" do
+    test "no Traefik container: nothing to adopt, and ACME stays held back" do
+      {cmd, _log} = with_log(&created_traefik_cmd/0)
+
+      assert Infrastructure.acme_email() == nil
+      refute Enum.any?(cmd, &String.contains?(&1, "acme.email"))
+    end
+
+    test "a Traefik with no acme.json: nothing to adopt, and ACME stays held back" do
+      {running_cmd, _log} = with_log(&created_traefik_cmd/0)
+      stub_running_traefik(running_cmd, @env, {:error, {:not_found, %{"message" => "no file"}}})
+      stub_no_recreate()
+
+      assert {{:ok, :already_running}, _log} = with_log(&Infrastructure.ensure_traefik/0)
+
+      assert_received :acme_json_read
+      assert Infrastructure.acme_email() == nil
+    end
+  end
+
   describe "self_ingress_yaml/2" do
     test "has no TLS router while no email is set and HTTPS is not enforced" do
       {yaml, _log} =
@@ -146,10 +298,67 @@ defmodule Homelab.Infrastructure.AcmeEmailTest do
     end
   end
 
-  defp stub_running_traefik(cmd, env) do
+  defp forget_acme_email do
+    key = Infrastructure.acme_email_setting()
+    Settings.delete(key)
+    Settings.evict(key)
+  end
+
+  # Traefik's store: resolver name -> account and certificates.
+  defp store(email) do
+    Jason.encode!(%{
+      "letsencrypt" => %{
+        "Account" => %{
+          "Email" => email,
+          "Registration" => %{
+            "body" => %{"status" => "valid"},
+            "uri" => "https://acme-v02.api.letsencrypt.org/acme/acct/1"
+          },
+          "PrivateKey" => "key"
+        },
+        "Certificates" => []
+      }
+    })
+  end
+
+  # What the daemon's archive endpoint returns: a tar holding the one file.
+  defp acme_tar(contents) do
+    dir = Path.join(System.tmp_dir!(), "acme-email-test-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    file = Path.join(dir, "acme.json")
+    tar = Path.join(dir, "acme.tar")
+
+    try do
+      File.write!(file, contents)
+      :ok = :erl_tar.create(String.to_charlist(tar), [{~c"acme.json", String.to_charlist(file)}])
+      File.read!(tar)
+    after
+      File.rm_rf!(dir)
+    end
+  end
+
+  defp stub_no_recreate do
+    test_pid = self()
+
+    stub(Homelab.Mocks.DockerClient, :delete, fn path, _opts ->
+      send(test_pid, {:deleted, path})
+      {:ok, %{}}
+    end)
+
+    stub_create(test_pid)
+  end
+
+  # A running Traefik with `cmd`, whose `acme.json` read answers `archive_reply`.
+  defp stub_running_traefik(cmd, env, archive_reply \\ {:error, {:not_found, %{}}}) do
+    test_pid = self()
+
     stub(Homelab.Mocks.DockerClient, :get, fn
       "/containers/homelab-traefik/json", _opts ->
         {:ok, %{"State" => %{"Running" => true}, "Config" => %{"Cmd" => cmd, "Env" => env}}}
+
+      @acme_archive, _opts ->
+        send(test_pid, :acme_json_read)
+        archive_reply
 
       _path, _opts ->
         {:error, {:not_found, %{}}}

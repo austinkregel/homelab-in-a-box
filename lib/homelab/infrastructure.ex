@@ -21,6 +21,10 @@ defmodule Homelab.Infrastructure do
   # makes the `hiab-hold@file` reference in the static config below read unambiguously.
   @hold_router "hiab-hold"
 
+  # Where Traefik keeps the `letsencrypt` resolver's account and certificates, inside its
+  # container (the `homelab-traefik-certs` volume is mounted at /letsencrypt).
+  @acme_storage "/letsencrypt/acme.json"
+
   @system_templates %{
     "traefik" => %{
       name: "Traefik",
@@ -97,7 +101,7 @@ defmodule Homelab.Infrastructure do
         "--entryPoints.websecure.http.middlewares=#{@hold_router}@file",
         # ACME challenge flags (DNS-01 + provider) are injected at provision time
         # by `ensure_traefik/0` from the operator-supplied DNS API token.
-        "--certificatesresolvers.letsencrypt.acme.storage=/letsencrypt/acme.json",
+        "--certificatesresolvers.letsencrypt.acme.storage=#{@acme_storage}",
         "--metrics.prometheus=true",
         "--metrics.prometheus.addRoutersLabels=true",
         "--metrics.prometheus.addServicesLabels=true"
@@ -800,6 +804,128 @@ defmodule Homelab.Infrastructure do
     end
   end
 
+  @doc """
+  Saves, as the ACME email, the address of the Let's Encrypt account Traefik already
+  holds, when no ACME email is set. A no-op once one is set, so an address the operator
+  saves is never replaced.
+
+  An install from before the setting existed registered its account as whatever HIAB
+  passed in `acme.email` at the time — `admin@<base domain>` unless the setting had been
+  written by hand. Traefik keeps using that stored account whatever the flag says later:
+  it builds a new account only when the stored one has no email
+  (`pkg/provider/acme/provider.go`, `initAccount`). So the stored account, not the flag,
+  is what such an install is registered as, and adopting it keeps the install requesting
+  and renewing certificates across the upgrade instead of holding them back.
+
+  An install with no stored account, or one Traefik registered with no contact, has
+  nothing to adopt and stays held back until the operator sets an address.
+
+  The adoption is logged and put on the activity feed. Returns `:ok`, or `{:error, reason}`
+  when the account exists but cannot be read (`registered_acme_email/0`) or the adopted
+  address cannot be saved.
+  """
+  @spec adopt_registered_acme_email() :: :ok | {:error, term()}
+  def adopt_registered_acme_email do
+    if acme_email(), do: :ok, else: adopt(registered_acme_email())
+  end
+
+  defp adopt({:ok, nil}), do: :ok
+
+  defp adopt({:ok, email}) do
+    case put_acme_email(email) do
+      {:ok, saved} ->
+        message =
+          "Adopted #{saved} as the ACME email: Traefik's existing Let's Encrypt account " <>
+            "is registered with it (#{@acme_storage})"
+
+        Logger.info("Infrastructure: #{message}")
+        Homelab.Services.ActivityLog.info("infrastructure", message, %{email: saved})
+        :ok
+
+      {:error, reason} ->
+        {:error, {:acme_email_adoption_failed, email, reason}}
+    end
+  end
+
+  defp adopt({:error, _reason} = error), do: error
+
+  @doc """
+  The email of the Let's Encrypt account Traefik holds for the `letsencrypt` resolver,
+  read from `#{@acme_storage}` in the `homelab-traefik` container. Traefik's store is a
+  JSON object keyed by resolver name, each `{"Account": {"Email": ...}, "Certificates":
+  [...]}` (`pkg/provider/acme/local_store.go`, `account.go`).
+
+    * `{:ok, email}` — an account registered with that address.
+    * `{:ok, nil}` — no account to adopt: no Traefik container, no file, an empty file,
+      no `letsencrypt` entry, or an account with no email.
+    * `{:error, {:acme_account_unreadable, reason}}` — Docker could not hand the file over.
+    * `{:error, {:acme_account_unparseable, reason}}` — the file is not a tar of one
+      JSON object in Traefik's shape.
+    * `{:error, {:acme_account_email_invalid, email}}` — the account's address is not one
+      `put_acme_email/1` would accept.
+  """
+  @spec registered_acme_email() :: {:ok, String.t() | nil} | {:error, term()}
+  def registered_acme_email do
+    path = "/containers/homelab-traefik/archive?path=#{URI.encode_www_form(@acme_storage)}"
+
+    case Client.get(path) do
+      {:ok, tar} when is_binary(tar) -> account_email(tar)
+      {:ok, other} -> {:error, {:acme_account_unparseable, {:not_a_tar, other}}}
+      {:error, {:not_found, _body}} -> {:ok, nil}
+      {:error, reason} -> {:error, {:acme_account_unreadable, reason}}
+    end
+  end
+
+  defp account_email(tar) do
+    with {:ok, json} <- untar_one(tar),
+         {:ok, store} <- decode_store(json) do
+      case store |> Map.get("letsencrypt") |> stored_email() do
+        {:ok, nil} ->
+          {:ok, nil}
+
+        {:ok, email} ->
+          if valid_acme_email?(email),
+            do: {:ok, email},
+            else: {:error, {:acme_account_email_invalid, email}}
+
+        :error ->
+          {:error, {:acme_account_unparseable, {:unexpected_shape, store}}}
+      end
+    end
+  end
+
+  defp untar_one(tar) do
+    case :erl_tar.extract({:binary, tar}, [:memory]) do
+      {:ok, [{_name, contents}]} -> {:ok, contents}
+      {:ok, entries} -> {:error, {:acme_account_unparseable, {:entries, length(entries)}}}
+      {:error, reason} -> {:error, {:acme_account_unparseable, reason}}
+    end
+  end
+
+  # Traefik leaves the file empty until it first saves something.
+  defp decode_store(json) do
+    if String.trim(json) == "" do
+      {:ok, %{}}
+    else
+      case Jason.decode(json) do
+        {:ok, store} when is_map(store) -> {:ok, store}
+        {:ok, other} -> {:error, {:acme_account_unparseable, {:unexpected_shape, other}}}
+        {:error, error} -> {:error, {:acme_account_unparseable, error}}
+      end
+    end
+  end
+
+  defp stored_email(nil), do: {:ok, nil}
+  defp stored_email(%{"Account" => nil}), do: {:ok, nil}
+  defp stored_email(%{"Account" => %{"Email" => email}}) when email in [nil, ""], do: {:ok, nil}
+  defp stored_email(%{"Account" => %{"Email" => email}}) when is_binary(email), do: {:ok, email}
+
+  defp stored_email(%{"Account" => %{} = account}) when not is_map_key(account, "Email"),
+    do: {:ok, nil}
+
+  defp stored_email(%{} = resolver) when not is_map_key(resolver, "Account"), do: {:ok, nil}
+  defp stored_email(_other), do: :error
+
   @email_local_part ~r/^[^\s@,;:<>()\[\]"\\]+$/
 
   defp valid_acme_email?(email) do
@@ -911,21 +1037,30 @@ defmodule Homelab.Infrastructure do
   defp build_traefik_template do
     case dns_api_token() do
       token when is_binary(token) and token != "" ->
-        # Both of these are additive, and that is load-bearing. `traefik_config_drifted?/2`
-        # is `desired ⊄ actual`, so a template that GAINS flags forces the recreate that
-        # applies them, while one that loses them is still a subset and leaves the running
-        # proxy alone. Every transition here is therefore one-way — ACME off→on, redirect
-        # off→on — and an install that already enforces HTTPS is never walked backwards
-        # into plain HTTP by this code.
-        acme_cmd = if acme_ready?(), do: acme_cmd(acme_email()), else: []
+        # Before `acme_ready?/0` reads the email, so an install whose Traefik already
+        # holds a Let's Encrypt account keeps its resolver instead of being held back.
+        # An account that cannot be read stops the build here, leaving the running proxy
+        # as it is.
+        with :ok <- adopt_registered_acme_email() do
+          # Both of these are additive, and that is load-bearing.
+          # `traefik_config_drifted?/2` is `desired ⊄ actual`, so a template that GAINS
+          # flags forces the recreate that applies them, while one that loses them is
+          # still a subset and leaves the running proxy alone. Every transition here is
+          # therefore one-way — ACME off→on, redirect off→on — and an install that
+          # already enforces HTTPS is never walked backwards into plain HTTP by this code.
+          acme_cmd = if acme_ready?(), do: acme_cmd(acme_email()), else: []
 
-        template =
-          @system_templates
-          |> Map.fetch!("traefik")
-          |> Map.update!(:command, &(&1 ++ acme_cmd ++ redirect_cmd() ++ swarm_provider_cmd()))
-          |> Map.put(:env, ["CF_DNS_API_TOKEN=#{token}"])
+          template =
+            @system_templates
+            |> Map.fetch!("traefik")
+            |> Map.update!(
+              :command,
+              &(&1 ++ acme_cmd ++ redirect_cmd() ++ swarm_provider_cmd())
+            )
+            |> Map.put(:env, ["CF_DNS_API_TOKEN=#{token}"])
 
-        {:ok, template}
+          {:ok, template}
+        end
 
       _ ->
         # WARN, not error. A LAN-only install with no DNS token is a supported

@@ -769,8 +769,10 @@ defmodule HomelabWeb.DomainsLive do
 
   defp domains_tab(assigns) do
     ~H"""
-    <%!-- `Infrastructure.acme_ready?/0` holds the ACME resolver back without an email,
-          so no name here gets a certificate until one is set. --%>
+    <%!-- `Infrastructure.acme_ready?/0` holds the ACME resolver back without an email.
+          An install whose Traefik already holds an account has its address adopted
+          (`adopt_registered_acme_email/0`), so this shows only where no name gets a
+          certificate until the operator sets one. --%>
     <.notice
       :if={!@acme_email_set?}
       id="acme-email-missing"
