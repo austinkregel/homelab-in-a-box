@@ -1,72 +1,54 @@
 defmodule Homelab.Infrastructure.GpuFacts do
   @moduledoc """
-  What the daemon (or the cluster) can ACTUALLY do with a GPU, read from
-  `GET /info` and `GET /nodes` — as opposed to what a deployment's config claims
-  it wants.
+  What a swarm can ACTUALLY do with a GPU, read from `GET /nodes`, as opposed to
+  what a deployment's config claims it wants.
 
   This module exists because of one specific failure: under Swarm, a GPU request
   the cluster cannot satisfy **does not error**. Reserve a generic resource no
   node advertises and the task sits `pending` forever, with an empty error field
-  and a service that looks deployed. Get the resource kind right but leave the
-  vendor runtime off `default-runtime` and the task *starts* — with no GPU inside,
-  which surfaces hours later as an inference error in someone else's logs.
+  and a service that looks deployed. That is a fact about the nodes' `daemon.json`,
+  which is not writable through any API, so we read what the nodes advertise and
+  refuse the deploy rather than let the operator watch a task hang.
 
-  Neither is discoverable from the deployment's own config: both are facts about
-  the host's `daemon.json`, which is not writable through any API. So we read
-  them and refuse the deploy, rather than letting the operator watch a task hang.
+  Docker Engine needs no such check: a GPU request the daemon cannot meet fails at
+  container start with the daemon's own reason (`could not select device driver
+  "nvidia" with capabilities: [[gpu]]` without the NVIDIA runtime), and the deploy
+  fails with it.
   """
 
   alias Homelab.Docker.Client
-  alias Homelab.Deployments.GpuSpec
 
   @doc """
   The generic-resource kinds the swarm's nodes actually advertise, e.g.
-  `["NVIDIA-GPU"]`. `[]` means no node offers a GPU — which is also the answer on
-  a daemon with no GPU configured, and is exactly what makes a request unschedulable.
+  `["NVIDIA-GPU"]`. `{:ok, []}` means the nodes were read and none offers a GPU,
+  which is exactly what makes a request unschedulable.
+
+  `{:error, reason}` means the nodes could not be read: the daemon's reason, or
+  `{:unexpected_nodes_body, body}` when `/nodes` answered with something that is not
+  a list of nodes.
   """
   def advertised_kinds do
     case Client.get("/nodes") do
       {:ok, nodes} when is_list(nodes) ->
-        kinds =
-          nodes
-          |> Enum.flat_map(&node_generic_resources/1)
-          |> Enum.map(&resource_kind/1)
-          |> Enum.reject(&is_nil/1)
-          |> Enum.uniq()
+        if Enum.all?(nodes, &is_map/1),
+          do: {:ok, kinds_of(nodes)},
+          else: {:error, {:unexpected_nodes_body, nodes}}
 
-        {:ok, kinds}
-
-      {:ok, _other} ->
-        {:ok, []}
+      {:ok, other} ->
+        {:error, {:unexpected_nodes_body, other}}
 
       {:error, reason} ->
         {:error, reason}
     end
   end
 
-  @doc """
-  The runtimes the daemon knows about and which one it uses by default, e.g.
-  `%{runtimes: ["runc", "nvidia"], default_runtime: "nvidia"}`.
-
-  `default_runtime` is the load-bearing one under Swarm: a service cannot ask for a
-  runtime, so the vendor hook only runs if it is the node's DEFAULT.
-  """
-  def runtimes do
-    case Client.get("/info") do
-      {:ok, info} when is_map(info) -> {:ok, extract_runtimes(info)}
-      {:error, reason} -> {:error, reason}
-    end
+  defp kinds_of(nodes) do
+    nodes
+    |> Enum.flat_map(&node_generic_resources/1)
+    |> Enum.map(&resource_kind/1)
+    |> Enum.reject(&is_nil/1)
+    |> Enum.uniq()
   end
-
-  @doc "Pure projection of a `/info` body, so the mapping is testable without a daemon."
-  def extract_runtimes(info) when is_map(info) do
-    %{
-      runtimes: info |> Map.get("Runtimes", %{}) |> Map.keys() |> Enum.sort(),
-      default_runtime: Map.get(info, "DefaultRuntime")
-    }
-  end
-
-  def extract_runtimes(_info), do: %{runtimes: [], default_runtime: nil}
 
   @doc """
   Checks a GPU request against the SWARM cluster before we deploy it.
@@ -93,63 +75,6 @@ defmodule Homelab.Infrastructure.GpuFacts do
       {:error, reason} ->
         {:error, {:gpu_check_failed, reason}}
     end
-  end
-
-  @doc """
-  Checks a GPU request against a single-daemon (non-Swarm) Engine.
-
-  NVIDIA needs the container toolkit registered as a runtime; without it,
-  `DeviceRequests` fails with a driver error that reads like a bug in us.
-
-  AMD is deliberately NOT preflighted: it passes `/dev/kfd` + `/dev/dri` directly,
-  and if those do not exist the daemon says so plainly. There is nothing we could
-  add by guessing at host device nodes we cannot see from inside a container.
-  """
-  def preflight_engine(nil), do: :ok
-
-  def preflight_engine(%{vendor: "nvidia"}) do
-    case runtimes() do
-      {:ok, %{runtimes: runtimes}} ->
-        if "nvidia" in runtimes,
-          do: :ok,
-          else: {:error, no_nvidia_runtime_message()}
-
-      {:error, _reason} ->
-        :ok
-    end
-  end
-
-  def preflight_engine(%{vendor: _other}), do: :ok
-
-  @doc """
-  Everything the Infrastructure tab needs to tell an operator whether this box can
-  run a GPU workload, and what is missing if it cannot.
-  """
-  def capabilities do
-    runtime_facts =
-      case runtimes() do
-        {:ok, facts} -> facts
-        {:error, _} -> %{runtimes: [], default_runtime: nil}
-      end
-
-    kinds =
-      case advertised_kinds() do
-        {:ok, kinds} -> kinds
-        {:error, _} -> []
-      end
-
-    vendor_runtimes = Enum.filter(runtime_facts.runtimes, &(&1 in GpuSpec.vendors()))
-
-    %{
-      runtimes: runtime_facts.runtimes,
-      default_runtime: runtime_facts.default_runtime,
-      vendor_runtimes: vendor_runtimes,
-      advertised_kinds: kinds,
-      # Under Swarm the hook only runs if it is the DEFAULT runtime -- a service has
-      # no way to ask for one. A vendor runtime that is installed but not default is
-      # the subtlest of the failures here: the task schedules and starts, with no GPU.
-      default_runtime_is_vendor: runtime_facts.default_runtime in GpuSpec.vendors()
-    }
   end
 
   # --- messages -------------------------------------------------------------
@@ -190,16 +115,7 @@ defmodule Homelab.Infrastructure.GpuFacts do
     """
   end
 
-  defp no_nvidia_runtime_message do
-    """
-    This daemon has no "nvidia" runtime registered, so a GPU device request would be \
-    refused by the driver. Install the NVIDIA Container Toolkit on the host and \
-    register it (`nvidia-ctk runtime configure --runtime=docker`), then restart the \
-    daemon.\
-    """
-  end
-
-  defp node_generic_resources(node) when is_map(node) do
+  defp node_generic_resources(node) do
     node
     |> Map.get("Description", %{})
     |> Kernel.||(%{})
@@ -208,8 +124,6 @@ defmodule Homelab.Infrastructure.GpuFacts do
     |> Map.get("GenericResources", [])
     |> List.wrap()
   end
-
-  defp node_generic_resources(_node), do: []
 
   # A node advertises either a NAMED resource (a specific GPU, by uuid) or a DISCRETE
   # one (a count). Both carry the Kind, which is the only part we match on.
