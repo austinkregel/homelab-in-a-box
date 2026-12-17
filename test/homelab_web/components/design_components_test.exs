@@ -21,6 +21,25 @@ defmodule HomelabWeb.DesignComponentsTest do
     Jason.decode!(encoded)
   end
 
+  describe "slots that pass attributes through" do
+    # A slot that declares no attrs is still checked at compile time unless it opts out,
+    # so a caller passing `on_click`, `id` or `phx-value-*` fails `--warnings-as-errors`.
+    for {component, slot} <- [
+          context_bar: :crumb,
+          context_bar: :tab,
+          overflow_menu: :item,
+          segmented: :option
+        ] do
+      test "#{component} :#{slot} accepts any attribute" do
+        %{slots: slots} = HomelabWeb.DesignComponents.__components__()[unquote(component)]
+        declared = Enum.find(slots, &(&1.name == unquote(slot)))
+
+        assert declared.attrs == []
+        assert declared.validate_attrs == false
+      end
+    end
+  end
+
   describe "page_header" do
     test "renders the title, each fact and the actions" do
       assigns = %{}

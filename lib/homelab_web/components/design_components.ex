@@ -94,6 +94,7 @@ defmodule HomelabWeb.DesignComponents do
   attr :label, :string, default: nil, doc: "accessible name of the tab bar; defaults to `title`"
 
   slot :crumb,
+    validate_attrs: false,
     doc:
       "a link from the section down to the object, in order; takes `navigate`, `patch` or " <>
         "`href` and any other link attribute"
@@ -101,6 +102,7 @@ defmodule HomelabWeb.DesignComponents do
   slot :status, doc: "the object's status pill, after its name"
 
   slot :tab,
+    validate_attrs: false,
     doc:
       "one page of the object; takes `navigate`, `patch` or `href`, `current` (boolean) " <>
         "and any other link attribute such as `id`"
@@ -347,6 +349,7 @@ defmodule HomelabWeb.DesignComponents do
 
   slot :item,
     required: true,
+    validate_attrs: false,
     doc:
       "one action; takes `on_click` (required, event name or `%JS{}`), `icon`, `danger` " <>
         "(boolean) and any other button attribute such as `id` or `phx-value-*`"
@@ -1067,6 +1070,7 @@ defmodule HomelabWeb.DesignComponents do
 
   slot :option,
     required: true,
+    validate_attrs: false,
     doc: "one view; takes `selected` (boolean) and any other button attribute such as `phx-click`"
 
   def segmented(assigns) do
