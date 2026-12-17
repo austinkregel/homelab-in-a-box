@@ -807,7 +807,7 @@ defmodule HomelabWeb.DeploymentLiveTest do
     test "receiving metrics does not crash the view", %{conn: conn, deployment: dep} do
       {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}")
       send(view.pid, {:metrics, %{cpu: 25.0, memory: 512, containers: 3, traefik: %{}}})
-      Process.sleep(100)
+      _ = :sys.get_state(view.pid)
       html = render(view)
       assert html =~ dep.app_template.name
     end
@@ -2116,15 +2116,13 @@ defmodule HomelabWeb.DeploymentLiveTest do
     test "enables then disables follow logs", %{conn: conn, deployment: dep} do
       {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}")
       render_click(view, "switch_tab", %{"tab" => "logs"})
-      Process.sleep(100)
+      _ = :sys.get_state(view.pid)
 
       render_click(view, "toggle_follow_logs", %{})
-      Process.sleep(100)
       html = render(view)
       assert html =~ "Follow"
 
       render_click(view, "toggle_follow_logs", %{})
-      Process.sleep(100)
       html = render(view)
       assert html =~ "Follow"
     end
@@ -2137,9 +2135,9 @@ defmodule HomelabWeb.DeploymentLiveTest do
 
       {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}")
       render_click(view, "switch_tab", %{"tab" => "logs"})
-      Process.sleep(100)
+      _ = :sys.get_state(view.pid)
       render_click(view, "refresh_logs", %{})
-      Process.sleep(100)
+      _ = :sys.get_state(view.pid)
       html = render(view)
       assert html =~ "refreshed logs"
     end
@@ -2316,7 +2314,7 @@ defmodule HomelabWeb.DeploymentLiveTest do
     test "updates deployment when id matches", %{conn: conn, deployment: dep} do
       {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}")
       send(view.pid, {:deployment_status, dep.id, :running})
-      Process.sleep(100)
+      _ = :sys.get_state(view.pid)
       html = render(view)
       assert html =~ dep.app_template.name
     end
@@ -2324,7 +2322,7 @@ defmodule HomelabWeb.DeploymentLiveTest do
     test "ignores status update for different deployment id", %{conn: conn, deployment: dep} do
       {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}")
       send(view.pid, {:deployment_status, 99999, :stopped})
-      Process.sleep(100)
+      _ = :sys.get_state(view.pid)
       html = render(view)
       assert html =~ dep.app_template.name
       assert html =~ "Running"
@@ -2347,7 +2345,7 @@ defmodule HomelabWeb.DeploymentLiveTest do
 
       {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}")
       send(view.pid, :load_logs)
-      Process.sleep(100)
+      _ = :sys.get_state(view.pid)
       html = render(view)
       assert html =~ "pending" or html =~ "Pending" or html =~ "waiting"
     end
@@ -2367,7 +2365,7 @@ defmodule HomelabWeb.DeploymentLiveTest do
 
       {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}")
       render_click(view, "switch_tab", %{"tab" => "logs"})
-      Process.sleep(100)
+      _ = :sys.get_state(view.pid)
       html = render(view)
       assert html =~ "starting up" or html =~ "Container"
     end
@@ -2388,7 +2386,7 @@ defmodule HomelabWeb.DeploymentLiveTest do
 
       {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}")
       send(view.pid, :load_logs)
-      Process.sleep(100)
+      _ = :sys.get_state(view.pid)
       html = render(view)
       assert html =~ "OOM killed"
     end
@@ -2409,7 +2407,7 @@ defmodule HomelabWeb.DeploymentLiveTest do
 
       {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}")
       render_click(view, "switch_tab", %{"tab" => "logs"})
-      Process.sleep(100)
+      _ = :sys.get_state(view.pid)
       html = render(view)
       assert html =~ "No container" or html =~ "no container"
     end

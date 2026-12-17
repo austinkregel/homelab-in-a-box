@@ -9,6 +9,7 @@ defmodule Homelab.Backups do
   alias Homelab.Backups.BackupJob
   alias Homelab.Backups.Failure
   alias Homelab.Backups.TargetConfig
+  alias Homelab.Deployments.Deployment
   alias Homelab.Deployments.PermanentHome
   alias Homelab.Notifications
   alias Homelab.Repo
@@ -55,12 +56,17 @@ defmodule Homelab.Backups do
 
   @doc """
   What is actually in the backup repository, each snapshot marked with whether a
-  backup job still points at it.
+  deployment it belongs to still exists.
+
+  A snapshot belongs to the deployment of a backup job that recorded it, and to the
+  deployments of the service whose directory it archived, which its key names: a
+  backup writes its archive to `<template slug>/<timestamp>`. Deleting a job leaves its
+  snapshot with that service's deployments.
 
   A snapshot outlives the deployment that wrote it: `destroy_deployment/1` deletes
-  the `backup_jobs` rows by cascade and never touches the repository, and deleting
-  a single job says so in its own flash. `:orphaned` snapshots are what that leaves
-  behind — real data, still costing real space, that nothing else in the app can see.
+  the `backup_jobs` rows by cascade and never touches the repository. `:orphaned`
+  snapshots are what that leaves behind — real data, still costing real space, that no
+  deployment in the app can restore.
   """
   def repo_snapshots do
     # Reading the destination touches storage that may be absent, unmounted, or
@@ -79,19 +85,32 @@ defmodule Homelab.Backups do
   end
 
   defp mark_orphans(objects) do
-    known =
+    # A job's deployment exists while the job does: jobs are deleted with it by cascade.
+    recorded =
       BackupJob
+      |> where([b], not is_nil(b.archive_key))
+      |> select([b], b.archive_key)
       |> Repo.all()
-      |> Enum.map(& &1.archive_key)
-      |> Enum.reject(&is_nil/1)
+      |> MapSet.new()
+
+    deployed_services =
+      Deployment
+      |> join(:inner, [d], t in assoc(d, :app_template))
+      |> select([_d, t], t.slug)
+      |> distinct(true)
+      |> Repo.all()
       |> MapSet.new()
 
     Enum.map(objects, fn object ->
       key = Map.get(object, :key) || Map.get(object, "key")
+      [service | _] = Path.split(key)
+
+      belongs? =
+        MapSet.member?(recorded, key) or MapSet.member?(deployed_services, service)
 
       object
       |> Map.put(:id, key)
-      |> Map.put(:state, if(MapSet.member?(known, key), do: :tracked, else: :orphaned))
+      |> Map.put(:state, if(belongs?, do: :tracked, else: :orphaned))
     end)
   end
 
@@ -170,9 +189,21 @@ defmodule Homelab.Backups do
   Every deployment's backups topic. Each write announced on a deployment's own topic is
   announced here too, so a page showing every deployment's jobs follows deployments
   created after it subscribed. A deployment created or deleted is announced here as
-  `{:deployment_changed, deployment_id}` (see `announce_deployment_change/1`).
+  `{:deployment_changed, deployment_id}` (see `announce_deployment_change/1`), and a
+  change to the backup destination as `:destination_changed` (see
+  `announce_destination_change/0`).
   """
   def topic, do: "backups:deployments"
+
+  @doc """
+  Announces on `topic/0` that the backup destination's settings were written, so a page
+  listing the repository (`repo_snapshots/0`) reads the destination they name now.
+
+  Call it once the settings are written: a subscriber re-reads them.
+  """
+  def announce_destination_change do
+    :ok = Phoenix.PubSub.broadcast(Homelab.PubSub, topic(), :destination_changed)
+  end
 
   @doc """
   Announces on `topic/0` that a deployment was created or deleted. Either one changes

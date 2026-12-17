@@ -12,6 +12,7 @@ defmodule HomelabWeb.SettingsLive do
   alias Homelab.Infrastructure.SwarmSettings
   alias Homelab.Orchestrators.DockerSwarm
   alias Homelab.Services.Reconciler
+  alias Homelab.Backups
   alias Homelab.Backups.Keys, as: BackupKeys
   alias Homelab.Backups.TargetConfig
 
@@ -1003,6 +1004,7 @@ defmodule HomelabWeb.SettingsLive do
         save_s3_settings(keys.s3, params)
     end
 
+    :ok = Backups.announce_destination_change()
     socket = assign_backup_target(socket)
 
     case socket.assigns.backup_target_status do
