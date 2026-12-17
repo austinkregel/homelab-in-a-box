@@ -106,16 +106,7 @@ defmodule Homelab.Services.ActivityLog do
     end
   end
 
-  defp describe(%Ecto.Changeset{} = changeset) do
-    changeset
-    |> Ecto.Changeset.traverse_errors(fn {message, opts} ->
-      Enum.reduce(opts, message, fn {key, value}, acc ->
-        String.replace(acc, "%{#{key}}", to_string(value))
-      end)
-    end)
-    |> Enum.flat_map(fn {field, messages} -> Enum.map(messages, &"#{field} #{&1}") end)
-    |> Enum.join(", ")
-  end
+  defp describe(%Ecto.Changeset{} = changeset), do: Homelab.ChangesetErrors.to_sentence(changeset)
 
   defp describe(exception) when is_exception(exception), do: Exception.message(exception)
 end
