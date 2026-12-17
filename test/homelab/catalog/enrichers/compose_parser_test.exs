@@ -428,9 +428,9 @@ defmodule Homelab.Catalog.Enrichers.ComposeParserTest do
       assert metadata.restart == nil
     end
 
-    test "command's exec form is kept verbatim; the shell form keeps its shell" do
-      # Splitting `bundle exec rails s -b "0.0.0.0"` on whitespace gets the quoting
-      # wrong. `/bin/sh -c <original>` preserves the semantics exactly instead.
+    test "command's exec form is kept verbatim; the string form is split into words" do
+      # Compose splits a string command into words and runs no shell; see
+      # ComposeCommandTest for quoting.
       {:ok, metadata} =
         ComposeParser.parse("""
         services:
@@ -449,7 +449,7 @@ defmodule Homelab.Catalog.Enrichers.ComposeParserTest do
             command: minio server /data
         """)
 
-      assert metadata.command == ["/bin/sh", "-c", "minio server /data"]
+      assert metadata.command == ["minio", "server", "/data"]
     end
 
     test "a service declaring none of them yields empty values, not nil-in-a-list" do

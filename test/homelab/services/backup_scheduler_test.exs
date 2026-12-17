@@ -5,6 +5,7 @@ defmodule Homelab.Services.BackupSchedulerTest do
 
   alias Homelab.BackupTarget
   alias Homelab.Services.BackupScheduler
+  alias Homelab.Services.BackupSupervisor
 
   setup do
     template = insert(:app_template, slug: "scheduled")
@@ -25,8 +26,8 @@ defmodule Homelab.Services.BackupSchedulerTest do
 
   describe "backup scheduling" do
     # The case this whole surface exists for: a scheduled run fails with nobody
-    # watching a flash. The work happens in a Task under the worker supervisor, so the
-    # notification has to escape a process the scheduler does not wait on.
+    # watching a flash. The work happens in a task under the backup run supervisor, so
+    # the notification has to escape a process the scheduler does not block on.
     test "a failing scheduled backup reaches an admin" do
       admin = insert(:user, role: :admin)
       deployment = insert(:deployment)
@@ -38,7 +39,7 @@ defmodule Homelab.Services.BackupSchedulerTest do
       # No destination configured, so the run fails for a reason the operator can act on.
       BackupTarget.unconfigure()
 
-      start_supervised!({BackupScheduler, enabled: false, interval: :timer.hours(1)})
+      start_supervised!({BackupSupervisor, enabled: false, interval: :timer.hours(1)})
       BackupScheduler.check_now()
 
       assert_receive {:notification, notification}, 5_000
@@ -52,7 +53,7 @@ defmodule Homelab.Services.BackupSchedulerTest do
       past = DateTime.utc_now() |> DateTime.add(-1, :hour) |> DateTime.truncate(:second)
       insert(:backup_job, deployment: deployment, scheduled_at: past, status: :pending)
 
-      start_supervised!({BackupScheduler, enabled: false, interval: :timer.hours(1)})
+      start_supervised!({BackupSupervisor, enabled: false, interval: :timer.hours(1)})
       BackupScheduler.check_now()
       Process.sleep(300)
 
@@ -65,7 +66,7 @@ defmodule Homelab.Services.BackupSchedulerTest do
       future = DateTime.utc_now() |> DateTime.add(1, :hour) |> DateTime.truncate(:second)
       insert(:backup_job, deployment: deployment, scheduled_at: future, status: :pending)
 
-      start_supervised!({BackupScheduler, enabled: false, interval: :timer.hours(1)})
+      start_supervised!({BackupSupervisor, enabled: false, interval: :timer.hours(1)})
       BackupScheduler.check_now()
       Process.sleep(200)
 

@@ -134,14 +134,34 @@ defmodule HomelabWeb.BackupsLiveTest do
           external_id: "trig_container"
         )
 
+      start_supervised!(
+        {Homelab.Services.BackupSupervisor, enabled: false, interval: :timer.hours(1)}
+      )
+
       {:ok, deployment: deployment}
     end
 
-    # `execute_backup/1` is SYNCHRONOUS and its return was discarded, so the flash said
-    # "Backup triggered successfully!" whatever happened — including when the provider
-    # failed and the row was written `status: :failed`. `Readiness` reads these jobs, so
-    # the deployment then reported protection it did not have.
-    test "a successful backup is reported as completed", %{
+    # The click queues the run for the scheduler, and the page follows it to its end.
+    defp trigger_and_wait(view, dep) do
+      Phoenix.PubSub.subscribe(Homelab.PubSub, Homelab.Backups.topic(dep.id))
+      html = render_click(view, "trigger_backup", %{"deployment_id" => to_string(dep.id)})
+      job = await_finished(dep.id)
+      _ = :sys.get_state(view.pid)
+      {html, job}
+    end
+
+    defp await_finished(deployment_id) do
+      case Homelab.Repo.get_by(BackupJob, deployment_id: deployment_id) do
+        %BackupJob{status: status} = job when status in [:completed, :failed] ->
+          job
+
+        _ ->
+          assert_receive {:backup_job_changed, ^deployment_id}, 5_000
+          await_finished(deployment_id)
+      end
+    end
+
+    test "a successful backup shows as completed in its row", %{
       conn: conn,
       deployment: dep,
       template: template
@@ -150,25 +170,23 @@ defmodule HomelabWeb.BackupsLiveTest do
 
       {:ok, view, _html} = live(conn, ~p"/backups")
 
-      html = render_click(view, "trigger_backup", %{"deployment_id" => to_string(dep.id)})
+      {html, job} = trigger_and_wait(view, dep)
 
-      assert html =~ "Backup completed"
-
-      job = Homelab.Repo.get_by!(BackupJob, deployment_id: dep.id)
+      assert html =~ "Backup triggered."
       assert job.status == :completed
       assert job.manifest["plaintext_sha256"] != nil
+      assert view |> element("#backup-#{job.id}") |> render() =~ "Completed"
     end
 
-    test "a failure is reported as a failure, not a success", %{conn: conn, deployment: dep} do
+    test "a failure shows as a failure in its row, not a success", %{
+      conn: conn,
+      deployment: dep
+    } do
       # Nothing was ever written into the managed root, so there is no volume to archive.
       {:ok, view, _html} = live(conn, ~p"/backups")
 
-      html = render_click(view, "trigger_backup", %{"deployment_id" => to_string(dep.id)})
+      {_html, job} = trigger_and_wait(view, dep)
 
-      assert html =~ "nothing at"
-      refute html =~ "successfully"
-
-      job = Homelab.Repo.get_by!(BackupJob, deployment_id: dep.id)
       assert job.status == :failed
 
       # The row states the condition in the operator's language and keeps the original
@@ -190,9 +208,8 @@ defmodule HomelabWeb.BackupsLiveTest do
       refute dir =~ "/data/tenants"
 
       {:ok, view, _html} = live(conn, ~p"/backups")
-      render_click(view, "trigger_backup", %{"deployment_id" => to_string(dep.id)})
+      {_html, job} = trigger_and_wait(view, dep)
 
-      job = Homelab.Repo.get_by!(BackupJob, deployment_id: dep.id)
       assert job.status == :completed
 
       # Proof it read that directory and not some other one: the archive restores the
@@ -206,7 +223,7 @@ defmodule HomelabWeb.BackupsLiveTest do
       {:ok, view, _html} = live(conn, ~p"/backups")
       render_click(view, "toggle_backup_dropdown", %{})
 
-      render_click(view, "trigger_backup", %{"deployment_id" => to_string(dep.id)})
+      trigger_and_wait(view, dep)
 
       # The dropdown closes whether the backup worked or not.
       refute has_element?(view, "#backup-dropdown")

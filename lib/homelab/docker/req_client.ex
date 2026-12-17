@@ -5,7 +5,10 @@ defmodule Homelab.Docker.ReqClient do
 
   The API version is negotiated automatically on first request by querying the
   Docker daemon's version endpoint, so it always matches the running daemon
-  rather than a hardcoded constant.
+  rather than a hardcoded constant. Until that endpoint answers, every request
+  fails with the reason the lookup failed: `{:connection_error, reason}` when the
+  daemon can't be reached, `{:api_version_unavailable, message}` when it answers
+  without a version.
 
   This is the default implementation behind the `Homelab.Docker.Client` façade
   (see `Homelab.Behaviours.DockerClient`).
@@ -50,16 +53,19 @@ defmodule Homelab.Docker.ReqClient do
 
   @impl true
   def post_stream(path, opts \\ []) do
-    version = api_version()
-    url = "#{base_url()}/#{version}#{path}"
+    with {:ok, url} <- versioned_url(path) do
+      base_opts =
+        [method: :post, url: url, retry: false, into: :self, receive_timeout: 600_000]
+        |> maybe_add_unix_socket()
 
-    base_opts =
-      [method: :post, url: url, retry: false, into: :self, receive_timeout: 600_000]
-      |> maybe_add_unix_socket()
+      base_opts
+      |> Keyword.merge(opts)
+      |> send_stream()
+    end
+  end
 
-    merged = Keyword.merge(base_opts, opts)
-
-    case Req.request(merged) do
+  defp send_stream(req_opts) do
+    case Req.request(req_opts) do
       {:ok, %Req.Response{status: status} = resp} when status in 200..299 ->
         drain_stream(resp)
 
@@ -102,50 +108,46 @@ defmodule Homelab.Docker.ReqClient do
 
   @impl true
   def build(query, context, on_event) when is_binary(context) and is_function(on_event, 1) do
-    version = api_version()
-    url = "#{base_url()}/#{version}/build?#{query}"
+    with {:ok, url} <- versioned_url("/build?#{query}") do
+      base_opts =
+        [
+          method: :post,
+          url: url,
+          body: context,
+          headers: [{"content-type", "application/x-tar"}],
+          retry: false,
+          into: :self,
+          receive_timeout: 600_000
+        ]
+        |> maybe_add_unix_socket()
 
-    base_opts =
-      [
-        method: :post,
-        url: url,
-        body: context,
-        headers: [{"content-type", "application/x-tar"}],
-        retry: false,
-        into: :self,
-        receive_timeout: 600_000
-      ]
-      |> maybe_add_unix_socket()
-
-    case Req.request(base_opts) do
-      {:ok, %Req.Response{status: status} = resp} when status in 200..299 ->
-        drain_json_stream(resp, "", on_event, :build_failed)
-
-      {:ok, %Req.Response{status: status, body: body}} ->
-        {:error, {:http_error, status, body}}
-
-      {:error, reason} ->
-        {:error, {:connection_error, reason}}
+      send_json_stream(base_opts, on_event, :build_failed)
     end
   end
 
   @impl true
   def push(image, opts \\ []) do
-    version = api_version()
     {name, tag} = split_image_ref(image)
-    url = "#{base_url()}/#{version}/images/#{URI.encode(name)}/push?tag=#{URI.encode(tag)}"
 
-    base_opts =
-      [method: :post, url: url, retry: false, into: :self, receive_timeout: 600_000]
-      |> maybe_add_unix_socket()
+    with {:ok, url} <-
+           versioned_url("/images/#{URI.encode(name)}/push?tag=#{URI.encode(tag)}") do
+      base_opts =
+        [method: :post, url: url, retry: false, into: :self, receive_timeout: 600_000]
+        |> maybe_add_unix_socket()
 
-    on_event = Keyword.get(opts, :on_event, fn _ -> :ok end)
-    req_opts = Keyword.drop(opts, [:on_event])
-    merged = Keyword.merge(base_opts, req_opts)
+      on_event = Keyword.get(opts, :on_event, fn _ -> :ok end)
+      req_opts = Keyword.drop(opts, [:on_event])
 
-    case Req.request(merged) do
+      base_opts
+      |> Keyword.merge(req_opts)
+      |> send_json_stream(on_event, :push_failed)
+    end
+  end
+
+  defp send_json_stream(req_opts, on_event, error_tag) do
+    case Req.request(req_opts) do
       {:ok, %Req.Response{status: status} = resp} when status in 200..299 ->
-        drain_json_stream(resp, "", on_event, :push_failed)
+        drain_json_stream(resp, "", on_event, error_tag)
 
       {:ok, %Req.Response{status: status, body: body}} ->
         {:error, {:http_error, status, body}}
@@ -303,15 +305,17 @@ defmodule Homelab.Docker.ReqClient do
 
   @impl true
   def stream_events(filters \\ %{}, _opts \\ []) do
-    version = api_version()
     encoded_filters = Jason.encode!(filters)
-    url = "#{base_url()}/#{version}/events?filters=#{URI.encode(encoded_filters)}"
 
-    base_opts =
+    with {:ok, url} <- versioned_url("/events?filters=#{URI.encode(encoded_filters)}") do
       [method: :get, url: url, retry: false, into: :self, receive_timeout: :infinity]
       |> maybe_add_unix_socket()
+      |> open_event_stream()
+    end
+  end
 
-    case Req.request(base_opts) do
+  defp open_event_stream(req_opts) do
+    case Req.request(req_opts) do
       {:ok, %Req.Response{status: 200} = resp} ->
         {:ok, resp}
 
@@ -329,20 +333,16 @@ defmodule Homelab.Docker.ReqClient do
   end
 
   defp request(method, path, opts) do
-    version = api_version()
-    url = "#{base_url()}/#{version}#{path}"
-
-    base_opts =
-      [
-        method: method,
-        url: url,
-        retry: false
-      ]
+    with {:ok, url} <- versioned_url(path) do
+      [method: method, url: url, retry: false]
       |> maybe_add_unix_socket()
+      |> Keyword.merge(opts)
+      |> send_request()
+    end
+  end
 
-    merged = Keyword.merge(base_opts, opts)
-
-    case Req.request(merged) do
+  defp send_request(req_opts) do
+    case Req.request(req_opts) do
       {:ok, %Req.Response{status: status, body: body}} when status in 200..299 ->
         {:ok, body}
 
@@ -363,29 +363,49 @@ defmodule Homelab.Docker.ReqClient do
     end
   end
 
-  defp api_version do
-    case :persistent_term.get({__MODULE__, :api_version}, nil) do
-      nil -> fetch_and_cache_api_version()
-      version -> version
+  defp versioned_url(path) do
+    with {:ok, version} <- api_version() do
+      {:ok, "#{base_url()}/#{version}#{path}"}
     end
   end
 
+  defp api_version do
+    case :persistent_term.get({__MODULE__, :api_version}, nil) do
+      nil -> fetch_and_cache_api_version()
+      version -> {:ok, version}
+    end
+  end
+
+  # Only an answer is cached. A failed lookup is returned to the caller and asked again
+  # on the next request: a version guessed during one bad moment (the daemon still
+  # starting, a proxy refusing the path) would otherwise be used for the life of the VM.
+  # Req's own receive timeout bounds the wait on a daemon that accepts the connection
+  # and never answers.
   defp fetch_and_cache_api_version do
     req_opts =
       [method: :get, url: "#{base_url()}/version", retry: false]
       |> maybe_add_unix_socket()
 
-    version =
-      case Req.request(req_opts) do
-        {:ok, %Req.Response{status: 200, body: %{"ApiVersion" => v}}} ->
-          "v#{v}"
+    case Req.request(req_opts) do
+      {:ok, %Req.Response{status: 200, body: %{"ApiVersion" => v}}}
+      when is_binary(v) and v != "" ->
+        version = "v#{v}"
+        :persistent_term.put({__MODULE__, :api_version}, version)
+        {:ok, version}
 
-        _ ->
-          "v1.45"
-      end
+      {:ok, %Req.Response{status: status, body: body}} ->
+        {:error, {:api_version_unavailable, version_failure_message(status, body)}}
 
-    :persistent_term.put({__MODULE__, :api_version}, version)
-    version
+      {:error, reason} ->
+        {:error, {:connection_error, reason}}
+    end
+  end
+
+  defp version_failure_message(status, body) do
+    "Docker answered GET /version with HTTP #{status} and no API version " <>
+      "(#{inspect(body, limit: 20, printable_limit: 300)}). Every request to the daemon " <>
+      "names the API version it speaks, so none is sent until /version answers. If a " <>
+      "socket proxy sits in front of Docker, allow GET /version through it."
   end
 
   defp maybe_add_unix_socket(opts) do

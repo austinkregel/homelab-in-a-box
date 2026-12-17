@@ -73,7 +73,7 @@ defmodule Homelab.Application do
         Homelab.Services.GatewayProvisioner,
         Homelab.Services.Reconciler,
         Homelab.Services.DockerEventListener,
-        Homelab.Services.BackupScheduler,
+        Homelab.Services.BackupSupervisor,
         Homelab.Services.CertManager,
         Homelab.Services.CatalogSyncer,
         Homelab.Services.MetricsCollector,

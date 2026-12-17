@@ -173,12 +173,76 @@ defmodule Homelab.Backups do
     |> announce_change()
   end
 
-  def start_backup(%BackupJob{} = job) do
-    job
-    |> BackupJob.start_changeset()
-    |> Repo.update()
-    |> announce_change()
+  @doc """
+  Moves a `:pending` job to `:running`, as a compare-and-set on the row.
+
+  Two starters can hold the same pending job: the scheduler picks up every due job on
+  each check, and a check can come before the run it dispatched last time has started.
+  Exactly one of them gets `{:ok, job}`; the rest get `{:error, :not_pending}` and must
+  not run it.
+  """
+  def start_backup(%BackupJob{id: id}) do
+    now = DateTime.utc_now() |> DateTime.truncate(:second)
+
+    query =
+      from(b in BackupJob, where: b.id == ^id and b.status == :pending, select: b)
+
+    case Repo.update_all(query,
+           set: [status: :running, started_at: now, updated_at: naive_now()]
+         ) do
+      {1, [running]} -> announce_change({:ok, running})
+      {0, []} -> {:error, :not_pending}
+    end
   end
+
+  @doc """
+  Fails a run whose process exited before it recorded an outcome, with `reason` as the
+  exit reason. A run that recorded its outcome first is left as it is.
+  """
+  def fail_abandoned_run(job_id, reason) do
+    case fail_running(from(b in BackupJob, where: b.id == ^job_id), {:runner_exited, reason}) do
+      [job] -> {:ok, job}
+      [] -> {:error, :not_running}
+    end
+  end
+
+  @doc """
+  Fails every run still marked `:running`. Only correct when no run can be in flight:
+  `Homelab.Services.BackupScheduler` calls it as it starts, before it dispatches any.
+  """
+  def fail_interrupted_runs do
+    fail_running(BackupJob, :interrupted_by_restart)
+  end
+
+  defp fail_running(query, reason) do
+    now = DateTime.utc_now() |> DateTime.truncate(:second)
+
+    {_count, failed} =
+      query
+      |> where([b], b.status == :running)
+      |> select([b], b)
+      |> Repo.update_all(
+        set: [
+          status: :failed,
+          completed_at: now,
+          error_message: Failure.to_message(reason),
+          updated_at: naive_now()
+        ]
+      )
+
+    for job <- failed do
+      announce_change({:ok, job})
+
+      job
+      |> Repo.preload(deployment: [:app_template])
+      |> Map.fetch!(:deployment)
+      |> announce_failure(reason)
+    end
+
+    failed
+  end
+
+  defp naive_now, do: NaiveDateTime.utc_now() |> NaiveDateTime.truncate(:second)
 
   def complete_backup(%BackupJob{} = job, snapshot_id, size_bytes) do
     job
@@ -220,6 +284,9 @@ defmodule Homelab.Backups do
 
   `size_bytes` is the volume's real size now that the writer measures it, so the Size
   column distinguishes a small backup from an empty one.
+
+  Returns `{:error, :not_pending}` without running anything when the job is no longer
+  `:pending`, because another run already started it (see `start_backup/1`).
   """
   def execute_backup(%BackupJob{} = job) do
     deployment = Repo.preload(job, deployment: [:tenant, :app_template]).deployment

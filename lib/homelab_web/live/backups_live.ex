@@ -6,6 +6,7 @@ defmodule HomelabWeb.BackupsLive do
   alias Homelab.Backups.Failure
   alias Homelab.Deployments
   alias Homelab.Deployments.PermanentHome
+  alias Homelab.Services.BackupScheduler
 
   @impl true
   def mount(_params, _session, socket) do
@@ -13,9 +14,17 @@ defmodule HomelabWeb.BackupsLive do
     backups = Backups.list_backup_jobs()
     deployments = Deployments.list_deployments()
 
-    # Listing the repository shells out to the backup provider, so it must not block
-    # the first render.
-    if connected?(socket), do: send(self(), :load_snapshots)
+    if connected?(socket) do
+      # Listing the repository shells out to the backup provider, so it must not block
+      # the first render.
+      send(self(), :load_snapshots)
+
+      # Runs are written by the scheduler's tasks, so the page learns that one was
+      # queued, started, finished or failed only by being told.
+      for deployment <- deployments do
+        Phoenix.PubSub.subscribe(Homelab.PubSub, Backups.topic(deployment.id))
+      end
+    end
 
     socket =
       socket
@@ -35,6 +44,16 @@ defmodule HomelabWeb.BackupsLive do
   @impl true
   def handle_info(:load_snapshots, socket) do
     {:noreply, assign(socket, :snapshots, Backups.repo_snapshots())}
+  end
+
+  def handle_info({:backup_job_changed, _deployment_id}, socket) do
+    {:noreply, reload_jobs(socket)}
+  end
+
+  defp reload_jobs(socket) do
+    socket
+    |> assign(:backups, Backups.list_backup_jobs())
+    |> assign(:coverage, Backups.coverage())
   end
 
   @impl true
@@ -74,32 +93,16 @@ defmodule HomelabWeb.BackupsLive do
            deployment_id: deployment_id,
            scheduled_at: DateTime.utc_now()
          }) do
-      {:ok, job} ->
-        # `execute_backup/1` is SYNCHRONOUS and its return was discarded, so a backup
-        # that failed wrote `status: :failed` to the row while the operator was told it
-        # succeeded — and `Readiness` reads these jobs, so the deployment then claimed
-        # protection it did not have.
-        result = Backups.execute_backup(job)
+      {:ok, _job} ->
+        # The scheduler runs it, as it does every other backup; the menu shows the run
+        # queued and then running, and its History row shows how it ended.
+        BackupScheduler.check_now()
 
-        socket =
-          socket
-          |> assign(:backups, Backups.list_backup_jobs())
-          |> assign(:show_backup_dropdown, false)
-
-        case result do
-          {:ok, %{status: :completed}} ->
-            {:noreply, put_flash(socket, :info, "Backup completed.")}
-
-          {:ok, %{status: :failed, error_message: message}} ->
-            %{summary: summary} = Failure.from_message(message)
-            {:noreply, put_flash(socket, :error, summary)}
-
-          {:ok, _job} ->
-            {:noreply, put_flash(socket, :info, "Backup started.")}
-
-          {:error, reason} ->
-            {:noreply, put_flash(socket, :error, "Backup failed: #{inspect(reason)}")}
-        end
+        {:noreply,
+         socket
+         |> reload_jobs()
+         |> assign(:show_backup_dropdown, false)
+         |> put_flash(:info, "Backup triggered.")}
 
       {:error, _changeset} ->
         {:noreply, put_flash(socket, :error, "Failed to create backup job")}
@@ -152,6 +155,8 @@ defmodule HomelabWeb.BackupsLive do
 
   @impl true
   def render(assigns) do
+    assigns = assign(assigns, :in_flight, in_flight(assigns.backups, DateTime.utc_now()))
+
     ~H"""
     <Layouts.app
       flash={@flash}
@@ -194,6 +199,8 @@ defmodule HomelabWeb.BackupsLive do
               role="menu"
               aria-label="Back up an app"
             >
+              <%!-- Each app's entry says whether a run of it is already under way, read
+                    from its jobs as they change. --%>
               <button
                 :for={d <- @deployments}
                 id={"backup-now-#{d.id}"}
@@ -201,8 +208,20 @@ defmodule HomelabWeb.BackupsLive do
                 role="menuitem"
                 phx-click="trigger_backup"
                 phx-value-deployment_id={d.id}
+                disabled={Map.has_key?(@in_flight, d.id)}
               >
                 {d.app_template.name} ({d.tenant.name})
+                <%= case Map.get(@in_flight, d.id) do %>
+                  <% :running -> %>
+                    <span id={"backup-now-#{d.id}-state"} class="hl-subtle">
+                      <.icon name="hero-arrow-path" class="hl-icon size-4 animate-spin" />Backing up…
+                    </span>
+                  <% :queued -> %>
+                    <span id={"backup-now-#{d.id}-state"} class="hl-subtle">
+                      <.icon name="hero-clock" class="hl-icon size-4" />Backup queued
+                    </span>
+                  <% nil -> %>
+                <% end %>
               </button>
               <p :if={@deployments == []} id="backup-dropdown-empty" class="hl-subtle px-3 py-2">
                 Nothing is deployed yet.
@@ -421,6 +440,30 @@ defmodule HomelabWeb.BackupsLive do
       </details>
     </div>
     """
+  end
+
+  # Deployments with a run under way: `:running` once the scheduler has started one,
+  # `:queued` while one is due and waiting to be picked up. A run scheduled for later is
+  # neither. Same reading as the deployment page's Backups tab.
+  defp in_flight(jobs, now) do
+    jobs
+    |> Enum.group_by(& &1.deployment_id)
+    |> Enum.flat_map(fn {deployment_id, runs} ->
+      cond do
+        Enum.any?(runs, &(&1.status == :running)) ->
+          [{deployment_id, :running}]
+
+        Enum.any?(
+          runs,
+          &(&1.status == :pending and DateTime.compare(&1.scheduled_at, now) != :gt)
+        ) ->
+          [{deployment_id, :queued}]
+
+        true ->
+          []
+      end
+    end)
+    |> Map.new()
   end
 
   attr :status, :atom, required: true

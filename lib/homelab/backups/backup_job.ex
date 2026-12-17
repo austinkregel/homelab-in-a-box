@@ -36,11 +36,6 @@ defmodule Homelab.Backups.BackupJob do
     |> foreign_key_constraint(:deployment_id)
   end
 
-  def start_changeset(backup_job) do
-    backup_job
-    |> cast(%{status: :running, started_at: DateTime.utc_now()}, [:status, :started_at])
-  end
-
   def complete_changeset(backup_job, snapshot_id, size_bytes) do
     backup_job
     |> cast(

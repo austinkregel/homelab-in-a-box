@@ -52,18 +52,6 @@ defmodule Homelab.Docker.ReqClientTest do
       # Version negotiated once, then cached.
       assert :counters.get(version_hits, 1) == 1
     end
-
-    test "falls back to v1.45 when negotiation fails", %{bypass: bypass} do
-      Bypass.expect(bypass, "GET", "/version", fn conn ->
-        Plug.Conn.resp(conn, 500, "boom")
-      end)
-
-      Bypass.expect(bypass, "GET", "/v1.45/containers/json", fn conn ->
-        json(conn, 200, [])
-      end)
-
-      assert {:ok, []} = ReqClient.get("/containers/json")
-    end
   end
 
   describe "error mapping" do

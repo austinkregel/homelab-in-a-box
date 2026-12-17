@@ -44,6 +44,7 @@ defmodule Homelab.Orchestrators.DockerSwarm do
     with :ok <- preflight_gpu(spec),
          :ok <- preflight_devices(spec),
          :ok <- preflight_netns(spec),
+         :ok <- preflight_entrypoint(spec),
          # Pull FIRST, then ensure the networks immediately before create — same race
          # DockerEngine.deploy/1 documents: a long image pull leaves a wide window in
          # which a freshly-created (empty) network can be swept by a racing cleanup or
@@ -94,6 +95,23 @@ defmodule Homelab.Orchestrators.DockerSwarm do
       {:error, {:unsupported_on_swarm, :netns_sharing, spec.network}}
     else
       :ok
+    end
+  end
+
+  # An emptied entrypoint with no command of its own means "run the image's command
+  # without its entrypoint" on the Engine. A service spec cannot say that: an empty
+  # ContainerSpec.Command is read as none, so the image's entrypoint would run anyway.
+  # See `put_entrypoint_and_command/3` for the case that can be said.
+  defp preflight_entrypoint(spec) do
+    case {Map.get(spec, :entrypoint), Map.get(spec, :command)} do
+      {[], command} when command in [nil, []] ->
+        {:error,
+         {:unsupported_on_swarm, :cleared_entrypoint,
+          "Docker Swarm can't clear an image's entrypoint unless a command is set. " <>
+            "Set a command, or deploy on the Docker Engine."}}
+
+      _ ->
+        :ok
     end
   end
 
@@ -269,7 +287,8 @@ defmodule Homelab.Orchestrators.DockerSwarm do
 
   @impl true
   def update(service_id, spec) do
-    with {:ok, existing} <- Client.get("/services/#{service_id}"),
+    with :ok <- preflight_entrypoint(spec),
+         {:ok, existing} <- Client.get("/services/#{service_id}"),
          version <- get_in(existing, ["Version", "Index"]) do
       body = build_service_update_payload(spec)
 
@@ -594,15 +613,11 @@ defmodule Homelab.Orchestrators.DockerSwarm do
     base
     |> maybe_put_user(Map.get(spec, :user))
     |> maybe_put_healthcheck(Map.get(spec, :health_check))
-    # Swarm's names are INVERTED relative to the Engine's: ContainerSpec.Command is the
-    # ENTRYPOINT, and ContainerSpec.Args is the command. Swapping them silently runs the
-    # entrypoint as an argument to itself.
-    |> maybe_put_list("Command", Map.get(spec, :entrypoint))
-    |> maybe_put_list("Args", Map.get(spec, :command))
+    |> put_entrypoint_and_command(Map.get(spec, :entrypoint), Map.get(spec, :command))
     # Capabilities and sysctls ARE expressible here, unlike devices — but under
     # different names than the Engine's (`CapabilityAdd`, not `CapAdd`), and only from
-    # API 1.41. ReqClient negotiates the version and floors at v1.45, so the fields are
-    # always available on a daemon new enough to be running swarm mode at all.
+    # API 1.41. ReqClient speaks the version the daemon reports, so they take effect on
+    # a daemon at 1.41 or later.
     |> maybe_put_list("CapabilityAdd", Map.get(spec, :capabilities_add))
     |> maybe_put_list("CapabilityDrop", Map.get(spec, :capabilities_drop))
     |> maybe_put_sysctls(Map.get(spec, :sysctls))
@@ -622,6 +637,26 @@ defmodule Homelab.Orchestrators.DockerSwarm do
 
   defp maybe_put_sysctls(spec, _sysctls), do: spec
 
+  # Swarm's names are INVERTED relative to the Engine's: ContainerSpec.Command is the
+  # ENTRYPOINT, and ContainerSpec.Args is the command. Swapping them silently runs the
+  # entrypoint as an argument to itself.
+  #
+  # An empty Command is the same as none: the executor reads it only when it is
+  # non-empty (moby daemon/cluster/executor/container/container.go), and the image's
+  # entrypoint runs. So a cleared entrypoint is said by making the command the
+  # entrypoint, which the executor runs with an empty Cmd: the same process the Engine
+  # runs for `Entrypoint: [], Cmd: command`. A cleared entrypoint with no command is
+  # refused before this, by `preflight_entrypoint/1`.
+  defp put_entrypoint_and_command(container, [], [_ | _] = command),
+    do: Map.put(container, "Command", command)
+
+  defp put_entrypoint_and_command(container, entrypoint, command) do
+    container
+    |> maybe_put_list("Command", entrypoint)
+    |> maybe_put_list("Args", command)
+  end
+
+  # [] is dropped: Swarm treats an empty list in these fields exactly as an absent one.
   defp maybe_put_list(spec, _key, nil), do: spec
   defp maybe_put_list(spec, _key, []), do: spec
   defp maybe_put_list(spec, key, value) when is_list(value), do: Map.put(spec, key, value)
