@@ -26,6 +26,31 @@ defmodule Homelab.System.DockerDisk do
   end
 
   @doc """
+  Why `collect/0` failed, in a sentence. `{:connection_error, _}` is the daemon not
+  answering at all; the rest are answers that were not a disk usage report.
+  """
+  def error_message({:connection_error, %{__exception__: true} = exception}),
+    do: "Could not connect to the Docker daemon: #{Exception.message(exception)}."
+
+  def error_message({:connection_error, reason}),
+    do: "Could not connect to the Docker daemon: #{inspect(reason)}."
+
+  def error_message({:http_error, status, body}),
+    do: "Docker answered HTTP #{status}: #{docker_message(body)}"
+
+  def error_message({:not_found, body}), do: error_message({:http_error, 404, body})
+  def error_message({:conflict, body}), do: error_message({:http_error, 409, body})
+
+  def error_message({:unexpected_body, body}),
+    do: "Docker answered with #{inspect(body)} instead of a disk usage report."
+
+  def error_message({:api_version_unavailable, message}), do: message
+
+  defp docker_message(%{"message" => message}) when is_binary(message), do: message
+  defp docker_message(body) when is_binary(body) and body != "", do: body
+  defp docker_message(body), do: inspect(body)
+
+  @doc """
   Pure transform of a `/system/df` response into a usage summary.
 
   Volumes are the headline (the thing `df` can't see): total size, how many are

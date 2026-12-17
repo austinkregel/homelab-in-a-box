@@ -41,6 +41,7 @@ defmodule HomelabWeb.TelemetryLiveTest do
     end
 
     test "shows the waiting state when the collector has no snapshot", %{conn: conn} do
+      start_supervised!({Homelab.Services.MetricsCollector, []})
       {:ok, _view, html} = live(conn, ~p"/telemetry")
       assert html =~ "Waiting for the metrics collector"
     end

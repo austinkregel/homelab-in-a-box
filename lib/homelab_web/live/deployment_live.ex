@@ -13,6 +13,7 @@ defmodule HomelabWeb.DeploymentLive do
   alias Homelab.Catalog.Tags
   alias Homelab.Backups
   alias Homelab.Services.BackupScheduler
+  alias Homelab.Services.MetricsCollector
   alias Homelab.Storage
   alias Homelab.System.TraefikMetrics
   alias Homelab.Telemetry
@@ -104,6 +105,8 @@ defmodule HomelabWeb.DeploymentLive do
       |> assign(:resource_stats, nil)
       |> assign(:traffic, nil)
       |> assign(:traffic_error, nil)
+      |> assign(:traefik_error, nil)
+      |> assign(:metrics_collector_error, nil)
       |> assign(:traffic_windows, @traffic_windows)
       |> assign(:traffic_window, 30)
       |> assign(:tenants, [])
@@ -246,11 +249,12 @@ defmodule HomelabWeb.DeploymentLive do
     end
   end
 
+  # The broadcast comes from the collector, so it is answering.
   def handle_info({:metrics, metrics}, socket) do
     {:noreply,
      socket
      |> load_resource_stats()
-     |> load_traffic_stats(Map.get(metrics, :traefik) || %{})}
+     |> load_traffic_stats(broadcast_scrape(metrics), nil)}
   end
 
   def handle_info({:deployment_status, deployment_id, _new_status}, socket) do
@@ -851,21 +855,49 @@ defmodule HomelabWeb.DeploymentLive do
     end
   end
 
-  defp load_traffic_stats(socket), do: load_traffic_stats(socket, traefik_snapshot())
+  # The live scrape, preferring the collector's cached one. The collector polls every
+  # 10s anyway, so a page load almost always reads it for free. When the collector has
+  # no successful scrape to give, or cannot answer at all, Traefik is asked directly, and
+  # a collector that cannot answer is reported on the tab: the history stops growing
+  # without it.
+  defp load_traffic_stats(socket) do
+    case MetricsCollector.fetch_latest() do
+      {:ok, %{traefik: traefik}} when map_size(traefik) > 0 ->
+        load_traffic_stats(socket, {:ok, traefik}, nil)
 
-  # `snapshot` is Traefik's whole `/metrics` scrape, keyed by provider-qualified service
-  # name. It is passed in rather than fetched here so the 10s "metrics:update" broadcast
-  # — which already carries it — costs nothing: without that, every open deployment page
-  # would fire its own HTTP scrape at Traefik on every tick.
+      {:ok, _no_scrape} ->
+        load_traffic_stats(socket, TraefikMetrics.collect(), nil)
+
+      {:error, reason} ->
+        load_traffic_stats(
+          socket,
+          TraefikMetrics.collect(),
+          MetricsCollector.error_message(reason)
+        )
+    end
+  end
+
+  # `scrape` is `{:ok, metrics}` with Traefik's whole `/metrics` scrape, keyed by
+  # provider-qualified service name, or `{:error, reason}`. It is passed in rather than
+  # fetched here so the 10s "metrics:update" broadcast — which already carries it — costs
+  # nothing: without that, every open deployment page would fire its own HTTP scrape at
+  # Traefik on every tick.
   #
   # The window figures, the charts and which routes Traefik has reported are all read
   # from the metric history, so when that read fails the tab shows the database's error
-  # instead of any of them; the next snapshot reads them again.
-  defp load_traffic_stats(socket, snapshot) do
+  # instead of any of them; the next snapshot reads them again. A failed scrape only
+  # takes away the counters since Traefik last restarted, which come from the scrape.
+  defp load_traffic_stats(socket, scrape, collector_error) do
     routes = SpecBuilder.route_names(socket.assigns.deployment)
 
+    socket
+    |> assign_traffic_sources(routes, scrape, collector_error)
+    |> assign_traffic(routes, scrape)
+  end
+
+  defp assign_traffic(socket, routes, scrape) do
     assign(socket,
-      traffic: build_traffic(routes, snapshot, socket.assigns.traffic_window),
+      traffic: build_traffic(routes, scrape, socket.assigns.traffic_window),
       traffic_error: nil
     )
   rescue
@@ -873,9 +905,26 @@ defmodule HomelabWeb.DeploymentLive do
       assign(socket, traffic: nil, traffic_error: Exception.message(error))
   end
 
-  defp build_traffic([], _snapshot, _minutes), do: nil
+  # A deployment with no routes has no traffic to read, so neither source can fail it.
+  defp assign_traffic_sources(socket, [], _scrape, _collector_error),
+    do: assign(socket, traefik_error: nil, metrics_collector_error: nil)
 
-  defp build_traffic(routes, snapshot, minutes) do
+  defp assign_traffic_sources(socket, _routes, scrape, collector_error) do
+    traefik_error =
+      case scrape do
+        {:ok, _metrics} -> nil
+        {:error, reason} -> TraefikMetrics.error_message(reason)
+      end
+
+    assign(socket, traefik_error: traefik_error, metrics_collector_error: collector_error)
+  end
+
+  defp broadcast_scrape(%{traefik_error: reason}), do: {:error, reason}
+  defp broadcast_scrape(%{traefik: traefik}), do: {:ok, traefik}
+
+  defp build_traffic([], _scrape, _minutes), do: nil
+
+  defp build_traffic(routes, scrape, minutes) do
     opts = [minutes: minutes, points: @traffic_max_points]
 
     recorded = Telemetry.subjects("traefik", "requests_total", minutes: minutes)
@@ -883,8 +932,8 @@ defmodule HomelabWeb.DeploymentLive do
     routes =
       Enum.map(routes, fn route ->
         Map.merge(route, %{
-          subject: resolve_subject(snapshot, recorded, route.name),
-          stats: TraefikMetrics.lookup(snapshot, route.name)
+          subject: resolve_subject(scrape, recorded, route.name),
+          stats: route_stats(scrape, route.name)
         })
       end)
 
@@ -907,7 +956,8 @@ defmodule HomelabWeb.DeploymentLive do
 
     %{
       routes: routes,
-      total: TraefikMetrics.merge(Enum.map(routes, & &1.stats)),
+      # The counters since Traefik last restarted, nil when the scrape failed.
+      total: if(match?({:ok, _}, scrape), do: TraefikMetrics.merge(Enum.map(routes, & &1.stats))),
       window_minutes: minutes,
       # Charted as rates, not raw increments. An increment is "per sample", and a sample
       # is only ten seconds wide because the collector happens to poll at 10s — a gap in
@@ -948,10 +998,16 @@ defmodule HomelabWeb.DeploymentLive do
   # A router name is bare (`app-example-com`); Traefik reports and the time-series stores
   # it provider-qualified (`app-example-com@docker`). Prefer the live scrape's spelling,
   # and fall back to the recorded one so the window still renders while Traefik is down.
-  defp resolve_subject(snapshot, recorded, name) do
-    List.first(TraefikMetrics.match_keys(snapshot, name)) ||
+  defp resolve_subject({:ok, metrics}, recorded, name) do
+    List.first(TraefikMetrics.match_keys(metrics, name)) ||
       List.first(TraefikMetrics.match_keys(recorded, name))
   end
+
+  defp resolve_subject({:error, _reason}, recorded, name),
+    do: List.first(TraefikMetrics.match_keys(recorded, name))
+
+  defp route_stats({:ok, metrics}, name), do: TraefikMetrics.lookup(metrics, name)
+  defp route_stats({:error, _reason}, _name), do: nil
 
   # One deployment can own several routers, each metered separately. Every router's
   # series is cut into the same time buckets, so they group by bucket into one series for
@@ -974,29 +1030,6 @@ defmodule HomelabWeb.DeploymentLive do
         samples: points |> Enum.map(& &1.samples) |> Enum.max()
       }
     end)
-  end
-
-  # The live scrape, preferring the collector's cached one. The collector polls every
-  # 10s anyway, so a page load almost always reads it for free.
-  defp traefik_snapshot do
-    case cached_metrics() do
-      %{traefik: traefik} when is_map(traefik) and map_size(traefik) > 0 ->
-        traefik
-
-      _ ->
-        case TraefikMetrics.collect() do
-          {:ok, metrics} -> metrics
-          {:error, _} -> %{}
-        end
-    end
-  end
-
-  defp cached_metrics do
-    Homelab.Services.MetricsCollector.get_latest()
-  rescue
-    _ -> nil
-  catch
-    :exit, _ -> nil
   end
 
   # `==` rather than a literal `0` in the head: an idle window totals 0.0, which the
@@ -1075,6 +1108,8 @@ defmodule HomelabWeb.DeploymentLive do
           deployment={@deployment}
           traffic={@traffic}
           traffic_error={@traffic_error}
+          traefik_error={@traefik_error}
+          metrics_collector_error={@metrics_collector_error}
           traffic_windows={@traffic_windows}
           traffic_window={@traffic_window}
         />
