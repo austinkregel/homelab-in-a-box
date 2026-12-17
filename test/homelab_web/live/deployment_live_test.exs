@@ -116,8 +116,8 @@ defmodule HomelabWeb.DeploymentLiveTest do
 
     test "switch to environment tab", %{conn: conn, deployment: dep} do
       {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}")
-      html = render_click(view, "switch_tab", %{"tab" => "environment"})
-      assert html =~ "Environment variables"
+      render_click(view, "switch_tab", %{"tab" => "environment"})
+      assert has_element?(view, "#env-header h1", "Environment")
     end
 
     test "switch to backups tab", %{conn: conn, deployment: dep} do
@@ -518,8 +518,17 @@ defmodule HomelabWeb.DeploymentLiveTest do
       refute html =~ ~s(phx-click="save_env"),
              "a control fires save_env as a bare click — no <input> value reaches the handler"
 
-      assert html =~ ~s(form="env-form"),
-             "the header Save is not associated with #env-form, so it submits nothing"
+      # Save sits in the save bar, which shows once a row differs from what is saved.
+      html =
+        view
+        |> form("#env-form", %{"env" => %{"0" => %{"key" => "APP_ENV", "value" => "staging"}}})
+        |> render_change()
+
+      refute html =~ ~s(phx-click="save_env"),
+             "a control fires save_env as a bare click — no <input> value reaches the handler"
+
+      assert has_element?(view, ~s(#env-save[type="submit"][form="env-form"])),
+             "the save bar's Save is not associated with #env-form, so it submits nothing"
     end
 
     # The class, not just the instance: whatever reaches this handler, "no variables were

@@ -302,9 +302,17 @@ defmodule HomelabWeb.DeploymentTabsTest do
 
       assert has_element?(view, "#env-form")
       assert has_element?(view, "#env-add-var")
-      assert has_element?(view, "#env-save")
-      assert has_element?(view, "#env-header-save[form=env-form]")
       refute has_element?(view, "#env-table")
+
+      # Save lives in the save bar, which shows once a row differs from what is saved.
+      refute has_element?(view, "#env-save")
+
+      view
+      |> form("#env-form", %{"env" => %{"0" => %{"value" => "edited"}}})
+      |> render_change()
+
+      assert has_element?(view, "#env-savebar #env-save[form=env-form]")
+      assert has_element?(view, "#env-savebar #env-cancel")
 
       view |> element("#env-cancel") |> render_click()
 
