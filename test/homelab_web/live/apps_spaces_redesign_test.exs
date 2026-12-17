@@ -162,7 +162,8 @@ defmodule HomelabWeb.AppsSpacesRedesignTest do
       stub(Homelab.Mocks.Orchestrator, :undeploy, fn _spec -> :ok end)
 
       {:ok, view, _html} = live(conn, ~p"/apps")
-      html = view |> element("#app-#{running.id}-stop") |> render_click()
+      view |> element("#app-#{running.id}-stop") |> render_click()
+      html = render_async(view)
 
       no_daisy!(html)
       assert html =~ "Plex stopped."
@@ -440,10 +441,11 @@ defmodule HomelabWeb.AppsSpacesRedesignTest do
       stub(Homelab.Mocks.Orchestrator, :restart, fn _dep -> :ok end)
 
       {:ok, view, _html} = live(conn, ~p"/spaces/#{space.id}")
-      html = view |> element("#app-#{running.id}-restart") |> render_click()
+      view |> element("#app-#{running.id}-restart") |> render_click()
+      html = render_async(view)
 
       no_daisy!(html)
-      assert html =~ "Plex restarting."
+      assert html =~ "Plex restarted."
     end
 
     test "Rename space opens a dialog that renames it", %{conn: conn, space: space} do

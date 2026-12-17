@@ -287,8 +287,9 @@ defmodule HomelabWeb.DeploymentMemberAccessTest do
       {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}")
 
       render_click(view, "stop", %{})
+      render_async(view)
 
-      assert has_element?(view, "#flash-info", "Deployment stopped.")
+      assert has_element?(view, "#flash-info", "#{dep.app_template.name} stopped.")
       assert %{status: :stopped} = unchanged!(dep)
     end
   end

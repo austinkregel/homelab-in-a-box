@@ -9,6 +9,7 @@ defmodule HomelabWeb.DeploymentLive.OverviewTab do
   import HomelabWeb.DeploymentLive.Components
 
   alias Homelab.Deployments.Access
+  alias HomelabWeb.DeploymentLifecycle
 
   attr :admin?, :boolean,
     required: true,
@@ -21,13 +22,21 @@ defmodule HomelabWeb.DeploymentLive.OverviewTab do
   attr :readiness, :list, required: true
   attr :resource_stats, :map, required: true
 
+  attr :lifecycle_pending, :map,
+    default: %{},
+    doc: "the Start/Stop/Restart running per deployment id (`HomelabWeb.DeploymentLifecycle`)"
+
   def tab(assigns) do
     assigns =
       assign(assigns,
         gaps: Enum.reject(assigns.readiness, &(&1.status == :pass)),
         failed_step: failed_step(assigns.driving_release),
         last_deploy_failed: last_deploy_failed?(assigns.driving_release, assigns.deployment),
-        url: public_url(assigns.deployment)
+        url: public_url(assigns.deployment),
+        busy: DeploymentLifecycle.busy?(assigns.lifecycle_pending, assigns.deployment.id),
+        start_label: action_label(assigns, :start, "Start"),
+        stop_label: action_label(assigns, :stop, "Stop"),
+        restart_label: action_label(assigns, :restart, "Restart")
       )
 
     ~H"""
@@ -64,8 +73,9 @@ defmodule HomelabWeb.DeploymentLive.OverviewTab do
               type="button"
               phx-click="start"
               class="hl-btn hl-btn-secondary"
+              disabled={@busy}
             >
-              <.icon name="hero-play-mini" class="hl-icon size-4" />Start
+              <.icon name="hero-play-mini" class="hl-icon size-4" />{@start_label}
             </button>
             <button
               :if={@admin? && @deployment.status == :running && @deployment.external_id}
@@ -73,8 +83,9 @@ defmodule HomelabWeb.DeploymentLive.OverviewTab do
               type="button"
               phx-click="restart"
               class="hl-btn hl-btn-secondary"
+              disabled={@busy}
             >
-              <.icon name="hero-arrow-path-mini" class="hl-icon size-4" />Restart
+              <.icon name="hero-arrow-path-mini" class="hl-icon size-4" />{@restart_label}
             </button>
             <%!-- A member is offered only the certificate re-check, so with no domain there
                   is nothing for the menu to hold. --%>
@@ -88,8 +99,9 @@ defmodule HomelabWeb.DeploymentLive.OverviewTab do
                 id="stop-deployment"
                 icon="hero-stop-mini"
                 on_click="stop"
+                disabled={@busy}
               >
-                Stop
+                {@stop_label}
               </:item>
               <:item
                 :if={@admin?}
@@ -405,6 +417,9 @@ defmodule HomelabWeb.DeploymentLive.OverviewTab do
 
   # Where the app answers: only a reverse-proxied deployment with a domain has a URL, and
   # Traefik serves it over HTTPS.
+  defp action_label(assigns, action, idle),
+    do: DeploymentLifecycle.label(assigns.lifecycle_pending, assigns.deployment.id, action, idle)
+
   defp public_url(deployment) do
     if Access.proxy_mode?(deployment) and is_binary(deployment.domain) and
          deployment.domain != "" do

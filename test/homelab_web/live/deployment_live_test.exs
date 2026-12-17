@@ -691,7 +691,8 @@ defmodule HomelabWeb.DeploymentLiveTest do
       |> stub(:undeploy, fn _spec -> :ok end)
 
       {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}")
-      html = render_click(view, "stop", %{})
+      render_click(view, "stop", %{})
+      html = render_async(view)
       assert html =~ "stopped" or html =~ "Stopped"
     end
 
@@ -700,8 +701,9 @@ defmodule HomelabWeb.DeploymentLiveTest do
       |> stub(:restart, fn _dep -> :ok end)
 
       {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}")
-      html = render_click(view, "restart", %{})
-      assert html =~ "restarting" or html =~ "Restarting"
+      render_click(view, "restart", %{})
+      html = render_async(view)
+      assert html =~ "restarted"
     end
 
     test "delete removes deployment and redirects", %{conn: conn, deployment: dep} do
@@ -743,7 +745,8 @@ defmodule HomelabWeb.DeploymentLiveTest do
       |> stub(:create_record, fn _zone, _record -> {:ok, %{id: "rec_1"}} end)
 
       {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}")
-      html = render_click(view, "start", %{})
+      render_click(view, "start", %{})
+      html = render_async(view)
       assert html =~ "started" or html =~ "Started" or html =~ dep.app_template.name
     end
   end
@@ -2213,7 +2216,8 @@ defmodule HomelabWeb.DeploymentLiveTest do
       |> stub(:create_record, fn _zone, _record -> {:ok, %{id: "r1"}} end)
 
       {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}")
-      html = render_click(view, "start", %{})
+      render_click(view, "start", %{})
+      html = render_async(view)
       assert html =~ "started" or html =~ "Started" or html =~ dep.app_template.name
     end
 
@@ -2237,7 +2241,8 @@ defmodule HomelabWeb.DeploymentLiveTest do
       |> stub(:create_record, fn _zone, _record -> {:ok, %{id: "r1"}} end)
 
       {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}")
-      html = render_click(view, "start", %{})
+      render_click(view, "start", %{})
+      html = render_async(view)
       assert html =~ "started" or html =~ "Started" or html =~ dep.app_template.name
     end
   end
@@ -2248,7 +2253,8 @@ defmodule HomelabWeb.DeploymentLiveTest do
       |> stub(:undeploy, fn _spec -> {:error, "stop failed"} end)
 
       {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}")
-      html = render_click(view, "stop", %{})
+      render_click(view, "stop", %{})
+      html = render_async(view)
       assert html =~ "stopped" or html =~ "Stopped"
     end
   end
@@ -2259,7 +2265,8 @@ defmodule HomelabWeb.DeploymentLiveTest do
       |> stub(:restart, fn _dep -> {:error, "restart failed"} end)
 
       {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}")
-      html = render_click(view, "restart", %{})
+      render_click(view, "restart", %{})
+      html = render_async(view)
       assert html =~ "Failed to restart"
     end
   end

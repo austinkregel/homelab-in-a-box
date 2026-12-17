@@ -435,9 +435,11 @@ defmodule HomelabWeb.DomainsLiveTest do
       |> expect(:list_domains, fn -> {:ok, []} end)
 
       {:ok, view, _html} = live(conn, ~p"/domains")
-      send(view.pid, :do_sync_registrar)
       ref = Process.monitor(view.pid)
-      refute_receive {:DOWN, ^ref, :process, _, _}, 500
+      send(view.pid, :do_sync_registrar)
+      # The sync runs inside the page's `handle_info`, so this returns once it is done.
+      _ = :sys.get_state(view.pid)
+      refute_received {:DOWN, ^ref, :process, _, _}
       html = render(view)
       assert html =~ "Sync" or html =~ "zone" or html =~ "domain"
     end
@@ -527,7 +529,7 @@ defmodule HomelabWeb.DomainsLiveTest do
           exposure_mode: :public,
           tls_observed_status: :valid,
           tls_matched_name: "app.assigned.example.com",
-          tls_checked_at: DateTime.utc_now() |> DateTime.truncate(:second)
+          tls_checked_at: DateTime.utc_now()
         )
 
       {:ok, deployment: deployment, domain: domain, zone: zone}
@@ -807,7 +809,7 @@ defmodule HomelabWeb.DomainsLiveTest do
           tls_issuer: "Let's Encrypt R3",
           tls_expires_at:
             DateTime.utc_now() |> DateTime.add(60, :day) |> DateTime.truncate(:second),
-          tls_checked_at: DateTime.utc_now() |> DateTime.truncate(:second)
+          tls_checked_at: DateTime.utc_now()
         )
 
       # A row nobody has observed yet.

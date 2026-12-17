@@ -18,6 +18,7 @@ defmodule HomelabWeb.AppsLive do
   alias Homelab.Deployments
   alias Homelab.Deployments.Access
   alias Homelab.Tenants
+  alias HomelabWeb.DeploymentLifecycle
   alias HomelabWeb.DeploymentLive.Components, as: DeploymentComponents
 
   # The order the header states its counts in.
@@ -33,6 +34,7 @@ defmodule HomelabWeb.AppsLive do
      |> assign(:tenants, Tenants.list_active_tenants())
      |> assign(:query, "")
      |> assign(:space_id, nil)
+     |> DeploymentLifecycle.init()
      |> load_deployments()}
   end
 
@@ -63,28 +65,18 @@ defmodule HomelabWeb.AppsLive do
     {:noreply, push_patch(socket, to: path_for(socket.assigns.query, space_id))}
   end
 
-  def handle_event("start", %{"id" => id}, socket),
-    do: act(socket, id, &Deployments.start_deployment/1, "starting")
+  def handle_event("start", %{"id" => id}, socket), do: act(socket, id, :start)
+  def handle_event("stop", %{"id" => id}, socket), do: act(socket, id, :stop)
+  def handle_event("restart", %{"id" => id}, socket), do: act(socket, id, :restart)
 
-  def handle_event("stop", %{"id" => id}, socket),
-    do: act(socket, id, &Deployments.stop_deployment/1, "stopped")
+  @impl true
+  def handle_async({DeploymentLifecycle, _id} = key, result, socket) do
+    {:noreply, socket |> DeploymentLifecycle.finish(key, result) |> load_deployments()}
+  end
 
-  def handle_event("restart", %{"id" => id}, socket),
-    do: act(socket, id, &Deployments.restart_deployment/1, "restarting")
-
-  defp act(socket, id, fun, verb) do
+  defp act(socket, id, action) do
     deployment = Deployments.get_deployment!(String.to_integer(id))
-
-    socket =
-      case fun.(deployment) do
-        {:ok, _} ->
-          put_flash(socket, :info, "#{deployment.app_template.name} #{verb}.")
-
-        {:error, _} ->
-          put_flash(socket, :error, "Could not #{verb} #{deployment.app_template.name}.")
-      end
-
-    {:noreply, load_deployments(socket)}
+    {:noreply, DeploymentLifecycle.run(socket, deployment, action)}
   end
 
   defp path_for(query, space_id) do
@@ -283,8 +275,9 @@ defmodule HomelabWeb.AppsLive do
                 icon="hero-play-mini"
                 on_click="start"
                 phx-value-id={deployment.id}
+                disabled={DeploymentLifecycle.busy?(@lifecycle_pending, deployment.id)}
               >
-                Start
+                {DeploymentLifecycle.label(@lifecycle_pending, deployment.id, :start, "Start")}
               </:item>
               <:item
                 :if={deployment.status == :running}
@@ -292,8 +285,9 @@ defmodule HomelabWeb.AppsLive do
                 icon="hero-stop-mini"
                 on_click="stop"
                 phx-value-id={deployment.id}
+                disabled={DeploymentLifecycle.busy?(@lifecycle_pending, deployment.id)}
               >
-                Stop
+                {DeploymentLifecycle.label(@lifecycle_pending, deployment.id, :stop, "Stop")}
               </:item>
               <:item
                 :if={deployment.status == :running && deployment.external_id}
@@ -301,8 +295,9 @@ defmodule HomelabWeb.AppsLive do
                 icon="hero-arrow-path-mini"
                 on_click="restart"
                 phx-value-id={deployment.id}
+                disabled={DeploymentLifecycle.busy?(@lifecycle_pending, deployment.id)}
               >
-                Restart
+                {DeploymentLifecycle.label(@lifecycle_pending, deployment.id, :restart, "Restart")}
               </:item>
               <:item
                 id={"app-#{deployment.id}-space"}
