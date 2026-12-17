@@ -67,6 +67,10 @@ defmodule HomelabWeb.DeployWizardRedesignTest do
     |> LazyHTML.text()
   end
 
+  # Waits for the wizard's discovery, which runs as the page's async task, and returns the
+  # page as rendered once the page has handled its result.
+  defp settle_discovery(view), do: render_async(view, ExUnit.configuration()[:timeout])
+
   # Network step with a space and a domain chosen, then on to the given step.
   defp walk_to(conn, template, tenant, step, network \\ %{}) do
     {:ok, view, _html} = live(conn, ~p"/deploy/new?step=network&template_id=#{template.id}")
@@ -285,8 +289,7 @@ defmodule HomelabWeb.DeployWizardRedesignTest do
       tenant: tenant
     } do
       view = walk_to(conn, template, tenant, "config")
-      send(view.pid, {:enrichment_failed, :stubbed})
-      html = render(view)
+      html = settle_discovery(view)
 
       assert_no_daisy(html)
 
@@ -431,8 +434,7 @@ defmodule HomelabWeb.DeployWizardRedesignTest do
       view = walk_to(conn, bare, tenant, "config")
 
       # Settle the real discovery task first, then put the page back into its first stage.
-      send(view.pid, {:enrichment_failed, :stubbed})
-      _ = :sys.get_state(view.pid)
+      settle_discovery(view)
       send(view.pid, {:enrichment_progress, "inspecting"})
       _ = :sys.get_state(view.pid)
       html = render(view)
@@ -460,8 +462,7 @@ defmodule HomelabWeb.DeployWizardRedesignTest do
         )
 
       view = walk_to(conn, bare, tenant, "config")
-      send(view.pid, {:enrichment_failed, :stubbed})
-      _ = :sys.get_state(view.pid)
+      settle_discovery(view)
 
       assert has_element?(view, "#wizard-env-empty", "No environment variables configured yet.")
       assert has_element?(view, "#wizard-companion-add")

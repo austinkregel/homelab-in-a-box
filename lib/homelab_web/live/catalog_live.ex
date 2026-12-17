@@ -355,7 +355,11 @@ defmodule HomelabWeb.CatalogLive do
      assign(socket, :revealed_env, SecretReveal.toggle(socket.assigns.revealed_env, key))}
   end
 
-  def handle_event("deploy", %{"tenant_id" => tenant_id} = params, socket) do
+  def handle_event(
+        "deploy",
+        %{"tenant_id" => tenant_id, "exposure_mode" => exposure_mode} = params,
+        socket
+      ) do
     template = socket.assigns.selected_template
 
     env_overrides =
@@ -363,7 +367,6 @@ defmodule HomelabWeb.CatalogLive do
       |> Enum.reject(fn {_k, v} -> v == "" end)
       |> Map.new()
 
-    exposure_mode = params["exposure_mode"] || "public"
     volumes = parse_volume_params(params["volumes"])
 
     # Access model: only :host binds host ports — mark every listed port published
@@ -426,6 +429,12 @@ defmodule HomelabWeb.CatalogLive do
       {:error, reason} ->
         {:noreply, put_flash(socket, :error, "Deployment failed: #{inspect(reason)}")}
     end
+  end
+
+  # The dialog's Access select always posts a value. A deploy without one is refused
+  # rather than given an access the operator never chose.
+  def handle_event("deploy", %{"tenant_id" => _tenant_id}, socket) do
+    {:noreply, put_flash(socket, :error, "Deployment failed: no access was chosen.")}
   end
 
   @impl true
@@ -1704,17 +1713,23 @@ defmodule HomelabWeb.CatalogLive do
   defp format_exposure(:host), do: "Host ports"
   defp format_exposure(mode), do: to_string(mode)
 
-  defp app_icon("nextcloud"), do: "hero-cloud"
-  defp app_icon("immich"), do: "hero-photo"
-  defp app_icon("jellyfin"), do: "hero-film"
-  defp app_icon("vaultwarden"), do: "hero-key"
-  defp app_icon("gitea"), do: "hero-code-bracket"
-  defp app_icon("uptime-kuma"), do: "hero-chart-bar"
-  defp app_icon("paperless-ngx"), do: "hero-document-text"
-  defp app_icon("mealie"), do: "hero-cake"
-  defp app_icon("wireguard"), do: "hero-shield-check"
-  defp app_icon("freshrss"), do: "hero-rss"
-  defp app_icon(_), do: "hero-cube"
+  @app_icons %{
+    "nextcloud" => "hero-cloud",
+    "immich" => "hero-photo",
+    "jellyfin" => "hero-film",
+    "vaultwarden" => "hero-key",
+    "gitea" => "hero-code-bracket",
+    "uptime-kuma" => "hero-chart-bar",
+    "paperless-ngx" => "hero-document-text",
+    "mealie" => "hero-cake",
+    "wireguard" => "hero-shield-check",
+    "freshrss" => "hero-rss"
+  }
+
+  # Keyed by slug. Called with a template's slug and with a catalog entry's display name
+  # ("Uptime Kuma"), so both are slugified the same way before the lookup.
+  defp app_icon(name) when is_binary(name), do: Map.get(@app_icons, slugify(name), "hero-cube")
+  defp app_icon(nil), do: "hero-cube"
 
   # `PASSWORD or SECRET` was a fourth, narrower copy of a rule Homelab.SecretKeys already
   # owns — it left SMTP_PASS and DATABASE_URL rendering in plain text here while the
