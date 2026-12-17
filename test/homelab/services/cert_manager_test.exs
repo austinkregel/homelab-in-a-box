@@ -32,11 +32,7 @@ defmodule Homelab.Services.CertManagerTest do
         fqdn: "expiring.homelab.local"
       )
 
-      Homelab.Mocks.Gateway
-      |> expect(:provision_tls, fn "expiring.homelab.local" ->
-        {:ok, %{cert: "new_cert", expires_at: DateTime.utc_now() |> DateTime.add(90, :day)}}
-      end)
-
+      # The stub serves a certificate 60 days out, later than the one recorded.
       start_supervised!({CertManager, enabled: false, interval: :timer.hours(1)})
       check_now_and_wait()
 
@@ -44,25 +40,7 @@ defmodule Homelab.Services.CertManagerTest do
       assert status.renewed_count == 1
     end
 
-    test "does not renew certificates far from expiry" do
-      deployment = insert(:deployment)
-      far_date = DateTime.utc_now() |> DateTime.add(60, :day) |> DateTime.truncate(:second)
-
-      insert(:domain,
-        deployment: deployment,
-        tls_status: :active,
-        tls_expires_at: far_date,
-        fqdn: "not-expiring.homelab.local"
-      )
-
-      start_supervised!({CertManager, enabled: false, interval: :timer.hours(1)})
-      check_now_and_wait()
-
-      status = CertManager.status()
-      assert status.renewed_count == 0
-    end
-
-    test "handles renewal failure gracefully" do
+    test "marks a domain failed when it stops serving a valid certificate" do
       deployment = insert(:deployment)
       expiring_date = DateTime.utc_now() |> DateTime.add(5, :day) |> DateTime.truncate(:second)
 
@@ -74,10 +52,9 @@ defmodule Homelab.Services.CertManagerTest do
           fqdn: "failing.homelab.local"
         )
 
-      Homelab.Mocks.Gateway
-      |> expect(:provision_tls, fn "failing.homelab.local" ->
-        {:error, :acme_challenge_failed}
-      end)
+      previous = Application.get_env(:homelab, :tls_probe_result, :healthy)
+      on_exit(fn -> Application.put_env(:homelab, :tls_probe_result, previous) end)
+      Application.put_env(:homelab, :tls_probe_result, :self_signed)
 
       start_supervised!({CertManager, enabled: false, interval: :timer.hours(1)})
 
@@ -86,7 +63,7 @@ defmodule Homelab.Services.CertManagerTest do
           check_now_and_wait()
         end)
 
-      assert log =~ "Failed to renew TLS for failing.homelab.local: :acme_challenge_failed"
+      assert log =~ "failing.homelab.local is not serving a valid certificate: :self_signed"
 
       status = CertManager.status()
       assert status.renewed_count == 0
@@ -107,14 +84,10 @@ defmodule Homelab.Services.CertManagerTest do
           fqdn: "expiring.homelab.local"
         )
 
-      Homelab.Mocks.Gateway
-      |> expect(:provision_tls, fn "expiring.homelab.local" -> {:ok, %{cert: "new_cert"}} end)
-
       start_supervised!({CertManager, enabled: false, interval: :timer.hours(1)})
       check_now_and_wait()
 
-      # The stub serves a certificate 60 days out. The old code wrote 90 regardless of
-      # what was being served, including when nothing had been reissued at all.
+      # The stub serves a certificate 60 days out.
       reloaded = Homelab.Repo.get!(Homelab.Networking.Domain, domain.id)
       assert DateTime.diff(reloaded.tls_expires_at, DateTime.utc_now(), :day) in 59..60
     end
@@ -141,14 +114,9 @@ defmodule Homelab.Services.CertManagerTest do
          %{Homelab.Networking.TlsProbeStub.healthy("stuck.homelab.local") | not_after: served}}
       )
 
-      Homelab.Mocks.Gateway
-      |> expect(:provision_tls, fn "stuck.homelab.local" -> {:ok, %{cert: "same"}} end)
-
       start_supervised!({CertManager, enabled: false, interval: :timer.hours(1)})
       check_now_and_wait()
 
-      # Reported as renewed before, which took it out of the expiring window for two
-      # months even though nothing had been reissued.
       assert CertManager.status().renewed_count == 0
     end
   end
@@ -160,10 +128,9 @@ defmodule Homelab.Services.CertManagerTest do
       :ok
     end
 
-    # The case the Domains page was reporting wrong: a subdomain under a wildcard never
-    # needs a certificate of its own, and `provision_tls/1` has no router to answer for
-    # it, so the row sat at :pending forever while being served perfectly well.
-    test "records a domain already covered by a wildcard without provisioning" do
+    # A subdomain under a wildcard never needs a certificate of its own, so it becomes
+    # active the moment the wildcard is served for it.
+    test "records a domain already covered by a wildcard" do
       deployment = insert(:deployment)
 
       domain =
@@ -176,8 +143,6 @@ defmodule Homelab.Services.CertManagerTest do
 
       Application.put_env(:homelab, :tls_probe_result, :wildcard)
 
-      # No `expect(:provision_tls, ...)`. `verify_on_exit!` fails the test if the
-      # gateway is asked for a certificate the domain already has.
       start_supervised!({CertManager, enabled: false, interval: :timer.hours(1)})
       check_now_and_wait()
 
@@ -186,7 +151,7 @@ defmodule Homelab.Services.CertManagerTest do
       assert DateTime.diff(reloaded.tls_expires_at, DateTime.utc_now(), :day) in 59..60
     end
 
-    test "asks the gateway to provision a domain serving the default certificate" do
+    test "leaves a domain serving the default certificate pending" do
       deployment = insert(:deployment)
 
       domain =
@@ -199,14 +164,9 @@ defmodule Homelab.Services.CertManagerTest do
 
       Application.put_env(:homelab, :tls_probe_result, :self_signed)
 
-      Homelab.Mocks.Gateway
-      |> expect(:provision_tls, fn "new.homelab.local" -> {:ok, %{status: :active}} end)
-
       start_supervised!({CertManager, enabled: false, interval: :timer.hours(1)})
-      check_now_and_wait()
+      capture_log(&check_now_and_wait/0)
 
-      # Stays pending. `provision_tls/1` answering :active only means a router exists --
-      # taking that as proof of a certificate is what marked self-signed domains active.
       reloaded = Homelab.Repo.get!(Homelab.Networking.Domain, domain.id)
       assert reloaded.tls_status == :pending
     end

@@ -1,9 +1,7 @@
 defmodule Homelab.Networking.TlsProbeTest do
   @moduledoc """
-  The probe exists because the gateway's cert "status" is fiction:
-  `Traefik.check_tls_expiry/1` has no notAfter to read and falls back to "90 days from
-  now", and `provision_tls/1` calls a domain :active whenever a ROUTER exists — which
-  it does even while Traefik serves its self-signed default because ACME failed.
+  The probe exists because Traefik's router API has no notAfter to read, and a router
+  exists even while Traefik serves its self-signed default because ACME failed.
 
   These tests hit the real internet, so they are tagged :integration and excluded by
   default. They are the only thing that proves the parser against certificates we did
