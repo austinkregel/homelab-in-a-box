@@ -299,8 +299,15 @@ defmodule Homelab.Deployments.Releases do
   `error_message` carries the rest. A dedicated status would ripple through every
   list of statuses for a state that behaves identically in all of them.
 
-  The lease is cleared so the reconciler does not resume what an operator just
-  abandoned.
+  ## The lease
+
+  A lease that has run out belongs to a runner that is gone, and is cleared. A live
+  one is left alone: its runner is inside a step that cannot be interrupted, and
+  clearing the lease under it is what would let the deployment's next release
+  (`deployment_leased_elsewhere?/2`) or a resumed runner start on top of that step.
+  That runner finishes the step it is in, starts no other, and hands the lease back
+  (`ReleaseRunner`'s stand-down). Either way the reconciler does not resume the
+  release, since `:failed` is terminal.
   """
   @abandon_note "Abandoned by an operator. Nothing was stopped, removed or deleted: " <>
                   "no container, no volume, no directory, no secret. Any half-finished work " <>
@@ -313,11 +320,22 @@ defmodule Homelab.Deployments.Releases do
         _ -> @abandon_note
       end
 
-    transition_release(release, :failed, Release.active_statuses(),
-      error: note,
-      lease_owner: nil,
-      lease_expires_at: nil
-    )
+    case transition_release(release, :failed, Release.active_statuses(), error: note) do
+      {:ok, abandoned} -> {:ok, clear_expired_lease(abandoned)}
+      {:noop, _} = noop -> noop
+    end
+  end
+
+  defp clear_expired_lease(%Release{id: id} = release) do
+    now = utc_now()
+
+    {count, _} =
+      Release
+      |> where([r], r.id == ^id)
+      |> where([r], is_nil(r.lease_expires_at) or r.lease_expires_at <= ^now)
+      |> Repo.update_all(set: [lease_owner: nil, lease_expires_at: nil, updated_at: naive_now()])
+
+    if count == 1, do: get_release!(id), else: release
   end
 
   @doc "The exact wording an abandoned release records — the UI's confirmation quotes it."
@@ -478,18 +496,39 @@ defmodule Homelab.Deployments.Releases do
   `resource_handle` and passes no `:reason` — `put_reason/2` skips a nil, so the note
   survives the step being completed.
 
+  Also for a step that is waiting on something outside the app, to say what while it
+  waits: `DeployContainer` hands it to the orchestrator as `:on_wait`. A nil note clears
+  the step's note, and only a note: a step's failure reason stays.
+
+  Broadcast on the release topics, so an open release card shows the note as it changes.
+
   Like `record_step_handle/2`: not a CAS (the step is `:running` and owned by this
   runner under a held lease), and a no-op on a bare struct so handlers stay callable in
   unit tests.
   """
   def record_step_note(%ReleaseStep{id: nil}, _note), do: :ok
 
-  def record_step_note(%ReleaseStep{id: id}, note) when is_binary(note) do
+  def record_step_note(%ReleaseStep{id: id} = step, note) when is_binary(note) do
     ReleaseStep
     |> where([s], s.id == ^id)
     |> Repo.update_all(set: [reason_type: "note", reason_message: note, updated_at: naive_now()])
 
-    :ok
+    broadcast_step_changed(step)
+  end
+
+  def record_step_note(%ReleaseStep{id: id} = step, nil) do
+    ReleaseStep
+    |> where([s], s.id == ^id and s.reason_type == "note")
+    |> Repo.update_all(set: [reason_type: nil, reason_message: nil, updated_at: naive_now()])
+
+    broadcast_step_changed(step)
+  end
+
+  defp broadcast_step_changed(%ReleaseStep{release_id: release_id}) do
+    case Repo.get(Release, release_id) do
+      %Release{deployment_id: deployment_id} -> broadcast_release_updated(deployment_id)
+      nil -> :ok
+    end
   end
 
   # --- Lease ----------------------------------------------------------------

@@ -6,8 +6,12 @@ defmodule Homelab.Orchestrators.DockerSwarmTest do
   against canned JSON through the `Homelab.Docker.Client` test seam: the façade
   dispatches to the module in `Process.get(:docker_client)`, so each test points
   it at `Homelab.Mocks.DockerClient` for *its own process only* (no global state,
-  keeps `async: true`). The `:integration`-tagged tests still hit a real daemon
-  when one is present and tolerate a connection error otherwise.
+  keeps `async: true`).
+
+  The `:integration`-tagged tests talk to a real Swarm manager over TCP, at the URL in
+  `HOMELAB_TEST_DOCKER_URL` (see `Homelab.SwarmTestDaemon`). They are excluded by
+  default; `mix test --include integration` runs them, and fails them if the variable
+  is not set.
   """
 
   use ExUnit.Case, async: true
@@ -18,8 +22,12 @@ defmodule Homelab.Orchestrators.DockerSwarmTest do
 
   setup :verify_on_exit!
 
+  setup context do
+    if context[:integration], do: Homelab.SwarmTestDaemon.use!(), else: use_mock()
+  end
+
   # Route this process's Docker client to the mock (no global state mutated).
-  setup do
+  defp use_mock do
     Process.put(:docker_client, Homelab.Mocks.DockerClient)
     :ok
   end
@@ -56,19 +64,9 @@ defmodule Homelab.Orchestrators.DockerSwarmTest do
     test "sends correct service create payload to Docker API" do
       spec = build_spec()
 
-      case DockerSwarm.deploy(spec) do
-        {:ok, service_id} ->
-          assert is_binary(service_id)
-          # Clean up
-          DockerSwarm.undeploy(service_id)
-
-        {:error, :already_exists} ->
-          # Service already exists, also acceptable
-          :ok
-
-        {:error, {:connection_error, _}} ->
-          :ok
-      end
+      assert {:ok, service_id} = DockerSwarm.deploy(spec)
+      assert is_binary(service_id)
+      assert :ok = DockerSwarm.undeploy(service_id)
     end
   end
 
@@ -102,13 +100,9 @@ defmodule Homelab.Orchestrators.DockerSwarmTest do
     test "removes a service by ID" do
       spec = build_spec("integration-undeploy-test")
 
-      case DockerSwarm.deploy(spec) do
-        {:ok, service_id} ->
-          assert :ok == DockerSwarm.undeploy(service_id)
-
-        {:error, {:connection_error, _}} ->
-          :ok
-      end
+      assert {:ok, service_id} = DockerSwarm.deploy(spec)
+      assert :ok == DockerSwarm.undeploy(service_id)
+      assert {:error, :not_found} = DockerSwarm.get_service(service_id)
     end
 
     @tag :integration
@@ -120,21 +114,16 @@ defmodule Homelab.Orchestrators.DockerSwarmTest do
   describe "list_services/0" do
     @tag :integration
     test "returns list of homelab-managed services" do
-      case DockerSwarm.list_services() do
-        {:ok, services} ->
-          assert is_list(services)
+      assert {:ok, services} = DockerSwarm.list_services()
+      assert is_list(services)
 
-          Enum.each(services, fn svc ->
-            assert Map.has_key?(svc, :id)
-            assert Map.has_key?(svc, :name)
-            assert Map.has_key?(svc, :state)
-            assert Map.has_key?(svc, :labels)
-            assert svc.labels["homelab.managed"] == "true"
-          end)
-
-        {:error, {:connection_error, _}} ->
-          :ok
-      end
+      Enum.each(services, fn svc ->
+        assert Map.has_key?(svc, :id)
+        assert Map.has_key?(svc, :name)
+        assert Map.has_key?(svc, :state)
+        assert Map.has_key?(svc, :labels)
+        assert svc.labels["homelab.managed"] == "true"
+      end)
     end
   end
 
@@ -143,16 +132,11 @@ defmodule Homelab.Orchestrators.DockerSwarmTest do
     test "returns service status for existing service" do
       spec = build_spec("integration-get-test")
 
-      case DockerSwarm.deploy(spec) do
-        {:ok, service_id} ->
-          assert {:ok, status} = DockerSwarm.get_service(service_id)
-          assert status.id == service_id
-          assert status.name == spec.service_name
-          DockerSwarm.undeploy(service_id)
-
-        {:error, {:connection_error, _}} ->
-          :ok
-      end
+      assert {:ok, service_id} = DockerSwarm.deploy(spec)
+      assert {:ok, status} = DockerSwarm.get_service(service_id)
+      assert status.id == service_id
+      assert status.name == spec.service_name
+      assert :ok = DockerSwarm.undeploy(service_id)
     end
 
     @tag :integration
@@ -166,19 +150,11 @@ defmodule Homelab.Orchestrators.DockerSwarmTest do
     test "checks task health for a service" do
       spec = build_spec("integration-health-test")
 
-      case DockerSwarm.deploy(spec) do
-        {:ok, service_id} ->
-          # Just after creation, tasks might not be running yet
-          case DockerSwarm.health_check(service_id) do
-            {:ok, status} -> assert status in [:healthy, :unhealthy]
-            {:error, _} -> :ok
-          end
-
-          DockerSwarm.undeploy(service_id)
-
-        {:error, {:connection_error, _}} ->
-          :ok
-      end
+      assert {:ok, service_id} = DockerSwarm.deploy(spec)
+      # Just after creation, tasks might not be running yet
+      assert {:ok, status} = DockerSwarm.health_check(service_id)
+      assert status in [:healthy, :unhealthy]
+      assert :ok = DockerSwarm.undeploy(service_id)
     end
   end
 
@@ -187,20 +163,12 @@ defmodule Homelab.Orchestrators.DockerSwarmTest do
     test "fetches service logs" do
       spec = build_spec("integration-logs-test")
 
-      case DockerSwarm.deploy(spec) do
-        {:ok, service_id} ->
-          # A service whose task has not started yet has no output, and an empty
-          # log is still a list, so this does not wait for the task.
-          case DockerSwarm.logs(service_id, tail: 10) do
-            {:ok, logs} -> assert is_list(logs)
-            {:error, _} -> :ok
-          end
-
-          DockerSwarm.undeploy(service_id)
-
-        {:error, {:connection_error, _}} ->
-          :ok
-      end
+      assert {:ok, service_id} = DockerSwarm.deploy(spec)
+      # A service whose task has not started yet has no output, and an empty
+      # log is still a list, so this does not wait for the task.
+      assert {:ok, logs} = DockerSwarm.logs(service_id, tail: 10)
+      assert is_list(logs)
+      assert :ok = DockerSwarm.undeploy(service_id)
     end
   end
 
@@ -849,7 +817,7 @@ defmodule Homelab.Orchestrators.DockerSwarmTest do
       spec = build_spec()
 
       stub(Homelab.Mocks.DockerClient, :get, fn "/services/svc1", _opts ->
-        {:ok, %{"Version" => %{"Index" => 42}}}
+        {:ok, %{"ID" => "svc1", "Version" => %{"Index" => 42}}}
       end)
 
       expect(Homelab.Mocks.DockerClient, :post, fn path, body, _opts ->
@@ -863,7 +831,7 @@ defmodule Homelab.Orchestrators.DockerSwarmTest do
 
     test "propagates an update POST error" do
       stub(Homelab.Mocks.DockerClient, :get, fn _path, _opts ->
-        {:ok, %{"Version" => %{"Index" => 1}}}
+        {:ok, %{"ID" => "svc1", "Version" => %{"Index" => 1}}}
       end)
 
       expect(Homelab.Mocks.DockerClient, :post, fn _path, _body, _opts ->
@@ -887,6 +855,8 @@ defmodule Homelab.Orchestrators.DockerSwarmTest do
       stub(Homelab.Mocks.DockerClient, :get, fn "/services/svc1", _opts ->
         {:ok,
          %{
+           "ID" => "svc1",
+           "UpdateStatus" => %{"State" => "completed"},
            "Version" => %{"Index" => 7},
            "Spec" => %{
              "Name" => "svc1",
@@ -908,6 +878,8 @@ defmodule Homelab.Orchestrators.DockerSwarmTest do
       stub(Homelab.Mocks.DockerClient, :get, fn _path, _opts ->
         {:ok,
          %{
+           "ID" => "svc1",
+           "UpdateStatus" => %{"State" => "completed"},
            "Version" => %{"Index" => 1},
            "Spec" => %{"Name" => "svc1", "TaskTemplate" => %{}}
          }}
@@ -926,21 +898,28 @@ defmodule Homelab.Orchestrators.DockerSwarmTest do
     test "filters by homelab.managed and parses each service status" do
       filters = Jason.encode!(%{"label" => ["homelab.managed=true"]})
 
-      expect(Homelab.Mocks.DockerClient, :get, fn path, _opts ->
-        assert path == "/services?filters=#{URI.encode(filters)}"
+      tasks_filters = Jason.encode!(%{"service" => ["svc1"]})
 
-        {:ok,
-         [
-           %{
-             "ID" => "svc1",
-             "Spec" => %{
-               "Name" => "app-one",
-               "Labels" => %{"homelab.managed" => "true"},
-               "Mode" => %{"Replicated" => %{"Replicas" => 3}},
-               "TaskTemplate" => %{"ContainerSpec" => %{"Image" => "nginx:alpine"}}
+      stub(Homelab.Mocks.DockerClient, :get, fn
+        "/services?" <> _ = path, _opts ->
+          assert path == "/services?filters=#{URI.encode(filters)}"
+
+          {:ok,
+           [
+             %{
+               "ID" => "svc1",
+               "Spec" => %{
+                 "Name" => "app-one",
+                 "Labels" => %{"homelab.managed" => "true"},
+                 "Mode" => %{"Replicated" => %{"Replicas" => 3}},
+                 "TaskTemplate" => %{"ContainerSpec" => %{"Image" => "nginx:alpine"}}
+               }
              }
-           }
-         ]}
+           ]}
+
+        "/tasks?" <> _ = path, _opts ->
+          assert path == "/tasks?filters=#{URI.encode(tasks_filters)}"
+          {:ok, [Map.put(task("running"), "ServiceID", "svc1")]}
       end)
 
       assert {:ok, [svc]} = DockerSwarm.list_services()
@@ -949,13 +928,14 @@ defmodule Homelab.Orchestrators.DockerSwarmTest do
       assert svc.replicas == 3
       assert svc.image == "nginx:alpine"
       assert svc.labels == %{"homelab.managed" => "true"}
-      assert svc.health == :none
+      assert svc.health == :healthy
       assert svc.state == :running
     end
 
     test "defaults replicas to 1 and image to \"\" when fields are absent" do
-      stub(Homelab.Mocks.DockerClient, :get, fn _path, _opts ->
-        {:ok, [%{"ID" => "svc2", "Spec" => %{"Name" => "bare"}}]}
+      stub(Homelab.Mocks.DockerClient, :get, fn
+        "/services?" <> _, _opts -> {:ok, [%{"ID" => "svc2", "Spec" => %{"Name" => "bare"}}]}
+        "/tasks?" <> _, _opts -> {:ok, []}
       end)
 
       assert {:ok, [svc]} = DockerSwarm.list_services()
@@ -982,7 +962,14 @@ defmodule Homelab.Orchestrators.DockerSwarmTest do
   #
   # Swarm holds a task in `starting` until the container's own healthcheck passes and
   # only then promotes it to `running`, so "a task is running" IS the healthcheck result.
-  defp task(state), do: %{"Status" => %{"State" => state}}
+  defp task(state, desired \\ "running", created_at \\ "2026-12-17T20:00:00Z") do
+    %{
+      "ID" => "task-#{state}-#{created_at}",
+      "CreatedAt" => created_at,
+      "DesiredState" => desired,
+      "Status" => %{"State" => state}
+    }
+  end
 
   defp daemon(service, tasks) do
     stub(Homelab.Mocks.DockerClient, :get, fn
@@ -1005,25 +992,29 @@ defmodule Homelab.Orchestrators.DockerSwarmTest do
     end
 
     test "a crash-looping service is unhealthy and NOT running" do
-      daemon(%{"ID" => "svc1", "Spec" => %{}}, [task("failed"), task("rejected")])
+      daemon(%{"ID" => "svc1", "Spec" => %{}}, [
+        task("failed", "shutdown", "2026-12-17T20:00:00Z"),
+        task("rejected", "shutdown", "2026-12-17T20:00:05Z")
+      ])
 
       assert {:ok, %{health: :unhealthy, state: :failed}} = DockerSwarm.get_service("svc1")
     end
 
-    test "no tasks at all is :none — unknown, not a claim either way" do
+    test "no tasks at all is :none, and :pending: Swarm has not created them yet" do
       daemon(%{"ID" => "svc1", "Spec" => %{}}, [])
 
-      assert {:ok, %{health: :none}} = DockerSwarm.get_service("svc1")
+      assert {:ok, %{health: :none, state: :pending}} = DockerSwarm.get_service("svc1")
     end
 
-    # A daemon that will not answer for tasks must not be reported as healthy.
-    test "an unreachable tasks endpoint degrades to :none rather than inventing health" do
+    # A daemon that will not answer for tasks must not be reported as healthy, nor as
+    # anything else: the tasks are the only place Swarm says what runs.
+    test "an unreachable tasks endpoint fails the lookup with the reason" do
       stub(Homelab.Mocks.DockerClient, :get, fn
         "/services/" <> _, _opts -> {:ok, %{"ID" => "svc1", "Spec" => %{}}}
         "/tasks?" <> _, _opts -> {:error, :boom}
       end)
 
-      assert {:ok, %{health: :none}} = DockerSwarm.get_service("svc1")
+      assert {:error, :boom} = DockerSwarm.get_service("svc1")
     end
   end
 
@@ -1040,9 +1031,10 @@ defmodule Homelab.Orchestrators.DockerSwarmTest do
     end
 
     test "infers :pending from UpdateStatus.State == \"updating\"" do
-      stub(Homelab.Mocks.DockerClient, :get, fn _path, _opts ->
-        {:ok, %{"ID" => "svc1", "Spec" => %{}, "UpdateStatus" => %{"State" => "updating"}}}
-      end)
+      daemon(
+        %{"ID" => "svc1", "Spec" => %{}, "UpdateStatus" => %{"State" => "updating"}},
+        [task("running")]
+      )
 
       assert {:ok, %{state: :pending}} = DockerSwarm.get_service("svc1")
     end
@@ -1061,16 +1053,17 @@ defmodule Homelab.Orchestrators.DockerSwarmTest do
     test "after a rollback, a previous version that keeps failing is :failed" do
       daemon(
         %{"ID" => "svc1", "Spec" => %{}, "UpdateStatus" => %{"State" => "rollback_completed"}},
-        [task("failed")]
+        [task("failed", "shutdown")]
       )
 
       assert {:ok, %{state: :failed}} = DockerSwarm.get_service("svc1")
     end
 
     test "an unrecognized UpdateStatus.State falls back to :running" do
-      stub(Homelab.Mocks.DockerClient, :get, fn _path, _opts ->
-        {:ok, %{"ID" => "svc1", "Spec" => %{}, "UpdateStatus" => %{"State" => "completed"}}}
-      end)
+      daemon(
+        %{"ID" => "svc1", "Spec" => %{}, "UpdateStatus" => %{"State" => "completed"}},
+        [task("running")]
+      )
 
       assert {:ok, %{state: :running}} = DockerSwarm.get_service("svc1")
     end
