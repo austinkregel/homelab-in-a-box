@@ -10,6 +10,7 @@ defmodule HomelabWeb.TelemetryLive do
   """
   use HomelabWeb, :live_view
 
+  alias Homelab.Services.MetricsCollector
   alias Homelab.Telemetry
   alias Homelab.Tenants
   alias Homelab.System.DockerDisk
@@ -40,7 +41,7 @@ defmodule HomelabWeb.TelemetryLive do
       |> assign(:tenants, Tenants.list_active_tenants())
       |> assign(:windows, @windows)
       |> assign(:window_minutes, 30)
-      |> assign(:metrics, latest_metrics())
+      |> assign_latest_metrics()
       |> assign(:docker_disk, :loading)
       |> load_series()
 
@@ -49,11 +50,11 @@ defmodule HomelabWeb.TelemetryLive do
 
   @impl true
   def handle_info({:metrics, metrics}, socket) do
-    {:noreply, socket |> assign(:metrics, metrics) |> load_series()}
+    {:noreply, socket |> assign(metrics: metrics, collector_error: nil) |> load_series()}
   end
 
   def handle_info(:load_docker_disk, socket) do
-    {:noreply, assign(socket, :docker_disk, load_docker_disk())}
+    {:noreply, assign(socket, :docker_disk, DockerDisk.collect())}
   end
 
   def handle_info(_msg, socket), do: {:noreply, socket}
@@ -71,22 +72,16 @@ defmodule HomelabWeb.TelemetryLive do
 
   # --- Data loading ---------------------------------------------------------
 
-  defp latest_metrics do
-    Homelab.Services.MetricsCollector.get_latest()
-  rescue
-    _ -> nil
-  catch
-    :exit, _ -> nil
-  end
+  # `metrics` is nil both before the collector's first poll and when the collector
+  # could not answer; `collector_error` says which.
+  defp assign_latest_metrics(socket) do
+    case MetricsCollector.fetch_latest() do
+      {:ok, metrics} ->
+        assign(socket, metrics: metrics, collector_error: nil)
 
-  # Returns {:ok, summary} | {:error, reason}; never raises so the panel can show
-  # an "unavailable" state instead of crashing the dashboard.
-  defp load_docker_disk do
-    DockerDisk.collect()
-  rescue
-    e -> {:error, e}
-  catch
-    :exit, reason -> {:error, reason}
+      {:error, reason} ->
+        assign(socket, metrics: nil, collector_error: MetricsCollector.error_message(reason))
+    end
   end
 
   # Every chart reads the same table, so one failed read leaves no chart that can be
@@ -272,8 +267,17 @@ defmodule HomelabWeb.TelemetryLive do
             </div>
           </section>
         <% else %>
+          <.notice
+            :if={@collector_error}
+            id="telemetry-collector-error"
+            tone="error"
+            title="Could not get a snapshot from the metrics collector"
+          >
+            Host, Docker and traffic metrics appear once it reports one.
+            <:details>{@collector_error}</:details>
+          </.notice>
           <.empty_state
-            :if={!@series_error}
+            :if={!@series_error && !@collector_error}
             id="telemetry-waiting"
             icon="hero-chart-bar"
             title="Waiting for the metrics collector to report its first snapshot"
@@ -340,14 +344,15 @@ defmodule HomelabWeb.TelemetryLive do
                 >
                   {format_bytes(df.build_cache.size)}
                 </.kv_row>
-              <% {:error, _reason} -> %>
+              <% {:error, reason} -> %>
                 <div class="p-3">
                   <.notice
                     id="telemetry-docker-storage-error"
                     tone="error"
-                    title="Docker daemon unavailable"
+                    title={docker_disk_error_title(reason)}
                   >
                     Volume, image and build cache sizes can't be read right now. Refresh once the daemon is reachable.
+                    <:details>{DockerDisk.error_message(reason)}</:details>
                   </.notice>
                 </div>
             <% end %>
@@ -681,6 +686,10 @@ defmodule HomelabWeb.TelemetryLive do
 
   defp services_count([_one]), do: "1 service"
   defp services_count(services), do: "#{length(services)} services"
+
+  # The daemon not answering is told apart from a daemon that answered with an error.
+  defp docker_disk_error_title({:connection_error, _reason}), do: "Docker daemon unavailable"
+  defp docker_disk_error_title(_reason), do: "Could not read Docker disk usage"
 
   defp volume_items({:ok, df}), do: df.volumes.items
   defp volume_items(_docker_disk), do: nil

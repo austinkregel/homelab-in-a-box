@@ -84,6 +84,7 @@ defmodule HomelabWeb.TelemetryActivityRedesignTest do
 
   describe "Telemetry before the collector reports" do
     test "says it is waiting, with the range control and Docker storage", %{conn: conn} do
+      start_supervised!({Homelab.Services.MetricsCollector, []})
       {:ok, view, _html} = live(conn, ~p"/telemetry")
       html = render_clean(view)
 

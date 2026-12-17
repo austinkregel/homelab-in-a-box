@@ -806,7 +806,7 @@ defmodule HomelabWeb.DeploymentLiveTest do
   describe "handle_info {:metrics, metrics}" do
     test "receiving metrics does not crash the view", %{conn: conn, deployment: dep} do
       {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}")
-      send(view.pid, {:metrics, %{cpu: 25.0, memory: 512, containers: 3}})
+      send(view.pid, {:metrics, %{cpu: 25.0, memory: 512, containers: 3, traefik: %{}}})
       Process.sleep(100)
       html = render(view)
       assert html =~ dep.app_template.name

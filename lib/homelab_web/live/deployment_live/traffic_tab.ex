@@ -24,6 +24,14 @@ defmodule HomelabWeb.DeploymentLive.TrafficTab do
     required: true,
     doc: "why the metric history could not be read, or nil"
 
+  attr :traefik_error, :string,
+    required: true,
+    doc: "why Traefik's metrics could not be scraped, or nil"
+
+  attr :metrics_collector_error, :string,
+    required: true,
+    doc: "why the metrics collector could not answer, or nil"
+
   attr :traffic_windows, :list, required: true
   attr :traffic_window, :integer, required: true
 
@@ -51,6 +59,28 @@ defmodule HomelabWeb.DeploymentLive.TrafficTab do
       >
         The window figures and charts are read again with the metrics collector's next snapshot.
         <:details>{@traffic_error}</:details>
+      </.notice>
+
+      <.notice
+        :if={@metrics_collector_error}
+        id="traffic-collector-error"
+        tone="error"
+        title="Could not get a snapshot from the metrics collector"
+      >
+        The window figures and charts stop at the last snapshot it recorded.
+        <:details>{@metrics_collector_error}</:details>
+      </.notice>
+
+      <%!-- The counters since Traefik last restarted come from this scrape, so they are not
+            drawn while it fails; the window figures come from the history. --%>
+      <.notice
+        :if={@traefik_error}
+        id="traffic-traefik-error"
+        tone="error"
+        title="Could not read Traefik's metrics"
+      >
+        The counters since Traefik last restarted are read again with the metrics collector's next snapshot.
+        <:details>{@traefik_error}</:details>
       </.notice>
 
       <%= if @traffic do %>
@@ -140,7 +170,7 @@ defmodule HomelabWeb.DeploymentLive.TrafficTab do
           <%!-- Traefik only breaks requests down by code, latency, method and protocol in
                 the totals it exposes, so these are lifetime counters and cannot follow the
                 window selector above. --%>
-          <section id="traffic-response-mix">
+          <section :if={!@traefik_error} id="traffic-response-mix">
             <.section_heading id="traffic-lifetime-heading" title="Since Traefik last restarted">
               <:actions>
                 <span id="traffic-lifetime-total" class="hl-subtle">
@@ -213,6 +243,7 @@ defmodule HomelabWeb.DeploymentLive.TrafficTab do
           </section>
         <% else %>
           <.empty_state
+            :if={!@traefik_error}
             id="traffic-unseen"
             icon="hero-chart-bar"
             title={"Traefik has not reported anything for #{if length(@traffic.routes) == 1, do: "this route", else: "these routes"} yet"}
@@ -224,7 +255,10 @@ defmodule HomelabWeb.DeploymentLive.TrafficTab do
 
         <%!-- Each router is metered separately, so a deployment whose labels define more
               than one is only fully described route by route. --%>
-        <section :if={length(@traffic.routes) > 1} id="traffic-routes-section">
+        <section
+          :if={length(@traffic.routes) > 1 && !@traefik_error}
+          id="traffic-routes-section"
+        >
           <.section_heading id="traffic-routes-heading" title="Routes">
             <:actions><span class="hl-subtle">Since Traefik last restarted</span></:actions>
           </.section_heading>
