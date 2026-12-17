@@ -72,43 +72,28 @@ defmodule Homelab.Orchestrators.DockerSwarmTest do
     end
   end
 
-  describe "build_update_config/1 (how a converge swaps tasks)" do
-    # Docker's default is stop-first: kill the old task, then start the new one. With
-    # the image already pulled that gap is short, but it is not zero -- and for a
-    # healthchecked web app behind Traefik it does not need to exist at all.
-    test "a healthchecked app starts the new task before retiring the old" do
-      spec = build_spec() |> Map.put(:health_check, %{"Test" => ["CMD-SHELL", "true"]})
+  describe "how an update swaps tasks" do
+    # The old and new task mount the same data, so they never run at the same time,
+    # whatever the workload: a healthcheck does not make two writers on one volume safe.
+    test "every service stops the old task before starting the new one" do
+      healthchecked = Map.put(build_spec(), :health_check, %{"Test" => ["CMD-SHELL", "true"]})
+      datastore = Map.put(healthchecked, :service_mode, true)
+      plain = Map.put(build_spec(), :health_check, nil)
 
-      assert %{"Order" => "start-first", "Parallelism" => 1} =
-               DockerSwarm.build_update_config(spec)
+      for spec <- [healthchecked, datastore, plain] do
+        assert %{"Order" => "stop-first", "Parallelism" => 1} = update_config_for(spec)
+      end
     end
 
-    # start-first WITHOUT a healthcheck is worse than the default: Swarm calls a task
-    # up as soon as its process starts, so it would retire the old container while the
-    # new one is still booting and Traefik would route to something that cannot serve.
-    # A short honest gap beats a burst of 502s.
-    test "an app with no healthcheck stops first rather than lying about readiness" do
-      spec = build_spec() |> Map.put(:health_check, nil)
+    # The deploy waits for Swarm's verdict and fails on a rollback, so a rolled-back
+    # update cannot pass for a successful deploy.
+    test "a failed update rolls back to the previous spec, stopping the failed task first" do
+      spec = Map.put(build_spec(), :health_check, %{"Test" => ["CMD-SHELL", "true"]})
 
-      assert %{"Order" => "stop-first"} = DockerSwarm.build_update_config(spec)
-    end
+      assert %{"FailureAction" => "rollback"} = update_config_for(spec)
 
-    # Two MariaDB tasks briefly sharing one volume is corruption, not a rolling
-    # update. A datastore never overlaps, healthcheck or not.
-    test "a datastore never overlaps, even with a healthcheck" do
-      spec =
-        build_spec()
-        |> Map.put(:service_mode, true)
-        |> Map.put(:health_check, %{"Test" => ["CMD-SHELL", "true"]})
-
-      assert %{"Order" => "stop-first"} = DockerSwarm.build_update_config(spec)
-    end
-
-    # `rollback` would silently revert to the previous spec, the service would go
-    # healthy again, and the release saga's AwaitHealth would report a "successful"
-    # deploy that is still running the old code. A visibly-paused update is honest.
-    test "a failed update pauses rather than silently reverting" do
-      assert %{"FailureAction" => "pause"} = DockerSwarm.build_update_config(build_spec())
+      assert %{"Order" => "stop-first", "Parallelism" => 1, "FailureAction" => "pause"} =
+               create_body_for(spec)["RollbackConfig"]
     end
   end
 
@@ -204,9 +189,8 @@ defmodule Homelab.Orchestrators.DockerSwarmTest do
 
       case DockerSwarm.deploy(spec) do
         {:ok, service_id} ->
-          # Give service a moment to start
-          Process.sleep(2000)
-
+          # A service whose task has not started yet has no output, and an empty
+          # log is still a list, so this does not wait for the task.
           case DockerSwarm.logs(service_id, tail: 10) do
             {:ok, logs} -> assert is_list(logs)
             {:error, _} -> :ok
@@ -769,7 +753,12 @@ defmodule Homelab.Orchestrators.DockerSwarmTest do
           {:ok, %{"Driver" => "overlay"}}
 
         "/services/" <> _, _opts ->
-          {:ok, %{"ID" => "svc_existing", "Version" => %{"Index" => 11}}}
+          {:ok,
+           %{
+             "ID" => "svc_existing",
+             "Version" => %{"Index" => 11},
+             "UpdateStatus" => %{"State" => "completed"}
+           }}
       end)
 
       stub(Homelab.Mocks.DockerClient, :post, fn
@@ -1058,11 +1047,22 @@ defmodule Homelab.Orchestrators.DockerSwarmTest do
       assert {:ok, %{state: :pending}} = DockerSwarm.get_service("svc1")
     end
 
-    test "infers :failed from UpdateStatus.State == \"rollback_completed\"" do
-      stub(Homelab.Mocks.DockerClient, :get, fn _path, _opts ->
-        {:ok,
-         %{"ID" => "svc1", "Spec" => %{}, "UpdateStatus" => %{"State" => "rollback_completed"}}}
-      end)
+    # A rolled-back update leaves the previous spec in place; its tasks say whether it is
+    # up. The update failing is the deploy's failure, not the running service's.
+    test "after a rollback, the previous version's running task means :running" do
+      daemon(
+        %{"ID" => "svc1", "Spec" => %{}, "UpdateStatus" => %{"State" => "rollback_completed"}},
+        [task("running")]
+      )
+
+      assert {:ok, %{state: :running, health: :healthy}} = DockerSwarm.get_service("svc1")
+    end
+
+    test "after a rollback, a previous version that keeps failing is :failed" do
+      daemon(
+        %{"ID" => "svc1", "Spec" => %{}, "UpdateStatus" => %{"State" => "rollback_completed"}},
+        [task("failed")]
+      )
 
       assert {:ok, %{state: :failed}} = DockerSwarm.get_service("svc1")
     end
@@ -1336,7 +1336,12 @@ defmodule Homelab.Orchestrators.DockerSwarmTest do
 
   defp policy_spec(policy), do: Map.put(build_spec(), :restart_policy, policy)
 
-  defp restart_policy_for(spec) do
+  defp restart_policy_for(spec),
+    do: get_in(create_body_for(spec), ["TaskTemplate", "RestartPolicy"])
+
+  defp update_config_for(spec), do: create_body_for(spec)["UpdateConfig"]
+
+  defp create_body_for(spec) do
     test_pid = self()
     stub(Homelab.Mocks.DockerClient, :get, fn _path, _opts -> {:ok, %{}} end)
     stub(Homelab.Mocks.DockerClient, :post_stream, fn _path, _opts -> :ok end)
@@ -1352,7 +1357,7 @@ defmodule Homelab.Orchestrators.DockerSwarmTest do
 
     assert {:ok, "svc123"} = DockerSwarm.deploy(spec)
     assert_received {:create_body, body}
-    get_in(body, ["TaskTemplate", "RestartPolicy"])
+    body
   end
 
   defp build_spec(suffix \\ "test") do
