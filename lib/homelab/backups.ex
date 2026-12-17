@@ -260,6 +260,49 @@ defmodule Homelab.Backups do
       end)
   end
 
+  @doc """
+  Reports a run that exited abnormally when its job was no longer `:running`, so
+  `fail_abandoned_run/2` had nothing to fail.
+
+  A `:completed` or `:failed` job means the run recorded its outcome and then crashed
+  announcing it (`execute_backup/1` records first): the row is right, but the activity
+  entry or the admins' notifications may be missing, and the feed says so. A job
+  still `:pending` (or started since by another run) means the run crashed before it
+  started this one.
+
+  Called from `Homelab.Services.BackupScheduler`'s :DOWN handler, so, like
+  `announce_failure_in_task/2`, it reports from a task of its own: a crash there is
+  reported as a crash and leaves the scheduler and every run in flight alone.
+  """
+  def report_run_crash(job_id, reason) do
+    {:ok, _pid} =
+      Task.Supervisor.start_child(Homelab.Backups.RunSupervisor, fn ->
+        {:ok, job} = get_backup_job(job_id)
+        label = deployment_label(job.deployment)
+
+        message =
+          case job.status do
+            outcome when outcome in [:completed, :failed] ->
+              "Backup of #{label} #{outcome}, but announcing it failed: #{exit_message(reason)}"
+
+            other_run when other_run in [:pending, :running] ->
+              "A run of the backup of #{label} stopped before it started: #{exit_message(reason)}"
+          end
+
+        ActivityLog.error("backups", message, %{
+          deployment_id: job.deployment_id,
+          reason: inspect(reason)
+        })
+      end)
+
+    :ok
+  end
+
+  defp exit_message({exception, stacktrace}) when is_exception(exception) and is_list(stacktrace),
+    do: Exception.message(exception)
+
+  defp exit_message(reason), do: inspect(reason)
+
   defp naive_now, do: NaiveDateTime.utc_now() |> NaiveDateTime.truncate(:second)
 
   def complete_backup(%BackupJob{} = job, snapshot_id, size_bytes) do
