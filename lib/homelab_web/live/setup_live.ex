@@ -172,9 +172,13 @@ defmodule HomelabWeb.SetupLive do
   def handle_event("discover_oidc", _params, socket) do
     url = get_oidc_issuer_from_form(socket)
 
+    # A document that answers is not enough: sign-in is the authorization code flow, so
+    # an issuer whose document rules that out has failed discovery as far as HIAB goes.
     result =
       if url != "" do
-        OidcDiscovery.discover(url)
+        with {:ok, discovery} <- OidcDiscovery.discover(url),
+             :ok <- OidcDiscovery.check_code_flow(discovery),
+             do: {:ok, discovery}
       else
         nil
       end
@@ -549,13 +553,13 @@ defmodule HomelabWeb.SetupLive do
                 type="password"
                 label="Client secret"
               />
-            <% {:error, _} -> %>
+            <% {:error, reason} -> %>
               <.notice
                 id="setup-oidc-discovery-failed"
                 tone="error"
                 title="Failed to discover OIDC configuration"
               >
-                Check the issuer URL.
+                {discovery_failure(reason)}
               </.notice>
             <% nil -> %>
               <p class="hl-help">
@@ -579,6 +583,9 @@ defmodule HomelabWeb.SetupLive do
     </section>
     """
   end
+
+  defp discovery_failure({:code_flow_unsupported, reason}), do: reason
+  defp discovery_failure(_reason), do: "Check the issuer URL."
 
   # Names the capabilities discovery found, and the ones it did not, as one or two sentences:
   # "Authorization code, device code and refresh token are supported."
@@ -802,6 +809,7 @@ defmodule HomelabWeb.SetupLive do
         type="button"
         id={@id}
         phx-hook=".CopyButton"
+        phx-update="ignore"
         data-copy-text={@value}
         class="hl-btn hl-btn-icon"
         aria-label={@copy_label}
@@ -811,16 +819,24 @@ defmodule HomelabWeb.SetupLive do
       </button>
     </div>
     <script :type={Phoenix.LiveView.ColocatedHook} name=".CopyButton">
+      // The button is phx-update="ignore", so its contents are this hook's alone: a
+      // LiveView patch cannot put the clipboard icon back mid-confirmation. The icon is
+      // read once, at mount, so a second click during the confirmation cannot capture
+      // the check mark as the thing to restore.
       export default {
         mounted() {
+          const original = this.el.innerHTML
           this.el.addEventListener("click", () => {
             const text = this.el.dataset.copyText
             navigator.clipboard.writeText(text).then(() => {
-              const original = this.el.innerHTML
               this.el.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" class="size-4 text-success-text"><path fill-rule="evenodd" d="M16.704 4.153a.75.75 0 0 1 .143 1.052l-8 10.5a.75.75 0 0 1-1.127.075l-4.5-4.5a.75.75 0 0 1 1.06-1.06l3.894 3.893 7.48-9.817a.75.75 0 0 1 1.05-.143Z" clip-rule="evenodd" /></svg>`
-              setTimeout(() => { this.el.innerHTML = original }, 1500)
+              clearTimeout(this.restore)
+              this.restore = setTimeout(() => { this.el.innerHTML = original }, 1500)
             })
           })
+        },
+        destroyed() {
+          clearTimeout(this.restore)
         }
       }
     </script>
