@@ -62,7 +62,7 @@ defmodule Homelab.Catalog.MetadataEnricher do
     image_task =
       if entry.full_ref && entry.full_ref != "" do
         inspector = image_inspector()
-        Task.async(fn -> inspector.inspect(entry.full_ref) end)
+        start_enricher(fn -> inspector.inspect(entry.full_ref) end)
       else
         nil
       end
@@ -87,7 +87,7 @@ defmodule Homelab.Catalog.MetadataEnricher do
     repo_task =
       if project_url && project_url != "" do
         scanner = repo_scanner()
-        Task.async(fn -> scanner.scan(project_url) end)
+        start_enricher(fn -> scanner.scan(project_url) end)
       else
         nil
       end
@@ -108,16 +108,34 @@ defmodule Homelab.Catalog.MetadataEnricher do
   defp notify_progress(nil, _stage), do: :ok
   defp notify_progress(pid, stage), do: send(pid, {:enrichment_progress, stage})
 
+  # Each enricher runs in a task linked to the caller, so it ends when the caller does.
+  # A crash inside it would reach the caller as an exit signal, which kills the caller
+  # without its own try/catch ever seeing it. So the task hands its crash back as a
+  # value and `await_task/1` raises it again in the caller, where the caller can
+  # handle it.
+  defp start_enricher(fun) do
+    Task.async(fn ->
+      try do
+        {:returned, fun.()}
+      catch
+        kind, reason -> {:crashed, kind, reason, __STACKTRACE__}
+      end
+    end)
+  end
+
   defp await_task(nil), do: nil
 
   defp await_task(task) do
     case Task.yield(task, 20_000) do
-      {:ok, {:ok, result}} ->
+      {:ok, {:returned, {:ok, result}}} ->
         result
 
-      {:ok, {:error, reason}} ->
+      {:ok, {:returned, {:error, reason}}} ->
         Logger.debug("[MetadataEnricher] Enricher failed: #{inspect(reason)}")
         nil
+
+      {:ok, {:crashed, kind, reason, stacktrace}} ->
+        :erlang.raise(kind, reason, stacktrace)
 
       nil ->
         Task.shutdown(task, :brutal_kill)

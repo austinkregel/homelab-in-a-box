@@ -47,8 +47,20 @@ end
 # The public base domain (e.g. homelab.example.com). Config.base_domain/0 uses it only
 # while no `base_domain` is saved in Settings; the saved one wins. Kept under its own
 # key: `:base_domain` is the test-only override that outranks the saved setting.
+#
+# Checked with the same `Hostname` rules a domain saved in Settings is: every route, the
+# registry and the wildcard certificate are built from it, so a value that is not a
+# hostname stops the boot instead of producing routes Traefik cannot parse.
 if base_domain = System.get_env("HOMELAB_BASE_DOMAIN") do
-  config :homelab, :env_base_domain, base_domain
+  unless Homelab.Networking.Hostname.valid?(base_domain) do
+    raise """
+    environment variable HOMELAB_BASE_DOMAIN is not a hostname: #{inspect(base_domain)}.
+    Set it to the public base domain, a hostname with at least two labels such as
+    homelab.example.com, or unset it.
+    """
+  end
+
+  config :homelab, :env_base_domain, Homelab.Networking.Hostname.normalize(base_domain)
 end
 
 # Emergency, non-OIDC admin login (see Homelab.Auth.BreakGlass). The token is NOT
