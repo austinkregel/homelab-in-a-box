@@ -8,6 +8,7 @@ defmodule Homelab.Infrastructure do
   alias Homelab.Deployments.SpecBuilder
   alias Homelab.Docker.Client
   alias Homelab.Networking.DnsReadiness
+  alias Homelab.Networking.Hostname
 
   @system_label "homelab.system"
   # The plane's own backbone (system services + the Traefik<->deployment routing
@@ -631,9 +632,9 @@ defmodule Homelab.Infrastructure do
   @dns_token_env "TRAEFIK_DNS_API_TOKEN"
   @dns_provider "cloudflare"
 
-  # The DNS-01 credential, in precedence order. `acme_email` two functions down is
-  # already read from Settings, so ACME config living in the database is the existing
-  # shape here rather than a new one.
+  # The DNS-01 credential, in precedence order. `acme_email/0` below is also read from
+  # Settings, so ACME config living in the database is the existing shape here rather
+  # than a new one.
   #
   #   1. #{@dns_token_env} — an env var set at boot still wins, so an instance that
   #      supplies it from a Docker/Swarm secret is unaffected by anything below.
@@ -763,41 +764,98 @@ defmodule Homelab.Infrastructure do
     end
   end
 
+  @acme_email_setting "acme_email"
+
+  @doc "The settings key holding the address Traefik registers with Let's Encrypt."
+  def acme_email_setting, do: @acme_email_setting
+
+  @doc """
+  The address Traefik registers its Let's Encrypt account with, or `nil` while none is
+  set. Only the operator sets it (Settings -> DNS & Domains -> TLS certificates); there
+  is no derived default, so ACME never registers an address nobody gave.
+
+  `get_cached/2` for the same reason as `dns_token_source/0`: it is read on the way to
+  deciding whether Traefik can be provisioned, and `set/3` writes through the cache.
+  """
+  @spec acme_email() :: String.t() | nil
+  def acme_email, do: presence(Homelab.Settings.get_cached(@acme_email_setting))
+
+  @doc """
+  Saves the ACME email after checking it is one address Let's Encrypt can accept as a
+  `mailto:` contact (RFC 8555 §7.3 refuses the account with `invalidContact` otherwise):
+  a local part with no whitespace or separators, one `@`, and a domain that is a
+  hostname with at least two labels.
+  """
+  @spec put_acme_email(String.t()) :: {:ok, String.t()} | {:error, :invalid_email | term()}
+  def put_acme_email(value) when is_binary(value) do
+    email = String.trim(value)
+
+    if valid_acme_email?(email) do
+      case Homelab.Settings.set(@acme_email_setting, email, category: "tls") do
+        {:ok, _setting} -> {:ok, email}
+        {:error, reason} -> {:error, reason}
+      end
+    else
+      {:error, :invalid_email}
+    end
+  end
+
+  @email_local_part ~r/^[^\s@,;:<>()\[\]"\\]+$/
+
+  defp valid_acme_email?(email) do
+    case String.split(email, "@") do
+      [local, domain] ->
+        Regex.match?(@email_local_part, local) and
+          Hostname.normalize(domain) == String.downcase(domain) and
+          Hostname.valid?(domain)
+
+      _ ->
+        false
+    end
+  end
+
   @doc """
   Whether to hand Traefik an ACME resolver at all.
 
-  Gated on the base domain resolving, because Let's Encrypt rate-limits *failures*
-  (5/hour/hostname) and a domain that is still propagating cannot be validated by any
-  challenge type. Attempting anyway spends the budget that the successful attempt will
-  need. See `Homelab.Networking.DnsReadiness`, which fails open.
+  Held back until both hold:
+
+    * an ACME email is set (`acme_email/0`). Let's Encrypt is never given an address the
+      operator did not give.
+    * the base domain resolves, because Let's Encrypt rate-limits *failures*
+      (5/hour/hostname) and a domain that is still propagating cannot be validated by
+      any challenge type. Attempting anyway spends the budget that the successful
+      attempt will need. See `Homelab.Networking.DnsReadiness`, which fails open.
   """
   @spec acme_ready?() :: boolean()
   def acme_ready? do
     base = Homelab.Config.base_domain()
 
-    if DnsReadiness.resolves?(base) do
-      true
-    else
-      Logger.info(
-        "Infrastructure: #{inspect(base)} does not resolve yet — holding ACME back so a " <>
-          "propagating domain does not spend the Let's Encrypt failure budget. Serving " <>
-          "plain HTTP until it does."
-      )
+    cond do
+      is_nil(acme_email()) ->
+        Logger.info(
+          "Infrastructure: no ACME email is set — holding ACME back until one is saved in " <>
+            "Settings -> DNS & Domains -> TLS certificates. Serving plain HTTP until then."
+        )
 
-      false
+        false
+
+      DnsReadiness.resolves?(base) ->
+        true
+
+      true ->
+        Logger.info(
+          "Infrastructure: #{inspect(base)} does not resolve yet — holding ACME back so a " <>
+            "propagating domain does not spend the Let's Encrypt failure budget. Serving " <>
+            "plain HTTP until it does."
+        )
+
+        false
     end
   end
 
-  # The DNS-01 resolver flags, appended only when `acme_ready?/0` says the domain can
-  # actually be validated.
-  defp acme_cmd do
-    # Let's Encrypt rejects a malformed contact, so this must be a real email.
-    # Prefer the operator-set `acme_email`; otherwise default to admin@<domain>
-    # (NOT the bare domain, which isn't an email and fails account registration).
-    acme_email =
-      Homelab.Settings.get("acme_email") ||
-        "admin@#{Homelab.Config.base_domain()}"
-
+  # The DNS-01 resolver flags, appended only when `acme_ready?/0` says an email is set and
+  # the domain can actually be validated.
+  defp acme_cmd(acme_email) when is_binary(acme_email) do
     # The recursive resolver(s) lego uses for its DNS-01 propagation pre-check.
     # On a DNSSEC-signed zone (e.g. any Cloudflare zone) the provider returns a
     # SIGNED "no-TXT" NSEC for the challenge name, which validating resolvers
@@ -859,7 +917,7 @@ defmodule Homelab.Infrastructure do
         # proxy alone. Every transition here is therefore one-way — ACME off→on, redirect
         # off→on — and an install that already enforces HTTPS is never walked backwards
         # into plain HTTP by this code.
-        acme_cmd = if acme_ready?(), do: acme_cmd(), else: []
+        acme_cmd = if acme_ready?(), do: acme_cmd(acme_email()), else: []
 
         template =
           @system_templates

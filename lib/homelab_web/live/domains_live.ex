@@ -363,6 +363,7 @@ defmodule HomelabWeb.DomainsLive do
     |> assign(:zones, zones)
     |> assign(:domains, domains)
     |> assign(:tls_tally, Enum.frequencies_by(domains, &tls_tone(tls_state(&1.tls))))
+    |> assign(:acme_email_set?, Homelab.Infrastructure.acme_email() != nil)
     |> assign(:dns_records, all_records)
     |> assign(:deployments_without_domain, deployments_without_domain)
   end
@@ -550,7 +551,11 @@ defmodule HomelabWeb.DomainsLive do
         <% "zones" -> %>
           <.zones_tab zones={@zones} admin?={@admin?} />
         <% "domains" -> %>
-          <.domains_tab domains={@domains} />
+          <.domains_tab
+            domains={@domains}
+            acme_email_set?={@acme_email_set?}
+            admin?={@admin?}
+          />
         <% "records" -> %>
           <.records_tab dns_records={@dns_records} admin?={@admin?} />
       <% end %>
@@ -759,9 +764,26 @@ defmodule HomelabWeb.DomainsLive do
   end
 
   attr :domains, :list, required: true
+  attr :acme_email_set?, :boolean, required: true
+  attr :admin?, :boolean, required: true
 
   defp domains_tab(assigns) do
     ~H"""
+    <%!-- `Infrastructure.acme_ready?/0` holds the ACME resolver back without an email,
+          so no name here gets a certificate until one is set. --%>
+    <.notice
+      :if={!@acme_email_set?}
+      id="acme-email-missing"
+      tone="warning"
+      title="Certificates are on hold"
+    >
+      Let's Encrypt is not asked for certificates until an ACME email is set under
+      <.link :if={@admin?} id="acme-email-settings-link" navigate={~p"/settings?section=dns"}>
+        Settings › DNS & Domains › TLS certificates
+      </.link>
+      <span :if={!@admin?}>Settings › DNS & Domains › TLS certificates</span>
+    </.notice>
+
     <.table_well
       :if={@domains != []}
       id="domains-table"

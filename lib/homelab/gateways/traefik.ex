@@ -9,7 +9,6 @@ defmodule Homelab.Gateways.Traefik do
   Configuration:
     config :homelab, Homelab.Gateways.Traefik,
       config_dir: "/etc/traefik/dynamic",
-      acme_email: "admin@example.com",
       api_url: "http://traefik:8080"
   """
 
@@ -75,7 +74,6 @@ defmodule Homelab.Gateways.Traefik do
   def provision_tls(domain) do
     config = config()
     api_url = Keyword.get(config, :api_url, "http://traefik:8080")
-    acme_email = Keyword.get(config, :acme_email, "admin@homelab.local")
 
     # Traefik handles TLS automatically via ACME when a router has a TLS
     # configuration. We ensure the route config includes the cert resolver.
@@ -88,7 +86,6 @@ defmodule Homelab.Gateways.Traefik do
          %{
            domain: domain,
            cert_resolver: tls_info["certResolver"] || "letsencrypt",
-           acme_email: acme_email,
            status: :active
          }}
 

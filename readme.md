@@ -166,6 +166,8 @@ Set a dedicated token under (2) only when the Cloudflare token you already store
 
 With no token anywhere, the app logs that it cannot provision Traefik and carries on without ingress. That is a supported configuration for a LAN-only install, not a failure. The DNS & Domains page names which source is in effect.
 
+Let's Encrypt also needs an address to register the account with. Set it as the **ACME email** in Settings → DNS & Domains → TLS certificates. Until it is set, no certificate is requested; see [Before the certificate exists](#before-the-certificate-exists).
+
 Point a wildcard `A` record at the host:
 
 ```
@@ -179,6 +181,7 @@ A domain bought this morning can be most of a day from resolving, and the box ha
 
 | State | What the proxy does |
 |---|---|
+| No ACME email set | Traefik gets **no ACME email or challenge** and **no redirect**, and the Domains page says certificates are on hold. Set the address Let's Encrypt registers the account with in Settings → DNS & Domains → TLS certificates. There is no default address. |
 | Base domain does not resolve yet | Traefik runs with **no ACME resolver** and **no redirect**. The UI answers on plain HTTP. |
 | Domain resolves, certificate not issued yet | ACME starts. Still no redirect — HTTP keeps working, HTTPS starts working the moment the certificate lands. |
 | A real certificate is confirmed | The HTTP→HTTPS redirect switches on, permanently. |
@@ -346,8 +349,8 @@ Everything is scoped under its space. Writes are admin-gated because `POST /spac
 |---|---|
 | **General** | Instance name, base domain |
 | **Authentication** | OIDC issuer, client ID and secret, auto-provisioning, allowed emails, machine scope |
-| **Infrastructure** | Orchestrator, gateway, ACME email, adoption and managed roots, GPU and daemon facts |
-| **DNS & Domains** | Registrar, public DNS provider, internal DNS provider, credentials, wildcard domains, and the DNS-01 credential in effect for TLS |
+| **Infrastructure** | Orchestrator, gateway, adoption and managed roots, GPU and daemon facts |
+| **DNS & Domains** | Registrar, public DNS provider, internal DNS provider, credentials, wildcard domains, the ACME email, and the DNS-01 credential in effect for TLS |
 | **Registry** | The self-hosted registry and pull-through mirror |
 | **Registries** | Docker Hub, GHCR, and ECR credentials |
 | **Catalog** | Which catalog sources are enabled |
