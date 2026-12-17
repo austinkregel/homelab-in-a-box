@@ -166,6 +166,7 @@ defmodule Homelab.Deployments.SpecBuilder do
           |> build_routing_labels(routing_network)
           |> Map.merge(tcp_route_labels(deployment, routing_network))
           |> Map.merge(children_routing_labels(routed_children, routing_network))
+          |> with_cert_resolver()
         end
 
       gpu = GpuSpec.parse(Access.effective_resource_limits(deployment))
@@ -351,6 +352,35 @@ defmodule Homelab.Deployments.SpecBuilder do
       |> Map.merge(build_routing_labels(child, routing_network))
       |> Map.merge(tcp_route_labels(child, routing_network))
     end)
+  end
+
+  # Every TLS router in `labels` names the `letsencrypt` resolver, or none does.
+  #
+  # Traefik is given that resolver only while `Infrastructure.acme_ready?/0` holds
+  # (`acme_cmd/1` there). A router naming a resolver Traefik does not have is still
+  # served, with whatever certificate its store picks, and Traefik logs "Router uses a
+  # nonexistent certificate resolver" for it on every configuration reload. So the routers
+  # name it on that same decision, asked once per spec and only when there is a router.
+  #
+  # Labels are fixed when the container is created. A container created while ACME was
+  # held back keeps routers that name no resolver after ACME becomes ready, until it is
+  # deployed again.
+  defp with_cert_resolver(labels) do
+    tls_routers =
+      for {key, "true"} <- labels,
+          [_, kind, router] <- [Regex.run(~r/^traefik\.(http|tcp)\.routers\.([^.]+)\.tls$/, key)],
+          do: {kind, router}
+
+    if tls_routers != [] and Homelab.Infrastructure.acme_ready?() do
+      Map.merge(
+        labels,
+        Map.new(tls_routers, fn {kind, router} ->
+          {"traefik.#{kind}.routers.#{router}.tls.certresolver", "letsencrypt"}
+        end)
+      )
+    else
+      labels
+    end
   end
 
   # Whether the image MUST be pulled, which is what a failed pull means. See
@@ -883,7 +913,6 @@ defmodule Homelab.Deployments.SpecBuilder do
       "traefik.http.routers.#{router}.rule" => "Host(`#{domain}`)",
       "traefik.http.routers.#{router}.entrypoints" => "web,websecure",
       "traefik.http.routers.#{router}.tls" => "true",
-      "traefik.http.routers.#{router}.tls.certresolver" => "letsencrypt",
       # Named explicitly, ALWAYS -- not only when extra routes exist. Traefik auto-links
       # a router to a same-named service only while the workload defines exactly one.
       # The moment a second appears, every router must name its service or Traefik
@@ -1075,14 +1104,13 @@ defmodule Homelab.Deployments.SpecBuilder do
       if is_binary(path) and is_integer(port) do
         name = "#{router}-#{sanitize_path(path)}"
 
-        # Same host as the base router, so the same certificate. This router carries its
-        # own `certresolver`, and without this it would order a single-name cert for a
-        # name the base router is already serving off the wildcard.
+        # Same host as the base router, so the same certificate. This router names the
+        # resolver as well (`with_cert_resolver/1`), and without this it would order a
+        # single-name cert for a name the base router is already serving off the wildcard.
         [
           {"traefik.http.routers.#{name}.rule", "Host(`#{domain}`) && PathPrefix(`#{path}`)"},
           {"traefik.http.routers.#{name}.entrypoints", "web,websecure"},
           {"traefik.http.routers.#{name}.tls", "true"},
-          {"traefik.http.routers.#{name}.tls.certresolver", "letsencrypt"},
           {"traefik.http.routers.#{name}.service", name}
         ] ++
           Map.to_list(backend_labels(name, to_string(port), scheme)) ++
@@ -1146,7 +1174,6 @@ defmodule Homelab.Deployments.SpecBuilder do
           {"traefik.http.routers.#{name}.rule", additional_rule(host, path)},
           {"traefik.http.routers.#{name}.entrypoints", "web,websecure"},
           {"traefik.http.routers.#{name}.tls", "true"},
-          {"traefik.http.routers.#{name}.tls.certresolver", "letsencrypt"},
           {"traefik.http.routers.#{name}.service", name}
         ] ++
           Map.to_list(backend_labels(name, backend, scheme)) ++
@@ -1256,7 +1283,6 @@ defmodule Homelab.Deployments.SpecBuilder do
       "traefik.tcp.routers.#{name}.rule" => "HostSNI(`#{host}`)",
       "traefik.tcp.routers.#{name}.entrypoints" => "websecure",
       "traefik.tcp.routers.#{name}.tls" => "true",
-      "traefik.tcp.routers.#{name}.tls.certresolver" => "letsencrypt",
       "traefik.tcp.routers.#{name}.tls.options" => Homelab.Infrastructure.postgres_tls_options(),
       "traefik.tcp.routers.#{name}.service" => name,
       "traefik.tcp.services.#{name}.loadbalancer.server.port" => to_string(port)

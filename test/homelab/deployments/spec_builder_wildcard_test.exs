@@ -116,6 +116,12 @@ defmodule Homelab.Deployments.SpecBuilderWildcardTest do
     # `a.b.lab.example.com` would point the router at a certificate that does not
     # authenticate it, and the browser — not Traefik — is what rejects that.
     test "a host two labels deep is not covered and keeps its own cert" do
+      # Routers name the resolver only while `Infrastructure.acme_ready?/0` holds: an ACME
+      # email is set, and the base domain resolves (`:dns_readiness_check` is true in
+      # config/test.exs).
+      :ets.insert(:homelab_settings_cache, {"acme_email", "ops@example.com"})
+      on_exit(fn -> :ets.delete(:homelab_settings_cache, "acme_email") end)
+
       deployment =
         build_deployment(build_tenant(), build_template(%{exposure_mode: :public}), %{
           domain: "a.b.lab.example.com"

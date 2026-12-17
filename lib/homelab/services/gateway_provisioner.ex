@@ -39,6 +39,11 @@ defmodule Homelab.Services.GatewayProvisioner do
   # without waiting on an ensure that is pulling Traefik's image.
   @table :homelab_gateway_provisioner
 
+  @topic "gateway_provisioner"
+
+  @doc "The PubSub topic each ensure result is broadcast on, as `{:gateway_ensured, result}`."
+  def topic, do: @topic
+
   @doc "Provisions the gateway synchronously now and returns the ensure result."
   def ensure_now, do: GenServer.call(__MODULE__, :ensure_now)
 
@@ -84,6 +89,7 @@ defmodule Homelab.Services.GatewayProvisioner do
       result = safe_ensure_traefik()
       log_transition(last(), result)
       :ets.insert(@table, {:last, result})
+      Phoenix.PubSub.broadcast(Homelab.PubSub, @topic, {:gateway_ensured, result})
     end
   end
 
