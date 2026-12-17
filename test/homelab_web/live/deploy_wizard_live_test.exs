@@ -5,7 +5,7 @@ defmodule HomelabWeb.DeployWizardLiveTest do
   import Homelab.Factory
   import Mox
 
-  alias Homelab.Catalog.CatalogEntry
+  alias Homelab.Catalog.Enrichers.ImageInspectorStub
 
   @moduletag :capture_log
 
@@ -346,13 +346,13 @@ defmodule HomelabWeb.DeployWizardLiveTest do
       conn: conn,
       template: template
     } do
-      {:ok, view, _html} = live(conn, ~p"/deploy/new?step=config&template_id=#{template.id}")
-
       # enrich/2 does not return an error, it RAISES — and the old code pattern-matched
       # {:ok, _} on it inside an unlinked Task. The exception killed the task silently,
-      # :enrichment_complete never arrived, and @enriching stayed "inspecting" forever.
-      send(view.pid, {:enrichment_failed, %RuntimeError{message: "401 unauthorized"}})
-      html = render(view)
+      # no result ever arrived, and @enriching stayed "inspecting" forever.
+      stage_inspection(fn -> raise "401 unauthorized" end)
+
+      {:ok, view, _html} = live(conn, ~p"/deploy/new?step=config&template_id=#{template.id}")
+      html = settle_enrichment(view)
 
       # The operator gets the form, and is told why it is empty.
       assert html =~ "Add volume"
@@ -840,7 +840,27 @@ defmodule HomelabWeb.DeployWizardLiveTest do
   # button had just been clicked.
   describe "discovery landing mid-edit" do
     test "keeps what the operator typed", %{conn: conn, template: template} do
+      test_pid = self()
+
+      # The inspection waits for the test, so discovery lands after the typing.
+      stage_inspection(fn ->
+        send(test_pid, {:inspecting, self()})
+
+        receive do
+          # Discovery reports the SAME key, with no value — the image only declares it.
+          :release ->
+            {:ok,
+             ImageInspectorStub.metadata(%{
+               env: [
+                 %{"key" => "APP_SECRET", "value" => ""},
+                 %{"key" => "NEWLY_FOUND", "value" => ""}
+               ]
+             })}
+        end
+      end)
+
       {:ok, view, _html} = live(conn, ~p"/deploy/new?step=config&template_id=#{template.id}")
+      assert_receive {:inspecting, inspector}
 
       render_change(view, "config_changed", %{
         "env" => %{"0" => %{"key" => "APP_SECRET", "value" => "hunter2"}},
@@ -850,19 +870,8 @@ defmodule HomelabWeb.DeployWizardLiveTest do
 
       assert render(view) =~ "hunter2"
 
-      enriched = %CatalogEntry{
-        name: "TestApp",
-        source: "dockerhub",
-        full_ref: "testapp:latest",
-        required_ports: [],
-        required_volumes: [],
-        # Discovery reports the SAME key, with no value — the image only declares it.
-        default_env: %{},
-        required_env: ["APP_SECRET", "NEWLY_FOUND"]
-      }
-
-      send(view.pid, {:enrichment_complete, enriched})
-      html = render(view)
+      send(inspector, :release)
+      html = settle_enrichment(view)
 
       # The typed value survives...
       assert html =~ "hunter2"
@@ -871,26 +880,11 @@ defmodule HomelabWeb.DeployWizardLiveTest do
     end
   end
 
-  defp clear_enrichment(view) do
-    enriched = %CatalogEntry{
-      name: "TestApp",
-      source: "dockerhub",
-      full_ref: "testapp:latest",
-      required_ports: [],
-      required_volumes: [],
-      default_env: %{},
-      required_env: []
-    }
-
-    send(view.pid, {:enrichment_complete, enriched})
-    _ = :sys.get_state(view.pid)
-  end
-
   describe "env var management" do
     test "add_env_var adds a new empty env var entry", %{conn: conn, template: template} do
       {:ok, view, _html} = live(conn, ~p"/deploy/new?step=config&template_id=#{template.id}")
 
-      clear_enrichment(view)
+      settle_enrichment(view)
 
       html_before = render(view)
       env_count_before = count_occurrences(html_before, "remove_env_var")
@@ -907,7 +901,7 @@ defmodule HomelabWeb.DeployWizardLiveTest do
     test "remove_env_var removes an env var entry", %{conn: conn, template: template} do
       {:ok, view, _html} = live(conn, ~p"/deploy/new?step=config&template_id=#{template.id}")
 
-      clear_enrichment(view)
+      settle_enrichment(view)
 
       html_before = render(view)
       env_count_before = count_occurrences(html_before, "remove_env_var")
@@ -1145,38 +1139,34 @@ defmodule HomelabWeb.DeployWizardLiveTest do
   end
 
   describe "enrichment messages" do
-    test "enrichment_complete merges ports, volumes, and env", %{conn: conn, template: template} do
+    test "a finished discovery merges ports, volumes, and env", %{
+      conn: conn,
+      template: template
+    } do
+      stage_inspection(
+        {:ok,
+         ImageInspectorStub.metadata(%{
+           ports: [
+             %{
+               "internal" => "9090",
+               "external" => "",
+               "description" => "Metrics",
+               "role" => "metrics",
+               "optional" => true,
+               "published" => false
+             }
+           ],
+           volumes: [%{"path" => "/config", "description" => "Config volume"}],
+           env: [
+             %{"key" => "NEW_KEY", "value" => "new_value"},
+             %{"key" => "NEW_REQUIRED", "value" => ""}
+           ]
+         })}
+      )
+
       {:ok, view, _html} = live(conn, ~p"/deploy/new?step=config&template_id=#{template.id}")
+      html = settle_enrichment(view)
 
-      enriched = %CatalogEntry{
-        name: "TestApp",
-        full_ref: "testapp:latest",
-        source: "dockerhub",
-        description: "Enriched description",
-        categories: ["web"],
-        required_ports: [
-          %{
-            "internal" => "9090",
-            "external" => "",
-            "description" => "Metrics",
-            "role" => "metrics",
-            "optional" => true,
-            "published" => false
-          }
-        ],
-        required_volumes: [
-          %{"path" => "/config", "description" => "Config volume"}
-        ],
-        default_env: %{"APP_ENV" => "production", "NEW_KEY" => "new_value"},
-        required_env: ["APP_SECRET", "NEW_REQUIRED"],
-        stars: 100,
-        pulls: 5000
-      }
-
-      send(view.pid, {:enrichment_complete, enriched})
-      _ = :sys.get_state(view.pid)
-
-      html = render(view)
       assert html =~ "9090"
       assert html =~ "/config"
       assert html =~ "NEW_REQUIRED"
@@ -1185,37 +1175,14 @@ defmodule HomelabWeb.DeployWizardLiveTest do
     test "enrichment_progress updates the enriching stage", %{conn: conn, template: template} do
       {:ok, view, _html} = live(conn, ~p"/deploy/new?step=config&template_id=#{template.id}")
 
-      # The wizard's own discovery task finishes with :enrichment_complete, which clears
-      # the stage. Let it finish first, or it can land between this message and the render.
+      # The wizard's own discovery clears the stage when it finishes. Let it finish first,
+      # or it can land between this message and the render.
       settle_enrichment(view)
       send(view.pid, {:enrichment_progress, "scanning"})
       _ = :sys.get_state(view.pid)
 
       assert has_element?(view, "#wizard-env", "Scanning repo...")
       assert has_element?(view, "#wizard-ports", "Discovered")
-    end
-
-    test "enrichment_complete with no selected_template just clears enriching", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/deploy/new")
-
-      enriched = %CatalogEntry{
-        name: "test",
-        full_ref: "test:latest",
-        source: "dockerhub",
-        categories: [],
-        required_ports: [],
-        required_volumes: [],
-        default_env: %{},
-        required_env: [],
-        stars: 0,
-        pulls: 0
-      }
-
-      send(view.pid, {:enrichment_complete, enriched})
-      _ = :sys.get_state(view.pid)
-
-      html = render(view)
-      assert is_binary(html)
     end
 
     test "unknown handle_info message is ignored", %{conn: conn} do
@@ -1670,7 +1637,28 @@ defmodule HomelabWeb.DeployWizardLiveTest do
       assert html =~ "Ports" or html =~ "Volumes" or html =~ "WizardTestApp" or html =~ "config"
     end
 
-    test "enrichment_complete after select_entry populates env vars and ports", %{conn: conn} do
+    test "discovery after select_entry populates env vars and ports", %{conn: conn} do
+      stage_inspection(
+        {:ok,
+         ImageInspectorStub.metadata(%{
+           ports: [
+             %{
+               "internal" => "9090",
+               "external" => "",
+               "description" => "Metrics",
+               "role" => "metrics",
+               "optional" => true,
+               "published" => false
+             }
+           ],
+           volumes: [%{"path" => "/config", "description" => "Config volume"}],
+           env: [
+             %{"key" => "DB_HOST", "value" => "localhost"},
+             %{"key" => "DB_PASSWORD", "value" => ""}
+           ]
+         })}
+      )
+
       {:ok, view, _html} = live(conn, ~p"/deploy/new?step=app&type=container")
 
       entry_json =
@@ -1687,35 +1675,8 @@ defmodule HomelabWeb.DeployWizardLiveTest do
         })
 
       render_click(view, "select_entry", %{"entry" => entry_json})
-      _ = :sys.get_state(view.pid)
+      html = settle_enrichment(view)
 
-      enriched = %CatalogEntry{
-        name: "EnrichApp",
-        source: "dockerhub",
-        full_ref: "enrichapp:latest",
-        description: "Enriched app",
-        categories: ["tools"],
-        required_ports: [
-          %{
-            "internal" => "9090",
-            "external" => "",
-            "description" => "Metrics",
-            "role" => "metrics",
-            "optional" => true,
-            "published" => false
-          }
-        ],
-        required_volumes: [
-          %{"path" => "/config", "description" => "Config volume"}
-        ],
-        default_env: %{"DB_HOST" => "localhost"},
-        required_env: ["DB_PASSWORD"]
-      }
-
-      send(view.pid, {:enrichment_complete, enriched})
-      _ = :sys.get_state(view.pid)
-
-      html = render(view)
       assert html =~ "9090" or html =~ "Metrics"
       assert html =~ "/config" or html =~ "Config volume"
       assert html =~ "DB_PASSWORD" or html =~ "DB_HOST"
@@ -1727,24 +1688,19 @@ defmodule HomelabWeb.DeployWizardLiveTest do
       conn: conn,
       template: template
     } do
+      stage_inspection(
+        {:ok,
+         ImageInspectorStub.metadata(%{
+           env: [
+             %{"key" => "DATABASE_URL", "value" => ""},
+             %{"key" => "DB_HOST", "value" => ""},
+             %{"key" => "DB_PASSWORD", "value" => ""}
+           ]
+         })}
+      )
+
       {:ok, view, _html} = live(conn, ~p"/deploy/new?step=config&template_id=#{template.id}")
-
-      clear_enrichment(view)
-
-      enriched = %CatalogEntry{
-        name: "TestApp",
-        source: "dockerhub",
-        full_ref: "testapp:latest",
-        required_ports: [],
-        required_volumes: [],
-        default_env: %{"DATABASE_URL" => "", "DB_HOST" => "", "DB_PASSWORD" => ""},
-        required_env: ["DATABASE_URL", "DB_HOST", "DB_PASSWORD"]
-      }
-
-      send(view.pid, {:enrichment_complete, enriched})
-      _ = :sys.get_state(view.pid)
-
-      html = render(view)
+      html = settle_enrichment(view)
 
       if html =~ "wire_db_secrets" do
         render_click(view, "wire_db_secrets", %{"db-type" => "postgres"})
@@ -1761,7 +1717,7 @@ defmodule HomelabWeb.DeployWizardLiveTest do
     test "applies a single infrastructure suggestion", %{conn: conn, template: template} do
       {:ok, view, _html} = live(conn, ~p"/deploy/new?step=config&template_id=#{template.id}")
 
-      clear_enrichment(view)
+      settle_enrichment(view)
 
       html_before = render(view)
 
@@ -1777,24 +1733,18 @@ defmodule HomelabWeb.DeployWizardLiveTest do
       conn: conn,
       template: template
     } do
+      stage_inspection(
+        {:ok,
+         ImageInspectorStub.metadata(%{
+           env: [
+             %{"key" => "APP_URL", "value" => ""},
+             %{"key" => "BASE_URL", "value" => ""}
+           ]
+         })}
+      )
+
       {:ok, view, _html} = live(conn, ~p"/deploy/new?step=config&template_id=#{template.id}")
-
-      clear_enrichment(view)
-
-      enriched = %CatalogEntry{
-        name: "TestApp",
-        source: "dockerhub",
-        full_ref: "testapp:latest",
-        required_ports: [],
-        required_volumes: [],
-        default_env: %{"APP_URL" => "", "BASE_URL" => ""},
-        required_env: ["APP_URL"]
-      }
-
-      send(view.pid, {:enrichment_complete, enriched})
-      _ = :sys.get_state(view.pid)
-
-      html = render(view)
+      html = settle_enrichment(view)
 
       if html =~ "apply_infra" do
         render_click(view, "apply_infra", %{"infra-id" => "app_url"})
@@ -1909,30 +1859,24 @@ defmodule HomelabWeb.DeployWizardLiveTest do
     |> Kernel.-(1)
   end
 
-  # Waits for the discovery task the wizard started, then for the wizard to handle what it
-  # sent. The task is started with `Task.start/1` from the LiveView process, so it is the
-  # process whose `$callers` begins with the view; the tasks it starts in turn begin with
-  # the discovery task instead. One that has already exited sent everything before it did, and
-  # `:sys.get_state/1` drains that.
-  #
-  # No receive timeout of its own: how long the task takes depends on the machine's load,
-  # and a task that never ends fails the test at ExUnit's per-test timeout.
-  defp settle_enrichment(view) do
-    for task <- Process.list(), started_by?(task, view.pid) do
-      ref = Process.monitor(task)
+  # Waits for the wizard's discovery, which runs as the page's async task, and returns the
+  # page as rendered once the page has handled its result. Bounded by the test's own
+  # timeout rather than one of its own: how long discovery takes depends on the machine's
+  # load.
+  defp settle_enrichment(view), do: render_async(view, ExUnit.configuration()[:timeout])
 
-      receive do
-        {:DOWN, ^ref, :process, ^task, _reason} -> :ok
+  # Stages what the stubbed image inspector answers for the discoveries this test starts.
+  # A successful answer is cached in :persistent_term by source and name, for the life of
+  # the VM, so the cache entries are erased with the staged answer.
+  defp stage_inspection(answer) do
+    Application.put_env(:homelab, :image_inspector_result, answer)
+
+    on_exit(fn ->
+      Application.delete_env(:homelab, :image_inspector_result)
+
+      for {{:enrichment, _source, _name} = key, _entry} <- :persistent_term.get() do
+        :persistent_term.erase(key)
       end
-    end
-
-    _ = :sys.get_state(view.pid)
-  end
-
-  defp started_by?(pid, parent) do
-    case Process.info(pid, :dictionary) do
-      {:dictionary, dictionary} -> match?([^parent | _], dictionary[:"$callers"])
-      nil -> false
-    end
+    end)
   end
 end
