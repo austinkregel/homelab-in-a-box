@@ -567,7 +567,7 @@ defmodule Homelab.Deployments.NetnsTest do
     end
 
     test "a stack redeploy lays its steps out in stage order", ctx do
-      {:ok, _child} = Deployments.create_deployment(child_attrs(ctx.tenant, ctx.donor))
+      {:ok, child} = Deployments.create_deployment(child_attrs(ctx.tenant, ctx.donor))
 
       {:ok, release} = Deployments.redeploy_netns_stack(Deployments.get_deployment!(ctx.donor.id))
       steps = release |> Repo.preload(:steps) |> Map.fetch!(:steps) |> Enum.sort_by(& &1.position)
@@ -575,6 +575,8 @@ defmodule Homelab.Deployments.NetnsTest do
       assert Enum.map(steps, &{&1.stage, &1.type}) == [
                {:prepare, :ensure_ingress_proxy},
                {:prepare, :provision_credentials},
+               {:prepare, :pull_image},
+               {:prepare, :pull_image},
                {:workload, :app_container},
                {:workload, :await_health},
                {:workload, :ensure_databases},
@@ -589,6 +591,10 @@ defmodule Homelab.Deployments.NetnsTest do
                {:verification, :verify_public_url},
                {:verification, :verify_public_url}
              ]
+
+      # Every member's image, the donor's first.
+      assert steps |> Enum.filter(&(&1.type == :pull_image)) |> Enum.map(& &1.resource_handle) ==
+               [%{"deployment_id" => ctx.donor.id}, %{"deployment_id" => child.id}]
     end
 
     # A stack release is anchored on the DONOR, so its `:workload` `ensure_databases`

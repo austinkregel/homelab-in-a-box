@@ -70,11 +70,14 @@ defmodule Homelab.Services.ReconcilerNetnsFailedReleaseTest do
     %{donor: donor, child: child}
   end
 
-  # The donor's image pulls and each deploy re-creates it under a new id, as the Docker
-  # driver does; the child's pull keeps failing. Every donor deploy is reported back.
+  # Every image pulls. Each donor deploy re-creates it under a new id, as the Docker
+  # driver does; the child's replacement keeps failing its healthcheck. Every donor
+  # deploy is reported back.
   defp stub_orchestrator(donor, child) do
     test_pid = self()
     counter = :counters.new(1, [])
+
+    stub(Homelab.Mocks.Orchestrator, :pull, fn _spec -> :ok end)
 
     stub(Homelab.Mocks.Orchestrator, :deploy, fn spec ->
       case String.to_integer(spec.deployment_id) do
@@ -85,7 +88,7 @@ defmodule Homelab.Services.ReconcilerNetnsFailedReleaseTest do
           {:ok, new_id}
 
         id when id == child.id ->
-          {:error, {:pull_failed, "sonarr:latest", :registry_unavailable}}
+          {:error, {:replacement_not_proven, "sonarr-new", {:unhealthy, nil}}}
       end
     end)
 
@@ -132,15 +135,15 @@ defmodule Homelab.Services.ReconcilerNetnsFailedReleaseTest do
     Notification |> where([n], n.title == ^title) |> Repo.aggregate(:count)
   end
 
-  # The stack release re-creates the donor, then the child's pull fails and the release
-  # rolls back. The donor's old container is gone, so the rollback keeps the re-created
-  # one, and the child's container is left pinned to the old one.
+  # The stack release re-creates the donor, then the child's replacement fails and the
+  # release rolls back. The donor's old container is gone, so the rollback keeps the
+  # re-created one, and the child's container is left pinned to the old one.
   defp fail_stack_release(donor, child) do
     {:ok, _} = Deployments.redeploy_netns_stack(donor)
     failed = run_active_release(donor)
 
     assert failed.status == :rolled_back
-    assert failed.error_message =~ "pull_failed"
+    assert failed.error_message =~ "replacement_not_proven"
     assert_received {:donor_deployed, "vpn-1"}
 
     assert Deployments.get_deployment!(donor.id).external_id == "vpn-1"
@@ -180,7 +183,7 @@ defmodule Homelab.Services.ReconcilerNetnsFailedReleaseTest do
     child = Deployments.get_deployment!(child.id)
     assert child.status == :failed
     assert child.error_message =~ "re-created by a deploy that then failed"
-    assert child.error_message =~ "pull_failed"
+    assert child.error_message =~ "replacement_not_proven"
     assert notifications_titled("Network container re-created by a failed deploy") == 1
   end
 
