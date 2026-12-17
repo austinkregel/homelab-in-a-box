@@ -43,7 +43,8 @@ defmodule Homelab.Behaviours.Orchestrator do
           optional(:previous_set_aside) => boolean(),
           # The id `pull/1` returned when this deploy's release pulled `:image`. Docker
           # Engine deploys that image without pulling again, and fails the deploy if
-          # `:image` names a different image by then.
+          # `:image` names a different image by then. Docker Swarm runs the service on
+          # the digest that pull resolved.
           optional(:image_id) => String.t()
         }
 
@@ -70,8 +71,11 @@ defmodule Homelab.Behaviours.Orchestrator do
   has to do something irreversible to a running container before it can deploy, so the
   image is known to be there first.
 
-  Returns the id of the image now on the host under `:image`. A caller that pulled
-  passes it to `deploy/1` as the spec's `:image_id`.
+  Returns what identifies the image pulled, which a caller that pulled passes to
+  `deploy/1` as the spec's `:image_id`: on Docker Engine the id of the image now on the
+  host under `:image`; on Docker Swarm `:image` pinned to the digest the pull resolved
+  (`name:tag@sha256:…`), which every node can pull, or the image's id on this host for
+  an image no registry serves.
 
   Reads only `:image` and `:image_source`, so a full service spec or
   `SpecBuilder.image_spec/1` will do.

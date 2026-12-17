@@ -4,7 +4,7 @@ defmodule Homelab.Docker.ReqClient do
   `config :homelab, :docker_socket`, or over TCP to the base URL a test configures.
 
   It has no daemon of its own to fall back on. `config/config.exs` sets the socket to
-  `/var/run/docker.sock` (`config/runtime.exs` takes `DOCKER_SOCKET` when bootstrapping);
+  `/var/run/docker.sock` (`config/runtime.exs` takes `DOCKER_SOCKET` when it is set);
   the test environment sets none, so a test reaches a daemon only through the base URL it
   configures, and a request with neither raises.
 
@@ -57,21 +57,25 @@ defmodule Homelab.Docker.ReqClient do
 
   @impl true
   def post_stream(path, opts \\ []) do
+    {on_event, opts} = Keyword.pop(opts, :on_event)
+
     with {:ok, url} <- versioned_url(path) do
-      base_opts =
+      req_opts =
         [method: :post, url: url, retry: false, into: :self, receive_timeout: 600_000]
         |> maybe_add_unix_socket()
+        |> Keyword.merge(opts)
 
-      base_opts
-      |> Keyword.merge(opts)
-      |> send_stream()
+      send_stream(req_opts, on_event)
     end
   end
 
-  defp send_stream(req_opts) do
+  defp send_stream(req_opts, on_event) do
     case Req.request(req_opts) do
-      {:ok, %Req.Response{status: status} = resp} when status in 200..299 ->
+      {:ok, %Req.Response{status: status} = resp} when status in 200..299 and on_event == nil ->
         drain_stream(resp)
+
+      {:ok, %Req.Response{status: status} = resp} when status in 200..299 ->
+        drain_json_stream(resp, "", on_event, :pull_failed)
 
       {:ok, %Req.Response{status: 404, body: body}} ->
         {:error, {:not_found, body}}

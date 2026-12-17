@@ -83,9 +83,9 @@ defmodule Homelab.Orchestrators.RegistryAuthTest do
     test "attaches X-Registry-Auth on pull and service-create for registry images" do
       test_pid = self()
 
-      stub(Homelab.Mocks.DockerClient, :post_stream, fn _path, opts ->
+      stub(Homelab.Mocks.DockerClient, :post_stream, fn path, opts ->
         send(test_pid, {:pull_opts, opts})
-        :ok
+        Homelab.SwarmDouble.pull().(path, opts)
       end)
 
       expect(Homelab.Mocks.DockerClient, :post, fn "/services/create", _body, opts ->
@@ -103,7 +103,7 @@ defmodule Homelab.Orchestrators.RegistryAuthTest do
 
     test "omits X-Registry-Auth for public images" do
       test_pid = self()
-      stub(Homelab.Mocks.DockerClient, :post_stream, fn _p, _o -> :ok end)
+      stub(Homelab.Mocks.DockerClient, :post_stream, Homelab.SwarmDouble.pull())
 
       expect(Homelab.Mocks.DockerClient, :post, fn "/services/create", _body, opts ->
         send(test_pid, {:create_opts, opts})
