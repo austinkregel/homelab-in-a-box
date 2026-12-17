@@ -1966,8 +1966,8 @@ defmodule HomelabWeb.DeploymentLiveTest do
 
       # 1060 - 1000 served in the window, of which 13 - 10 failed. The lifetime counter
       # says 1204; reporting that as "the last 30 minutes" is the thing being avoided.
-      assert text_of(view, "#traffic-requests-value") == "60"
-      assert text_of(view, "#traffic-errors-value") == "3"
+      assert text_of(view, "#traffic-requests .hl-metric-value") == "60"
+      assert text_of(view, "#traffic-errors .hl-metric-value") == "3"
     end
 
     test "a deployment answering on a second host counts both routers", %{
@@ -2030,10 +2030,10 @@ defmodule HomelabWeb.DeploymentLiveTest do
 
       view = open_traffic(conn, routed_deployment(tenant, template))
 
-      assert text_of(view, "#traffic-requests-value") == "0"
+      assert text_of(view, "#traffic-requests .hl-metric-value") == "0"
 
       render_click(view, "set_traffic_window", %{"minutes" => "180"})
-      assert text_of(view, "#traffic-requests-value") == "200"
+      assert text_of(view, "#traffic-requests .hl-metric-value") == "200"
     end
 
     test "a deployment with no requests in the window still opens", %{
@@ -2063,8 +2063,8 @@ defmodule HomelabWeb.DeploymentLiveTest do
       assert has_element?(view, "#settings-form")
 
       render_click(view, "switch_tab", %{"tab" => "traffic"})
-      assert text_of(view, "#traffic-requests-value") == "0"
-      assert text_of(view, "#traffic-errors-value") == "0"
+      assert text_of(view, "#traffic-requests .hl-metric-value") == "0"
+      assert text_of(view, "#traffic-errors .hl-metric-value") == "0"
     end
 
     test "an unreachable Traefik still renders the tab", %{

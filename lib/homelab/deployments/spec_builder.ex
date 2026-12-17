@@ -108,7 +108,7 @@ defmodule Homelab.Deployments.SpecBuilder do
       routed_children = Enum.filter(netns_children, &routed?/1)
       http_routed_children = Enum.filter(netns_children, &http_routed?/1)
 
-      ports = if netns_child?, do: [], else: build_ports(deployment)
+      ports = host_bindings(deployment)
 
       # Network model (see moduledoc): the PRIMARY network is the tenant-scoped
       # PRIVATE app network — web ↔ its datastores talk here, and Traefik never
@@ -183,13 +183,7 @@ defmodule Homelab.Deployments.SpecBuilder do
         netns_parent_id: netns_donor && netns_donor.id,
         # Extra names this container answers to on its network. Adoption fills these with
         # the original's compose service name, so the rest of the stack keeps resolving it.
-        # Meaningless — and rejected by the daemon — on the host network or in another
-        # container's, neither of which has an endpoint to register a name on.
-        network_aliases:
-          if(host_network? or netns_child?,
-            do: [],
-            else: Access.effective_network_aliases(deployment)
-          ),
+        network_aliases: network_aliases(deployment, host_network?, netns_child?),
         # nil = the image's default. Adoption sets these to what the original actually ran.
         command: Access.effective_command(deployment),
         entrypoint: Access.effective_entrypoint(deployment),
@@ -228,6 +222,14 @@ defmodule Homelab.Deployments.SpecBuilder do
       {:ok, spec}
     end
   end
+
+  # Meaningless — and rejected by the daemon — on the host network or in another
+  # container's, neither of which has an endpoint to register a name on.
+  defp network_aliases(_deployment, true = _host_network?, _netns_child?), do: []
+  defp network_aliases(_deployment, _host_network?, true = _netns_child?), do: []
+
+  defp network_aliases(deployment, _host_network?, _netns_child?),
+    do: Access.effective_network_aliases(deployment)
 
   # The deployment whose namespace this one must join, if any.
   #
@@ -649,6 +651,18 @@ defmodule Homelab.Deployments.SpecBuilder do
       |> String.trim("-")
 
     "homelab-#{sanitize(tenant_slug)}-#{sanitize(app_slug)}-#{path_slug}"
+  end
+
+  @doc """
+  The host port bindings `build/1` gives this deployment's container: one map per bound
+  port with `internal`, `external`, `role`, `protocol` and `host_ip`.
+
+  A netns child binds nothing, because its ports answer on its donor's address. Read
+  from the struct alone (with `app_template` loaded) and never from the database, so a
+  page can ask on every render which ports reach the host without the proxy.
+  """
+  def host_bindings(%Deployment{} = deployment) do
+    if Netns.child?(deployment), do: [], else: build_ports(deployment)
   end
 
   # Which ports reach the host.

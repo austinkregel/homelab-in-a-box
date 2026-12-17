@@ -221,7 +221,7 @@ defmodule HomelabWeb.DeploymentTabsTest do
 
       assert_only_panel(view, "traffic-tab")
       assert has_element?(view, "#traffic-window")
-      assert has_element?(view, "#traffic-requests-value")
+      assert has_element?(view, "#traffic-requests .hl-metric-value")
       assert has_element?(view, "#traffic-unseen")
       refute has_element?(view, "#traffic-response-mix")
       refute has_element?(view, "#traffic-unavailable")

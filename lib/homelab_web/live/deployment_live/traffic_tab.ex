@@ -1,15 +1,21 @@
 defmodule HomelabWeb.DeploymentLive.TrafficTab do
   @moduledoc """
   The Traffic tab of a deployment: Traefik's counters for the deployment's routers,
-  as window totals and per-minute charts, plus the lifetime response mix and a
-  per-route breakdown.
+  as window totals with per-minute charts, then the lifetime counters Traefik keeps
+  since its last restart and a per-route breakdown.
   """
   use HomelabWeb, :html
 
-  import HomelabWeb.DeploymentLive.Components
+  import HomelabWeb.DeploymentLive.Components, only: [format_bytes: 1]
 
   alias Homelab.Deployments.Access
+  alias Homelab.Deployments.SpecBuilder
   alias Homelab.System.TraefikMetrics
+
+  # Plot geometry in viewBox units, taken from the board: the full-width Requests chart
+  # and the half-width charts beside each other under it.
+  @wide %{width: 1086, height: 160, left: 36, top: 8, bottom: 138}
+  @half %{width: 518, height: 122, left: 40, top: 8, bottom: 102}
 
   attr :deployment, :map, required: true
   attr :traffic, :map, required: true
@@ -17,332 +23,519 @@ defmodule HomelabWeb.DeploymentLive.TrafficTab do
   attr :traffic_window, :integer, required: true
 
   def tab(assigns) do
+    assigns =
+      assigns
+      |> assign(:exposure, Access.effective_exposure(assigns.deployment))
+      |> assign(:host_bindings, SpecBuilder.host_bindings(assigns.deployment))
+
     ~H"""
-    <div id="traffic-tab" class="space-y-4">
+    <div id="traffic-tab" class="flex flex-col gap-6">
+      <.page_header id="traffic-header" title="Traffic">
+        <:fact :if={@deployment.domain not in [nil, ""]} class="hl-mono">
+          <span id="traffic-domain">{@deployment.domain}</span>
+        </:fact>
+        <:fact><span id="traffic-exposure">{exposure_label(@exposure)}</span></:fact>
+      </.page_header>
+
       <%= if @traffic do %>
-        <%!-- Window totals. These are DIFFS of Traefik's counters across the selected
-              window, not the counters themselves -- "1.2K requests in the last 30m"
-              rather than "1.2K requests since the proxy last restarted". --%>
-        <div class="rounded-lg bg-base-100 border border-base-content/5 overflow-hidden">
-          <div class="flex items-center justify-between gap-3 px-4 py-3 border-b border-base-content/5">
-            <div>
-              <h3 class="text-sm font-semibold text-base-content">Traffic</h3>
-              <p class="text-[11px] text-base-content/40 mt-0.5">
-                {traffic_coverage_label(@traffic)}
-              </p>
-            </div>
-            <div class="flex rounded-lg bg-base-200/60 p-0.5" id="traffic-window">
-              <button
+        <%!-- Window figures are DIFFS of Traefik's counters across the selected window,
+              not the counters themselves. --%>
+        <section id="traffic-window-figures" class="flex flex-col gap-4">
+          <div class="hl-range">
+            <span id="traffic-range" class="hl-range-text">
+              <.icon name="hero-calendar" class="hl-icon size-4" />{range_text(@traffic)}
+            </span>
+            <.segmented id="traffic-window" label="Time range">
+              <:option
                 :for={{label, minutes} <- @traffic_windows}
-                type="button"
+                id={"traffic-window-#{minutes}"}
+                selected={@traffic_window == minutes}
                 phx-click="set_traffic_window"
                 phx-value-minutes={minutes}
-                class={[
-                  "px-2.5 py-1 text-xs font-medium rounded-md transition-colors duration-150",
-                  if(@traffic_window == minutes,
-                    do: "bg-base-100 text-base-content shadow-sm",
-                    else: "text-base-content/50 hover:text-base-content"
-                  )
-                ]}
               >
                 {label}
-              </button>
-            </div>
+              </:option>
+            </.segmented>
           </div>
 
-          <div class="grid grid-cols-2 md:grid-cols-4 divide-x divide-y md:divide-y-0 divide-base-content/5">
-            <div class="p-4" id="traffic-requests">
-              <p class="text-xs text-base-content/40 uppercase tracking-wider mb-1">Requests</p>
-              <p
-                id="traffic-requests-value"
-                class="text-2xl font-bold text-base-content tracking-tight"
-              >
-                {format_traffic_number(@traffic.window_requests)}
-              </p>
-              <p class="text-[11px] text-base-content/35 mt-0.5">
-                {format_rate(@traffic.requests_per_minute)}
-              </p>
-              <.sparkline
-                points={@traffic.requests_series}
-                color="primary"
-                class="w-full h-8 mt-2"
+          <.metric_card
+            id="traffic-requests"
+            title="Requests"
+            value={format_traffic_number(@traffic.window_requests)}
+          >
+            <:figure label="Per minute">{format_per_minute(@traffic.requests_per_minute)}</:figure>
+            <:figure label="Average response">{format_latency(@traffic.window_latency_ms)}</:figure>
+            <:chart>
+              <.bar_chart
+                id="traffic-requests-chart"
+                series={@traffic.requests_series}
+                geometry={wide()}
+                tone="info"
+                label={"Requests per minute, #{range_text(@traffic)}"}
+                tip_label="Requests per minute"
+                also={[{"Errors per minute", by_time(@traffic.errors_series)}]}
               />
-            </div>
+            </:chart>
+            <:foot :if={@host_bindings != []}>
+              <span id="traffic-proxy-only">{proxy_only_line(@host_bindings)}</span>
+            </:foot>
+          </.metric_card>
 
-            <div class="p-4" id="traffic-errors">
-              <p class="text-xs text-base-content/40 uppercase tracking-wider mb-1">Errors</p>
-              <p
-                id="traffic-errors-value"
-                class={[
-                  "text-2xl font-bold tracking-tight",
-                  if(@traffic.window_errors > 0, do: "text-error", else: "text-base-content")
-                ]}
-              >
-                {format_traffic_number(@traffic.window_errors)}
-              </p>
-              <p class="text-[11px] text-base-content/35 mt-0.5">
-                {format_percent_1(@traffic.window_error_rate)} of requests
-              </p>
-              <.sparkline points={@traffic.errors_series} color="error" class="w-full h-8 mt-2" />
-            </div>
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+            <.metric_card
+              id="traffic-errors"
+              title="Errors"
+              value={format_traffic_number(@traffic.window_errors)}
+            >
+              <:figure label="Rate">{format_percent(@traffic.window_error_rate)}</:figure>
+              <:chart>
+                <.bar_chart
+                  id="traffic-errors-chart"
+                  series={@traffic.errors_series}
+                  geometry={half()}
+                  tone="error"
+                  label={"Errors per minute, #{range_text(@traffic)}"}
+                  tip_label="Errors per minute"
+                  also={[]}
+                />
+              </:chart>
+              <:foot>Responses with a 4xx or 5xx code</:foot>
+            </.metric_card>
 
-            <div class="p-4" id="traffic-latency">
-              <p class="text-xs text-base-content/40 uppercase tracking-wider mb-1">
-                Avg latency
-              </p>
-              <p
-                id="traffic-latency-value"
-                class="text-2xl font-bold text-base-content tracking-tight"
-              >
-                {format_latency(@traffic.window_latency_ms)}
-              </p>
-              <p class="text-[11px] text-base-content/35 mt-0.5">
-                lifetime {format_latency(TraefikMetrics.mean_latency_ms(@traffic.total))}
-              </p>
-            </div>
-
-            <div class="p-4" id="traffic-transferred">
-              <p class="text-xs text-base-content/40 uppercase tracking-wider mb-1">
-                Transferred
-              </p>
-              <p
-                id="traffic-transferred-value"
-                class="text-2xl font-bold text-base-content tracking-tight"
-              >
-                {format_bytes(@traffic.window_bytes_out)}
-              </p>
-              <p class="text-[11px] text-base-content/35 mt-0.5">
-                out · {format_bytes(@traffic.window_bytes_in)} in
-              </p>
-              <.sparkline points={@traffic.bytes_out_series} color="info" class="w-full h-8 mt-2" />
-            </div>
+            <.metric_card
+              id="traffic-transferred"
+              title="Data sent"
+              value={format_bytes(@traffic.window_bytes_out)}
+            >
+              <:figure label="Received">{format_bytes(@traffic.window_bytes_in)}</:figure>
+              <:chart>
+                <.line_chart
+                  id="traffic-transferred-chart"
+                  series={@traffic.bytes_out_series}
+                  geometry={half()}
+                  label={"Bytes sent per minute, #{range_text(@traffic)}"}
+                />
+              </:chart>
+            </.metric_card>
           </div>
-        </div>
+        </section>
 
         <%= if @traffic.seen? do %>
-          <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <.area_chart
-              series={@traffic.requests_series}
-              label="Requests per minute"
-              color="primary"
-              format={&format_chart_rate/1}
-            />
-            <.area_chart
-              series={@traffic.errors_series}
-              label="Errors per minute"
-              color="error"
-              format={&format_chart_rate/1}
-            />
-          </div>
+          <%!-- Traefik only breaks requests down by code, latency, method and protocol in
+                the totals it exposes, so these are lifetime counters and cannot follow the
+                window selector above. --%>
+          <section id="traffic-response-mix">
+            <.section_heading id="traffic-lifetime-heading" title="Since Traefik last restarted">
+              <:actions>
+                <span id="traffic-lifetime-total" class="hl-subtle">
+                  {format_traffic_number(@traffic.total.requests_total)} requests
+                </span>
+              </:actions>
+            </.section_heading>
 
-          <%!-- Everything below is a LIFETIME counter. Traefik only breaks requests
-                down by code/method/latency in the totals it exposes, so these cannot
-                follow the window selector above, and saying so beats implying they do. --%>
-          <div
-            id="traffic-response-mix"
-            class="rounded-lg bg-base-100 border border-base-content/5 overflow-hidden"
-          >
-            <div class="px-4 py-3 border-b border-base-content/5">
-              <h3 class="text-sm font-semibold text-base-content">Response mix</h3>
-              <p id="traffic-lifetime-total" class="text-[11px] text-base-content/40 mt-0.5">
-                Totals since Traefik last restarted — {format_traffic_number(
-                  @traffic.total.requests_total
-                )} requests
-              </p>
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+              <.kv_card
+                :if={map_size(@traffic.total.status_breakdown) > 0}
+                id="traffic-responses"
+                title="Responses"
+                icon="hero-check-circle"
+              >
+                <div
+                  :for={{code, count} <- status_segments(@traffic.total)}
+                  id={"traffic-status-#{code}"}
+                  class="hl-kv-row"
+                >
+                  <span class="hl-kv-key">
+                    <.state tone={status_tone(code)}>{status_label(code)}</.state>
+                  </span>
+                  <span class="hl-kv-value">{format_traffic_number(count)}</span>
+                </div>
+              </.kv_card>
+
+              <.kv_card
+                :if={latency_bands(@traffic.total) != []}
+                id="traffic-latency"
+                title="Response time"
+                icon="hero-clock"
+                aside={"Average #{format_latency(TraefikMetrics.mean_latency_ms(@traffic.total))}"}
+              >
+                <.kv_row :for={{label, count} <- latency_bands(@traffic.total)} label={label}>
+                  {format_traffic_number(count)}
+                </.kv_row>
+              </.kv_card>
+
+              <.kv_card
+                :if={map_size(@traffic.total.method_breakdown) > 0}
+                id="traffic-methods"
+                title="Methods"
+                icon="hero-arrows-right-left"
+              >
+                <div
+                  :for={{method, count} <- sorted_breakdown(@traffic.total.method_breakdown)}
+                  id={"traffic-method-#{method}"}
+                  class="hl-kv-row"
+                >
+                  <span class="hl-kv-key"><span class="hl-mono">{method}</span></span>
+                  <span class="hl-kv-value">{format_traffic_number(count)}</span>
+                </div>
+              </.kv_card>
+
+              <.kv_card
+                :if={map_size(@traffic.total.protocol_breakdown) > 0}
+                id="traffic-protocols"
+                title="Protocols"
+                icon="hero-signal"
+              >
+                <.kv_row
+                  :for={{protocol, count} <- sorted_breakdown(@traffic.total.protocol_breakdown)}
+                  label={protocol_label(protocol)}
+                >
+                  {format_traffic_number(count)}
+                </.kv_row>
+              </.kv_card>
             </div>
-
-            <div class="p-4 space-y-5">
-              <div :if={map_size(@traffic.total.status_breakdown) > 0}>
-                <div class="flex h-2 rounded-full overflow-hidden bg-base-200">
-                  <div
-                    :for={{code, count} <- status_segments(@traffic.total)}
-                    class={status_code_fill(code)}
-                    style={"width: #{segment_width(count, @traffic.total.requests_total)}%"}
-                    title={"#{code}: #{count}"}
-                  >
-                  </div>
-                </div>
-                <div class="flex flex-wrap gap-x-5 gap-y-2 mt-3">
-                  <div
-                    :for={{code, count} <- status_segments(@traffic.total)}
-                    class="flex items-center gap-2"
-                  >
-                    <span class={["size-2 rounded-full shrink-0", status_code_fill(code)]}></span>
-                    <span class="text-xs font-medium text-base-content">
-                      {status_label(code)}
-                    </span>
-                    <span class="text-xs text-base-content/40 tabular-nums">
-                      {format_traffic_number(count)}
-                    </span>
-                  </div>
-                </div>
-              </div>
-
-              <div :if={latency_bands(@traffic.total) != []}>
-                <p class="text-xs font-semibold text-base-content/50 uppercase tracking-wider mb-2">
-                  Latency distribution
-                </p>
-                <div class="space-y-1.5">
-                  <div
-                    :for={{label, count, share} <- latency_bands(@traffic.total)}
-                    class="flex items-center gap-3"
-                  >
-                    <span class="w-24 shrink-0 text-xs text-base-content/50 tabular-nums text-right">
-                      {label}
-                    </span>
-                    <div class="flex-1 h-2 rounded-full bg-base-200 overflow-hidden">
-                      <div
-                        class="h-full rounded-full bg-primary/70 transition-all duration-500"
-                        style={"width: #{share}%"}
-                      >
-                      </div>
-                    </div>
-                    <span class="w-16 shrink-0 text-xs text-base-content/40 tabular-nums">
-                      {format_traffic_number(count)}
-                    </span>
-                  </div>
-                </div>
-              </div>
-
-              <div class="flex flex-wrap gap-6">
-                <div :if={map_size(@traffic.total.method_breakdown) > 0}>
-                  <p class="text-xs font-semibold text-base-content/50 uppercase tracking-wider mb-2">
-                    Methods
-                  </p>
-                  <div class="flex flex-wrap gap-1.5">
-                    <span
-                      :for={{method, count} <- sorted_breakdown(@traffic.total.method_breakdown)}
-                      class="inline-flex items-center gap-1.5 rounded-md bg-base-200/70 px-2 py-1"
-                    >
-                      <span class="text-[11px] font-semibold text-base-content">{method}</span>
-                      <span class="text-[11px] text-base-content/40 tabular-nums">
-                        {format_traffic_number(count)}
-                      </span>
-                    </span>
-                  </div>
-                </div>
-
-                <div :if={map_size(@traffic.total.protocol_breakdown) > 0}>
-                  <p class="text-xs font-semibold text-base-content/50 uppercase tracking-wider mb-2">
-                    Protocols
-                  </p>
-                  <div class="flex flex-wrap gap-1.5">
-                    <span
-                      :for={
-                        {protocol, count} <-
-                          sorted_breakdown(@traffic.total.protocol_breakdown)
-                      }
-                      class="inline-flex items-center gap-1.5 rounded-md bg-base-200/70 px-2 py-1"
-                    >
-                      <span class="text-[11px] font-semibold text-base-content">{protocol}</span>
-                      <span class="text-[11px] text-base-content/40 tabular-nums">
-                        {format_traffic_number(count)}
-                      </span>
-                    </span>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
+          </section>
         <% else %>
-          <div
+          <.empty_state
             id="traffic-unseen"
-            class="rounded-lg bg-base-100 border border-base-content/5 p-8 text-center"
+            icon="hero-chart-bar"
+            title={"Traefik has not reported anything for #{if length(@traffic.routes) == 1, do: "this route", else: "these routes"} yet"}
           >
-            <.icon name="hero-chart-bar" class="size-8 text-base-content/15 mx-auto mb-3" />
-            <p class="text-sm text-base-content/50">
-              Traefik has not reported anything for {if length(@traffic.routes) == 1,
-                do: "this route",
-                else: "these routes"} yet.
-            </p>
-            <p class="text-xs text-base-content/30 mt-1">
-              Counters appear once the proxy serves a request; if the app is live and this
-              stays empty, the router is probably not the one Traefik is using.
-            </p>
-          </div>
+            Counters appear once the proxy serves a request; if the app is live and this
+            stays empty, the router is probably not the one Traefik is using.
+          </.empty_state>
         <% end %>
 
         <%!-- Each router is metered separately, so a deployment whose labels define more
               than one is only fully described route by route. --%>
-        <div
-          :if={length(@traffic.routes) > 1}
-          id="traffic-routes"
-          class="rounded-lg bg-base-100 border border-base-content/5 overflow-hidden"
-        >
-          <div class="px-4 py-3 border-b border-base-content/5">
-            <h3 class="text-sm font-semibold text-base-content">Routes</h3>
-            <p class="text-[11px] text-base-content/40 mt-0.5">
-              Lifetime totals per Traefik router
-            </p>
-          </div>
-          <div class="divide-y divide-base-content/5">
-            <div
-              :for={route <- @traffic.routes}
-              class="flex items-center gap-4 px-4 py-3 hover:bg-base-200/30 transition-colors duration-150"
-            >
-              <div class="min-w-0 flex-1">
-                <p class="text-sm font-medium text-base-content truncate">
-                  {route.host}<span class="text-base-content/40">{route.path}</span>
-                </p>
-                <p class="text-[11px] text-base-content/30 truncate font-mono">
-                  {route.subject || route.name}
-                </p>
-              </div>
-              <span class={[
-                "shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider",
-                route_kind_class(route.kind)
-              ]}>
-                {route_kind_label(route.kind)}
-              </span>
-              <div class="w-20 shrink-0 text-right">
-                <p class="text-sm font-semibold text-base-content tabular-nums">
-                  {format_traffic_number(route.stats.requests_total)}
-                </p>
-                <p class="text-[10px] text-base-content/30 uppercase tracking-wider">reqs</p>
-              </div>
-              <div class="w-20 shrink-0 text-right">
-                <p class={[
-                  "text-sm font-semibold tabular-nums",
-                  if(route.stats.error_count > 0,
-                    do: "text-error",
-                    else: "text-base-content/40"
-                  )
-                ]}>
-                  {format_traffic_number(route.stats.error_count)}
-                </p>
-                <p class="text-[10px] text-base-content/30 uppercase tracking-wider">errors</p>
-              </div>
-              <div class="w-24 shrink-0 text-right hidden sm:block">
-                <p class="text-sm font-semibold text-base-content tabular-nums">
-                  {format_bytes(route.stats.responses_bytes_total)}
-                </p>
-                <p class="text-[10px] text-base-content/30 uppercase tracking-wider">out</p>
-              </div>
-            </div>
-          </div>
-        </div>
+        <section :if={length(@traffic.routes) > 1} id="traffic-routes-section">
+          <.section_heading id="traffic-routes-heading" title="Routes">
+            <:actions><span class="hl-subtle">Since Traefik last restarted</span></:actions>
+          </.section_heading>
+          <.table_well
+            id="traffic-routes"
+            rows={@traffic.routes}
+            row_id={&"traffic-route-#{&1.name}"}
+          >
+            <:col :let={route} label="Route">
+              {route.host}<span :if={route.path} class="hl-subtle">{route.path}</span>
+            </:col>
+            <:col :let={route} label="Router" mono>{route.subject || route.name}</:col>
+            <:col :let={route} label="Kind">{route_kind_label(route.kind)}</:col>
+            <:col :let={route} label="Requests" num>
+              {format_traffic_number(route.stats.requests_total)}
+            </:col>
+            <:col :let={route} label="Errors" num>
+              {format_traffic_number(route.stats.error_count)}
+            </:col>
+            <:col :let={route} label="Sent" num>
+              {format_bytes(route.stats.responses_bytes_total)}
+            </:col>
+          </.table_well>
+        </section>
       <% else %>
-        <div
+        <.empty_state
           id="traffic-unavailable"
-          class="rounded-lg bg-base-100 border border-base-content/5 overflow-hidden"
+          icon="hero-globe-alt"
+          title={no_traffic_reason(@deployment, @exposure)}
         >
-          <div class="px-4 py-3 border-b border-base-content/5">
-            <h3 class="text-sm font-semibold text-base-content">Traffic</h3>
-          </div>
-          <div class="py-8 text-center">
-            <.icon name="hero-globe-alt" class="size-8 text-base-content/15 mx-auto mb-3" />
-            <p class="text-sm text-base-content/50">
-              {no_traffic_reason(@deployment)}
-            </p>
-            <p class="text-xs text-base-content/30 mt-1">
-              Traffic metrics require a domain and reverse proxy routing.
-            </p>
-          </div>
-        </div>
+          Traffic metrics require a domain and reverse proxy routing.
+        </.empty_state>
       <% end %>
     </div>
     """
   end
+
+  defp wide, do: @wide
+  defp half, do: @half
+
+  # One bar per sample, in the tone's colour at 55%; the hovered bar is drawn at full
+  # strength with its values in a tip. Gridlines and axis labels are SVG; the bars are
+  # HTML laid over the SVG's plot area so each can carry its own hover tip without
+  # script. The SVG keeps its aspect ratio, so percentages of its box are plot units.
+  attr :id, :string, required: true
+  attr :series, :list, required: true
+  attr :geometry, :map, required: true
+  attr :tone, :string, required: true, values: ~w(info error)
+  attr :label, :string, required: true
+  attr :tip_label, :string, required: true
+  attr :also, :list, required: true, doc: "`{label, %{recorded_at => value}}` rows for the tip"
+
+  defp bar_chart(%{series: []} = assigns), do: no_samples(assigns)
+
+  defp bar_chart(assigns) do
+    %{series: series, geometry: g} = assigns
+    max = series |> Enum.map(& &1.value) |> Enum.max() |> nice_max()
+    n = length(series)
+
+    bars =
+      series
+      |> Enum.with_index()
+      |> Enum.map(fn {point, index} ->
+        %{
+          point: point,
+          height: Float.round(point.value / max * 100, 2),
+          align: tip_align(index, n)
+        }
+      end)
+
+    assigns =
+      assigns
+      |> assign(:g, g)
+      |> assign(:y_ticks, y_ticks(max, g, &format_rate_tick/1))
+      |> assign(
+        :x_ticks,
+        x_ticks(series, g, fn index -> g.left + (index + 0.5) / n * plot_width(g) end)
+      )
+      |> assign(:bars, bars)
+      |> assign(:overlay, overlay_style(g))
+
+    ~H"""
+    <div id={@id} class="relative">
+      <svg
+        width={@g.width}
+        height={@g.height}
+        viewBox={"0 0 #{@g.width} #{@g.height}"}
+        class="h-auto"
+        role="img"
+        aria-label={@label}
+      >
+        <.axes g={@g} y_ticks={@y_ticks} x_ticks={@x_ticks} />
+      </svg>
+      <div class="absolute flex items-end gap-px" style={@overlay} aria-hidden="true">
+        <div :for={bar <- @bars} class="group relative h-full min-w-0 flex-1">
+          <div
+            class={[
+              "absolute inset-x-0 bottom-0 rounded-t-[2px] opacity-55 transition-opacity duration-150 group-hover:opacity-100",
+              bar_fill(@tone)
+            ]}
+            style={"height: #{bar.height}%"}
+          >
+          </div>
+          <div class={[
+            "hl-tip pointer-events-none bottom-full mb-2 hidden whitespace-nowrap group-hover:block",
+            bar.align
+          ]}>
+            <div class="mb-0.5 font-semibold text-[var(--ink)]">
+              {format_tip_time(bar.point.recorded_at)}
+            </div>
+            <div class="hl-tip-row">{@tip_label}<b>{format_rate_tick(bar.point.value)}</b></div>
+            <%= for {label, values} <- @also, Map.has_key?(values, bar.point.recorded_at) do %>
+              <div class="hl-tip-row">
+                {label}<b>{format_rate_tick(Map.fetch!(values, bar.point.recorded_at))}</b>
+              </div>
+            <% end %>
+          </div>
+        </div>
+      </div>
+    </div>
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :series, :list, required: true
+  attr :geometry, :map, required: true
+  attr :label, :string, required: true
+
+  defp line_chart(%{series: []} = assigns), do: no_samples(assigns)
+
+  defp line_chart(assigns) do
+    %{series: series, geometry: g} = assigns
+    peak = series |> Enum.map(& &1.value) |> Enum.max()
+    unit = byte_unit(peak)
+    max = nice_max(peak / unit.size) * unit.size
+    n = length(series)
+
+    x_of = fn index ->
+      if n == 1, do: g.left + plot_width(g), else: g.left + index / (n - 1) * plot_width(g)
+    end
+
+    points =
+      series
+      |> Enum.with_index()
+      |> Enum.map(fn {point, index} ->
+        {Float.round(x_of.(index) * 1.0, 1), y_of(point.value, max, g)}
+      end)
+
+    assigns =
+      assigns
+      |> assign(:g, g)
+      |> assign(:y_ticks, y_ticks(max, g, &format_byte_tick(&1, unit)))
+      |> assign(:x_ticks, x_ticks(series, g, x_of))
+      |> assign(:path, "M" <> Enum.map_join(points, "L", fn {x, y} -> "#{x},#{y}" end))
+      |> assign(:single, if(n == 1, do: List.first(points)))
+
+    ~H"""
+    <div id={@id}>
+      <svg
+        width={@g.width}
+        height={@g.height}
+        viewBox={"0 0 #{@g.width} #{@g.height}"}
+        class="h-auto"
+        role="img"
+        aria-label={@label}
+      >
+        <.axes g={@g} y_ticks={@y_ticks} x_ticks={@x_ticks} />
+        <path
+          :if={!@single}
+          d={@path}
+          fill="none"
+          style="stroke: var(--info)"
+          stroke-width="2"
+          stroke-linejoin="round"
+          stroke-linecap="round"
+        />
+        <circle
+          :if={@single}
+          cx={elem(@single, 0)}
+          cy={elem(@single, 1)}
+          r="3"
+          style="fill: var(--info)"
+        />
+      </svg>
+    </div>
+    """
+  end
+
+  attr :g, :map, required: true
+  attr :y_ticks, :list, required: true
+  attr :x_ticks, :list, required: true
+
+  defp axes(assigns) do
+    ~H"""
+    <%= for {y, label} <- @y_ticks do %>
+      <line class="hl-gridline" x1={@g.left} x2={@g.width} y1={y} y2={y} />
+      <text class="hl-axis" x={@g.left - 6} y={y + 4} text-anchor="end">{label}</text>
+    <% end %>
+    <text
+      :for={{x, anchor, label} <- @x_ticks}
+      class="hl-axis"
+      x={x}
+      y={@g.height - 4}
+      text-anchor={anchor}
+    >
+      {label}
+    </text>
+    """
+  end
+
+  defp no_samples(assigns) do
+    ~H"""
+    <p id={@id} class="hl-subtle py-10 text-center">No samples in this window</p>
+    """
+  end
+
+  defp plot_width(g), do: g.width - g.left
+
+  defp y_of(value, max, g), do: Float.round(g.bottom - value / max * (g.bottom - g.top), 1)
+
+  defp y_ticks(max, g, format) do
+    Enum.map([0, max / 2, max], fn value -> {y_of(value, max, g), format.(value)} end)
+  end
+
+  # Five labels spread across the samples, each at the sample it names; fewer samples
+  # than that get one label each.
+  defp x_ticks(series, g, x_of) do
+    n = length(series)
+
+    0..4
+    |> Enum.map(fn k -> round(k * (n - 1) / 4) end)
+    |> Enum.uniq()
+    |> Enum.map(fn index ->
+      {x, anchor} = x_tick_position(index, n, g, x_of)
+      {Float.round(x * 1.0, 1), anchor, format_axis_time(Enum.at(series, index).recorded_at)}
+    end)
+  end
+
+  # The first and last labels sit flush with the plot's edges, as on the board.
+  defp x_tick_position(0, n, g, _x_of) when n > 1, do: {g.left, "start"}
+  defp x_tick_position(index, n, g, _x_of) when n > 1 and index == n - 1, do: {g.width, "end"}
+  defp x_tick_position(index, _n, _g, x_of), do: {x_of.(index), "middle"}
+
+  defp overlay_style(g) do
+    "left: #{pct(g.left, g.width)}%; right: 0; top: #{pct(g.top, g.height)}%; " <>
+      "bottom: #{pct(g.height - g.bottom, g.height)}%"
+  end
+
+  defp pct(part, whole), do: Float.round(part / whole * 100, 3)
+
+  defp bar_fill("info"), do: "bg-[var(--info)]"
+  defp bar_fill("error"), do: "bg-[var(--error)]"
+
+  # A tip centred on a bar near either edge would hang off the card, so those tips are
+  # pinned to the bar's own edge instead.
+  defp tip_align(index, n) do
+    cond do
+      index < n * 0.15 -> "left-0"
+      index >= n * 0.85 -> "right-0"
+      true -> "left-1/2 -translate-x-1/2"
+    end
+  end
+
+  defp by_time(series), do: Map.new(series, &{&1.recorded_at, &1.value})
+
+  # The smallest of 1, 2, 2.5 or 5 times a power of ten that holds the peak, so the
+  # gridlines land on round numbers.
+  defp nice_max(peak) when peak <= 0, do: 1
+
+  defp nice_max(peak) do
+    magnitude = :math.pow(10, Float.floor(:math.log10(peak)))
+    step = Enum.find([1, 2, 2.5, 5, 10], &(&1 * magnitude >= peak))
+    step * magnitude
+  end
+
+  defp byte_unit(peak) do
+    [{"GB", 1_073_741_824}, {"MB", 1_048_576}, {"KB", 1024}]
+    |> Enum.find({"B", 1}, fn {_name, size} -> peak >= size end)
+    |> then(fn {name, size} -> %{name: name, size: size} end)
+  end
+
+  defp format_byte_tick(value, unit), do: "#{trim_number(value / unit.size)} #{unit.name}"
+
+  defp format_rate_tick(value) when value >= 1_000, do: format_traffic_number(value)
+  defp format_rate_tick(value), do: trim_number(value)
+
+  defp trim_number(value) do
+    rounded = Float.round(value * 1.0, 1)
+    if rounded == Float.round(rounded), do: to_string(trunc(rounded)), else: to_string(rounded)
+  end
+
+  # Samples are stored in UTC, so the range says so.
+  defp range_text(%{covered_seconds: seconds}) when seconds <= 0,
+    do: "Waiting for the first samples"
+
+  defp range_text(%{requests_series: []}), do: "Waiting for the first samples"
+
+  # `covered_seconds` sums the gaps between consecutive samples, so the first sample sits
+  # exactly that far before the last one.
+  defp range_text(traffic) do
+    last = List.last(traffic.requests_series).recorded_at
+    first = DateTime.add(last, -round(traffic.covered_seconds), :second)
+    "#{format_range_time(first)} – #{format_range_time(last)} UTC"
+  end
+
+  defp format_range_time(dt), do: Calendar.strftime(dt, "%b %-d, %H:%M")
+  defp format_tip_time(dt), do: Calendar.strftime(dt, "%b %-d, %H:%M:%S")
+  defp format_axis_time(dt), do: Calendar.strftime(dt, "%H:%M")
+
+  # Ports bound on the host bypass Traefik, so their traffic never reaches these counters.
+  defp proxy_only_line(bindings) do
+    ports = Enum.map(bindings, &binding_label/1)
+    verb = if length(ports) == 1, do: "is", else: "are"
+    "Through the proxy only · #{Enum.join(ports, ", ")} #{verb} not counted"
+  end
+
+  defp binding_label(%{host_ip: ip} = binding) when is_binary(ip) and ip != "",
+    do: "#{ip}:#{binding.external}/#{binding.protocol}"
+
+  defp binding_label(binding), do: "#{binding.external}/#{binding.protocol}"
+
+  defp exposure_label(:public), do: "Public"
+  defp exposure_label(:sso_protected), do: "SSO"
+  defp exposure_label(:private), do: "LAN only"
+  defp exposure_label(:host), do: "Host ports"
+  defp exposure_label(:host_network), do: "Host network"
+  defp exposure_label(:service), do: "Internal only"
 
   defp format_traffic_number(n) when is_number(n) and n >= 1_000_000,
     do: "#{Float.round(n / 1_000_000, 1)}M"
@@ -355,23 +548,15 @@ defmodule HomelabWeb.DeploymentLive.TrafficTab do
   defp format_traffic_number(n) when is_number(n), do: to_string(round(n))
   defp format_traffic_number(_), do: "0"
 
-  defp format_rate(rpm) when is_number(rpm) and rpm >= 1,
-    do: "#{Float.round(rpm, 1)}/min"
+  defp format_per_minute(rpm) when is_number(rpm) and rpm >= 10, do: to_string(round(rpm))
+  defp format_per_minute(rpm) when is_number(rpm), do: trim_number(rpm)
 
-  defp format_rate(rpm) when is_number(rpm) and rpm > 0,
-    do: "#{Float.round(rpm * 60, 1)}/hr"
+  # Error rates worth noticing are often well under one percent, which one decimal
+  # place would round to zero.
+  defp format_percent(value) when is_number(value) and value > 0 and value < 1,
+    do: "#{Float.round(value * 1.0, 2)}%"
 
-  defp format_rate(_), do: "idle"
-
-  # The chart axis is already labelled "per minute", so the number carries no unit.
-  defp format_chart_rate(value) when is_number(value) and value >= 100,
-    do: format_traffic_number(value)
-
-  defp format_chart_rate(value) when is_number(value), do: "#{Float.round(value * 1.0, 1)}"
-  defp format_chart_rate(_), do: "—"
-
-  defp format_percent_1(value) when is_number(value), do: "#{Float.round(value * 1.0, 1)}%"
-  defp format_percent_1(_), do: "—"
+  defp format_percent(value) when is_number(value), do: "#{trim_number(value)}%"
 
   defp format_latency(ms) when is_number(ms) and ms >= 1_000,
     do: "#{Float.round(ms / 1_000, 2)} s"
@@ -381,11 +566,11 @@ defmodule HomelabWeb.DeploymentLive.TrafficTab do
   defp format_latency(_), do: "—"
 
   # Codes sort as numbers, not as strings -- otherwise "1000" would land between
-  # "100" and "200", and the bar's colour bands would interleave.
+  # "100" and "200". Upgraded connections (`code="0"`) have no status, so they go last.
   defp status_segments(stats) do
-    stats.status_breakdown
-    |> Enum.sort_by(fn {code, _} ->
+    Enum.sort_by(stats.status_breakdown, fn {code, _} ->
       case Integer.parse(to_string(code)) do
+        {0, ""} -> 1_000_000
         {n, _} -> n
         :error -> 999_999
       end
@@ -395,86 +580,50 @@ defmodule HomelabWeb.DeploymentLive.TrafficTab do
   # Traefik records `code="0"` for a connection that never produced an HTTP status --
   # in practice a websocket that was upgraded and held open. Labelling it "0" reads
   # like a bug; labelling it as what it is does not.
-  defp status_label("0"), do: "upgraded"
+  defp status_label("0"), do: "Upgraded"
   defp status_label(code), do: to_string(code)
 
-  defp status_code_fill("0"), do: "bg-base-content/25"
+  defp status_tone("0"), do: "subtle"
 
-  defp status_code_fill(code) when is_binary(code) do
+  defp status_tone(code) when is_binary(code) do
     cond do
-      String.starts_with?(code, "2") -> "bg-success"
-      String.starts_with?(code, "3") -> "bg-info"
-      String.starts_with?(code, "4") -> "bg-warning"
-      String.starts_with?(code, "5") -> "bg-error"
-      true -> "bg-base-content/25"
+      String.starts_with?(code, "2") -> "success"
+      String.starts_with?(code, "3") -> "info"
+      String.starts_with?(code, "4") -> "warning"
+      String.starts_with?(code, "5") -> "error"
+      true -> "subtle"
     end
   end
 
-  defp status_code_fill(_), do: "bg-base-content/25"
+  defp status_tone(_), do: "subtle"
 
-  defp segment_width(_count, total) when not is_number(total) or total <= 0, do: 0
-
-  # A slice that rounds to zero width vanishes from the bar entirely, so a handful of
-  # 500s among a million 200s would look like a clean record. Floored at a hairline.
-  defp segment_width(count, total) do
-    max(Float.round(count / total * 100, 2), 0.4)
-  end
-
-  # `{label, count, share-of-measured-requests}` per latency band, for the bars.
+  # The bands, or none when no request has been measured at all.
   defp latency_bands(stats) do
     bands = TraefikMetrics.latency_histogram(stats)
-    total = bands |> Enum.map(&elem(&1, 1)) |> Enum.sum()
-
-    if total > 0 do
-      Enum.map(bands, fn {label, count} ->
-        {label, count, Float.round(count / total * 100, 2)}
-      end)
-    else
-      []
-    end
+    if Enum.any?(bands, fn {_label, count} -> count > 0 end), do: bands, else: []
   end
 
   defp sorted_breakdown(breakdown) do
     Enum.sort_by(breakdown, fn {_key, count} -> -count end)
   end
 
-  defp route_kind_label(:primary), do: "host"
-  defp route_kind_label(:host), do: "alias"
-  defp route_kind_label(:path), do: "path"
-  defp route_kind_label(_), do: "route"
+  # Traefik's `protocol` label values, as their names are written.
+  defp protocol_label("http"), do: "HTTP"
+  defp protocol_label("sse"), do: "Server-sent events"
+  defp protocol_label("websocket"), do: "WebSocket"
+  defp protocol_label("grpc"), do: "gRPC"
+  defp protocol_label("grpc-web"), do: "gRPC-Web"
+  defp protocol_label(protocol), do: to_string(protocol)
 
-  defp route_kind_class(:primary), do: "bg-primary/10 text-primary"
-  defp route_kind_class(:host), do: "bg-info/10 text-info"
-  defp route_kind_class(:path), do: "bg-base-200 text-base-content/50"
-  defp route_kind_class(_), do: "bg-base-200 text-base-content/50"
+  defp route_kind_label(:primary), do: "Host"
+  defp route_kind_label(:host), do: "Alias"
+  defp route_kind_label(:path), do: "Path"
 
-  defp traffic_coverage_label(%{covered_seconds: 0}), do: "Waiting for the first samples"
-
-  defp traffic_coverage_label(traffic) do
-    window_seconds = traffic.window_minutes * 60
-
-    # A window the samples do not fill -- a fresh boot, or a gap while the collector was
-    # down -- would otherwise read as a quiet period rather than as missing data.
-    if traffic.covered_seconds < window_seconds * 0.8 do
-      "Last #{humanize_minutes(traffic.window_minutes)} · #{humanize_seconds(traffic.covered_seconds)} of samples"
-    else
-      "Last #{humanize_minutes(traffic.window_minutes)}"
-    end
-  end
-
-  defp humanize_minutes(minutes) when minutes >= 1440, do: "#{div(minutes, 1440)}d"
-  defp humanize_minutes(minutes) when minutes >= 60, do: "#{div(minutes, 60)}h"
-  defp humanize_minutes(minutes), do: "#{minutes}m"
-
-  defp humanize_seconds(seconds) when seconds >= 3600, do: "#{round(seconds / 3600)}h"
-  defp humanize_seconds(seconds) when seconds >= 60, do: "#{round(seconds / 60)}m"
-  defp humanize_seconds(seconds), do: "#{round(seconds)}s"
-
-  defp no_traffic_reason(%{domain: domain}) when domain in [nil, ""],
+  defp no_traffic_reason(%{domain: domain}, _exposure) when domain in [nil, ""],
     do: "No domain configured for this deployment."
 
-  defp no_traffic_reason(deployment) do
+  defp no_traffic_reason(_deployment, exposure) do
     "This deployment is not routed through the proxy " <>
-      "(#{Access.effective_exposure(deployment)} access), so Traefik never sees its requests."
+      "(#{exposure} access), so Traefik never sees its requests."
   end
 end
