@@ -377,315 +377,377 @@ defmodule HomelabWeb.WorkbenchLive do
       tenants={@tenants}
       current_user={@current_user}
     >
-      <div>
-        <div class="mb-5">
-          <h1 class="text-2xl font-bold text-base-content">Workbench</h1>
-          <p class="mt-1 text-sm text-base-content/50">
-            Author a Dockerfile, upload supporting files, build the image, then quick-run it
-            with volumes and networks wired for fast iteration.
-          </p>
-        </div>
+      <.page_header id="workbench-header" title="Workbench">
+        <:fact>
+          {length(@build_files)} {if length(@build_files) == 1,
+            do: "build file",
+            else: "build files"}
+        </:fact>
+        <:fact>
+          {length(@workspace_files)} {if length(@workspace_files) == 1,
+            do: "workspace file",
+            else: "workspace files"}
+        </:fact>
+      </.page_header>
 
-        <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <%!-- Editor --%>
-          <div class="rounded-lg bg-base-100 border border-base-content/5 p-3 space-y-3">
-            <div class="flex items-center gap-1.5 flex-wrap border-b border-base-content/10 pb-2">
+      <div class="grid grid-cols-[repeat(auto-fit,minmax(min(100%,480px),1fr))] items-start gap-4">
+        <section id="build-editor" class="hl-card" aria-label="Editor">
+          <div class="hl-card-body hl-stack gap-3">
+            <div class="hl-row justify-between">
+              <div id="build-file-tabs" class="hl-seg" role="tablist" aria-label="Build files">
+                <%= for {file, idx} <- Enum.with_index(@build_files) do %>
+                  <button
+                    id={"build-file-tab-#{idx}"}
+                    type="button"
+                    role="tab"
+                    class="hl-tab"
+                    aria-selected={to_string(@build_active == idx)}
+                    phx-click="select_build_file"
+                    phx-value-index={idx}
+                  >
+                    {file.name}
+                  </button>
+                  <button
+                    :if={file.name != "Dockerfile"}
+                    id={"build-file-remove-#{idx}"}
+                    type="button"
+                    class="hl-btn hl-btn-icon"
+                    aria-label={"Remove #{file.name}"}
+                    phx-click="remove_build_file"
+                    phx-value-index={idx}
+                  >
+                    <.icon name="hero-x-mark" class="hl-icon size-4" />
+                  </button>
+                <% end %>
+              </div>
               <button
-                :for={{file, idx} <- Enum.with_index(@build_files)}
+                id="add-build-file"
                 type="button"
-                phx-click="select_build_file"
-                phx-value-index={idx}
-                class={[
-                  "text-xs font-medium rounded-md px-2.5 py-1 transition-colors inline-flex items-center gap-1.5",
-                  if(@build_active == idx,
-                    do: "bg-primary/10 text-primary",
-                    else: "text-base-content/50 hover:text-base-content/70"
-                  )
-                ]}
-              >
-                {file.name}
-                <span
-                  :if={file.name != "Dockerfile"}
-                  phx-click="remove_build_file"
-                  phx-value-index={idx}
-                  class="text-base-content/30 hover:text-error"
-                >
-                  <.icon name="hero-x-mark-mini" class="size-3.5" />
-                </span>
-              </button>
-              <button
-                type="button"
+                class="hl-btn hl-btn-sm hl-btn-secondary"
                 phx-click="add_build_file"
-                class="text-xs font-medium text-base-content/50 hover:text-primary rounded-md px-2 py-1"
               >
-                + add file
+                <.icon name="hero-plus" class="hl-icon size-4" />Add file
               </button>
             </div>
 
             <% active = Enum.at(@build_files, @build_active) %>
-            <form :if={active} phx-change="update_build_file" class="space-y-2">
-              <input
-                type="text"
-                name="name"
-                value={active.name}
-                disabled={active.name == "Dockerfile"}
-                placeholder="filename"
-                class="w-full rounded-md bg-base-200 border-0 text-xs font-mono text-base-content py-1.5 px-2 focus:ring-2 focus:ring-primary/50 disabled:opacity-60"
-              />
-              <textarea
-                name="content"
-                rows="16"
-                spellcheck="false"
-                phx-debounce="300"
-                class="w-full rounded-md bg-base-200 border-0 text-xs font-mono text-base-content py-2 px-3 focus:ring-2 focus:ring-primary/50"
-              >{active.content}</textarea>
-            </form>
-          </div>
-
-          <%!-- Right column: uploads + build controls + log --%>
-          <div class="space-y-3">
-            <%!-- Workspace uploads --%>
-            <div class="rounded-lg bg-base-100 border border-base-content/5 p-3 space-y-3">
-              <div class="flex items-center justify-between">
-                <h3 class="text-sm font-semibold text-base-content/70">Workspace files</h3>
-                <span class="text-xs text-base-content/40">
-                  {format_bytes(@workspace_used)} / {format_bytes(@workspace_quota)}
-                </span>
-              </div>
-
-              <div class="h-2 rounded-full bg-base-200 overflow-hidden">
-                <div
-                  class="h-full bg-primary rounded-full transition-all"
-                  style={"width: #{quota_percent(@workspace_used, @workspace_quota)}%"}
-                >
-                </div>
-              </div>
-
-              <form phx-change="validate_upload" phx-submit="validate_upload" id="upload-form">
-                <label class="flex items-center gap-2 text-xs font-medium text-primary cursor-pointer">
-                  <.icon name="hero-arrow-up-tray-mini" class="size-3.5" />
-                  <span>Upload files</span>
-                  <.live_file_input upload={@uploads.context_files} class="sr-only" />
-                </label>
-                <p
-                  :for={err <- upload_errors(@uploads.context_files)}
-                  class="text-[11px] text-error mt-1"
-                >
-                  {upload_error_to_string(err)}
-                </p>
-              </form>
-
-              <ul :if={@workspace_files != []} class="space-y-1">
-                <li
-                  :for={file <- @workspace_files}
-                  class="flex items-center justify-between text-xs rounded-md bg-base-200/50 px-2.5 py-1.5"
-                >
-                  <span class="font-mono text-base-content/70 truncate">{file.name}</span>
-                  <span class="flex items-center gap-2 flex-shrink-0">
-                    <span class="text-base-content/40">{format_bytes(file.size)}</span>
-                    <button
-                      type="button"
-                      phx-click="delete_workspace_file"
-                      phx-value-name={file.name}
-                      data-confirm={"Remove #{file.name} from the workspace?"}
-                      class="text-base-content/30 hover:text-error"
-                    >
-                      <.icon name="hero-x-mark-mini" class="size-3.5" />
-                    </button>
-                  </span>
-                </li>
-              </ul>
-              <p :if={@workspace_files == []} class="text-[11px] text-base-content/30">
-                No uploaded files yet. Uploaded files join the build context.
-              </p>
-            </div>
-
-            <%!-- Build controls --%>
             <form
-              phx-submit="build_image"
-              class="rounded-lg bg-base-100 border border-base-content/5 p-3 space-y-3"
+              :if={active}
+              id="build-file-form"
+              phx-change="update_build_file"
+              class="hl-stack gap-3"
             >
-              <div class="flex gap-2">
+              <label class="hl-field">
+                File name
                 <input
+                  id="build-file-name"
                   type="text"
                   name="name"
-                  value={@build_name}
-                  placeholder="Image name"
-                  class="flex-1 rounded-md bg-base-200 border-0 text-sm text-base-content py-2 px-3 placeholder:text-base-content/25 focus:ring-2 focus:ring-primary/50"
+                  value={active.name}
+                  disabled={active.name == "Dockerfile"}
+                  placeholder="filename"
+                  class="hl-input hl-mono"
                 />
-                <input
-                  type="text"
-                  name="tag"
-                  value={@build_tag}
-                  placeholder="latest"
-                  class="w-28 rounded-md bg-base-200 border-0 text-sm text-base-content py-2 px-3 placeholder:text-base-content/25 focus:ring-2 focus:ring-primary/50"
-                />
+              </label>
+              <label class="hl-field">
+                Contents <textarea
+                  id="build-file-content"
+                  name="content"
+                  spellcheck="false"
+                  phx-debounce="300"
+                  class="hl-input hl-mono h-auto min-h-[520px] resize-y p-3 leading-5"
+                >{active.content}</textarea>
+              </label>
+            </form>
+          </div>
+        </section>
+
+        <div class="hl-stack gap-4">
+          <section id="workspace" aria-labelledby="workspace-heading" class="flex flex-col gap-3">
+            <div class="hl-heading">
+              <h2 id="workspace-heading">Workspace files</h2>
+              <form
+                id="upload-form"
+                phx-change="validate_upload"
+                phx-submit="validate_upload"
+                class="contents"
+              >
+                <label
+                  id="upload-button"
+                  class="hl-btn hl-btn-sm hl-btn-secondary has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-primary-text"
+                >
+                  <.icon name="hero-arrow-up-tray" class="hl-icon size-4" />Upload files
+                  <.live_file_input upload={@uploads.context_files} class="sr-only" />
+                </label>
+              </form>
+            </div>
+
+            <div id="workspace-quota">
+              <div class="hl-row mb-1.5 justify-between">
+                <span id="workspace-usage" class="hl-subtle">
+                  {format_bytes(@workspace_used)} of {format_bytes(@workspace_quota)}
+                </span>
+              </div>
+              <div
+                class="hl-progress mt-0"
+                role="progressbar"
+                aria-label="Workspace quota"
+                aria-valuemin="0"
+                aria-valuemax="100"
+                aria-valuenow={quota_percent(@workspace_used, @workspace_quota)}
+              >
+                <i style={"width: #{quota_percent(@workspace_used, @workspace_quota)}%"}></i>
+              </div>
+            </div>
+
+            <p
+              :for={err <- upload_errors(@uploads.context_files)}
+              id={"upload-error-#{err}"}
+              class="hl-err text-xs leading-4"
+            >
+              {upload_error_to_string(err)}
+            </p>
+
+            <.table_well
+              :if={@workspace_files != []}
+              id="workspace-files"
+              rows={Enum.with_index(@workspace_files)}
+              row_id={fn {_file, idx} -> "workspace-file-#{idx}" end}
+              row_item={fn {file, _idx} -> file end}
+            >
+              <:col :let={file} label="File"><span class="hl-mono">{file.name}</span></:col>
+              <:col :let={file} label="Size" num>{format_bytes(file.size)}</:col>
+              <:action :let={file}>
+                <button
+                  type="button"
+                  class="hl-btn hl-btn-icon size-6"
+                  aria-label={"Remove #{file.name} from the workspace"}
+                  phx-click="delete_workspace_file"
+                  phx-value-name={file.name}
+                  data-confirm={"Remove #{file.name} from the workspace?"}
+                >
+                  <.icon name="hero-x-mark" class="hl-icon size-3.5" />
+                </button>
+              </:action>
+            </.table_well>
+
+            <.empty_state
+              :if={@workspace_files == []}
+              id="workspace-empty"
+              icon="hero-folder-open"
+              title="No uploaded files yet"
+            >
+              Uploaded files join the build context.
+            </.empty_state>
+          </section>
+
+          <section id="build" class="hl-card" aria-label="Build">
+            <form id="build-form" phx-submit="build_image" class="hl-card-body hl-stack gap-3">
+              <div class="hl-row flex-nowrap items-end">
+                <label class="hl-field min-w-0 flex-1">
+                  Image name
+                  <input id="build-name" type="text" name="name" value={@build_name} class="hl-input" />
+                </label>
+                <label class="hl-field w-28">
+                  Tag
+                  <input
+                    id="build-tag"
+                    type="text"
+                    name="tag"
+                    value={@build_tag}
+                    placeholder="latest"
+                    class="hl-input hl-mono"
+                  />
+                </label>
               </div>
               <button
+                id="build-submit"
                 type="submit"
                 disabled={@building}
-                class="w-full py-2.5 rounded-lg bg-primary text-primary-content text-sm font-medium hover:bg-primary/90 transition-colors disabled:opacity-60 inline-flex items-center justify-center gap-2"
+                class="hl-btn hl-btn-primary w-full justify-center"
               >
-                <.icon :if={@building} name="hero-arrow-path" class="size-4 animate-spin" />
+                <span :if={@building} class="hl-spin">
+                  <.icon name="hero-arrow-path" class="hl-icon size-4" />
+                </span>
                 {if(@building, do: "Building...", else: "Build image")}
               </button>
             </form>
+          </section>
 
-            <div
-              :if={@building || @build_log != [] || @build_error}
-              class="rounded-lg bg-base-300 border border-base-content/5 p-3"
-            >
-              <pre class="text-[11px] font-mono text-base-content/70 whitespace-pre-wrap max-h-80 overflow-y-auto leading-relaxed">{Enum.join(@build_log, "\n")}</pre>
-              <p :if={@build_error} class="mt-2 text-xs text-error font-medium">
-                {@build_error}
-              </p>
-            </div>
+          <div
+            :if={@building || @build_log != [] || @build_error}
+            id="build-log"
+            class="rounded-md border border-line bg-base-300 px-4 py-3"
+          >
+            <pre class="m-0 max-h-80 overflow-y-auto whitespace-pre-wrap font-mono text-xs leading-[18px] text-ink-muted">{Enum.join(@build_log, "\n")}</pre>
+            <p :if={@build_error} id="build-error" class="mt-2 text-xs font-medium text-error-text">
+              {@build_error}
+            </p>
+          </div>
 
-            <%!-- Build success panel --%>
-            <div
-              :if={@built_template}
-              class="rounded-lg bg-success/5 border border-success/20 p-4 space-y-3"
-            >
-              <div class="flex items-center gap-2">
-                <.icon name="hero-check-circle" class="size-5 text-success" />
-                <p class="text-sm font-semibold text-base-content">
-                  Built {@built_image}
+          <div :if={@built_template} id="build-result" class="hl-notice hl-success" role="status">
+            <.icon name="hero-check-circle" class="hl-icon size-5" />
+            <div class="hl-row flex-1 flex-nowrap justify-between">
+              <div class="min-w-0">
+                <strong id="built-image" class="hl-mono text-[13px]">{@built_image}</strong>
+                <p id="build-result-help" class="text-xs leading-4">
+                  Quick-run it below to iterate, or configure ports/env and deploy it as a managed app.
                 </p>
               </div>
-              <p class="text-xs text-base-content/50">
-                Quick-run it below to iterate, or configure ports/env and deploy it as a managed app.
-              </p>
               <.link
+                id="configure-deploy"
                 navigate={~p"/catalog?template=#{@built_template.id}"}
-                class="inline-flex items-center gap-1.5 text-xs font-semibold text-primary hover:text-primary/80"
+                class="hl-btn hl-btn-sm hl-btn-secondary"
               >
-                <.icon name="hero-rocket-launch-mini" class="size-3.5" /> Configure &amp; deploy
+                <.icon name="hero-rocket-launch" class="hl-icon size-4" />Configure &amp; deploy
               </.link>
             </div>
           </div>
         </div>
+      </div>
 
-        <%!-- Run panel --%>
-        <div
-          :if={@built_template}
-          class="mt-4 rounded-lg bg-base-100 border border-base-content/5 p-4 space-y-4"
-        >
-          <h3 class="text-sm font-semibold text-base-content">Quick run</h3>
+      <section
+        :if={@built_template}
+        id="quick-run"
+        class="hl-card"
+        aria-labelledby="quick-run-heading"
+      >
+        <div class="hl-card-head">
+          <h2 id="quick-run-heading">Quick run</h2>
+          <div class="hl-row flex-nowrap gap-3">
+            <%= if @run_status do %>
+              <span class="hl-subtle">Status</span>
+              <.pill id="run-status" tone={run_status_tone(@run_status)}>{@run_status}</.pill>
+            <% end %>
+            <button
+              :if={!@running}
+              id="run-submit"
+              type="submit"
+              form="run-form"
+              class="hl-btn hl-btn-sm hl-btn-primary"
+            >
+              <.icon name="hero-play" class="hl-icon size-4" />Run here
+            </button>
+            <button
+              :if={@running}
+              id="stop-run"
+              type="button"
+              class="hl-btn hl-btn-sm hl-btn-secondary"
+              phx-click="stop_run"
+            >
+              <.icon name="hero-stop" class="hl-icon size-4" />Stop run
+            </button>
+          </div>
+        </div>
 
-          <form phx-submit="run_image" id="run-form" class="space-y-4">
-            <%!-- Volumes --%>
-            <div class="space-y-2">
-              <p class="text-xs font-semibold text-base-content/60">Volumes</p>
+        <div class="hl-card-body hl-stack gap-4">
+          <form id="run-form" phx-submit="run_image" class="hl-stack gap-4">
+            <div id="run-volumes" class="hl-stack gap-2">
+              <h3 class="hl-caps">Volumes</h3>
               <div
                 :for={{_vol, idx} <- Enum.with_index(@run_volumes)}
-                class="flex items-center gap-2"
+                id={"run-volume-#{idx}"}
+                class="hl-row"
               >
                 <select
                   name={"volumes[#{idx}][source]"}
-                  class="rounded-md bg-base-200 border-0 text-sm text-base-content py-1.5 px-2 focus:ring-2 focus:ring-primary/50"
+                  aria-label="Volume"
+                  class="hl-input w-60"
                 >
                   <option value="">Select volume...</option>
                   <option :for={v <- @available_volumes} value={v.name}>{v.name}</option>
                 </select>
-                <span class="text-base-content/20">→</span>
+                <.icon name="hero-arrow-right" class="hl-icon size-4 text-ink-faint" />
                 <input
                   type="text"
                   name={"volumes[#{idx}][container_path]"}
                   placeholder="/data"
-                  class="flex-1 rounded-md bg-base-200 border-0 text-sm font-mono text-base-content py-1.5 px-2.5 focus:ring-2 focus:ring-primary/50"
+                  aria-label="Container path"
+                  class="hl-input hl-mono w-60"
                 />
                 <button
                   type="button"
+                  class="hl-btn hl-btn-icon"
+                  aria-label="Remove volume"
                   phx-click="remove_run_volume"
                   phx-value-index={idx}
-                  class="text-base-content/30 hover:text-error"
                 >
-                  <.icon name="hero-x-mark-mini" class="size-4" />
+                  <.icon name="hero-x-mark" class="hl-icon size-4" />
                 </button>
               </div>
-              <button
-                type="button"
-                phx-click="add_run_volume"
-                class="flex items-center gap-1.5 text-xs font-medium text-primary hover:text-primary/80"
-              >
-                <.icon name="hero-plus-mini" class="size-3.5" /> Add volume
-              </button>
+              <div>
+                <button
+                  id="add-run-volume"
+                  type="button"
+                  class="hl-btn hl-btn-sm hl-btn-secondary"
+                  phx-click="add_run_volume"
+                >
+                  <.icon name="hero-plus" class="hl-icon size-4" />Add volume
+                </button>
+              </div>
             </div>
 
-            <%!-- Networks --%>
-            <div class="space-y-2">
-              <p class="text-xs font-semibold text-base-content/60">Networks</p>
-              <p :if={@available_networks == []} class="text-[11px] text-base-content/30">
+            <div id="run-networks" class="hl-stack gap-2">
+              <h3 class="hl-caps">Networks</h3>
+              <p :if={@available_networks == []} id="run-networks-empty" class="hl-subtle">
                 No networks available.
               </p>
               <label
                 :for={net <- @available_networks}
-                class="flex items-center gap-2 text-sm text-base-content/70"
+                class="hl-row text-sm text-ink"
               >
                 <input
                   type="checkbox"
                   name="networks[]"
                   value={net.name}
-                  class="rounded border-base-content/20"
+                  class="size-4 accent-primary"
                 />
-                <span class="font-mono">{net.name}</span>
+                <span class="hl-mono">{net.name}</span>
               </label>
             </div>
 
-            <%!-- Env --%>
-            <div class="space-y-2">
-              <p class="text-xs font-semibold text-base-content/60">Environment</p>
-              <div :for={{_env, idx} <- Enum.with_index(@run_envs)} class="flex items-center gap-2">
+            <div id="run-env" class="hl-stack gap-2">
+              <h3 class="hl-caps">Environment</h3>
+              <div
+                :for={{_env, idx} <- Enum.with_index(@run_envs)}
+                id={"run-env-#{idx}"}
+                class="hl-row"
+              >
                 <input
                   type="text"
                   name={"env[#{idx}][key]"}
                   placeholder="KEY"
-                  class="w-40 rounded-md bg-base-200 border-0 text-sm font-mono text-base-content py-1.5 px-2.5 focus:ring-2 focus:ring-primary/50"
+                  aria-label="Variable name"
+                  class="hl-input hl-mono w-60"
                 />
-                <span class="text-base-content/20">=</span>
+                <span class="hl-muted">=</span>
                 <input
                   type="text"
                   name={"env[#{idx}][value]"}
                   placeholder="value"
-                  class="flex-1 rounded-md bg-base-200 border-0 text-sm font-mono text-base-content py-1.5 px-2.5 focus:ring-2 focus:ring-primary/50"
+                  aria-label="Variable value"
+                  class="hl-input hl-mono min-w-[200px] flex-1"
                 />
                 <button
                   type="button"
+                  class="hl-btn hl-btn-icon"
+                  aria-label="Remove variable"
                   phx-click="remove_run_env"
                   phx-value-index={idx}
-                  class="text-base-content/30 hover:text-error"
                 >
-                  <.icon name="hero-x-mark-mini" class="size-4" />
+                  <.icon name="hero-x-mark" class="hl-icon size-4" />
                 </button>
               </div>
-              <button
-                type="button"
-                phx-click="add_run_env"
-                class="flex items-center gap-1.5 text-xs font-medium text-primary hover:text-primary/80"
-              >
-                <.icon name="hero-plus-mini" class="size-3.5" /> Add variable
-              </button>
-            </div>
-
-            <div class="flex items-center gap-3 pt-1">
-              <button
-                :if={!@running}
-                type="submit"
-                class="px-4 py-2 rounded-lg bg-primary text-primary-content text-sm font-medium hover:bg-primary/90"
-              >
-                Run here
-              </button>
-              <button
-                :if={@running}
-                type="button"
-                phx-click="stop_run"
-                class="px-4 py-2 rounded-lg bg-warning text-warning-content text-sm font-medium hover:bg-warning/90"
-              >
-                Stop run
-              </button>
-              <span :if={@run_status} class="text-xs text-base-content/50">
-                Status: <span class="font-medium text-base-content/70">{@run_status}</span>
-              </span>
+              <div>
+                <button
+                  id="add-run-env"
+                  type="button"
+                  class="hl-btn hl-btn-sm hl-btn-secondary"
+                  phx-click="add_run_env"
+                >
+                  <.icon name="hero-plus" class="hl-icon size-4" />Add variable
+                </button>
+              </div>
             </div>
           </form>
 
@@ -693,9 +755,9 @@ defmodule HomelabWeb.WorkbenchLive do
             :if={@running || @run_logs != ""}
             id="run-log-viewer"
             phx-hook=".RunLogViewer"
-            class="h-64 overflow-auto rounded-lg bg-base-300 p-3"
+            class="h-64 overflow-auto rounded-md bg-base-300 px-4 py-3"
           >
-            <pre class="text-[11px] font-mono text-base-content/70 whitespace-pre-wrap break-all">{@run_logs}</pre>
+            <pre class="m-0 whitespace-pre-wrap break-all font-mono text-xs leading-[18px] text-ink-muted">{@run_logs}</pre>
             <script :type={Phoenix.LiveView.ColocatedHook} name=".RunLogViewer">
               export default {
                 updated() {
@@ -705,7 +767,7 @@ defmodule HomelabWeb.WorkbenchLive do
             </script>
           </div>
         </div>
-      </div>
+      </section>
     </Layouts.app>
     """
   end
@@ -814,6 +876,12 @@ defmodule HomelabWeb.WorkbenchLive do
     |> String.replace(~r/[^a-z0-9]+/, "-")
     |> String.trim("-")
   end
+
+  # The orchestrator reports a service as :running, :pending, :failed or :stopped.
+  defp run_status_tone(:running), do: "success"
+  defp run_status_tone(:pending), do: "warning"
+  defp run_status_tone(:failed), do: "error"
+  defp run_status_tone(:stopped), do: "neutral"
 
   defp quota_percent(_used, quota) when quota in [nil, 0], do: 0
 
