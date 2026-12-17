@@ -446,7 +446,8 @@ defmodule HomelabWeb.SettingsBugfixTest do
           "authorization_endpoint" => "#{issuer}/authorize",
           "token_endpoint" => "#{issuer}/token",
           "userinfo_endpoint" => "#{issuer}/userinfo",
-          "jwks_uri" => "#{issuer}/jwks.json"
+          "jwks_uri" => "#{issuer}/jwks.json",
+          "response_types_supported" => ["code"]
         })
       )
     end)

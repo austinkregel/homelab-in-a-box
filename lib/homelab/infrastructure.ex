@@ -251,32 +251,26 @@ defmodule Homelab.Infrastructure do
     base = Homelab.Config.base_domain()
     url = self_service_url()
 
-    cond do
-      is_nil(base) or base == "" ->
-        Logger.warning("Infrastructure: base_domain unset; skipping self-ingress registration")
-        :ok
+    if is_nil(url) do
+      Logger.warning(
+        "Infrastructure: no own service URL — $HOSTNAME is unset or does not name a " <>
+          "container this daemon knows, and :self_service_url is not configured; " <>
+          "skipping self-ingress"
+      )
 
-      is_nil(url) ->
-        Logger.warning(
-          "Infrastructure: no own service URL — $HOSTNAME is unset or does not name a " <>
-            "container this daemon knows, and :self_service_url is not configured; " <>
-            "skipping self-ingress"
-        )
+      :ok
+    else
+      tar = dynamic_config_tar(@self_ingress_file, self_ingress_yaml(base, url))
 
-        :ok
+      case Client.upload_archive("homelab-traefik", @traefik_dynamic_dir, tar) do
+        :ok ->
+          Logger.info("Infrastructure: registered self-ingress #{base} -> #{url}")
+          :ok
 
-      true ->
-        tar = dynamic_config_tar(@self_ingress_file, self_ingress_yaml(base, url))
-
-        case Client.upload_archive("homelab-traefik", @traefik_dynamic_dir, tar) do
-          :ok ->
-            Logger.info("Infrastructure: registered self-ingress #{base} -> #{url}")
-            :ok
-
-          {:error, reason} ->
-            Logger.warning("Infrastructure: self-ingress upload failed: #{inspect(reason)}")
-            {:error, reason}
-        end
+        {:error, reason} ->
+          Logger.warning("Infrastructure: self-ingress upload failed: #{inspect(reason)}")
+          {:error, reason}
+      end
     end
   end
 
@@ -491,32 +485,26 @@ defmodule Homelab.Infrastructure do
     base = Homelab.Config.base_domain()
     url = self_service_url()
 
-    cond do
-      is_nil(base) or base == "" ->
-        Logger.warning("Infrastructure: base_domain unset; skipping hold-page registration")
-        :ok
+    if is_nil(url) do
+      Logger.warning(
+        "Infrastructure: no own service URL — $HOSTNAME is unset or does not name a " <>
+          "container this daemon knows, and :self_service_url is not configured; " <>
+          "skipping hold-page ingress"
+      )
 
-      is_nil(url) ->
-        Logger.warning(
-          "Infrastructure: no own service URL — $HOSTNAME is unset or does not name a " <>
-            "container this daemon knows, and :self_service_url is not configured; " <>
-            "skipping hold-page ingress"
-        )
+      :ok
+    else
+      tar = dynamic_config_tar(@hold_file, hold_ingress_yaml(base, url))
 
-        :ok
+      case Client.upload_archive("homelab-traefik", @traefik_dynamic_dir, tar) do
+        :ok ->
+          Logger.info("Infrastructure: registered hold-page ingress for *.#{base}")
+          :ok
 
-      true ->
-        tar = dynamic_config_tar(@hold_file, hold_ingress_yaml(base, url))
-
-        case Client.upload_archive("homelab-traefik", @traefik_dynamic_dir, tar) do
-          :ok ->
-            Logger.info("Infrastructure: registered hold-page ingress for *.#{base}")
-            :ok
-
-          {:error, reason} ->
-            Logger.warning("Infrastructure: hold-page upload failed: #{inspect(reason)}")
-            {:error, reason}
-        end
+        {:error, reason} ->
+          Logger.warning("Infrastructure: hold-page upload failed: #{inspect(reason)}")
+          {:error, reason}
+      end
     end
   end
 

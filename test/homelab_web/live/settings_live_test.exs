@@ -215,7 +215,8 @@ defmodule HomelabWeb.SettingsLiveTest do
       "authorization_endpoint" => "https://auth.example.com/authorize",
       "token_endpoint" => "https://auth.example.com/token",
       "userinfo_endpoint" => "https://auth.example.com/userinfo",
-      "jwks_uri" => "https://auth.example.com/.well-known/jwks.json"
+      "jwks_uri" => "https://auth.example.com/.well-known/jwks.json",
+      "response_types_supported" => ["code"]
     }
 
     defp serve_discovery(bypass) do
@@ -402,6 +403,18 @@ defmodule HomelabWeb.SettingsLiveTest do
     end
 
     test "disable_registry stops the registry", %{conn: conn} do
+      prev_client = Application.get_env(:homelab, :docker_client)
+      Application.put_env(:homelab, :docker_client, Homelab.Mocks.DockerClient)
+
+      on_exit(fn ->
+        if prev_client,
+          do: Application.put_env(:homelab, :docker_client, prev_client),
+          else: Application.delete_env(:homelab, :docker_client)
+      end)
+
+      stub(Homelab.Mocks.DockerClient, :get, fn _path, _opts -> {:error, {:not_found, %{}}} end)
+      stub(Homelab.Mocks.DockerClient, :delete, fn _path, _opts -> {:ok, %{}} end)
+
       {:ok, view, _html} = live(conn, ~p"/settings")
       render_click(view, "switch_section", %{"section" => "registry"})
 

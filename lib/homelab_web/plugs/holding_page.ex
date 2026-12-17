@@ -72,7 +72,7 @@ defmodule HomelabWeb.Plugs.HoldingPage do
       # that an app deliberately routed at the base domain cannot take the UI down with
       # it — and after the two paths above, which are addressed to us rather than to a
       # deployment.
-      is_binary(base) and host == base ->
+      host == base ->
         :pass
 
       deployment = held_deployment(host) ->
@@ -113,7 +113,7 @@ defmodule HomelabWeb.Plugs.HoldingPage do
   # the one page that mentions no deployment at all, because on that host there is none.
   defp callback_state(host, base) do
     cond do
-      is_binary(base) and host == base -> :control_plane
+      host == base -> :control_plane
       deployment = held_deployment(host) -> HoldPage.state_for(deployment)
       true -> :unknown
     end

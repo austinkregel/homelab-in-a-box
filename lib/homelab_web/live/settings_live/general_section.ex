@@ -9,6 +9,7 @@ defmodule HomelabWeb.SettingsLive.GeneralSection do
   attr :general_form, :map, required: true
   attr :instance_name, :string, required: true
   attr :base_domain, :string, required: true
+  attr :base_domain_error, :string, default: nil
   attr :wildcard_domains, :string, required: true
   attr :tls_enforced?, :boolean, required: true
 
@@ -44,8 +45,12 @@ defmodule HomelabWeb.SettingsLive.GeneralSection do
               value={@base_domain}
               placeholder="lab.example.com"
               aria-label="Base domain"
+              aria-invalid={@base_domain_error && "true"}
               class="hl-input hl-mono"
             />
+            <:note :if={@base_domain_error}>
+              <span id="general-base-domain-error" class="hl-ink-error">{@base_domain_error}</span>
+            </:note>
           </.setting_row>
           <.setting_row
             id="setting-wildcard-domains"
