@@ -30,23 +30,33 @@ defmodule Homelab.Services.WorkbenchJanitorTest do
     assert File.dir?(Workbench.workspace_dir(uid))
 
     # A short interval so the first scheduled purge fires almost immediately.
-    {:ok, pid} = WorkbenchJanitor.start_link(interval: 10)
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid) end)
+    pid = start_supervised!({WorkbenchJanitor, interval: 10})
+    await_scheduled_purge(pid)
 
-    assert eventually(fn -> not File.dir?(Workbench.workspace_dir(uid)) end)
+    refute File.dir?(Workbench.workspace_dir(uid))
   end
 
-  defp eventually(fun, retries \\ 50) do
-    cond do
-      fun.() ->
-        true
+  # Returns once the janitor has finished handling a `:purge` its own timer sent. The
+  # debug function sees the janitor's events through `:sys`: `{:in, :purge}` as the
+  # message arrives and `{:noreply, state}` once `handle_info/2` has returned.
+  defp await_scheduled_purge(pid) do
+    test = self()
 
-      retries == 0 ->
-        false
+    :sys.install(
+      pid,
+      {fn
+         :waiting, {:in, :purge}, _name ->
+           :purging
 
-      true ->
-        Process.sleep(20)
-        eventually(fun, retries - 1)
-    end
+         :purging, {:noreply, _state}, _name ->
+           send(test, :purged)
+           :done
+
+         phase, _event, _name ->
+           phase
+       end, :waiting}
+    )
+
+    assert_receive :purged, 5_000
   end
 end

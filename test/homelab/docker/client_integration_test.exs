@@ -44,9 +44,8 @@ defmodule Homelab.Docker.ClientIntegrationTest do
 
       assert {:ok, %{"Id" => id}} = Client.post("/containers/create?name=#{name}", body)
       assert {:ok, %{"Id" => ^id}} = Client.get("/containers/#{name}/json")
+      # The daemon answers the start request once the container's process is running.
       assert {:ok, _} = Client.post("/containers/#{name}/start")
-
-      Process.sleep(500)
 
       assert {:ok, container} = Client.get("/containers/#{name}/json")
       assert container["State"]["Running"] == true

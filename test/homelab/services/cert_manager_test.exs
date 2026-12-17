@@ -38,8 +38,7 @@ defmodule Homelab.Services.CertManagerTest do
       end)
 
       start_supervised!({CertManager, enabled: false, interval: :timer.hours(1)})
-      CertManager.check_now()
-      Process.sleep(200)
+      check_now_and_wait()
 
       status = CertManager.status()
       assert status.renewed_count == 1
@@ -57,8 +56,7 @@ defmodule Homelab.Services.CertManagerTest do
       )
 
       start_supervised!({CertManager, enabled: false, interval: :timer.hours(1)})
-      CertManager.check_now()
-      Process.sleep(200)
+      check_now_and_wait()
 
       status = CertManager.status()
       assert status.renewed_count == 0
@@ -85,8 +83,7 @@ defmodule Homelab.Services.CertManagerTest do
 
       log =
         capture_log(fn ->
-          CertManager.check_now()
-          Process.sleep(200)
+          check_now_and_wait()
         end)
 
       assert log =~ "Failed to renew TLS for failing.homelab.local: :acme_challenge_failed"
@@ -114,8 +111,7 @@ defmodule Homelab.Services.CertManagerTest do
       |> expect(:provision_tls, fn "expiring.homelab.local" -> {:ok, %{cert: "new_cert"}} end)
 
       start_supervised!({CertManager, enabled: false, interval: :timer.hours(1)})
-      CertManager.check_now()
-      Process.sleep(200)
+      check_now_and_wait()
 
       # The stub serves a certificate 60 days out. The old code wrote 90 regardless of
       # what was being served, including when nothing had been reissued at all.
@@ -149,8 +145,7 @@ defmodule Homelab.Services.CertManagerTest do
       |> expect(:provision_tls, fn "stuck.homelab.local" -> {:ok, %{cert: "same"}} end)
 
       start_supervised!({CertManager, enabled: false, interval: :timer.hours(1)})
-      CertManager.check_now()
-      Process.sleep(200)
+      check_now_and_wait()
 
       # Reported as renewed before, which took it out of the expiring window for two
       # months even though nothing had been reissued.
@@ -184,8 +179,7 @@ defmodule Homelab.Services.CertManagerTest do
       # No `expect(:provision_tls, ...)`. `verify_on_exit!` fails the test if the
       # gateway is asked for a certificate the domain already has.
       start_supervised!({CertManager, enabled: false, interval: :timer.hours(1)})
-      CertManager.check_now()
-      Process.sleep(200)
+      check_now_and_wait()
 
       reloaded = Homelab.Repo.get!(Homelab.Networking.Domain, domain.id)
       assert reloaded.tls_status == :active
@@ -209,8 +203,7 @@ defmodule Homelab.Services.CertManagerTest do
       |> expect(:provision_tls, fn "new.homelab.local" -> {:ok, %{status: :active}} end)
 
       start_supervised!({CertManager, enabled: false, interval: :timer.hours(1)})
-      CertManager.check_now()
-      Process.sleep(200)
+      check_now_and_wait()
 
       # Stays pending. `provision_tls/1` answering :active only means a router exists --
       # taking that as proof of a certificate is what marked self-signed domains active.
@@ -296,5 +289,16 @@ defmodule Homelab.Services.CertManagerTest do
       assert Map.has_key?(status, :enabled)
       assert status.enabled == false
     end
+  end
+
+  # `check_now/0` is a cast whose handler sends `:check_certs` to the manager itself.
+  # The first `:sys.get_state/1` returns once the cast is handled, which puts
+  # `:check_certs` in the mailbox ahead of the second; that one returns once the check
+  # has run.
+  defp check_now_and_wait do
+    CertManager.check_now()
+    _ = :sys.get_state(CertManager)
+    _ = :sys.get_state(CertManager)
+    :ok
   end
 end
