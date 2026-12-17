@@ -30,6 +30,9 @@ defmodule Homelab.Behaviours.Orchestrator do
           # reserve a generic resource and let a runtime hook do the injection -- so
           # this stays vendor-intent, not an API payload.
           optional(:gpu) => map() | nil,
+          # Called while a deploy waits on the orchestrator, with what the orchestrator
+          # says is holding it up each time that changes, and with nil once nothing is.
+          optional(:on_wait) => (String.t() | nil -> term()),
           optional(:network_aliases) => [String.t()],
           optional(:command) => [String.t()] | nil,
           optional(:entrypoint) => [String.t()] | nil,

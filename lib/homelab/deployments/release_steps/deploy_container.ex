@@ -46,6 +46,7 @@ defmodule Homelab.Deployments.ReleaseSteps.DeployContainer do
       {:ok, spec} ->
         case put_pulled_image(spec, Map.get(ctx, :release), deployment.id) do
           {:ok, spec} ->
+            spec = Map.put(spec, :on_wait, &Releases.record_step_note(step, &1))
             deploy(spec, ctx, deployment, previous)
 
           {:error, reason} ->
@@ -132,7 +133,7 @@ defmodule Homelab.Deployments.ReleaseSteps.DeployContainer do
       {:error, reason} ->
         mark_failed(deployment, reason)
 
-        case restore_after_failure(deployment, previous, reason) do
+        case restore_status_if_running(deployment, previous) do
           :ok ->
             {:error, {:deploy_failed, deployment.id, reason}}
 
@@ -221,15 +222,6 @@ defmodule Homelab.Deployments.ReleaseSteps.DeployContainer do
   end
 
   defp restore_status_if_running(_deployment, _previous), do: :ok
-
-  # When the deploy's own failure says the previous container did not come back, that
-  # answer stands and nothing is restored. On Swarm, a service whose restart policy has
-  # given up on the previous version has no task left to report, and reads as running.
-  defp restore_after_failure(_deployment, _previous, {:previous_not_restored, _, _, _}),
-    do: :ok
-
-  defp restore_after_failure(deployment, previous, _reason),
-    do: restore_status_if_running(deployment, previous)
 
   @doc """
   Gives the deployment back the container it had before this step ran.
