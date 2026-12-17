@@ -71,10 +71,10 @@ defmodule Homelab.Deployments.ReleaseSteps.SyncDomain do
   The created-vs-reclaimed answer is learned by observing the world BEFORE this step
   changes it, and the runner persists a returned handle only at the completion
   compare-and-set. A node that dies in between leaves the row written and the
-  provenance lost — `reclaim_running_steps/1` puts the step back to `:pending` with an
+  provenance lost — `reclaim_running_steps/2` puts the step back to `:pending` with an
   empty handle, the re-run sees a row that exists because WE wrote it, and concludes it
   was reclaimed. So the answer is written to the step row through
-  `Releases.record_step_handle/2` before `sync_domain_records/1` runs, and a handle
+  `Releases.record_step_handle/3` before `sync_domain_records/1` runs, and a handle
   already claiming `"created"` always wins over a fresh read.
   """
 
@@ -106,7 +106,7 @@ defmodule Homelab.Deployments.ReleaseSteps.SyncDomain do
         #
         # A handle already carrying `"created" => true` WINS over that read. This step
         # can be re-run from scratch — a node that dies after the row is written but
-        # before the runner's completion CAS has `reclaim_running_steps/1` put the step
+        # before the runner's completion CAS has `reclaim_running_steps/2` put the step
         # back to `:pending` — and on the re-run the row exists because WE wrote it. Re-
         # deriving provenance there flips it to "reclaimed" and compensation then
         # refuses to delete a row this release created, stranding the unique `fqdn`
@@ -118,15 +118,19 @@ defmodule Homelab.Deployments.ReleaseSteps.SyncDomain do
         # Persisted BEFORE the mutation, and this is the load-bearing half. Returning
         # the provenance in the handle is not enough: the returned handle is exactly
         # what a crash between the side effect and the CAS discards. See
-        # `Releases.record_step_handle/2`.
+        # `Releases.record_step_handle/3`.
         _ =
-          Releases.record_step_handle(step, %{
-            "created" => created?,
-            "reclaimed" => not created?,
-            "retired" => retired,
-            "fqdn" => domain,
-            "deployment_id" => deployment.id
-          })
+          Releases.record_step_handle(
+            step,
+            %{
+              "created" => created?,
+              "reclaimed" => not created?,
+              "retired" => retired,
+              "fqdn" => domain,
+              "deployment_id" => deployment.id
+            },
+            lease: ctx[:lease_owner]
+          )
 
         Deployments.sync_domain_records(deployment)
 
@@ -158,7 +162,7 @@ defmodule Homelab.Deployments.ReleaseSteps.SyncDomain do
           "retired" => retired
         }
 
-        _ = Releases.record_step_handle(step, handle)
+        _ = Releases.record_step_handle(step, handle, lease: ctx[:lease_owner])
 
         Deployments.sync_domain_records(deployment)
 

@@ -540,8 +540,7 @@ defmodule HomelabWeb.SettingsLive do
           # `ChangesetErrors` exists for. Rendering the changeset rather than matching
           # on a particular reason keeps this correct as new validations are added.
           {:error, %Ecto.Changeset{} = changeset} ->
-            {:noreply,
-             put_flash(socket, :error, HomelabWeb.ChangesetErrors.to_sentence(changeset))}
+            {:noreply, put_flash(socket, :error, Homelab.ChangesetErrors.to_sentence(changeset))}
 
           {:error, _} ->
             {:noreply, put_flash(socket, :error, "Failed to update role")}
@@ -1852,7 +1851,7 @@ defmodule HomelabWeb.SettingsLive do
   end
 
   defp import_error(%Ecto.Changeset{} = changeset),
-    do: HomelabWeb.ChangesetErrors.to_sentence(changeset)
+    do: Homelab.ChangesetErrors.to_sentence(changeset)
 
   defp import_error(reason), do: inspect(reason)
 

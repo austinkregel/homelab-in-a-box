@@ -29,7 +29,7 @@ defmodule Homelab.Services.ActivityLogAuditFailureTest do
 
     assert_receive {:activity_event, %{message: "Sonarr deployed"}}
     assert_receive {:activity_event, %{level: :error, message: message}}
-    assert message == "Couldn't save to the activity history: deploy.info: resource_id is invalid"
+    assert message == "Couldn't save to the activity history: deploy.info: Resource is invalid"
     assert log =~ message
     assert Audit.count() == 0
   end

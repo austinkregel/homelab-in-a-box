@@ -43,13 +43,14 @@ defmodule Homelab.Deployments.ReleaseSteps.DeployContainer do
   @impl true
   def run(step, ctx) do
     deployment = load_target(step, ctx)
-    previous = record_previous(step, deployment)
+    lease = [lease: ctx[:lease_owner]]
+    previous = record_previous(step, deployment, lease)
 
     case SpecBuilder.build(deployment) do
       {:ok, spec} ->
         with {:ok, spec} <- put_pulled_image(spec, Map.get(ctx, :release), deployment.id),
              :ok <- RemovePreviousStack.remove_left_behind([deployment.id]) do
-          spec = Map.put(spec, :on_wait, &Releases.record_step_note(step, &1))
+          spec = Map.put(spec, :on_wait, &Releases.record_step_note(step, &1, lease))
           deploy(spec, ctx, deployment, previous)
         else
           {:error, reason} ->
@@ -149,7 +150,7 @@ defmodule Homelab.Deployments.ReleaseSteps.DeployContainer do
   # step re-run after a crash finds the row already naming the container its first
   # attempt created, and recording that would make the rollback treat the release's own
   # container as the one that was there before.
-  defp record_previous(step, deployment) do
+  defp record_previous(step, deployment, lease) do
     case step.resource_handle do
       %{"previous_external_id" => id, "previous_status" => status} = handle ->
         %{
@@ -165,7 +166,7 @@ defmodule Homelab.Deployments.ReleaseSteps.DeployContainer do
           "previous_error_message" => deployment.error_message
         }
 
-        _ = Releases.record_step_handle(step, previous)
+        _ = Releases.record_step_handle(step, previous, lease)
         previous
     end
   end

@@ -15,7 +15,10 @@ defmodule Homelab.Deployments.ReleaseStep.Handler do
   `handle` REPLACES the step's `resource_handle` (`Releases.transition_step/4`); it is
   not merged. So it carries everything later readers need, including any key the
   planner put there (`deployment_id`, which the lease set and the timeline read) and
-  anything recorded mid-step with `Releases.record_step_handle/2`, which does merge.
+  anything recorded mid-step with `Releases.record_step_handle/3`, which does merge.
+  A mid-step write (`record_step_handle/3`, `record_step_note/3`) passes
+  `lease: ctx[:lease_owner]`, so it is made only while the runner still holds the
+  release's lease, and raises `LeaseLostError` once it does not.
   `compensate/2` is optional — a step with no externally-visible side effect (e.g. a
   pure health check) can omit it.
 
@@ -28,6 +31,7 @@ defmodule Homelab.Deployments.ReleaseStep.Handler do
   @type ctx :: %{
           required(:release) => struct(),
           required(:deployment) => struct() | nil,
+          optional(:lease_owner) => String.t(),
           optional(:facts) => struct()
         }
   @type handle :: map()
