@@ -319,6 +319,8 @@ defmodule Homelab.Deployments.ReleaseStepSchemaTest do
                :await_health,
                :ensure_datastore_grants,
                :ensure_databases,
+               :set_aside_stack,
+               :remove_previous_stack,
                :app_container,
                :netns_child_container,
                :sync_domain,

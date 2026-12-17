@@ -410,14 +410,15 @@ defmodule Homelab.Services.Reconciler do
   #
   # ## Why a stack whose newest release failed is not re-driven
   #
-  # A stack release re-creates the donor before it reaches the children, so one that
-  # fails on a child (a replacement that never turns healthy, say; every image is pulled
-  # before the donor is touched) settles with the donor re-created and the children still
-  # pinned to the old one. Re-driving that stack plans the same release
-  # again: it re-creates the donor, restarting everything in its namespace, and fails the
-  # same way, on every pass. So a stale pin left by a failed release is reported once, on
-  # the child, and the stack waits for an operator to deploy it again. A release that then
-  # succeeds re-creates the children and clears the pin.
+  # A stack release that fails brings the whole previous stack back, donor first
+  # (`ReleaseSteps.SetAsideStack`), so it leaves no stale pin. One that did not settle
+  # cleanly can: a rollback that could not bring the previous stack back, or a release an
+  # operator abandoned after it re-created the donor, which stops and gives back nothing.
+  # Re-driving such a stack plans the same release again: it re-creates the donor,
+  # restarting everything in its namespace, and may fail the same way, on every pass. So
+  # a stale pin left by a failed release is reported once, on the child, and the stack
+  # waits for an operator to deploy it again. A release that then succeeds re-creates the
+  # children and clears the pin.
   defp sweep_stale_netns(leased) do
     Netns.stale_children()
     |> Enum.reject(&owned_by_release?(&1, leased))

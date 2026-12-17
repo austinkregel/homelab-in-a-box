@@ -28,6 +28,7 @@ defmodule Homelab.Deployments.ReleaseSteps.DeployContainer do
 
   alias Homelab.Deployments
   alias Homelab.Deployments.{Releases, SpecBuilder}
+  alias Homelab.Deployments.ReleaseSteps.SetAsideStack
 
   @deployable_from [:pending, :deploying, :failed, :stopped]
 
@@ -41,6 +42,11 @@ defmodule Homelab.Deployments.ReleaseSteps.DeployContainer do
       # them — including the imperative `start_deployment/1`/`recreate_deployment/1`
       # pair, which used to drop them because this merge lived here rather than at the
       # seam.
+      spec =
+        if SetAsideStack.set_aside?(Map.get(ctx, :release), deployment.id),
+          do: Map.put(spec, :previous_set_aside, true),
+          else: spec
+
       case orchestrator().deploy(spec) do
         {:ok, external_id} ->
           case Deployments.transition_status(deployment, :deploying, @deployable_from,
@@ -206,13 +212,19 @@ defmodule Homelab.Deployments.ReleaseSteps.DeployContainer do
 
   When the orchestrator cannot say whether the previous container exists, compensation
   fails and the release settles `:rollback_failed`, with nothing removed.
+
+  A member of a network-namespace stack whose previous container `SetAsideStack` set
+  aside is left to that step: it brings the whole previous stack back in order, donor
+  first, or keeps the new one once `RemovePreviousStack` has run.
   """
   @impl true
-  def compensate(step, _ctx) do
+  def compensate(step, ctx) do
     case step.resource_handle do
       %{"external_id" => external_id, "deployment_id" => deployment_id} = handle
       when is_binary(external_id) ->
-        give_back(handle, external_id, Deployments.get_deployment(deployment_id))
+        if SetAsideStack.set_aside?(Map.get(ctx, :release), deployment_id),
+          do: :ok,
+          else: give_back(handle, external_id, Deployments.get_deployment(deployment_id))
 
       _ ->
         :ok

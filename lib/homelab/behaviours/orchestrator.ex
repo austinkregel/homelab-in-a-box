@@ -33,7 +33,11 @@ defmodule Homelab.Behaviours.Orchestrator do
           optional(:network_aliases) => [String.t()],
           optional(:command) => [String.t()] | nil,
           optional(:entrypoint) => [String.t()] | nil,
-          optional(:user) => String.t() | nil
+          optional(:user) => String.t() | nil,
+          # The deployment's previous container has been set aside (`set_aside/1`), so
+          # the deploy creates its new container on the free name and leaves the
+          # previous one for the caller to remove or reinstate.
+          optional(:previous_set_aside) => boolean()
         }
 
   @type service_status :: %{
@@ -113,6 +117,41 @@ defmodule Homelab.Behaviours.Orchestrator do
   @callback logs(service_id(), opts :: keyword()) ::
               {:ok, [Homelab.Docker.LogLine.t()]} | {:error, term()}
   @callback stats(service_id()) :: {:ok, map()} | {:error, term()}
+
+  @typedoc """
+  A container set aside while a network-namespace stack is replaced: its id, the name
+  it ran under, its `homelab.deployment_id` label, its restart policy and whether it was
+  running. String keys, because a release step stores it as its handle.
+  """
+  @type set_aside_record :: %{required(String.t()) => term()}
+
+  @doc """
+  Reads what `set_aside/1` and `reinstate/1` need to know about a container, before
+  anything is done to it. `{:error, :not_found}` when there is no such container.
+
+  This and the three callbacks after it exist for network-namespace stacks, which only
+  the Docker Engine driver supports (see `Homelab.Deployments.Netns`).
+  """
+  @callback set_aside_record(service_id()) :: {:ok, set_aside_record()} | {:error, term()}
+
+  @doc """
+  Stops the container, turns its restart policy off and moves it off its name, keeping
+  it until `reinstate/1` or `remove_set_aside/1`. Safe to call again for a container
+  already set aside.
+  """
+  @callback set_aside(set_aside_record()) :: :ok | {:error, term()}
+
+  @doc """
+  Brings a set-aside container back: removes the replacement of the same deployment
+  holding its name, gives it back its name and restart policy, and starts it if it was
+  running.
+  """
+  @callback reinstate(set_aside_record()) :: :ok | {:error, term()}
+
+  @doc "Removes a set-aside container once its replacement is proven. Gone already is done."
+  @callback remove_set_aside(set_aside_record()) :: :ok | {:error, term()}
+
+  @optional_callbacks set_aside_record: 1, set_aside: 1, reinstate: 1, remove_set_aside: 1
 
   @type network :: %{name: String.t(), driver: String.t(), labels: map()}
   @type volume :: %{name: String.t(), driver: String.t(), labels: map()}
