@@ -50,7 +50,16 @@ defmodule HomelabWeb.DeploymentSettings do
   attr :deployment, :map, required: true
   attr :editing, :boolean, default: false
   attr :netns_candidates, :list, default: []
-  attr :gpu_kinds, :list, default: []
+
+  attr :gpu_kinds, :any,
+    default: :not_read,
+    doc: """
+    the GPU resource kinds the swarm's nodes advertise: `{:ok, kinds}` or
+    `{:error, reason}` once read, `:not_read` under Swarm before the editor reads them,
+    and `:not_swarm` on an orchestrator with no Swarm placement, where the Swarm rows
+    are left out
+    """
+
   attr :available_tags, :any, default: :idle
   attr :show_prereleases, :boolean, default: false
   attr :review, :list, default: nil
@@ -1423,6 +1432,7 @@ defmodule HomelabWeb.DeploymentSettings do
     </.setting_row>
 
     <.setting_row
+      :if={@kinds != :not_swarm}
       id="settings-row-gpu-kind"
       label="Swarm resource kind"
       help="The generic resource a node declares for its GPU."
@@ -1439,28 +1449,46 @@ defmodule HomelabWeb.DeploymentSettings do
         class="hl-input hl-mono"
       />
       <datalist :if={@editing} id="gpu-kinds">
-        <option :for={kind <- @kinds} value={kind}></option>
+        <option :for={kind <- advertised(@kinds)} value={kind}></option>
       </datalist>
       <.read_value :if={!@editing} id="settings-gpu-kind-value" mono>
         {blank(@form.gpu_kind, GpuSpec.default_kind(@form.gpu_vendor))}
       </.read_value>
     </.setting_row>
 
-    <div class="px-6 pb-4">
+    <div :if={@kinds != :not_swarm} class="px-6 pb-4 flex flex-col gap-3">
+      <.notice
+        :if={match?({:error, _}, @kinds)}
+        id="settings-gpu-kinds-error"
+        tone="error"
+        title="Couldn't read GPU support from Docker"
+      >
+        A GPU deploy is refused until Docker answers, because a reservation no node
+        advertises would leave the task pending. Check that HIAB reaches a Swarm manager,
+        then edit the configuration again to read the nodes once more.
+        <:details>{inspect(elem(@kinds, 1))}</:details>
+      </.notice>
+
       <.notice id="settings-gpu-swarm" tone="info" title="Swarm cannot pass a device">
         A GPU is reachable only as a generic resource the node declares in its
         <code class="hl-mono">daemon.json</code>
         — the reservation decides which node the task lands on, and that node's default
         runtime is what puts the device in the container.
-        <span :if={@kinds == []}>
+        <span :if={@kinds == {:ok, []}} id="settings-gpu-kinds-none">
           No node in this swarm currently advertises a GPU, so deploying this would leave the
           task pending forever.
         </span>
-        <span :if={@kinds != []}>Nodes advertise: {Enum.join(@kinds, ", ")}.</span>
+        <span :if={advertised(@kinds) != []} id="settings-gpu-kinds-advertised">
+          Nodes advertise: {Enum.join(advertised(@kinds), ", ")}.
+        </span>
       </.notice>
     </div>
     """
   end
+
+  # The kinds a read of the nodes returned; nothing to offer when there was no read.
+  defp advertised({:ok, kinds}), do: kinds
+  defp advertised(_unread_or_failed), do: []
 
   # ------------------------------------------------------------------
   # Health check
