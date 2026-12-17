@@ -76,13 +76,25 @@ config :homelab, :breakglass,
     ),
   user: System.get_env("HOMELAB_BREAKGLASS_USER", "breakglass")
 
-if bootstrap? do
-  # Never in test, where config/test.exs leaves the socket unset: Dockerfile.dev sets
-  # BOOTSTRAP=true, and a `mix test` run inside it must not pick up the host's socket.
-  if config_env() != :test do
-    config :homelab, :docker_socket, System.get_env("DOCKER_SOCKET", "/var/run/docker.sock")
-  end
+# The Docker daemon's socket, whatever BOOTSTRAP is: every Docker call the app makes
+# (`Homelab.Docker.ReqClient`) goes through it, not only self-provisioning. Unset, config/config.exs's
+# /var/run/docker.sock stands. Never in test, where config/test.exs leaves the socket
+# unset so no `mix test` run can reach the host's daemon.
+if config_env() != :test do
+  if docker_socket = System.get_env("DOCKER_SOCKET") do
+    if String.trim(docker_socket) == "" do
+      raise """
+      environment variable DOCKER_SOCKET is set but blank.
+      Set it to the path of the Docker daemon's Unix socket, such as
+      /var/run/docker.sock, or unset it to use /var/run/docker.sock.
+      """
+    end
 
+    config :homelab, :docker_socket, docker_socket
+  end
+end
+
+if bootstrap? do
   config :homelab, HomelabWeb.Endpoint, http: [ip: {0, 0, 0, 0}, port: env_int.("PORT", 4000)]
 end
 
