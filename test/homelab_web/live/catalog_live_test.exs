@@ -87,9 +87,12 @@ defmodule HomelabWeb.CatalogLiveTest do
     end
 
     test "assigns initial empty state for search and curated", %{conn: conn} do
-      {:ok, _view, html} = live(conn, ~p"/catalog")
+      {:ok, view, html} = live(conn, ~p"/catalog")
       refute html =~ "No results found"
-      assert html =~ "Search any registry"
+      assert has_element?(view, "#catalog-tab-search[aria-selected=true]")
+      assert has_element?(view, "#catalog-search-form")
+      refute has_element?(view, "#catalog-search-results")
+      refute has_element?(view, "#catalog-search-empty")
     end
 
     test "with no catalog sources, the curated tab prompts to search/add", %{conn: conn} do
@@ -1350,7 +1353,8 @@ defmodule HomelabWeb.CatalogLiveTest do
       html = render(view)
 
       assert html =~ "MultiSrcApp"
-      assert html =~ "+1"
+      assert has_element?(view, "#catalog-entry-multisrcapp-source", "+ 1 more")
+      assert has_element?(view, ~s(#catalog-entry-multisrcapp-source[title="linuxserver"]))
     end
 
     test "groups entries by category with separate headers", %{conn: conn} do
@@ -1933,8 +1937,7 @@ defmodule HomelabWeb.CatalogLiveTest do
       html = render(view)
 
       assert html =~ "FullApp"
-      assert html =~ "hero-signal-mini"
-      assert html =~ "hero-circle-stack-mini"
+      assert has_element?(view, "#catalog-entry-fullapp-counts", "3 ports · 2 volumes")
     end
   end
 
@@ -2639,9 +2642,7 @@ defmodule HomelabWeb.CatalogLiveTest do
         categories: []
       })
 
-      html = render(view)
-      assert html =~ "required"
-      assert html =~ "bg-warning"
+      assert has_element?(view, "#deploy-port-0 .hl-tag.hl-warning", "required")
     end
 
     test "renders proxy hint for web role port", %{view: view} do
@@ -2755,9 +2756,7 @@ defmodule HomelabWeb.CatalogLiveTest do
         categories: []
       })
 
-      html = render(view)
-      assert html =~ "required"
-      assert html =~ "bg-warning"
+      assert has_element?(view, "#deploy-volume-0 .hl-tag.hl-warning", "required")
     end
   end
 
@@ -3100,8 +3099,7 @@ defmodule HomelabWeb.CatalogLiveTest do
     end
 
     test "renders exposure pill with success class for sso mode", %{view: view} do
-      html = render(view)
-      assert html =~ "bg-success"
+      assert has_element?(view, "#deploy-exposure.hl-success", "SSO")
     end
   end
 
@@ -3460,8 +3458,7 @@ defmodule HomelabWeb.CatalogLiveTest do
       html = render(view)
 
       assert html =~ "PopularApp"
-      assert html =~ "hero-signal-mini"
-      assert html =~ "hero-circle-stack-mini"
+      assert has_element?(view, "#catalog-entry-popularapp-counts", "1 port · 1 volume")
     end
   end
 
@@ -3511,7 +3508,12 @@ defmodule HomelabWeb.CatalogLiveTest do
       html = render(view)
 
       assert html =~ "MultiRegApp"
-      assert html =~ "+2"
+      assert has_element?(view, "#catalog-entry-multiregapp-source", "+ 2 more")
+
+      assert has_element?(
+               view,
+               ~s(#catalog-entry-multiregapp-source[title="linuxserver, hotio"])
+             )
     end
 
     test "renders source / namespace for entries with namespace", %{conn: conn} do

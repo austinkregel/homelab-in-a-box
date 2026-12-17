@@ -445,798 +445,618 @@ defmodule HomelabWeb.CatalogLive do
       notification_count={@notification_count}
       notifications={@notifications}
     >
-      <div>
-        <div class="mb-5">
-          <h1 class="text-2xl font-bold text-base-content">Catalog</h1>
-          <p class="mt-1 text-sm text-base-content/50">
-            Search any registry, deploy a custom image, or browse curated sources.
-          </p>
-        </div>
-
-        <%!-- Tabs: search-forward, with curated sources (off by default) last --%>
-        <div class="flex gap-6 border-b border-base-content/10 mb-5">
+      <.page_header id="catalog-header" title="Catalog">
+        <:fact :if={@tab == "curated" && @curated_entries != []}>
+          <span id="catalog-apps-shown">
+            {filtered_entry_count(@curated_entries, @show_all_registries)} of {length(
+              @curated_entries
+            )} apps shown
+          </span>
+        </:fact>
+        <:actions :if={@tab == "curated" && @curated_entries != []}>
           <button
+            id="catalog-show-all-registries"
             type="button"
+            phx-click="toggle_all_registries"
+            aria-pressed={to_string(@show_all_registries)}
+            class={["hl-btn hl-btn-secondary", @show_all_registries && "hl-primary"]}
+          >
+            <.icon
+              name={if(@show_all_registries, do: "hero-eye", else: "hero-eye-slash")}
+              class="hl-icon size-4"
+            />
+            {if(@show_all_registries, do: "Showing all registries", else: "Show all registries")}
+          </button>
+        </:actions>
+      </.page_header>
+
+      <%!-- Search first; curated sources (off by default) last. A block wrapper keeps
+            the inline bar from stretching across the column. --%>
+      <div>
+        <.segmented id="catalog-tabs" label="Catalog source" hang>
+          <:option
+            id="catalog-tab-search"
+            selected={@tab == "search"}
             phx-click="switch_tab"
             phx-value-tab="search"
-            class={[
-              "pb-2.5 text-sm font-medium -mb-px",
-              if(@tab == "search",
-                do: "border-b-2 border-primary text-base-content",
-                else: "text-base-content/50 hover:text-base-content/70"
-              )
-            ]}
           >
             Search
-          </button>
-          <button
-            type="button"
+          </:option>
+          <:option
+            id="catalog-tab-custom"
+            selected={@tab == "custom"}
             phx-click="switch_tab"
             phx-value-tab="custom"
-            class={[
-              "pb-2.5 text-sm font-medium -mb-px",
-              if(@tab == "custom",
-                do: "border-b-2 border-primary text-base-content",
-                else: "text-base-content/50 hover:text-base-content/70"
-              )
-            ]}
           >
             Custom
-          </button>
-          <button
-            type="button"
+          </:option>
+          <:option
+            id="catalog-tab-curated"
+            selected={@tab == "curated"}
             phx-click="switch_tab"
             phx-value-tab="curated"
-            class={[
-              "pb-2.5 text-sm font-medium -mb-px",
-              if(@tab == "curated",
-                do: "border-b-2 border-primary text-base-content",
-                else: "text-base-content/50 hover:text-base-content/70"
-              )
-            ]}
           >
             Curated
-          </button>
-        </div>
+          </:option>
+        </.segmented>
+      </div>
 
-        <%!-- Curated tab --%>
-        <div :if={@tab == "curated"} class="space-y-5">
-          <div :if={@curated_entries == [] && @catalogs == []} class="py-12 text-center space-y-2">
-            <p class="text-base-content/50">No catalog sources configured.</p>
-            <p class="text-xs text-base-content/40">
-              Use
-              <button
-                type="button"
-                phx-click="switch_tab"
-                phx-value-tab="search"
-                class="text-primary hover:underline"
-              >
-                Search
-              </button>
-              or
-              <button
-                type="button"
-                phx-click="switch_tab"
-                phx-value-tab="custom"
-                class="text-primary hover:underline"
-              >
-                Custom
-              </button>
-              to add an app.
-            </p>
-          </div>
-          <div
-            :if={@curated_entries == [] && @catalogs != [] && connected?(@socket)}
-            class="py-12 text-center"
+      <div :if={@tab == "curated"} id="catalog-curated" class="flex flex-col gap-6">
+        <.empty_state
+          :if={@curated_entries == [] && @catalogs == []}
+          id="catalog-curated-empty"
+          icon="hero-book-open"
+          title="No catalog sources configured"
+        >
+          Use <.link phx-click="switch_tab" phx-value-tab="search">Search</.link>
+          or <.link phx-click="switch_tab" phx-value-tab="custom">Custom</.link>
+          to add an app.
+        </.empty_state>
+        <div
+          :if={@curated_entries == [] && @catalogs != [] && connected?(@socket)}
+          id="catalog-curated-loading"
+          class="hl-row justify-center py-12 text-ink-muted"
+        >
+          <span class="hl-spin"><.icon name="hero-arrow-path" class="hl-icon size-5" /></span>
+          <span>Loading curated catalog...</span>
+        </div>
+        <p
+          :if={@curated_entries == [] && @catalogs != [] && !connected?(@socket)}
+          id="catalog-curated-disconnected"
+          class="py-12 text-center text-ink-muted"
+        >
+          Connect to load the catalog.
+        </p>
+        <.item_list
+          :for={
+            {category, entries} <-
+              group_by_category(filter_by_registry(@curated_entries, @show_all_registries))
+          }
+          id={"catalog-category-#{dom_key(category)}"}
+        >
+          <.list_head title={category} sub={apps_label(length(entries))} />
+          <.catalog_entry_row :for={entry <- entries} entry={entry} />
+        </.item_list>
+      </div>
+
+      <div :if={@tab == "search"} id="catalog-search" class="flex flex-col gap-4">
+        <form id="catalog-search-form" phx-submit="search" class="hl-row flex-nowrap">
+          <select
+            id="catalog-search-registry"
+            name="registry"
+            phx-change="select_registry"
+            aria-label="Registry"
+            class="hl-input w-48 flex-none"
           >
-            <div class="inline-flex items-center gap-2 text-base-content/50">
-              <.icon name="hero-arrow-path" class="size-5 animate-spin" />
-              <span>Loading curated catalog...</span>
+            <option value="">All registries</option>
+            <option
+              :for={reg <- @registries}
+              value={reg.driver_id()}
+              selected={@selected_registry == reg.driver_id()}
+            >
+              {reg.display_name()}
+            </option>
+          </select>
+          <div class="hl-search flex-1">
+            <.icon name="hero-magnifying-glass" class="hl-icon size-4" />
+            <input
+              id="catalog-search-query"
+              type="text"
+              name="query"
+              value={@search_query}
+              placeholder="Search images..."
+              aria-label="Search images"
+              class="hl-input"
+            />
+          </div>
+          <button id="catalog-search-submit" type="submit" class="hl-btn hl-btn-primary">
+            Search
+          </button>
+        </form>
+        <div
+          :if={@search_loading}
+          id="catalog-search-loading"
+          class="hl-row justify-center py-8 text-ink-subtle"
+          role="status"
+          aria-label="Searching"
+        >
+          <span class="hl-spin"><.icon name="hero-arrow-path" class="hl-icon size-6" /></span>
+        </div>
+        <.item_list :if={!@search_loading && @search_results != []} id="catalog-search-results">
+          <.search_result_row
+            :for={{entry, idx} <- Enum.with_index(@search_results)}
+            id={"search-result-#{idx}"}
+            entry={entry}
+          />
+        </.item_list>
+        <.empty_state
+          :if={!@search_loading && @search_results == [] && @search_query != ""}
+          id="catalog-search-empty"
+          icon="hero-magnifying-glass"
+          title="No results found"
+        >
+          No image matches “{@search_query}”.
+        </.empty_state>
+      </div>
+
+      <div :if={@tab == "custom"} id="catalog-custom" class="hl-card max-w-md">
+        <.form
+          for={@custom_form}
+          id="custom-deploy-form"
+          phx-submit="deploy_custom"
+          class="hl-card-body flex flex-col gap-2"
+        >
+          <.input
+            field={@custom_form[:image]}
+            type="text"
+            label="Image"
+            placeholder="nginx or ghcr.io/owner/repo"
+            class="hl-input hl-mono"
+          />
+          <.input
+            field={@custom_form[:tag]}
+            type="text"
+            label="Tag"
+            placeholder="latest"
+            class="hl-input hl-mono"
+          />
+          <.input field={@custom_form[:name]} type="text" label="Display name" placeholder="My App" />
+          <.button
+            id="custom-deploy-submit"
+            type="submit"
+            label="Deploy"
+            class="hl-btn hl-btn-primary w-full justify-center"
+          />
+        </.form>
+      </div>
+
+      <div
+        :if={@selected_template}
+        id="deploy-modal"
+        class="hl-overlay fixed inset-0 z-50 rounded-none"
+        phx-window-keydown="close_deploy"
+        phx-key="escape"
+      >
+        <div
+          id="deploy-modal-panel"
+          class="hl-dialog flex max-h-[90vh] max-w-xl flex-col"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="deploy-modal-title"
+          phx-click-away="close_deploy"
+        >
+          <div class="hl-dialog-head">
+            <span
+              :if={@selected_template.logo_url}
+              class="hl-tile hl-tile-lg overflow-hidden bg-base-100"
+            >
+              <img src={@selected_template.logo_url} alt="" class="size-full object-contain" />
+            </span>
+            <.tile
+              :if={!@selected_template.logo_url}
+              icon={app_icon(@selected_template.slug)}
+              size="lg"
+              tone="primary"
+            />
+            <div class="min-w-0">
+              <h3 id="deploy-modal-title" class="truncate">Deploy {@selected_template.name}</h3>
+              <div class="hl-row">
+                <span id="deploy-version" class="hl-mono hl-subtle">
+                  v{@selected_template.version}
+                </span>
+                <.exposure_pill mode={@selected_template.exposure_mode} />
+              </div>
             </div>
           </div>
-          <div
-            :if={@curated_entries == [] && @catalogs != [] && !connected?(@socket)}
-            class="py-12 text-center"
-          >
-            <p class="text-base-content/50">Connect to load the catalog.</p>
-          </div>
-          <div :if={@curated_entries != []}>
-            <div class="flex items-center justify-between mb-2">
-              <p class="text-xs text-base-content/40">
-                {filtered_entry_count(@curated_entries, @show_all_registries)} of {length(
-                  @curated_entries
-                )} apps shown
-              </p>
-              <button
-                type="button"
-                phx-click="toggle_all_registries"
-                class={[
-                  "inline-flex items-center gap-1.5 text-xs font-medium rounded-lg px-3 py-1.5 transition-colors",
-                  if(@show_all_registries,
-                    do: "bg-primary/10 text-primary",
-                    else: "bg-base-200 text-base-content/50 hover:text-base-content/70"
-                  )
-                ]}
-              >
-                <.icon
-                  name={if(@show_all_registries, do: "hero-eye-mini", else: "hero-eye-slash-mini")}
-                  class="size-3.5"
-                />
-                {if(@show_all_registries, do: "Showing all registries", else: "Show all registries")}
-              </button>
+
+          <div class="hl-dialog-body flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto">
+            <div
+              :if={@enriching}
+              id="deploy-enriching"
+              class="overflow-hidden rounded-md border border-line bg-base-200"
+              role="status"
+            >
+              <div class="hl-row border-b border-line px-4 py-3 text-xs font-semibold text-ink-muted">
+                <span class="hl-spin"><.icon name="hero-arrow-path" class="hl-icon size-3.5" /></span>
+                Inspecting image and scanning repository...
+              </div>
+              <div class="flex flex-col gap-3 p-4">
+                <div class="h-4 w-3/4 animate-pulse rounded bg-base-300"></div>
+                <div class="h-4 w-1/2 animate-pulse rounded bg-base-300"></div>
+                <div class="h-4 w-2/3 animate-pulse rounded bg-base-300"></div>
+              </div>
             </div>
-            <div class="space-y-4">
-              <%= for {category, entries} <- group_by_category(filter_by_registry(@curated_entries, @show_all_registries)) do %>
-                <div>
-                  <div class="flex items-baseline gap-2 mb-3">
-                    <h2 class="text-xs font-semibold uppercase tracking-wider text-base-content/40">
-                      {category}
-                    </h2>
-                    <span class="text-[10px] text-base-content/25">{length(entries)}</span>
-                  </div>
-                  <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
-                    <button
-                      :for={entry <- entries}
-                      type="button"
-                      class={[
-                        "text-left rounded-lg transition-all p-4 group border flex flex-col",
-                        if(Homelab.Config.image_pullable?(entry.full_ref),
-                          do:
-                            "bg-base-100 border-base-content/5 hover:border-primary/20 hover:shadow-md",
-                          else: "bg-base-100/50 border-warning/20 opacity-60"
-                        )
-                      ]}
-                      phx-click="select_entry"
-                      phx-value-entry={encode_entry(entry)}
+            <.deploy_docs_link
+              :if={!@enriching}
+              entry={@selected_entry}
+            />
+
+            <.form
+              for={@deploy_form}
+              id="deploy-form"
+              phx-change="deploy_config_changed"
+              phx-submit="deploy"
+              class="flex flex-col gap-5"
+            >
+              <div id="deploy-ports" class="flex flex-col gap-2">
+                <h4 class="flex items-center gap-1.5 text-sm font-semibold text-ink">
+                  <.icon name="hero-signal-mini" class="size-4 text-ink-subtle" /> Ports
+                </h4>
+                <div
+                  :for={{port, idx} <- Enum.with_index(@deploy_ports)}
+                  id={"deploy-port-#{idx}"}
+                  class="flex flex-col gap-2 rounded-md border border-line p-3"
+                >
+                  <div class="hl-row flex-nowrap">
+                    <span
+                      :if={port["description"] && port["description"] != ""}
+                      class="truncate text-xs text-ink-muted"
                     >
-                      <div class="flex items-start gap-3">
-                        <div class="w-10 h-10 rounded-lg bg-primary/10 flex items-center justify-center flex-shrink-0 overflow-hidden">
-                          <img
-                            :if={entry.logo_url}
-                            src={entry.logo_url}
-                            alt=""
-                            class="w-full h-full object-contain"
-                          />
-                          <.icon
-                            :if={!entry.logo_url}
-                            name={app_icon(entry.name)}
-                            class="size-5 text-primary"
-                          />
-                        </div>
-                        <div class="min-w-0 flex-1">
-                          <div class="flex items-center gap-2">
-                            <h3 class="font-semibold text-sm text-base-content group-hover:text-primary transition-colors truncate">
-                              {entry.name}
-                            </h3>
-                            <span
-                              :if={!Homelab.Config.image_pullable?(entry.full_ref)}
-                              class="flex-shrink-0"
-                            >
-                              <.icon
-                                name="hero-lock-closed-mini"
-                                class="size-3.5 text-warning/70"
-                              />
-                            </span>
-                          </div>
-                          <p class="text-xs text-base-content/35 mt-0.5 truncate">
-                            {compact_source(entry)}
-                          </p>
-                        </div>
-                      </div>
-                      <p class="text-[13px] text-base-content/50 mt-2.5 line-clamp-2 leading-relaxed flex-1">
-                        {entry.description || "No description available"}
-                      </p>
-                      <div class="flex items-center gap-1.5 mt-3 flex-wrap">
-                        <span
-                          :if={length(entry.required_ports) > 0}
-                          class="text-[11px] font-semibold text-info bg-info/15 rounded px-2 py-0.5 inline-flex items-center gap-1"
-                        >
-                          <.icon name="hero-signal-mini" class="size-3.5" />
-                          {length(entry.required_ports)}
-                        </span>
-                        <span
-                          :if={length(entry.required_volumes) > 0}
-                          class="text-[11px] font-semibold text-secondary bg-secondary/15 rounded px-2 py-0.5 inline-flex items-center gap-1"
-                        >
-                          <.icon name="hero-circle-stack-mini" class="size-3.5" />
-                          {length(entry.required_volumes)}
-                        </span>
-                        <span
-                          :if={registry_label(entry.full_ref) != "Docker Hub"}
-                          class="text-[10px] font-semibold text-base-content/60 bg-base-content/10 rounded px-1.5 py-0.5"
-                        >
-                          {registry_label(entry.full_ref)}
-                        </span>
-                        <span
-                          :if={Map.get(entry, :alt_sources, []) != []}
-                          class="text-[10px] font-semibold text-base-content/60 bg-base-content/10 rounded px-1.5 py-0.5"
-                          title={
-                            Enum.map_join(
-                              Map.get(entry, :alt_sources, []),
-                              ", ",
-                              &(&1[:source] || &1["source"])
-                            )
-                          }
-                        >
-                          +{length(Map.get(entry, :alt_sources, []))}
-                        </span>
-                      </div>
+                      {port["description"]}
+                    </span>
+                    <.requirement_tag optional={optional?(port["optional"])} />
+                    <button
+                      type="button"
+                      phx-click="remove_port"
+                      phx-value-index={idx}
+                      class="hl-btn hl-btn-icon size-7"
+                      aria-label="Remove port"
+                      title="Remove port"
+                    >
+                      <.icon name="hero-x-mark-mini" class="size-4" />
                     </button>
                   </div>
-                </div>
-              <% end %>
-            </div>
-          </div>
-        </div>
-
-        <%!-- Search tab --%>
-        <div :if={@tab == "search"} class="space-y-4">
-          <div class="flex flex-col sm:flex-row gap-4">
-            <form phx-submit="search" class="flex-1 flex gap-3">
-              <select
-                name="registry"
-                phx-change="select_registry"
-                class="rounded-lg bg-base-200 border-0 text-sm text-base-content py-2.5 px-3 focus:ring-2 focus:ring-primary/50"
-              >
-                <option value="">All registries</option>
-                <option
-                  :for={reg <- @registries}
-                  value={reg.driver_id()}
-                  selected={@selected_registry == reg.driver_id()}
-                >
-                  {reg.display_name()}
-                </option>
-              </select>
-              <input
-                type="text"
-                name="query"
-                value={@search_query}
-                placeholder="Search images..."
-                class="flex-1 rounded-lg bg-base-200 border-0 text-sm text-base-content py-2.5 px-3 placeholder:text-base-content/25 focus:ring-2 focus:ring-primary/50"
-              />
-              <button
-                type="submit"
-                class="px-4 py-2.5 rounded-lg bg-primary text-primary-content text-sm font-medium hover:bg-primary/90 transition-colors"
-              >
-                Search
-              </button>
-            </form>
-          </div>
-          <div :if={@search_loading} class="py-8 text-center">
-            <.icon name="hero-arrow-path" class="size-6 animate-spin text-base-content/40 mx-auto" />
-          </div>
-          <div :if={!@search_loading && @search_results != []} class="space-y-3">
-            <div
-              :for={entry <- @search_results}
-              class="rounded-lg bg-base-100 p-4 border border-base-content/5 hover:border-primary/20 transition-colors"
-            >
-              <button
-                type="button"
-                class="w-full text-left"
-                phx-click="select_entry"
-                phx-value-entry={encode_entry(entry)}
-              >
-                <div class="flex items-start justify-between gap-4">
-                  <div class="min-w-0 flex-1">
-                    <div class="flex items-center gap-2 flex-wrap">
-                      <span class="font-semibold text-base-content">{entry.name}</span>
-                      <span class="text-[11px] font-medium text-base-content/40 bg-base-200 rounded-md px-2 py-0.5">
-                        {source_badge(entry.source)}
-                      </span>
-                    </div>
-                    <p :if={entry.namespace} class="text-xs text-base-content/40 mt-0.5">
-                      {entry.namespace}
-                    </p>
-                    <p class="text-sm text-base-content/50 mt-1 line-clamp-2">
-                      {entry.description || "No description"}
-                    </p>
-                    <div
-                      :if={entry.stars > 0 || entry.pulls > 0}
-                      class="flex gap-4 mt-2 text-xs text-base-content/40"
-                    >
-                      <span :if={entry.stars > 0}>★ {entry.stars}</span>
-                      <span :if={entry.pulls > 0}>⬇ {entry.pulls}</span>
-                    </div>
-                  </div>
-                  <.icon name="hero-chevron-right" class="size-5 text-base-content/30 flex-shrink-0" />
-                </div>
-              </button>
-            </div>
-          </div>
-          <div
-            :if={!@search_loading && @search_results == [] && @search_query != ""}
-            class="py-12 text-center"
-          >
-            <p class="text-base-content/50">No results found.</p>
-          </div>
-        </div>
-
-        <%!-- Custom tab --%>
-        <div :if={@tab == "custom"} class="max-w-md">
-          <.form
-            for={@custom_form}
-            id="custom-deploy-form"
-            phx-submit="deploy_custom"
-            class="space-y-5 rounded-lg bg-base-100 p-4 border border-base-content/5"
-          >
-            <.input
-              field={@custom_form[:image]}
-              type="text"
-              label="Image"
-              placeholder="nginx or ghcr.io/owner/repo"
-            />
-            <.input field={@custom_form[:tag]} type="text" label="Tag" placeholder="latest" />
-            <.input field={@custom_form[:name]} type="text" label="Display name" placeholder="My App" />
-            <.button
-              type="submit"
-              label="Deploy"
-              class="w-full py-2.5 rounded-lg bg-primary text-primary-content font-medium"
-            />
-          </.form>
-        </div>
-
-        <%!-- Deploy Modal --%>
-        <div
-          :if={@selected_template}
-          id="deploy-modal"
-          class="fixed inset-0 z-50 flex items-center justify-center p-4"
-          phx-window-keydown="close_deploy"
-          phx-key="escape"
-        >
-          <div class="absolute inset-0 bg-black/60 backdrop-blur-sm" phx-click="close_deploy"></div>
-          <div class="relative bg-base-100 rounded-lg shadow-2xl w-full max-w-lg max-h-[90vh] overflow-y-auto">
-            <div class="p-4">
-              <div class="flex items-center gap-5 mb-6">
-                <div class="w-14 h-14 rounded-lg bg-primary/10 flex items-center justify-center overflow-hidden">
-                  <img
-                    :if={@selected_template.logo_url}
-                    src={@selected_template.logo_url}
-                    alt=""
-                    class="w-full h-full object-contain"
-                  />
-                  <.icon
-                    :if={!@selected_template.logo_url}
-                    name={app_icon(@selected_template.slug)}
-                    class="size-6 text-primary"
-                  />
-                </div>
-                <div>
-                  <h3 class="text-lg font-bold text-base-content">
-                    Deploy {@selected_template.name}
-                  </h3>
-                  <div class="flex items-center gap-2 mt-1">
-                    <p class="text-sm text-base-content/40">v{@selected_template.version}</p>
-                    <.exposure_pill mode={@selected_template.exposure_mode} />
-                  </div>
-                </div>
-              </div>
-
-              <%!-- Requirements summary --%>
-              <div
-                :if={@enriching}
-                class="mb-5 rounded-lg border border-base-content/10 bg-base-200/50 overflow-hidden"
-              >
-                <div class="px-4 py-3 border-b border-base-content/5">
-                  <p class="text-xs font-semibold text-base-content/60 flex items-center gap-1.5">
-                    <.icon name="hero-arrow-path" class="size-3.5 animate-spin" />
-                    Inspecting image and scanning repository...
-                  </p>
-                </div>
-                <div class="p-4 space-y-3">
-                  <div class="h-4 w-3/4 rounded bg-base-200 animate-pulse"></div>
-                  <div class="h-4 w-1/2 rounded bg-base-200 animate-pulse"></div>
-                  <div class="h-4 w-2/3 rounded bg-base-200 animate-pulse"></div>
-                </div>
-              </div>
-              <.deploy_docs_link
-                :if={!@enriching}
-                entry={@selected_entry}
-              />
-
-              <.form
-                for={@deploy_form}
-                id="deploy-form"
-                phx-change="deploy_config_changed"
-                phx-submit="deploy"
-                class="space-y-5"
-              >
-                <%!-- Ports --%>
-                <div class="space-y-2">
-                  <p class="text-xs font-semibold text-base-content/60 flex items-center gap-1.5">
-                    <.icon name="hero-signal-mini" class="size-3.5" /> Ports
-                  </p>
-                  <div
-                    :for={{port, idx} <- Enum.with_index(@deploy_ports)}
-                    class="rounded-lg bg-base-200/50 p-3"
-                  >
-                    <div class="flex items-center gap-2 mb-2">
-                      <span
-                        :if={port["description"] && port["description"] != ""}
-                        class="text-xs text-base-content/50"
-                      >
-                        {port["description"]}
-                      </span>
-                      <span class={[
-                        "text-[10px] font-semibold rounded px-1.5 py-0.5 ml-auto",
-                        if(port["optional"] == "true" || port["optional"] == true,
-                          do: "bg-base-200 text-base-content/40",
-                          else: "bg-warning/10 text-warning"
-                        )
-                      ]}>
-                        {if(port["optional"] == "true" || port["optional"] == true,
-                          do: "optional",
-                          else: "required"
-                        )}
-                      </span>
-                      <button
-                        type="button"
-                        phx-click="remove_port"
-                        phx-value-index={idx}
-                        class="text-base-content/25 hover:text-error transition-colors cursor-pointer"
-                        title="Remove port"
-                      >
-                        <.icon name="hero-x-mark-mini" class="size-4" />
-                      </button>
-                    </div>
-                    <div class="flex items-center gap-2">
-                      <input
-                        type="hidden"
-                        name={"ports[#{idx}][description]"}
-                        value={port["description"] || ""}
-                      />
-                      <input
-                        type="hidden"
-                        name={"ports[#{idx}][optional]"}
-                        value={to_string(port["optional"] || false)}
-                      />
-                      <div class="flex-1">
-                        <label class="block text-[10px] text-base-content/30 mb-0.5">Host</label>
-                        <input
-                          type="text"
-                          name={"ports[#{idx}][external]"}
-                          value={port["external"] || port["internal"]}
-                          placeholder="8080"
-                          class="w-full rounded-md bg-base-200 border-0 text-sm font-mono text-base-content py-1.5 px-2.5 focus:ring-2 focus:ring-primary/50"
-                        />
-                      </div>
-                      <span class="text-base-content/20 pt-4">:</span>
-                      <div class="flex-1">
-                        <label class="block text-[10px] text-base-content/30 mb-0.5">Container</label>
-                        <input
-                          type="text"
-                          name={"ports[#{idx}][internal]"}
-                          value={port["internal"] || ""}
-                          placeholder="80"
-                          class="w-full rounded-md bg-base-200 border-0 text-sm font-mono text-base-content py-1.5 px-2.5 focus:ring-2 focus:ring-primary/50"
-                        />
-                      </div>
-                      <%!-- The protocol had no input at all, so `Access.port_protocol/1`
-                            fell through to "tcp" and a UDP port (DNS, WireGuard, a game
-                            server) was silently downgraded on every deploy from here. --%>
-                      <div class="w-20">
-                        <label class="block text-[10px] text-base-content/30 mb-0.5">Proto</label>
-                        <select
-                          name={"ports[#{idx}][protocol]"}
-                          class="w-full rounded-md bg-base-200 border-0 text-xs text-base-content py-1.5 px-1.5 focus:ring-2 focus:ring-primary/50"
-                        >
-                          <option
-                            :for={proto <- ~w(tcp udp)}
-                            value={proto}
-                            selected={proto == Access.port_protocol(port)}
-                          >
-                            {String.upcase(proto)}
-                          </option>
-                        </select>
-                      </div>
-                      <div class="w-24">
-                        <label class="block text-[10px] text-base-content/30 mb-0.5">Role</label>
-                        <select
-                          name={"ports[#{idx}][role]"}
-                          class="w-full rounded-md bg-base-200 border-0 text-xs text-base-content py-1.5 px-1.5 focus:ring-2 focus:ring-primary/50"
-                        >
-                          <option
-                            :for={
-                              {label, value} <- Homelab.Catalog.Enrichers.PortRoles.available_roles()
-                            }
-                            value={value}
-                            selected={value == (port["role"] || "other")}
-                          >
-                            {label}
-                          </option>
-                        </select>
-                      </div>
-                    </div>
-                    <p
-                      :if={(port["role"] || "other") == "web"}
-                      class="text-[11px] text-info/70 mt-2 flex items-center gap-1"
-                    >
-                      <.icon name="hero-globe-alt-mini" class="size-3" />
-                      In reverse-proxy access this port is reached through Traefik; it binds to the host only with "Host ports" access.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    phx-click="add_port"
-                    class="flex items-center gap-1.5 text-xs font-medium text-primary hover:text-primary/80 transition-colors cursor-pointer"
-                  >
-                    <.icon name="hero-plus-mini" class="size-3.5" /> Add port
-                  </button>
-                </div>
-
-                <%!-- Volumes --%>
-                <div class="space-y-2">
-                  <p class="text-xs font-semibold text-base-content/60 flex items-center gap-1.5">
-                    <.icon name="hero-circle-stack-mini" class="size-3.5" /> Volumes
-                  </p>
-                  <div
-                    :for={{vol, idx} <- Enum.with_index(@deploy_volumes)}
-                    class="rounded-lg bg-base-200/50 p-3"
-                  >
-                    <div class="flex items-center gap-2 mb-2">
-                      <span
-                        :if={vol["description"] && vol["description"] != ""}
-                        class="text-xs text-base-content/50"
-                      >
-                        {vol["description"]}
-                      </span>
-                      <span class={[
-                        "text-[10px] font-semibold rounded px-1.5 py-0.5 ml-auto",
-                        if(vol["optional"] == "true" || vol["optional"] == true,
-                          do: "bg-base-200 text-base-content/40",
-                          else: "bg-warning/10 text-warning"
-                        )
-                      ]}>
-                        {if(vol["optional"] == "true" || vol["optional"] == true,
-                          do: "optional",
-                          else: "required"
-                        )}
-                      </span>
-                      <button
-                        type="button"
-                        phx-click="remove_volume"
-                        phx-value-index={idx}
-                        class="text-base-content/25 hover:text-error transition-colors cursor-pointer"
-                        title="Remove volume"
-                      >
-                        <.icon name="hero-x-mark-mini" class="size-4" />
-                      </button>
-                    </div>
-                    <div class="flex items-center gap-2">
-                      <input
-                        type="hidden"
-                        name={"volumes[#{idx}][description]"}
-                        value={vol["description"] || ""}
-                      />
-                      <input
-                        type="hidden"
-                        name={"volumes[#{idx}][optional]"}
-                        value={to_string(vol["optional"] || false)}
-                      />
-                      <%!-- Storage and host folder had NO inputs here, so a template
-                            nominating a bind mount round-tripped through this form as a
-                            bare container path: VolumeSpec then inferred a managed
-                            volume, and the app came up mounting an empty one where the
-                            operator's data was. --%>
-                      <div class="w-24 shrink-0">
-                        <label class="block text-[10px] text-base-content/30 mb-0.5">Storage</label>
-                        <select
-                          name={"volumes[#{idx}][type]"}
-                          class="w-full rounded-md bg-base-200 border-0 text-xs text-base-content py-1.5 px-1.5 focus:ring-2 focus:ring-primary/50"
-                        >
-                          <option value="volume" selected={vol["type"] != "bind"}>Managed</option>
-                          <option value="bind" selected={vol["type"] == "bind"}>Folder</option>
-                        </select>
-                      </div>
-                      <div :if={vol["type"] == "bind"} class="flex-1">
-                        <label class="block text-[10px] text-base-content/30 mb-0.5">
-                          Host folder
-                        </label>
-                        <input
-                          type="text"
-                          name={"volumes[#{idx}][source]"}
-                          value={vol["source"] || ""}
-                          placeholder="/srv/media"
-                          class="w-full rounded-md bg-base-200 border-0 text-sm font-mono text-base-content py-1.5 px-2.5 focus:ring-2 focus:ring-primary/50"
-                        />
-                      </div>
-                      <div class="flex-1">
-                        <label class="block text-[10px] text-base-content/30 mb-0.5">
-                          Container path
-                        </label>
-                        <input
-                          type="text"
-                          name={"volumes[#{idx}][container_path]"}
-                          value={vol["path"] || vol["container_path"]}
-                          placeholder="/data"
-                          class="w-full rounded-md bg-base-200 border-0 text-sm font-mono text-base-content py-1.5 px-2.5 focus:ring-2 focus:ring-primary/50"
-                        />
-                      </div>
-                      <label
-                        class="flex items-center gap-1.5 text-[11px] text-base-content/60 whitespace-nowrap pt-4"
-                        title="Mount read-only — the container cannot write through it"
-                      >
-                        <%!-- Carried so editing a template does not silently re-own a
-                              volume it only borrows. --%>
-                        <input
-                          type="hidden"
-                          name={"volumes[#{idx}][borrowed]"}
-                          value={to_string(vol["borrowed"] == true)}
-                        />
-                        <input type="hidden" name={"volumes[#{idx}][read_only]"} value="false" />
-                        <input
-                          type="checkbox"
-                          name={"volumes[#{idx}][read_only]"}
-                          value="true"
-                          checked={vol["read_only"] == true}
-                          class="rounded border-base-content/20"
-                        /> ro
-                      </label>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    phx-click="add_volume"
-                    class="flex items-center gap-1.5 text-xs font-medium text-primary hover:text-primary/80 transition-colors cursor-pointer"
-                  >
-                    <.icon name="hero-plus-mini" class="size-3.5" /> Add volume
-                  </button>
-                </div>
-
-                <div>
-                  <label class="block text-sm font-medium text-base-content/70 mb-1.5">Space</label>
-                  <select
-                    name="tenant_id"
-                    class="w-full rounded-lg bg-base-200 border-0 text-sm text-base-content py-2.5 px-3 focus:ring-2 focus:ring-primary/50"
-                    required
-                  >
-                    <option value="" disabled selected>Select a space...</option>
-                    <option :for={tenant <- @tenants} value={tenant.id}>
-                      {tenant.name} ({tenant.slug})
-                    </option>
-                  </select>
-                </div>
-
-                <div>
-                  <label class="block text-sm font-medium text-base-content/70 mb-1.5">
-                    Domain <span class="font-normal text-base-content/30 ml-1">optional</span>
-                  </label>
                   <input
-                    type="text"
-                    name="domain"
-                    placeholder={"#{@selected_template.slug}.yourdomain.com"}
-                    class="w-full rounded-lg bg-base-200 border-0 text-sm text-base-content py-2.5 px-3 placeholder:text-base-content/25 focus:ring-2 focus:ring-primary/50"
+                    type="hidden"
+                    name={"ports[#{idx}][description]"}
+                    value={port["description"] || ""}
                   />
-                  <p class="text-[11px] text-base-content/30 mt-1.5">
-                    Setting a domain enables automatic reverse proxy via Traefik. The app will be accessible at this address on ports 80/443.
-                  </p>
-                </div>
-
-                <div>
-                  <label class="block text-sm font-medium text-base-content/70 mb-1.5">
-                    Access <span class="font-normal text-base-content/30 ml-1">how it's reached</span>
-                  </label>
-                  <select
-                    name="exposure_mode"
-                    class="w-full rounded-lg bg-base-200 border-0 text-sm text-base-content py-2.5 px-3 focus:ring-2 focus:ring-primary/50"
-                  >
-                    <option value="public" selected>Reverse proxy — no auth</option>
-                    <option value="sso_protected">Reverse proxy — SSO</option>
-                    <option value="private">Reverse proxy — private (LAN)</option>
-                    <option value="host">Host ports (bind to host)</option>
-                    <option value="host_network">Host network (share the host's namespace)</option>
-                    <option value="service">Internal only (no external access)</option>
-                  </select>
-                  <p class="text-[11px] text-base-content/30 mt-1.5">
-                    Reverse proxy serves via Traefik at the domain above. Host ports bind the
-                    container's ports to the host instead. Host network puts the container in the
-                    host's own network namespace — nothing is mapped, and it's what apps doing
-                    mDNS/SSDP discovery need. All are mutually exclusive.
-                  </p>
-                </div>
-
-                <%!-- Required env vars --%>
-                <div :if={@selected_template.required_env != []} class="space-y-3">
-                  <p class="text-xs font-semibold text-base-content/60 flex items-center gap-1.5">
-                    <.icon name="hero-key-mini" class="size-3.5" /> Required configuration
-                  </p>
-                  <div
-                    :for={env <- @selected_template.required_env}
-                    class="rounded-lg bg-base-200/50 p-3"
-                  >
-                    <div class="flex items-center justify-between mb-1">
-                      <label class="text-xs font-medium text-base-content/50 font-mono">
-                        {env}
-                      </label>
-                      <div class="flex items-center gap-1.5">
-                        <span class="text-[10px] font-semibold rounded px-1.5 py-0.5 bg-warning/10 text-warning">
-                          required
-                        </span>
-                        <button
-                          type="button"
-                          phx-click="remove_env_var"
-                          phx-value-key={env}
-                          class="text-base-content/25 hover:text-error transition-colors cursor-pointer"
-                          title="Remove variable"
+                  <input
+                    type="hidden"
+                    name={"ports[#{idx}][optional]"}
+                    value={to_string(port["optional"] || false)}
+                  />
+                  <div class="flex items-end gap-2">
+                    <label class="hl-field flex-1">
+                      Host
+                      <input
+                        type="text"
+                        name={"ports[#{idx}][external]"}
+                        value={port["external"] || port["internal"]}
+                        placeholder="8080"
+                        class="hl-input hl-mono"
+                      />
+                    </label>
+                    <span class="pb-2 text-ink-faint">:</span>
+                    <label class="hl-field flex-1">
+                      Container
+                      <input
+                        type="text"
+                        name={"ports[#{idx}][internal]"}
+                        value={port["internal"] || ""}
+                        placeholder="80"
+                        class="hl-input hl-mono"
+                      />
+                    </label>
+                    <%!-- The protocol had no input at all, so `Access.port_protocol/1`
+                          fell through to "tcp" and a UDP port (DNS, WireGuard, a game
+                          server) was silently downgraded on every deploy from here. --%>
+                    <label class="hl-field w-20 flex-none">
+                      Proto
+                      <select name={"ports[#{idx}][protocol]"} class="hl-input px-2">
+                        <option
+                          :for={proto <- ~w(tcp udp)}
+                          value={proto}
+                          selected={proto == Access.port_protocol(port)}
                         >
-                          <.icon name="hero-x-mark-mini" class="size-4" />
-                        </button>
-                      </div>
-                    </div>
-                    <.secret_input
-                      name={"env_overrides[#{env}]"}
-                      value={@deploy_env[env]}
-                      secret={sensitive_key?(env)}
-                      revealed={MapSet.member?(@revealed_env, env)}
-                      toggle="toggle_env_visibility"
-                      toggle_value={env}
-                      field_label={env}
-                      required
-                      placeholder={"Enter #{humanize_env(env)}"}
-                      class="w-full rounded-md bg-base-200 border-0 text-sm text-base-content py-1.5 px-2.5 placeholder:text-base-content/25 focus:ring-2 focus:ring-primary/50"
-                    />
+                          {String.upcase(proto)}
+                        </option>
+                      </select>
+                    </label>
+                    <label class="hl-field w-28 flex-none">
+                      Role
+                      <select name={"ports[#{idx}][role]"} class="hl-input px-2">
+                        <option
+                          :for={
+                            {label, value} <- Homelab.Catalog.Enrichers.PortRoles.available_roles()
+                          }
+                          value={value}
+                          selected={value == (port["role"] || "other")}
+                        >
+                          {label}
+                        </option>
+                      </select>
+                    </label>
                   </div>
-                </div>
-
-                <%!-- Default env vars (pre-filled, editable) --%>
-                <div :if={map_size(@selected_template.default_env || %{}) > 0} class="space-y-3">
-                  <p class="text-xs font-semibold text-base-content/60 flex items-center gap-1.5">
-                    <.icon name="hero-cog-6-tooth-mini" class="size-3.5" /> Environment defaults
+                  <p
+                    :if={(port["role"] || "other") == "web"}
+                    class="flex items-center gap-1 text-xs text-info-text"
+                  >
+                    <.icon name="hero-globe-alt-mini" class="size-3.5 flex-none" />
+                    In reverse-proxy access this port is reached through Traefik; it binds to the host only with "Host ports" access.
                   </p>
-                  <div
-                    :for={{key, val} <- @selected_template.default_env || %{}}
-                    class="rounded-lg bg-base-200/50 p-3"
-                  >
-                    <div class="flex items-center justify-between mb-1">
-                      <label class="text-xs font-medium text-base-content/50 font-mono">
-                        {key}
-                      </label>
-                      <button
-                        type="button"
-                        phx-click="remove_env_var"
-                        phx-value-key={key}
-                        class="text-base-content/25 hover:text-error transition-colors cursor-pointer"
-                        title="Remove variable"
-                      >
-                        <.icon name="hero-x-mark-mini" class="size-4" />
-                      </button>
-                    </div>
-                    <.secret_input
-                      name={"env_overrides[#{key}]"}
-                      value={Map.get(@deploy_env, key, val)}
-                      secret={sensitive_key?(key)}
-                      revealed={MapSet.member?(@revealed_env, key)}
-                      toggle="toggle_env_visibility"
-                      toggle_value={key}
-                      field_label={key}
-                      class="w-full rounded-md bg-base-200 border-0 text-sm text-base-content py-1.5 px-2.5 placeholder:text-base-content/25 focus:ring-2 focus:ring-primary/50"
-                    />
+                </div>
+                <button
+                  id="deploy-add-port"
+                  type="button"
+                  phx-click="add_port"
+                  class="hl-btn hl-btn-sm self-start text-primary-text"
+                >
+                  <.icon name="hero-plus-mini" class="size-4" /> Add port
+                </button>
+              </div>
+
+              <div id="deploy-volumes" class="flex flex-col gap-2">
+                <h4 class="flex items-center gap-1.5 text-sm font-semibold text-ink">
+                  <.icon name="hero-circle-stack-mini" class="size-4 text-ink-subtle" /> Volumes
+                </h4>
+                <div
+                  :for={{vol, idx} <- Enum.with_index(@deploy_volumes)}
+                  id={"deploy-volume-#{idx}"}
+                  class="flex flex-col gap-2 rounded-md border border-line p-3"
+                >
+                  <div class="hl-row flex-nowrap">
+                    <span
+                      :if={vol["description"] && vol["description"] != ""}
+                      class="truncate text-xs text-ink-muted"
+                    >
+                      {vol["description"]}
+                    </span>
+                    <.requirement_tag optional={optional?(vol["optional"])} />
+                    <button
+                      type="button"
+                      phx-click="remove_volume"
+                      phx-value-index={idx}
+                      class="hl-btn hl-btn-icon size-7"
+                      aria-label="Remove volume"
+                      title="Remove volume"
+                    >
+                      <.icon name="hero-x-mark-mini" class="size-4" />
+                    </button>
+                  </div>
+                  <input
+                    type="hidden"
+                    name={"volumes[#{idx}][description]"}
+                    value={vol["description"] || ""}
+                  />
+                  <input
+                    type="hidden"
+                    name={"volumes[#{idx}][optional]"}
+                    value={to_string(vol["optional"] || false)}
+                  />
+                  <div class="flex items-end gap-2">
+                    <%!-- Storage and host folder had NO inputs here, so a template
+                          nominating a bind mount round-tripped through this form as a
+                          bare container path: VolumeSpec then inferred a managed
+                          volume, and the app came up mounting an empty one where the
+                          operator's data was. --%>
+                    <label class="hl-field w-28 flex-none">
+                      Storage
+                      <select name={"volumes[#{idx}][type]"} class="hl-input px-2">
+                        <option value="volume" selected={vol["type"] != "bind"}>Managed</option>
+                        <option value="bind" selected={vol["type"] == "bind"}>Folder</option>
+                      </select>
+                    </label>
+                    <label :if={vol["type"] == "bind"} class="hl-field flex-1">
+                      Host folder
+                      <input
+                        type="text"
+                        name={"volumes[#{idx}][source]"}
+                        value={vol["source"] || ""}
+                        placeholder="/srv/media"
+                        class="hl-input hl-mono"
+                      />
+                    </label>
+                    <label class="hl-field flex-1">
+                      Container path
+                      <input
+                        type="text"
+                        name={"volumes[#{idx}][container_path]"}
+                        value={vol["path"] || vol["container_path"]}
+                        placeholder="/data"
+                        class="hl-input hl-mono"
+                      />
+                    </label>
+                    <label
+                      class="flex h-9 flex-none cursor-pointer items-center gap-1.5 whitespace-nowrap text-xs text-ink-muted"
+                      title="Mount read-only — the container cannot write through it"
+                    >
+                      <%!-- Carried so editing a template does not silently re-own a
+                            volume it only borrows. --%>
+                      <input
+                        type="hidden"
+                        name={"volumes[#{idx}][borrowed]"}
+                        value={to_string(vol["borrowed"] == true)}
+                      />
+                      <input type="hidden" name={"volumes[#{idx}][read_only]"} value="false" />
+                      <input
+                        type="checkbox"
+                        name={"volumes[#{idx}][read_only]"}
+                        value="true"
+                        checked={vol["read_only"] == true}
+                        class="size-4 rounded border-line-strong accent-[color:var(--primary)]"
+                      /> ro
+                    </label>
                   </div>
                 </div>
-
                 <button
+                  id="deploy-add-volume"
                   type="button"
-                  phx-click="add_env_var"
-                  class="flex items-center gap-1.5 text-xs font-medium text-primary hover:text-primary/80 transition-colors cursor-pointer"
+                  phx-click="add_volume"
+                  class="hl-btn hl-btn-sm self-start text-primary-text"
                 >
-                  <.icon name="hero-plus-mini" class="size-3.5" /> Add variable
+                  <.icon name="hero-plus-mini" class="size-4" /> Add volume
                 </button>
+              </div>
 
-                <div class="flex justify-end gap-3 pt-2">
-                  <button
-                    type="button"
-                    phx-click="close_deploy"
-                    class="px-4 py-2 rounded-lg text-sm font-medium text-base-content/70 hover:bg-base-200 transition-colors"
-                  >
-                    Cancel
-                  </button>
-                  <.button
-                    type="submit"
-                    label="Deploy"
-                    class="px-4 py-2 rounded-lg bg-primary text-primary-content text-sm font-medium"
+              <label class="hl-field">
+                Space
+                <select id="deploy-space" name="tenant_id" class="hl-input" required>
+                  <option value="" disabled selected>Select a space...</option>
+                  <option :for={tenant <- @tenants} value={tenant.id}>
+                    {tenant.name} ({tenant.slug})
+                  </option>
+                </select>
+              </label>
+
+              <label class="hl-field">
+                <span>Domain <span class="hl-help ml-1">optional</span></span>
+                <input
+                  id="deploy-domain"
+                  type="text"
+                  name="domain"
+                  placeholder={"#{@selected_template.slug}.yourdomain.com"}
+                  class="hl-input hl-mono"
+                />
+                <span class="hl-help">
+                  Setting a domain enables automatic reverse proxy via Traefik. The app will be accessible at this address on ports 80/443.
+                </span>
+              </label>
+
+              <label class="hl-field">
+                <span>Access <span class="hl-help ml-1">how it's reached</span></span>
+                <select id="deploy-access" name="exposure_mode" class="hl-input">
+                  <option value="public" selected>Reverse proxy — no auth</option>
+                  <option value="sso_protected">Reverse proxy — SSO</option>
+                  <option value="private">Reverse proxy — private (LAN)</option>
+                  <option value="host">Host ports (bind to host)</option>
+                  <option value="host_network">Host network (share the host's namespace)</option>
+                  <option value="service">Internal only (no external access)</option>
+                </select>
+                <span class="hl-help">
+                  Reverse proxy serves via Traefik at the domain above. Host ports bind the
+                  container's ports to the host instead. Host network puts the container in the
+                  host's own network namespace — nothing is mapped, and it's what apps doing
+                  mDNS/SSDP discovery need. All are mutually exclusive.
+                </span>
+              </label>
+
+              <div
+                :if={@selected_template.required_env != []}
+                id="deploy-required-env"
+                class="flex flex-col gap-3"
+              >
+                <h4 class="flex items-center gap-1.5 text-sm font-semibold text-ink">
+                  <.icon name="hero-key-mini" class="size-4 text-ink-subtle" /> Required configuration
+                </h4>
+                <div :for={env <- @selected_template.required_env} class="flex flex-col gap-1.5">
+                  <div class="hl-row flex-nowrap">
+                    <span class="hl-mono truncate text-xs text-ink-muted">{env}</span>
+                    <.requirement_tag optional={false} />
+                    <button
+                      type="button"
+                      phx-click="remove_env_var"
+                      phx-value-key={env}
+                      class="hl-btn hl-btn-icon size-7"
+                      aria-label={"Remove #{env}"}
+                      title="Remove variable"
+                    >
+                      <.icon name="hero-x-mark-mini" class="size-4" />
+                    </button>
+                  </div>
+                  <.secret_input
+                    name={"env_overrides[#{env}]"}
+                    value={@deploy_env[env]}
+                    secret={sensitive_key?(env)}
+                    revealed={MapSet.member?(@revealed_env, env)}
+                    toggle="toggle_env_visibility"
+                    toggle_value={env}
+                    field_label={env}
+                    aria-label={env}
+                    required
+                    placeholder={"Enter #{humanize_env(env)}"}
+                    class="hl-input"
                   />
                 </div>
-              </.form>
-            </div>
+              </div>
+
+              <div
+                :if={map_size(@selected_template.default_env || %{}) > 0}
+                id="deploy-default-env"
+                class="flex flex-col gap-3"
+              >
+                <h4 class="flex items-center gap-1.5 text-sm font-semibold text-ink">
+                  <.icon name="hero-cog-6-tooth-mini" class="size-4 text-ink-subtle" />
+                  Environment defaults
+                </h4>
+                <div
+                  :for={{key, val} <- @selected_template.default_env || %{}}
+                  class="flex flex-col gap-1.5"
+                >
+                  <div class="hl-row flex-nowrap justify-between">
+                    <span class="hl-mono truncate text-xs text-ink-muted">{key}</span>
+                    <button
+                      type="button"
+                      phx-click="remove_env_var"
+                      phx-value-key={key}
+                      class="hl-btn hl-btn-icon size-7"
+                      aria-label={"Remove #{key}"}
+                      title="Remove variable"
+                    >
+                      <.icon name="hero-x-mark-mini" class="size-4" />
+                    </button>
+                  </div>
+                  <.secret_input
+                    name={"env_overrides[#{key}]"}
+                    value={Map.get(@deploy_env, key, val)}
+                    secret={sensitive_key?(key)}
+                    revealed={MapSet.member?(@revealed_env, key)}
+                    toggle="toggle_env_visibility"
+                    toggle_value={key}
+                    field_label={key}
+                    aria-label={key}
+                    class="hl-input"
+                  />
+                </div>
+              </div>
+
+              <button
+                id="deploy-add-env"
+                type="button"
+                phx-click="add_env_var"
+                class="hl-btn hl-btn-sm self-start text-primary-text"
+              >
+                <.icon name="hero-plus-mini" class="size-4" /> Add variable
+              </button>
+            </.form>
+          </div>
+
+          <div class="hl-dialog-foot">
+            <button
+              id="deploy-cancel"
+              type="button"
+              phx-click="close_deploy"
+              class="hl-btn hl-btn-secondary"
+            >
+              Cancel
+            </button>
+            <.button
+              id="deploy-submit"
+              type="submit"
+              form="deploy-form"
+              label="Deploy"
+              class="hl-btn hl-btn-primary"
+            />
           </div>
         </div>
       </div>
@@ -1577,91 +1397,206 @@ defmodule HomelabWeb.CatalogLive do
       |> assign(:has_config, has_config)
 
     ~H"""
-    <div
+    <.notice
       :if={!@has_config && (@setup_url || @project_url)}
-      class="mb-5 rounded-lg border border-info/20 bg-info/5 p-4"
+      id="deploy-docs"
+      tone="info"
+      icon="hero-book-open"
+      title="No ports or volumes auto-detected"
     >
-      <div class="flex items-start gap-2.5">
-        <.icon name="hero-book-open-mini" class="size-4 text-info/70 mt-0.5 flex-shrink-0" />
-        <div>
-          <p class="text-sm font-medium text-base-content/70">
-            No ports or volumes auto-detected
-          </p>
-          <p class="text-xs text-base-content/40 mt-1 leading-relaxed">
-            Check the docs for any setup requirements before deploying.
-          </p>
-          <div class="flex items-center gap-3 mt-2">
-            <a
-              :if={@setup_url}
-              href={@setup_url}
-              target="_blank"
-              rel="noopener noreferrer"
-              class="inline-flex items-center gap-1.5 text-xs font-semibold text-primary hover:text-primary/80 transition-colors"
-            >
-              <.icon name="hero-book-open-mini" class="size-3.5" /> Setup guide
-              <.icon name="hero-arrow-top-right-on-square-mini" class="size-3" />
-            </a>
-            <a
-              :if={@project_url}
-              href={@project_url}
-              target="_blank"
-              rel="noopener noreferrer"
-              class="inline-flex items-center gap-1.5 text-xs font-medium text-base-content/50 hover:text-base-content/70 transition-colors"
-            >
-              <.icon name="hero-code-bracket-mini" class="size-3.5" /> Project page
-              <.icon name="hero-arrow-top-right-on-square-mini" class="size-3" />
-            </a>
-          </div>
-        </div>
-      </div>
-    </div>
+      Check the docs for any setup requirements before deploying.
+      <.docs_links setup_url={@setup_url} project_url={@project_url} />
+    </.notice>
 
-    <div
-      :if={@has_config && (@setup_url || @project_url)}
-      class="mb-4 flex items-center gap-3"
-    >
+    <div :if={@has_config && (@setup_url || @project_url)} id="deploy-docs">
+      <.docs_links setup_url={@setup_url} project_url={@project_url} />
+    </div>
+    """
+  end
+
+  attr :setup_url, :string, default: nil
+  attr :project_url, :string, default: nil
+
+  defp docs_links(assigns) do
+    ~H"""
+    <span class="mt-2 flex items-center gap-4">
       <a
         :if={@setup_url}
+        id="deploy-setup-guide"
         href={@setup_url}
         target="_blank"
         rel="noopener noreferrer"
-        class="inline-flex items-center gap-1.5 text-xs font-medium text-primary hover:text-primary/80 transition-colors"
+        class="inline-flex items-center gap-1.5 text-xs font-semibold text-primary-text hover:underline"
       >
         <.icon name="hero-book-open-mini" class="size-3.5" /> Setup guide
         <.icon name="hero-arrow-top-right-on-square-mini" class="size-3" />
       </a>
       <a
         :if={@project_url}
+        id="deploy-project-page"
         href={@project_url}
         target="_blank"
         rel="noopener noreferrer"
-        class="inline-flex items-center gap-1.5 text-xs font-medium text-base-content/50 hover:text-base-content/70 transition-colors"
+        class="inline-flex items-center gap-1.5 text-xs font-medium text-ink-muted hover:text-ink"
       >
         <.icon name="hero-code-bracket-mini" class="size-3.5" /> Project page
         <.icon name="hero-arrow-top-right-on-square-mini" class="size-3" />
       </a>
-    </div>
+    </span>
     """
   end
 
+  attr :mode, :atom, required: true
+
   defp exposure_pill(assigns) do
     ~H"""
-    <span class={[
-      "inline-flex items-center gap-1 text-[11px] font-medium rounded-md px-2 py-0.5",
-      exposure_classes(@mode)
-    ]}>
+    <span id="deploy-exposure" class={["hl-tag", exposure_tone(@mode)]}>
       <.icon name={exposure_icon(@mode)} class="size-3" />
       {format_exposure(@mode)}
     </span>
     """
   end
 
-  defp exposure_classes(:private), do: "bg-base-200 text-base-content/40"
-  defp exposure_classes(:sso_protected), do: "bg-success/10 text-success"
-  defp exposure_classes(:public), do: "bg-warning/10 text-warning"
-  defp exposure_classes(:service), do: "bg-info/10 text-info"
-  defp exposure_classes(:host), do: "bg-secondary/10 text-secondary"
-  defp exposure_classes(_), do: "bg-base-200 text-base-content/40"
+  defp exposure_tone(:sso_protected), do: "hl-success"
+  defp exposure_tone(:public), do: "hl-warning"
+  defp exposure_tone(:service), do: "hl-info"
+  defp exposure_tone(:host), do: "hl-primary"
+  defp exposure_tone(_), do: nil
+
+  attr :optional, :boolean, required: true
+
+  defp requirement_tag(assigns) do
+    ~H"""
+    <span class={["hl-tag ml-auto", !@optional && "hl-warning"]}>
+      {if(@optional, do: "optional", else: "required")}
+    </span>
+    """
+  end
+
+  defp optional?(value), do: value == "true" or value == true
+
+  attr :entry, CatalogEntry, required: true
+
+  defp catalog_entry_row(assigns) do
+    entry = assigns.entry
+
+    assigns =
+      assign(assigns,
+        id: "catalog-entry-#{dom_key(Dedup.normalize_name(entry))}",
+        pullable: Homelab.Config.image_pullable?(entry.full_ref),
+        registry: registry_label(entry.full_ref),
+        alt_sources: Map.get(entry, :alt_sources, [])
+      )
+
+    ~H"""
+    <button
+      id={@id}
+      type="button"
+      class="hl-item w-full cursor-pointer text-left"
+      phx-click="select_entry"
+      phx-value-entry={encode_entry(@entry)}
+    >
+      <span class="hl-item-status hl-ink-faint" aria-hidden="true">
+        <img :if={@entry.logo_url} src={@entry.logo_url} alt="" class="size-5 object-contain" />
+        <.icon :if={!@entry.logo_url} name={app_icon(@entry.name)} class="hl-icon size-5" />
+      </span>
+      <span class="hl-item-text">
+        <span class="hl-item-title block">
+          {@entry.name}
+          <span :if={!@pullable} id={"#{@id}-locked"} class="hl-tag hl-warning ml-2">
+            <.icon name="hero-lock-closed-mini" class="size-3.5" />{@registry} not configured
+          </span>
+          <span
+            :if={@pullable && @registry != "Docker Hub"}
+            id={"#{@id}-registry"}
+            class="hl-tag ml-2"
+          >
+            {@registry}
+          </span>
+        </span>
+        <span class="hl-item-sub block">
+          {@entry.description || "No description available"}
+        </span>
+      </span>
+      <span
+        id={"#{@id}-source"}
+        class="hl-mono w-60 flex-none truncate text-ink-subtle"
+        title={
+          @alt_sources != [] &&
+            Enum.map_join(@alt_sources, ", ", &(&1[:source] || &1["source"]))
+        }
+      >
+        {compact_source(@entry)}
+      </span>
+      <span id={"#{@id}-counts"} class="hl-item-meta w-[220px]">
+        {port_volume_counts(@entry)}
+      </span>
+    </button>
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :entry, CatalogEntry, required: true
+
+  defp search_result_row(assigns) do
+    ~H"""
+    <button
+      id={@id}
+      type="button"
+      class="hl-item w-full cursor-pointer text-left"
+      phx-click="select_entry"
+      phx-value-entry={encode_entry(@entry)}
+    >
+      <span class="hl-item-text">
+        <span class="hl-item-title block">
+          {@entry.name}
+          <span id={"#{@id}-source"} class="hl-tag ml-2">{source_badge(@entry.source)}</span>
+        </span>
+        <span class="hl-item-sub block">{@entry.description || "No description"}</span>
+      </span>
+      <span id={"#{@id}-namespace"} class="hl-mono w-60 flex-none truncate text-ink-subtle">
+        {@entry.namespace}
+      </span>
+      <span id={"#{@id}-popularity"} class="hl-item-meta hl-row w-[180px] justify-end gap-3">
+        <span :if={@entry.stars > 0} class="inline-flex items-center gap-1">
+          <.icon name="hero-star-mini" class="size-3.5" />{@entry.stars}
+        </span>
+        <span :if={@entry.pulls > 0} class="inline-flex items-center gap-1">
+          <.icon name="hero-arrow-down-tray-mini" class="size-3.5" />{@entry.pulls}
+        </span>
+      </span>
+      <.icon name="hero-chevron-right" class="hl-icon size-5 flex-none text-ink-faint" />
+    </button>
+    """
+  end
+
+  defp port_volume_counts(entry) do
+    [
+      count_label(length(entry.required_ports), "port"),
+      count_label(length(entry.required_volumes), "volume")
+    ]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.join(" · ")
+  end
+
+  defp count_label(0, _noun), do: nil
+  defp count_label(1, noun), do: "1 #{noun}"
+  defp count_label(count, noun), do: "#{count} #{noun}s"
+
+  defp apps_label(1), do: "1 app"
+  defp apps_label(count), do: "#{count} apps"
+
+  # A DOM id fragment that keeps two different keys apart: letters and digits stay,
+  # every other character becomes its hex code point.
+  defp dom_key(text) do
+    text
+    |> String.downcase()
+    |> String.to_charlist()
+    |> Enum.map_join(fn
+      c when c in ?a..?z or c in ?0..?9 -> <<c>>
+      c -> "-#{Integer.to_string(c, 16)}-"
+    end)
+  end
 
   defp exposure_icon(:private), do: "hero-lock-closed-mini"
   defp exposure_icon(:sso_protected), do: "hero-shield-check-mini"
