@@ -14,6 +14,8 @@ defmodule Homelab.SwarmTestDaemon do
   import ExUnit.Assertions
   import ExUnit.Callbacks
 
+  alias Homelab.Docker.{Client, ReqClient}
+
   @doc """
   Routes the test's Docker client to the daemon and asserts it is an active Swarm
   manager.
@@ -27,23 +29,23 @@ defmodule Homelab.SwarmTestDaemon do
         raise "the :integration tests need HOMELAB_TEST_DOCKER_URL, the TCP URL of a " <>
                 "throwaway Swarm manager (see Homelab.SwarmTestDaemon)"
 
-    Application.put_env(:homelab, Homelab.Docker.ReqClient, base_url: url)
-    Process.put(:docker_client, Homelab.Docker.ReqClient)
+    Application.put_env(:homelab, ReqClient, base_url: url)
+    Process.put(:docker_client, ReqClient)
 
     previous = Application.get_env(:homelab, :docker_client)
 
     if Keyword.get(opts, :global, false) do
-      Application.put_env(:homelab, :docker_client, Homelab.Docker.ReqClient)
+      Application.put_env(:homelab, :docker_client, ReqClient)
     end
 
     on_exit(fn ->
       Application.put_env(:homelab, :docker_client, previous)
-      Application.delete_env(:homelab, Homelab.Docker.ReqClient)
-      Homelab.Docker.ReqClient.reset_api_version_cache()
+      Application.delete_env(:homelab, ReqClient)
+      ReqClient.reset_api_version_cache()
     end)
 
     assert {:ok, %{"Swarm" => %{"LocalNodeState" => "active", "ControlAvailable" => true}}} =
-             Homelab.Docker.Client.get("/info")
+             Client.get("/info")
 
     :ok
   end

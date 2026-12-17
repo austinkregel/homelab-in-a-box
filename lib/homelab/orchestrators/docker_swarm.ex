@@ -645,13 +645,14 @@ defmodule Homelab.Orchestrators.DockerSwarm do
     with {:ok, services} <- list_managed_services(filters),
          {:ok, tasks} <- tasks_of(services) do
       by_service = Enum.group_by(tasks, & &1["ServiceID"])
+      Enum.reduce_while(services, {:ok, []}, &add_service_status(&1, &2, by_service))
+    end
+  end
 
-      Enum.reduce_while(services, {:ok, []}, fn service, {:ok, acc} ->
-        case parse_service_status(service, Map.get(by_service, service["ID"], [])) do
-          {:ok, status} -> {:cont, {:ok, acc ++ [status]}}
-          {:error, reason} -> {:halt, {:error, reason}}
-        end
-      end)
+  defp add_service_status(service, {:ok, acc}, by_service) do
+    case parse_service_status(service, Map.get(by_service, service["ID"], [])) do
+      {:ok, status} -> {:cont, {:ok, acc ++ [status]}}
+      {:error, reason} -> {:halt, {:error, reason}}
     end
   end
 

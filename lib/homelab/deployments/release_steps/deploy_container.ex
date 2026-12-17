@@ -37,12 +37,13 @@ defmodule Homelab.Deployments.ReleaseSteps.DeployContainer do
     deployment = load_target(step, ctx)
     previous = record_previous(step, deployment)
 
-    with {:ok, spec} <- SpecBuilder.build(deployment),
-         spec = Map.put(spec, :on_wait, &Releases.record_step_note(step, &1)) do
+    with {:ok, spec} <- SpecBuilder.build(deployment) do
       # Secrets are merged by `SpecBuilder.build_env/5` now, so every deploy path gets
       # them — including the imperative `start_deployment/1`/`recreate_deployment/1`
       # pair, which used to drop them because this merge lived here rather than at the
       # seam.
+      spec = Map.put(spec, :on_wait, &Releases.record_step_note(step, &1))
+
       spec =
         if SetAsideStack.set_aside?(Map.get(ctx, :release), deployment.id),
           do: Map.put(spec, :previous_set_aside, true),
