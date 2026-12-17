@@ -902,7 +902,8 @@ defmodule HomelabWeb.DomainsLiveTest do
 
       render_click(view, "recheck_tls", %{})
 
-      assert await_tls(view, @wildcarded <> "[data-tls-status='self_signed']")
+      await_recheck(view)
+      assert has_element?(view, @wildcarded <> "[data-tls-status='self_signed']")
 
       reloaded = Homelab.Repo.get!(Homelab.Networking.Domain, row.id)
       assert reloaded.tls_observed_status == :self_signed
@@ -917,7 +918,8 @@ defmodule HomelabWeb.DomainsLiveTest do
 
       render_click(view, "recheck_tls", %{})
 
-      assert await_tls(view, "#domain-fresh-tls-example-com [data-tls-status='valid']")
+      await_recheck(view)
+      assert has_element?(view, "#domain-fresh-tls-example-com [data-tls-status='valid']")
     end
 
     test "shows exposure mode badges", %{conn: conn} do
@@ -945,25 +947,19 @@ defmodule HomelabWeb.DomainsLiveTest do
     |> Enum.join(" ")
   end
 
-  # The probes run in a task off the LiveView process, so the first render can honestly
-  # still read "Checking…". Polls the rendered page for the cell to settle rather than
-  # sleeping a guessed interval and hoping -- a wrong guess here either flakes or slows
-  # every test in the file.
-  defp await_tls(view, selector, deadline \\ 2_000) do
-    started = System.monotonic_time(:millisecond)
-
-    Stream.repeatedly(fn ->
-      if has_element?(view, selector) do
-        true
-      else
-        if System.monotonic_time(:millisecond) - started > deadline do
-          flunk("#{selector} never appeared. Rendered:\n#{render(view)}")
-        end
-
-        Process.sleep(10)
-        false
-      end
+  # The probes run in a task under `Homelab.TlsProbeSupervisor`, so the first render can
+  # honestly still read "Checking…". The page learns the result from the task's reply.
+  # Once every task under the supervisor is down, that reply is in the page's mailbox,
+  # and `:sys.get_state/1` returns once the page has handled it.
+  defp await_recheck(view) do
+    Homelab.TlsProbeSupervisor
+    |> Task.Supervisor.children()
+    |> Enum.each(fn task ->
+      ref = Process.monitor(task)
+      assert_receive {:DOWN, ^ref, :process, ^task, _reason}, 5_000
     end)
-    |> Enum.find(& &1)
+
+    _ = :sys.get_state(view.pid)
+    :ok
   end
 end

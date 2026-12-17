@@ -60,6 +60,7 @@ defmodule Homelab.Deployments.SpecBuilder do
   alias Homelab.Deployments.Access
   alias Homelab.Deployments.GpuSpec
   alias Homelab.Deployments.Netns
+  alias Homelab.Infrastructure.CertResolver
 
   @type image_source :: Homelab.Deployments.ImageOrigin.source()
 
@@ -107,8 +108,18 @@ defmodule Homelab.Deployments.SpecBuilder do
     }
   end
 
-  @spec build(Deployment.t()) :: {:ok, service_spec()} | {:error, term()}
-  def build(%Deployment{} = deployment) do
+  @doc """
+  The orchestrator spec for `deployment`, or why it cannot be built.
+
+  Its TLS routers name the ACME resolver on `Infrastructure.acme_ready?/0`'s answer
+  (`Homelab.Infrastructure.CertResolver`). That answer looks the base domain up in public
+  DNS. Pass it as `acme_ready?: boolean` to build without asking, as a caller holding a
+  database transaction must; without the option, `build/2` asks when the spec has a TLS
+  router.
+  """
+  @spec build(Deployment.t(), keyword()) :: {:ok, service_spec()} | {:error, term()}
+  def build(%Deployment{} = deployment, opts \\ []) do
+    opts = Keyword.validate!(opts, [:acme_ready?])
     template = deployment.app_template
     tenant = deployment.tenant
 
@@ -166,7 +177,7 @@ defmodule Homelab.Deployments.SpecBuilder do
           |> build_routing_labels(routing_network)
           |> Map.merge(tcp_route_labels(deployment, routing_network))
           |> Map.merge(children_routing_labels(routed_children, routing_network))
-          |> with_cert_resolver()
+          |> with_cert_resolver(opts)
         end
 
       gpu = GpuSpec.parse(Access.effective_resource_limits(deployment))
@@ -354,32 +365,12 @@ defmodule Homelab.Deployments.SpecBuilder do
     end)
   end
 
-  # Every TLS router in `labels` names the `letsencrypt` resolver, or none does.
-  #
-  # Traefik is given that resolver only while `Infrastructure.acme_ready?/0` holds
-  # (`acme_cmd/1` there). A router naming a resolver Traefik does not have is still
-  # served, with whatever certificate its store picks, and Traefik logs "Router uses a
-  # nonexistent certificate resolver" for it on every configuration reload. So the routers
-  # name it on that same decision, asked once per spec and only when there is a router.
-  #
-  # Labels are fixed when the container is created. A container created while ACME was
-  # held back keeps routers that name no resolver after ACME becomes ready, until it is
-  # deployed again.
-  defp with_cert_resolver(labels) do
-    tls_routers =
-      for {key, "true"} <- labels,
-          [_, kind, router] <- [Regex.run(~r/^traefik\.(http|tcp)\.routers\.([^.]+)\.tls$/, key)],
-          do: {kind, router}
-
-    if tls_routers != [] and Homelab.Infrastructure.acme_ready?() do
-      Map.merge(
-        labels,
-        Map.new(tls_routers, fn {kind, router} ->
-          {"traefik.#{kind}.routers.#{router}.tls.certresolver", "letsencrypt"}
-        end)
-      )
-    else
-      labels
+  # Every TLS router in `labels` names the `letsencrypt` resolver, or none does, on the
+  # readiness the caller passed, or asked once per spec when it passed none.
+  defp with_cert_resolver(labels, opts) do
+    case Keyword.fetch(opts, :acme_ready?) do
+      {:ok, acme_ready?} -> CertResolver.name_on_tls_routers(labels, acme_ready?)
+      :error -> CertResolver.name_on_tls_routers(labels)
     end
   end
 
@@ -1105,8 +1096,8 @@ defmodule Homelab.Deployments.SpecBuilder do
         name = "#{router}-#{sanitize_path(path)}"
 
         # Same host as the base router, so the same certificate. This router names the
-        # resolver as well (`with_cert_resolver/1`), and without this it would order a
-        # single-name cert for a name the base router is already serving off the wildcard.
+        # resolver as well (`CertResolver`), and without this it would order a single-name
+        # cert for a name the base router is already serving off the wildcard.
         [
           {"traefik.http.routers.#{name}.rule", "Host(`#{domain}`) && PathPrefix(`#{path}`)"},
           {"traefik.http.routers.#{name}.entrypoints", "web,websecure"},

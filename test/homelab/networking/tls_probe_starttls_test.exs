@@ -36,8 +36,9 @@ defmodule Homelab.Networking.TlsProbeStarttlsTest do
       {:ok, received} = :gen_tcp.recv(conn, 8, 1_000)
       send(test_pid, {:received, received})
       if reply, do: :gen_tcp.send(conn, reply)
-      # Held open so the probe's next read is the reply rather than a closed socket.
-      Process.sleep(200)
+      # Held open until the probe's socket closes, so the probe's next read is the reply
+      # rather than a closed socket.
+      _ = :gen_tcp.recv(conn, 0)
       :gen_tcp.close(conn)
       :gen_tcp.close(socket)
     end)

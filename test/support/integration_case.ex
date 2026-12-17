@@ -78,30 +78,4 @@ defmodule Homelab.IntegrationCase do
   def remove_test_network(name) do
     Homelab.Docker.Client.delete("/networks/#{name}")
   end
-
-  @doc """
-  Waits for a service to reach the desired state, with timeout.
-  """
-  def wait_for_service(service_id, desired_state, timeout_ms \\ 30_000) do
-    deadline = System.monotonic_time(:millisecond) + timeout_ms
-    poll_service(service_id, desired_state, deadline)
-  end
-
-  defp poll_service(service_id, desired_state, deadline) do
-    if System.monotonic_time(:millisecond) > deadline do
-      {:error, :timeout}
-    else
-      case Homelab.Orchestrators.DockerSwarm.get_service(service_id) do
-        {:ok, %{state: ^desired_state} = status} ->
-          {:ok, status}
-
-        {:ok, _} ->
-          Process.sleep(500)
-          poll_service(service_id, desired_state, deadline)
-
-        {:error, reason} ->
-          {:error, reason}
-      end
-    end
-  end
 end

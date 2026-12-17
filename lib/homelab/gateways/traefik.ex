@@ -22,6 +22,14 @@ defmodule Homelab.Gateways.Traefik do
   @impl true
   def description, do: "Cloud-native reverse proxy with automatic HTTPS and Docker integration"
 
+  @doc """
+  Reads `domain`'s router back from Traefik's API.
+
+  `cert_resolver` is the resolver Traefik reports the router naming, or `nil` when it
+  names none. A router names none when its container was created while
+  `Homelab.Infrastructure.acme_ready?/0` did not hold, and Traefik orders no certificate
+  for it.
+  """
   @impl true
   def provision_tls(domain) do
     config = config()
@@ -36,7 +44,7 @@ defmodule Homelab.Gateways.Traefik do
         {:ok,
          %{
            domain: domain,
-           cert_resolver: tls_info["certResolver"] || "letsencrypt",
+           cert_resolver: tls_info["certResolver"],
            status: :active
          }}
 

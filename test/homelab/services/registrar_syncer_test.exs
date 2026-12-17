@@ -30,9 +30,7 @@ defmodule Homelab.Services.RegistrarSyncerTest do
       |> stub(:list_domains, fn -> {:ok, []} end)
 
       start_supervised!({RegistrarSyncer, enabled: false})
-      RegistrarSyncer.sync_now()
-
-      Process.sleep(100)
+      sync_now_and_wait()
 
       status = RegistrarSyncer.status()
       assert status.last_sync_at != nil
@@ -60,8 +58,7 @@ defmodule Homelab.Services.RegistrarSyncerTest do
 
       log =
         capture_log(fn ->
-          RegistrarSyncer.sync_now()
-          Process.sleep(100)
+          sync_now_and_wait()
         end)
 
       assert log =~ "[RegistrarSyncer] Sync failed: :connection_refused"
@@ -80,5 +77,15 @@ defmodule Homelab.Services.RegistrarSyncerTest do
       assert Map.has_key?(status, :last_sync_at)
       assert Map.has_key?(status, :last_result)
     end
+  end
+
+  # `sync_now/0` is a cast whose handler sends `:sync` to the syncer itself. The first
+  # `:sys.get_state/1` returns once the cast is handled, which puts `:sync` in the
+  # mailbox ahead of the second; that one returns once the sync has run.
+  defp sync_now_and_wait do
+    RegistrarSyncer.sync_now()
+    _ = :sys.get_state(RegistrarSyncer)
+    _ = :sys.get_state(RegistrarSyncer)
+    :ok
   end
 end
