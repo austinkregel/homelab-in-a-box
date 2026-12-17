@@ -24,6 +24,11 @@ defmodule Homelab.Services.ReconcilerTest do
   end
 
   # Starts the reconciler with manual ticking and forces one completed pass.
+  #
+  # A pass runs inside the reconciler's own process, and so do the orchestrator stubs
+  # `record_orchestrator_io/1` installs. Once `sync_now/0` (or any other call) has
+  # replied, every message the pass sent is already in the test's mailbox, so
+  # `refute_received` after it covers everything the pass did.
   defp start_and_sync! do
     pid = start_supervised!({Reconciler, interval: :manual})
     :ok = Reconciler.sync_now()
@@ -424,7 +429,7 @@ defmodule Homelab.Services.ReconcilerTest do
       start_and_sync!()
 
       assert_receive {:published, "vpn1"}, 2_000
-      refute_receive {:unpublished, "vpn1"}, 300
+      refute_received {:unpublished, "vpn1"}
     end
 
     test "keeps a donor attached while it is unhealthy" do
@@ -445,7 +450,7 @@ defmodule Homelab.Services.ReconcilerTest do
 
       assert Deployments.get_deployment!(donor.id).status == :deploying
       assert_receive {:published, "vpn1"}, 2_000
-      refute_receive {:unpublished, "vpn1"}, 300
+      refute_received {:unpublished, "vpn1"}
     end
 
     # The Gluetun loop. A stack release re-creates the donor several steps before it
@@ -553,7 +558,7 @@ defmodule Homelab.Services.ReconcilerTest do
 
       start_and_sync!()
 
-      refute_receive {:published, "vpn1"}, 300
+      refute_received {:published, "vpn1"}
     end
   end
 
@@ -600,7 +605,7 @@ defmodule Homelab.Services.ReconcilerTest do
       :ok = Reconciler.sync_now()
 
       assert_receive {:unpublished, "rogue1"}, 2_000
-      refute_receive {:undeployed, "rogue1"}, 300
+      refute_received {:undeployed, "rogue1"}
 
       assert [%{id: "rogue1", tenant: "acme", app: "ghost"}] = Reconciler.list_orphans()
     end
@@ -631,7 +636,7 @@ defmodule Homelab.Services.ReconcilerTest do
       start_and_sync!()
       :ok = Reconciler.sync_now()
       :ok = Reconciler.sync_now()
-      refute_receive {:undeployed, "c9"}, 300
+      refute_received {:undeployed, "c9"}
 
       # Arm it: now the orphan is genuinely reaped (grace 0 -> next pass).
       set_sweep_mode("armed")
@@ -663,7 +668,7 @@ defmodule Homelab.Services.ReconcilerTest do
 
       # Protected by its existing deployment row, so it is never treated as an
       # orphan — no undeploy even in armed mode with zero grace.
-      refute_receive {:undeployed, "adopting1"}, 300
+      refute_received {:undeployed, "adopting1"}
     end
 
     test "arming resets the grace clock for already-tracked orphans" do
@@ -680,7 +685,7 @@ defmodule Homelab.Services.ReconcilerTest do
       # Arm: first armed pass must not delete (grace just reset).
       set_sweep_mode("armed")
       :ok = Reconciler.sync_now()
-      refute_receive {:undeployed, "rogue1"}, 300
+      refute_received {:undeployed, "rogue1"}
     end
 
     test "paused mode does nothing" do
@@ -694,8 +699,8 @@ defmodule Homelab.Services.ReconcilerTest do
       start_and_sync!()
       :ok = Reconciler.sync_now()
 
-      refute_receive {:unpublished, _}, 300
-      refute_receive {:undeployed, "rogue1"}, 300
+      refute_received {:unpublished, _}
+      refute_received {:undeployed, "rogue1"}
     end
 
     test "remove_orphan/1 removes a tracked orphan and rejects unknown ids" do
@@ -709,7 +714,7 @@ defmodule Homelab.Services.ReconcilerTest do
       assert [%{id: "rogue1"}] = Reconciler.list_orphans()
 
       assert {:error, :not_orphaned} = Reconciler.remove_orphan("nope")
-      refute_receive {:undeployed, "nope"}, 300
+      refute_received {:undeployed, "nope"}
 
       assert :ok = Reconciler.remove_orphan("rogue1")
       assert_receive {:undeployed, "rogue1"}, 2_000
@@ -732,8 +737,8 @@ defmodule Homelab.Services.ReconcilerTest do
       start_and_sync!()
       :ok = Reconciler.sync_now()
 
-      refute_receive {:unpublished, _}, 300
-      refute_receive {:undeployed, "adopted1"}, 300
+      refute_received {:unpublished, _}
+      refute_received {:undeployed, "adopted1"}
     end
 
     test "never reaps a container whose deployment holds an active release lease" do
@@ -759,7 +764,7 @@ defmodule Homelab.Services.ReconcilerTest do
       start_and_sync!()
       :ok = Reconciler.sync_now()
 
-      refute_receive {:undeployed, "leased1"}, 300
+      refute_received {:undeployed, "leased1"}
     end
   end
 

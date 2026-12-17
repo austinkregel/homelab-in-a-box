@@ -25,6 +25,18 @@ defmodule Homelab.Networking.TlsProbeStub do
   # caller observing every domain on the box has to survive one of those.
   defp resolve(:raise, domain), do: raise(ArgumentError, "cannot decode #{domain}")
 
+  # Holds the handshake open until the test lets it go, so a test can order two checks
+  # of the same domain, or change the row while one is in flight. The test receives
+  # `{:tls_probe_held, domain, probe}` and answers with `send(probe, :release_tls_probe)`;
+  # the probe then returns `result`.
+  defp resolve({:held, test, result}, domain) do
+    send(test, {:tls_probe_held, domain, self()})
+
+    receive do
+      :release_tls_probe -> resolve(result, domain)
+    end
+  end
+
   defp resolve(:healthy, domain), do: {:ok, healthy(domain)}
   defp resolve(:wildcard, domain), do: {:ok, wildcard(domain)}
   defp resolve(:self_signed, _domain), do: {:ok, self_signed()}

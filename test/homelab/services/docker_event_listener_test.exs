@@ -147,23 +147,31 @@ defmodule Homelab.Services.DockerEventListenerTest do
       # The listener nudges the Reconciler on connect; when none is running that
       # nudge is a safe no-op and the listener must not crash. Convergence itself
       # is exercised in Homelab.Services.ReconcilerTest.
-      pid = start_supervised!({DockerEventListener, []})
-      assert is_pid(pid)
+      refute Process.whereis(Homelab.Services.Reconciler)
+
+      # Returns once the connect, and with it the nudge, has run.
+      pid = start_connected_listener()
       ref = Process.monitor(pid)
-      refute_receive {:DOWN, ^ref, :process, ^pid, _}, 500
+
+      _ = :sys.get_state(pid)
+      refute_received {:DOWN, ^ref, :process, ^pid, _}
     end
   end
 
+  # These listeners use the test config's client, which has no daemon: the startup
+  # `:connect` fails and schedules a reconnect. A message sent right after start is
+  # queued behind that `:connect`, so one `:sys.get_state/1` returns once both have run.
   describe "handle_info for Docker events" do
     test "handles unknown messages gracefully" do
       Homelab.Mocks.Orchestrator
       |> stub(:list_services, fn -> {:ok, []} end)
 
       pid = start_supervised!({DockerEventListener, []})
+      ref = Process.monitor(pid)
       send(pid, {:unexpected_message, "test"})
 
-      ref = Process.monitor(pid)
-      refute_receive {:DOWN, ^ref, :process, ^pid, _}, 500
+      _ = :sys.get_state(pid)
+      refute_received {:DOWN, ^ref, :process, ^pid, _}
     end
 
     test "handles reconnect scheduling" do
@@ -171,10 +179,16 @@ defmodule Homelab.Services.DockerEventListenerTest do
       |> stub(:list_services, fn -> {:ok, []} end)
 
       pid = start_supervised!({DockerEventListener, []})
+      ref = Process.monitor(pid)
       send(pid, :reconnect)
 
-      ref = Process.monitor(pid)
-      refute_receive {:DOWN, ^ref, :process, ^pid, _}, 500
+      # `:reconnect` sends `:connect`, which is queued behind the first call; the second
+      # returns once that connect has run and failed too. (The reconnect the first
+      # failure scheduled, 2s later, may add one more.)
+      _ = :sys.get_state(pid)
+      assert %{connected: false, reconnect_attempts: attempts} = :sys.get_state(pid)
+      assert attempts >= 2
+      refute_received {:DOWN, ^ref, :process, ^pid, _}
     end
 
     test "handles stream done message" do
@@ -182,11 +196,12 @@ defmodule Homelab.Services.DockerEventListenerTest do
       |> stub(:list_services, fn -> {:ok, []} end)
 
       pid = start_supervised!({DockerEventListener, []})
+      ref = Process.monitor(pid)
       ref_stream = make_ref()
       send(pid, {ref_stream, :done})
 
-      ref = Process.monitor(pid)
-      refute_receive {:DOWN, ^ref, :process, ^pid, _}, 500
+      _ = :sys.get_state(pid)
+      refute_received {:DOWN, ^ref, :process, ^pid, _}
     end
 
     test "handles stream error message" do
@@ -194,11 +209,12 @@ defmodule Homelab.Services.DockerEventListenerTest do
       |> stub(:list_services, fn -> {:ok, []} end)
 
       pid = start_supervised!({DockerEventListener, []})
+      ref = Process.monitor(pid)
       ref_stream = make_ref()
       send(pid, {ref_stream, {:error, :timeout}})
 
-      ref = Process.monitor(pid)
-      refute_receive {:DOWN, ^ref, :process, ^pid, _}, 500
+      _ = :sys.get_state(pid)
+      refute_received {:DOWN, ^ref, :process, ^pid, _}
     end
   end
 

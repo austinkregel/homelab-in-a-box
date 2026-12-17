@@ -6,7 +6,7 @@ defmodule Homelab.Services.CertManager do
   Each pass observes every domain with `Homelab.Networking.TlsObserver`, which records
   what each one serves together with the `tls_status` and `tls_expires_at` decided from
   it, the same way the Domains page's re-check does. The pass counts the renewals those
-  writes recorded.
+  writes recorded, and puts each domain whose write failed on the Activity feed.
 
   It also owns the TLS-enforcement latch. A fresh box serves plain HTTP — Traefik is
   provisioned without the HTTP->HTTPS redirect, because redirecting to an entrypoint
@@ -29,6 +29,7 @@ defmodule Homelab.Services.CertManager do
   require Logger
 
   alias Homelab.Networking.TlsObserver
+  alias Homelab.Services.ActivityLog
 
   @default_interval :timer.hours(6)
 
@@ -73,7 +74,9 @@ defmodule Homelab.Services.CertManager do
     if Homelab.Config.gateway() do
       # Every domain's handshake, status and expiry are recorded here, which is what the
       # Domains page reads — it does not probe for itself.
-      renewed = Enum.count(TlsObserver.observe_all(), fn {_fqdn, outcome} -> outcome.renewed? end)
+      outcomes = TlsObserver.observe_all()
+      renewed = Enum.count(outcomes, fn {_fqdn, outcome} -> outcome.renewed? end)
+      report_write_failures(outcomes)
 
       maybe_enforce_tls()
 
@@ -89,6 +92,22 @@ defmodule Homelab.Services.CertManager do
       Process.send_after(self(), :check_certs, state.interval)
       {:noreply, %{state | last_check_at: DateTime.utc_now()}}
     end
+  end
+
+  # Nobody is watching a pass, so a domain whose check could not be saved goes on the
+  # Activity feed: until a later check is saved, its row on the Domains page shows the
+  # previous one.
+  defp report_write_failures(outcomes) do
+    for {fqdn, reason} <- TlsObserver.write_failures(outcomes) do
+      ActivityLog.error(
+        "tls",
+        "Couldn't save the TLS check for #{fqdn} (#{reason}). " <>
+          "The Domains page still shows its previous check.",
+        %{fqdn: fqdn}
+      )
+    end
+
+    :ok
   end
 
   # Flips the redirect on the first time the base domain serves a certificate a browser
