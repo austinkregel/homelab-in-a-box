@@ -1423,7 +1423,11 @@ defmodule HomelabWeb.DeploymentLiveTest do
         |> form("#volumes-form", volumes: %{"0" => %{"container_path" => "/music"}})
         |> render_change()
 
-      assert html =~ ~s(<option value="shared" selected)
+      assert has_element?(
+               view,
+               ~s(#volume-row-0 input[name="volumes[0][kind]"][value="shared"][checked])
+             )
+
       assert html =~ ~s(name="volumes[0][source]")
     end
 
