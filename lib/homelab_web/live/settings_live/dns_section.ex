@@ -6,6 +6,13 @@ defmodule HomelabWeb.SettingsLive.DnsSection do
   """
   use HomelabWeb, :html
 
+  # The stored credentials the Danger group below has a Clear button for, by the key each
+  # button posts. `clear_setting` deletes these and refuses every other key.
+  @clearable_settings ~w(cloudflare_api_token acme_dns_api_token)
+
+  @doc "The setting keys this section offers to clear."
+  def clearable_settings, do: @clearable_settings
+
   attr :registrar_options, :list, required: true
   attr :dns_provider_options, :list, required: true
   attr :selected_registrar, :string, required: true

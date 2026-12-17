@@ -361,35 +361,44 @@ defmodule HomelabWeb.DeployWizardLive do
         ports: []
       }
 
-      {template, image_override} = custom_template(slug, image, template_attrs)
+      case custom_template(slug, image, template_attrs) do
+        {:ok, {template, image_override}} ->
+          entry = %CatalogEntry{
+            name: display_name,
+            full_ref: image,
+            default_env: %{},
+            required_env: [],
+            required_ports: [],
+            required_volumes: [],
+            categories: [],
+            stars: 0,
+            pulls: 0
+          }
 
-      entry = %CatalogEntry{
-        name: display_name,
-        full_ref: image,
-        default_env: %{},
-        required_env: [],
-        required_ports: [],
-        required_volumes: [],
-        categories: [],
-        stars: 0,
-        pulls: 0
-      }
+          socket =
+            socket
+            |> assign(:selected_template, template)
+            |> assign_template_exposure(template)
+            |> assign(:image_override, image_override)
+            |> assign(:ports, template.ports || [])
+            |> assign(:volumes, template.volumes || [])
+            |> assign(
+              :env_vars,
+              build_env_var_list(template.default_env || %{}, template.required_env || [])
+            )
+            |> start_discovery(entry)
 
-      socket =
-        socket
-        |> assign(:selected_template, template)
-        |> assign_template_exposure(template)
-        |> assign(:image_override, image_override)
-        |> assign(:ports, template.ports || [])
-        |> assign(:volumes, template.volumes || [])
-        |> assign(
-          :env_vars,
-          build_env_var_list(template.default_env || %{}, template.required_env || [])
-        )
-        |> start_discovery(entry)
+          params = build_step_params(socket, "config")
+          {:noreply, push_patch(socket, to: ~p"/deploy/new?#{params}")}
 
-      params = build_step_params(socket, "config")
-      {:noreply, push_patch(socket, to: ~p"/deploy/new?#{params}")}
+        {:error, %Ecto.Changeset{} = changeset} ->
+          {:noreply,
+           put_flash(
+             socket,
+             :error,
+             "Couldn't save this image as an app: #{HomelabWeb.ChangesetErrors.to_sentence(changeset)}"
+           )}
+      end
     end
   end
 
@@ -4635,16 +4644,16 @@ defmodule HomelabWeb.DeployWizardLive do
   #
   # So the typed image becomes this DEPLOYMENT's override, which is exactly what
   # per-deployment images are for.
+  #
+  # A template that can't be saved is returned as its changeset: a deploy needs a saved
+  # template to point at.
   defp custom_template(slug, image, template_attrs) do
     case Catalog.get_app_template_by_slug(slug) do
       {:ok, t} ->
-        {t, if(t.image == image, do: nil, else: image)}
+        {:ok, {t, if(t.image == image, do: nil, else: image)}}
 
       {:error, :not_found} ->
-        case Catalog.create_app_template(template_attrs) do
-          {:ok, t} -> {t, nil}
-          {:error, _} -> {struct(Homelab.Catalog.AppTemplate, template_attrs), nil}
-        end
+        with {:ok, t} <- Catalog.create_app_template(template_attrs), do: {:ok, {t, nil}}
     end
   end
 

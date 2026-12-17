@@ -505,13 +505,20 @@ defmodule HomelabWeb.SettingsLive do
   # submission means "unchanged" — which left every token, key and password in
   # `system_settings` permanently, including ones the operator had revoked at the
   # provider and believed were gone from here.
+  #
+  # Only the keys a Clear button posts are deleted. Any other key, such as base_domain
+  # (which the next boot refuses to start without), is refused.
   def handle_event("clear_setting", %{"key" => key}, socket) do
-    Settings.delete(key)
+    if key in DnsSection.clearable_settings() do
+      Settings.delete(key)
 
-    {:noreply,
-     socket
-     |> load_section_data(socket.assigns.active_section)
-     |> put_flash(:info, "Cleared #{key}.")}
+      {:noreply,
+       socket
+       |> load_section_data(socket.assigns.active_section)
+       |> put_flash(:info, "Cleared #{key}.")}
+    else
+      {:noreply, put_flash(socket, :error, "#{key} can't be cleared here.")}
+    end
   end
 
   def handle_event("update_user_role", %{"user_id" => user_id, "role" => role}, socket) do
@@ -1693,33 +1700,7 @@ defmodule HomelabWeb.SettingsLive do
 
   # Sign-in is the authorization code flow, so an issuer whose document rules it out
   # fails here as if discovery had.
-  defp verify_issuer(issuer) do
-    case discover_code_flow(issuer) do
-      :ok ->
-        :ok
-
-      {:error, {:code_flow_unsupported, reason}} ->
-        {:error, reason}
-
-      {:error, {:http_error, status}} ->
-        {:error,
-         "#{issuer}/.well-known/openid-configuration returned HTTP #{status}. " <>
-           "Check the issuer is the provider's BASE url."}
-
-      {:error, {:connection_error, _reason}} ->
-        {:error,
-         "Could not reach #{issuer}. Is the provider up, and resolvable from this container?"}
-
-      {:error, reason} ->
-        {:error, "Discovery failed: #{inspect(reason)}"}
-    end
-  end
-
-  defp discover_code_flow(issuer) do
-    with {:ok, discovery} <- OidcDiscovery.discover(issuer) do
-      OidcDiscovery.check_code_flow(discovery)
-    end
-  end
+  defp verify_issuer(issuer), do: OidcDiscovery.verify_code_flow(issuer)
 
   # Which of the discovered containers already have an adopted deployment, and where.
   #

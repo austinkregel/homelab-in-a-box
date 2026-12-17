@@ -235,17 +235,24 @@ defmodule HomelabWeb.SetupLive do
     client_id = oidc_params["oidc_client_id"] || ""
     secret = oidc_params["oidc_client_secret"] || ""
 
+    # Completing setup turns sign-in on against this issuer, so one that can't do the
+    # authorization code flow (or can't be reached) is refused, as Settings refuses it,
+    # rather than saved to lock everyone out.
     if issuer == "" or client_id == "" do
       {:noreply, put_flash(socket, :error, "Issuer URL and Client ID are required.")}
     else
-      Settings.set("oidc_issuer", issuer)
-      Settings.set("oidc_client_id", client_id)
+      case OidcDiscovery.verify_code_flow(issuer) do
+        :ok ->
+          store_oidc(issuer, client_id, secret)
+          {:noreply, push_patch(socket, to: ~p"/setup?step=3")}
 
-      if secret != "" do
-        Settings.set("oidc_client_secret", secret, encrypt: true)
+        {:error, message} ->
+          # String-keyed, as the template reads the field: `@oidc_form["oidc_issuer"]`.
+          # The secret is not rendered back into the page, as on mount.
+          errors = [{"oidc_issuer", {message, []}}]
+          params = Map.put(oidc_params, "oidc_client_secret", "")
+          {:noreply, assign(socket, :oidc_form, to_form(params, as: :oidc, errors: errors))}
       end
-
-      {:noreply, push_patch(socket, to: ~p"/setup?step=3")}
     end
   end
 
@@ -333,6 +340,15 @@ defmodule HomelabWeb.SetupLive do
   end
 
   defp blank?(value), do: value in [nil, ""]
+
+  defp store_oidc(issuer, client_id, secret) do
+    Settings.set("oidc_issuer", issuer)
+    Settings.set("oidc_client_id", client_id)
+
+    if secret != "" do
+      Settings.set("oidc_client_secret", secret, encrypt: true)
+    end
+  end
 
   defp get_oidc_issuer_from_form(socket) do
     form = socket.assigns.oidc_form

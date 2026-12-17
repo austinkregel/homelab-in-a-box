@@ -6,6 +6,7 @@ defmodule HomelabWeb.CatalogLiveTest do
   import Mox
 
   alias Homelab.Catalog.CatalogEntry
+  alias Homelab.Catalog.Enrichers.ImageInspectorStub
 
   setup :set_mox_global
   setup :verify_on_exit!
@@ -754,22 +755,11 @@ defmodule HomelabWeb.CatalogLiveTest do
     end
   end
 
-  describe "handle_info {:enrichment_complete, entry}" do
-    test "updates template when selected_entry exists", %{conn: conn} do
+  describe "enrichment" do
+    test "folds what it found into the open dialog", %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/catalog")
-      render_click(view, "switch_tab", %{"tab" => "custom"})
 
-      view
-      |> form("#custom-deploy-form", %{
-        "image" => "testimg",
-        "tag" => "latest",
-        "name" => "Enrichment Test"
-      })
-      |> render_submit()
-
-      _ = :sys.get_state(view.pid)
-
-      enriched = %CatalogEntry{
+      enrich(view, %CatalogEntry{
         name: "Enrichment Test",
         source: "dockerhub",
         full_ref: "testimg:latest",
@@ -787,32 +777,14 @@ defmodule HomelabWeb.CatalogLiveTest do
         required_volumes: [%{"path" => "/config", "description" => "Config"}],
         default_env: %{"DB_HOST" => "localhost"},
         required_env: ["DB_PASSWORD"]
-      }
+      })
 
-      send(view.pid, {:enrichment_complete, enriched})
-      _ = :sys.get_state(view.pid)
-      html = render(view)
-      assert html =~ "Deploy" or html =~ "Enrichment Test"
-    end
-
-    test "no-op when selected_entry is nil", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/catalog")
-
-      enriched = %CatalogEntry{
-        name: "Orphan",
-        source: "dockerhub",
-        full_ref: "orphan:latest",
-        required_ports: [],
-        required_volumes: [],
-        default_env: %{},
-        required_env: []
-      }
-
-      send(view.pid, {:enrichment_complete, enriched})
-      _ = :sys.get_state(view.pid)
-      html = render(view)
-      refute has_element?(view, "#deploy-modal")
-      assert html =~ "Workbench"
+      refute has_element?(view, "#deploy-enriching")
+      assert has_element?(view, "#deploy-modal-title", "Deploy Enrichment Test")
+      assert has_element?(view, "#deploy-port-0")
+      assert has_element?(view, "#deploy-volume-0")
+      assert has_element?(view, ~s(input[name="env_overrides[DB_HOST]"][value="localhost"]))
+      assert has_element?(view, ~s(input[name="env_overrides[DB_PASSWORD]"]))
     end
   end
 
@@ -2538,32 +2510,62 @@ defmodule HomelabWeb.CatalogLiveTest do
     end
   end
 
-  defp inject_selected_entry(view, entry) do
-    :sys.replace_state(view.pid, fn state ->
-      socket = state.socket
-      new_assigns = Map.put(socket.assigns, :selected_entry, entry)
-      %{state | socket: %{socket | assigns: new_assigns}}
-    end)
+  # Opens the deploy dialog for `enriched`'s app as selecting it does, with the stubbed
+  # image inspector and repo scanner answering with the ports, volumes, env and setup
+  # guide `enriched` holds, and returns once the page has folded that enrichment in.
+  defp enrich(view, %CatalogEntry{} = enriched) do
+    stage_enrichment(enriched)
 
-    _ = :sys.get_state(view.pid)
-  end
-
-  defp make_stub_entry(name, full_ref) do
-    %CatalogEntry{
-      name: name,
-      source: "dockerhub",
-      full_ref: full_ref,
-      required_ports: [],
-      required_volumes: [],
-      default_env: %{},
-      required_env: [],
-      categories: []
+    selected = %{
+      enriched
+      | required_ports: [],
+        required_volumes: [],
+        default_env: %{},
+        required_env: [],
+        setup_url: nil
     }
+
+    render_click(view, "select_entry", %{
+      "entry" => selected |> Map.from_struct() |> Jason.encode!()
+    })
+
+    render_async(view, ExUnit.configuration()[:timeout])
   end
 
-  defp send_enrichment(view, enriched) do
-    send(view.pid, {:enrichment_complete, enriched})
-    _ = :sys.get_state(view.pid)
+  # A successful answer is cached in :persistent_term by source and name, for the life of
+  # the VM, so the cache entries are erased with the staged answers.
+  defp stage_enrichment(enriched) do
+    env =
+      Enum.map(enriched.default_env, fn {key, value} -> %{"key" => key, "value" => value} end) ++
+        Enum.map(enriched.required_env, &%{"key" => &1, "value" => ""})
+
+    Application.put_env(
+      :homelab,
+      :image_inspector_result,
+      {:ok,
+       ImageInspectorStub.metadata(%{
+         ports: enriched.required_ports,
+         volumes: enriched.required_volumes,
+         env: env
+       })}
+    )
+
+    if enriched.setup_url,
+      do:
+        Application.put_env(
+          :homelab,
+          :repo_scanner_result,
+          {:ok, %{setup_url: enriched.setup_url}}
+        )
+
+    on_exit(fn ->
+      Application.delete_env(:homelab, :image_inspector_result)
+      Application.delete_env(:homelab, :repo_scanner_result)
+
+      for {{:enrichment, _source, _name} = key, _entry} <- :persistent_term.get() do
+        :persistent_term.erase(key)
+      end
+    end)
   end
 
   describe "deploy modal enriched port rendering" do
@@ -2583,9 +2585,7 @@ defmodule HomelabWeb.CatalogLiveTest do
     end
 
     test "renders port description text", %{view: view} do
-      inject_selected_entry(view, make_stub_entry("EPrt App", "eprt:latest"))
-
-      send_enrichment(view, %CatalogEntry{
+      enrich(view, %CatalogEntry{
         name: "EPrt App",
         source: "dockerhub",
         full_ref: "eprt:latest",
@@ -2609,9 +2609,7 @@ defmodule HomelabWeb.CatalogLiveTest do
     end
 
     test "renders required badge for non-optional port", %{view: view} do
-      inject_selected_entry(view, make_stub_entry("EPrt App", "eprt:latest"))
-
-      send_enrichment(view, %CatalogEntry{
+      enrich(view, %CatalogEntry{
         name: "EPrt App",
         source: "dockerhub",
         full_ref: "eprt:latest",
@@ -2634,9 +2632,7 @@ defmodule HomelabWeb.CatalogLiveTest do
     end
 
     test "renders proxy hint for web role port", %{view: view} do
-      inject_selected_entry(view, make_stub_entry("EPrt App", "eprt:latest"))
-
-      send_enrichment(view, %CatalogEntry{
+      enrich(view, %CatalogEntry{
         name: "EPrt App",
         source: "dockerhub",
         full_ref: "eprt:latest",
@@ -2660,9 +2656,7 @@ defmodule HomelabWeb.CatalogLiveTest do
     end
 
     test "renders both required and optional ports", %{view: view} do
-      inject_selected_entry(view, make_stub_entry("EPrt App", "eprt:latest"))
-
-      send_enrichment(view, %CatalogEntry{
+      enrich(view, %CatalogEntry{
         name: "EPrt App",
         source: "dockerhub",
         full_ref: "eprt:latest",
@@ -2713,9 +2707,7 @@ defmodule HomelabWeb.CatalogLiveTest do
     end
 
     test "renders volume description text", %{view: view} do
-      inject_selected_entry(view, make_stub_entry("EVol App", "evol:latest"))
-
-      send_enrichment(view, %CatalogEntry{
+      enrich(view, %CatalogEntry{
         name: "EVol App",
         source: "dockerhub",
         full_ref: "evol:latest",
@@ -2731,9 +2723,7 @@ defmodule HomelabWeb.CatalogLiveTest do
     end
 
     test "renders required badge for enriched volumes", %{view: view} do
-      inject_selected_entry(view, make_stub_entry("EVol App", "evol:latest"))
-
-      send_enrichment(view, %CatalogEntry{
+      enrich(view, %CatalogEntry{
         name: "EVol App",
         source: "dockerhub",
         full_ref: "evol:latest",
@@ -2854,9 +2844,7 @@ defmodule HomelabWeb.CatalogLiveTest do
     end
 
     test "renders required configuration section", %{view: view} do
-      inject_selected_entry(view, make_stub_entry("EEnv App", "eenv:latest"))
-
-      send_enrichment(view, %CatalogEntry{
+      enrich(view, %CatalogEntry{
         name: "EEnv App",
         source: "dockerhub",
         full_ref: "eenv:latest",
@@ -2874,9 +2862,7 @@ defmodule HomelabWeb.CatalogLiveTest do
     end
 
     test "renders password type for PASSWORD required env var", %{view: view} do
-      inject_selected_entry(view, make_stub_entry("EEnv App", "eenv:latest"))
-
-      send_enrichment(view, %CatalogEntry{
+      enrich(view, %CatalogEntry{
         name: "EEnv App",
         source: "dockerhub",
         full_ref: "eenv:latest",
@@ -2893,9 +2879,7 @@ defmodule HomelabWeb.CatalogLiveTest do
     end
 
     test "renders password type for SECRET default env var", %{view: view} do
-      inject_selected_entry(view, make_stub_entry("EEnv App", "eenv:latest"))
-
-      send_enrichment(view, %CatalogEntry{
+      enrich(view, %CatalogEntry{
         name: "EEnv App",
         source: "dockerhub",
         full_ref: "eenv:latest",
@@ -2912,9 +2896,7 @@ defmodule HomelabWeb.CatalogLiveTest do
     end
 
     test "renders text type for non-secret env vars", %{view: view} do
-      inject_selected_entry(view, make_stub_entry("EEnv App", "eenv:latest"))
-
-      send_enrichment(view, %CatalogEntry{
+      enrich(view, %CatalogEntry{
         name: "EEnv App",
         source: "dockerhub",
         full_ref: "eenv:latest",
@@ -2932,9 +2914,7 @@ defmodule HomelabWeb.CatalogLiveTest do
     end
 
     test "renders humanized placeholder for required env vars", %{view: view} do
-      inject_selected_entry(view, make_stub_entry("EEnv App", "eenv:latest"))
-
-      send_enrichment(view, %CatalogEntry{
+      enrich(view, %CatalogEntry{
         name: "EEnv App",
         source: "dockerhub",
         full_ref: "eenv:latest",
@@ -2967,9 +2947,7 @@ defmodule HomelabWeb.CatalogLiveTest do
     end
 
     test "shows info box when no config but setup_url and project_url set", %{view: view} do
-      inject_selected_entry(view, make_stub_entry("EDocs App", "edocs:latest"))
-
-      send_enrichment(view, %CatalogEntry{
+      enrich(view, %CatalogEntry{
         name: "EDocs App",
         source: "dockerhub",
         full_ref: "edocs:latest",
@@ -2991,9 +2969,7 @@ defmodule HomelabWeb.CatalogLiveTest do
     end
 
     test "shows inline links when has ports and setup_url set", %{view: view} do
-      inject_selected_entry(view, make_stub_entry("EDocs App", "edocs:latest"))
-
-      send_enrichment(view, %CatalogEntry{
+      enrich(view, %CatalogEntry{
         name: "EDocs App",
         source: "dockerhub",
         full_ref: "edocs:latest",
@@ -3021,9 +2997,7 @@ defmodule HomelabWeb.CatalogLiveTest do
     end
 
     test "shows only project page when setup_url is nil", %{view: view} do
-      inject_selected_entry(view, make_stub_entry("EDocs App", "edocs:latest"))
-
-      send_enrichment(view, %CatalogEntry{
+      enrich(view, %CatalogEntry{
         name: "EDocs App",
         source: "dockerhub",
         full_ref: "edocs:latest",
@@ -3042,9 +3016,7 @@ defmodule HomelabWeb.CatalogLiveTest do
     end
 
     test "hides docs section when no setup_url or project_url", %{view: view} do
-      inject_selected_entry(view, make_stub_entry("EDocs App", "edocs:latest"))
-
-      send_enrichment(view, %CatalogEntry{
+      enrich(view, %CatalogEntry{
         name: "EDocs App",
         source: "dockerhub",
         full_ref: "edocs:latest",

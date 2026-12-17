@@ -21,10 +21,9 @@ defmodule HomelabWeb.BackupsLive do
       send(self(), :load_snapshots)
 
       # Runs are written by the scheduler's tasks, so the page learns that one was
-      # queued, started, finished or failed only by being told.
-      for deployment <- deployments do
-        Phoenix.PubSub.subscribe(Homelab.PubSub, Backups.topic(deployment.id))
-      end
+      # queued, started, finished or failed only by being told: of any deployment,
+      # including one created after the page opened.
+      Phoenix.PubSub.subscribe(Homelab.PubSub, Backups.topic())
     end
 
     socket =
