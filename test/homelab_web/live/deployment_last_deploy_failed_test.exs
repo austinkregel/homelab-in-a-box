@@ -96,9 +96,6 @@ defmodule HomelabWeb.DeploymentLastDeployFailedTest do
     view |> element("#last-deploy-failed-releases") |> render_click()
     assert has_element?(view, "#releases-tab")
 
-    # A settled release keeps its lease until the TTL runs out, and the next release for
-    # the deployment waits for it. Dropping it stands in for that wait.
-    :ok = Releases.clear_lease(failed.id, "t")
     stub(Homelab.Mocks.Orchestrator, :deploy, fn _spec -> {:ok, "web-new"} end)
 
     succeeded = run_config_change(deployment)
