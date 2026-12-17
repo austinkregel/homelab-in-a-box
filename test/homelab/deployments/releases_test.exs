@@ -348,7 +348,8 @@ defmodule Homelab.Deployments.ReleasesTest do
 
       Phoenix.PubSub.subscribe(Homelab.PubSub, Releases.topic(deployment.id))
       assert {:noop, _} = Releases.transition_step(step, :failed, [:pending])
-      refute_receive {:release_updated, _}
+      # A broadcast is sent from the calling process, before the call returns.
+      refute_received {:release_updated, _}
     end
   end
 

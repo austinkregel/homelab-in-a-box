@@ -6,8 +6,8 @@ defmodule Homelab.Deployments.Migrate.ContainerControlTest do
   The Docker client now has a test seam: `Homelab.Docker.Client` dispatches to the
   module in `Process.get(:docker_client)` (then the configured default), so a test
   can point it at `Homelab.Mocks.DockerClient` for *its own process only* and drive
-  every request/response branch against canned JSON — no daemon required. The
-  `:integration`-tagged tests below still exercise a real daemon when present.
+  every request/response branch against canned JSON — no daemon required.
+  `ContainerControlDaemonTest` runs the same ops against a real daemon.
   """
 
   use ExUnit.Case, async: true
@@ -226,34 +226,6 @@ defmodule Homelab.Deployments.Migrate.ContainerControlTest do
       end)
 
       assert {:error, {:connection_error, :nope}} = ContainerControl.start("db")
-    end
-  end
-
-  # --- Live daemon branches (excluded by default via :integration) ---
-  #
-  # These match the established convention in this repo (see
-  # docker_swarm_test.exs / client_test.exs): hit the real Engine API and
-  # tolerate a connection error so the suite stays green without Docker.
-
-  describe "restart_policy/1 (live)" do
-    @tag :integration
-    test "returns {:ok, name} or a graceful error for an unknown container" do
-      case ContainerControl.restart_policy("homelab-nonexistent-#{System.unique_integer()}") do
-        {:ok, name} -> assert is_binary(name)
-        {:error, _reason} -> :ok
-      end
-    end
-  end
-
-  describe "stop/2 and start/1 (live)" do
-    @tag :integration
-    test "are idempotent against a missing container (error, not crash)" do
-      id = "homelab-nonexistent-#{System.unique_integer()}"
-
-      assert ContainerControl.stop(id, 1) in [:ok] or
-               match?({:error, _}, ContainerControl.stop(id, 1))
-
-      assert ContainerControl.start(id) == :ok or match?({:error, _}, ContainerControl.start(id))
     end
   end
 end

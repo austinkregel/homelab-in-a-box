@@ -1,65 +1,51 @@
 defmodule Homelab.Docker.ClientIntegrationTest do
-  use Homelab.IntegrationCase
+  @moduledoc """
+  The Engine API client against a real daemon (`:integration`; see
+  `Homelab.SwarmTestDaemon`).
+  """
+
+  use ExUnit.Case, async: false
+
+  @moduletag :integration
 
   alias Homelab.Docker.Client
+  alias Homelab.SwarmTestDaemon
 
-  @test_image "homelab-test:latest"
+  @image "alpine:3"
 
   setup do
-    case Client.get("/info") do
-      {:ok, _} -> :ok
-      {:error, _} -> {:skip, "Docker daemon not available"}
-    end
-
-    on_exit(fn ->
-      case Client.get(
-             "/containers/json?all=true&filters=#{URI.encode_www_form(Jason.encode!(%{"label" => ["homelab.test=true"]}))}"
-           ) do
-        {:ok, containers} when is_list(containers) ->
-          Enum.each(containers, fn c ->
-            Client.delete("/containers/#{c["Id"]}?force=true")
-          end)
-
-        _ ->
-          :ok
-      end
-    end)
-
-    :ok
+    SwarmTestDaemon.use!()
   end
 
   describe "container lifecycle" do
-    @tag :integration
-    test "create, inspect, and remove a container" do
-      name = "homelab-client-test-#{System.unique_integer([:positive])}"
+    test "create, inspect, start and remove a container" do
+      SwarmTestDaemon.pull!(@image)
+      name = "hiabtest-client-#{System.unique_integer([:positive])}"
 
-      body = %{
-        "Image" => @test_image,
-        "Labels" => %{
-          "homelab.managed" => "true",
-          "homelab.test" => "true"
-        },
-        "Cmd" => ["sleep", "10"]
-      }
+      id =
+        SwarmTestDaemon.create_container!(name, %{
+          "Image" => @image,
+          "Labels" => %{"homelab.test" => "true"},
+          "Cmd" => ["sleep", "30"]
+        })
 
-      assert {:ok, %{"Id" => id}} = Client.post("/containers/create?name=#{name}", body)
-      assert {:ok, %{"Id" => ^id}} = Client.get("/containers/#{name}/json")
+      assert {:ok, %{"Id" => ^id, "State" => %{"Running" => false}}} =
+               Client.get("/containers/#{name}/json")
+
       # The daemon answers the start request once the container's process is running.
       assert {:ok, _} = Client.post("/containers/#{name}/start")
-
-      assert {:ok, container} = Client.get("/containers/#{name}/json")
-      assert container["State"]["Running"] == true
+      assert {:ok, %{"State" => %{"Running" => true}}} = Client.get("/containers/#{name}/json")
 
       assert {:ok, _} = Client.delete("/containers/#{name}?force=true")
+      assert {:error, {:not_found, _}} = Client.get("/containers/#{name}/json")
     end
   end
 
   describe "Docker info" do
-    @tag :integration
     test "gets Docker daemon info" do
-      assert {:ok, info} = Client.get("/info")
-      assert is_map(info)
-      assert Map.has_key?(info, "Containers")
+      assert {:ok, %{"ID" => id, "Containers" => containers}} = Client.get("/info")
+      assert is_binary(id) and id != ""
+      assert is_integer(containers)
     end
   end
 end
