@@ -139,9 +139,9 @@ defmodule HomelabWeb.ContainersLive do
 
   defp skip_reason(container) do
     if Enum.any?(container.mounts, &(&1.type == "bind")) do
-      "no folder mount under #{AdoptionPolicy.adoption_root()}"
+      "No folder mount under #{AdoptionPolicy.adoption_root()}"
     else
-      "no folder mounts at all — named volumes only"
+      "No folder mounts at all — named volumes only"
     end
   end
 
@@ -150,12 +150,23 @@ defmodule HomelabWeb.ContainersLive do
   defp system_role(%{system_role: role}) when is_binary(role), do: role
   defp system_role(_container), do: "system"
 
-  defp state_tone("running"), do: "bg-success/15 text-success"
-  defp state_tone("exited"), do: "bg-base-content/10 text-base-content/50"
-  defp state_tone("created"), do: "bg-info/15 text-info"
-  defp state_tone("restarting"), do: "bg-warning/15 text-warning"
-  defp state_tone("paused"), do: "bg-warning/15 text-warning"
-  defp state_tone(_), do: "bg-base-content/10 text-base-content/50"
+  # The row's status: its tone and the state word that labels the icon. Exited, created and
+  # anything unrecognised are drawn as an empty ring; the word tells them apart.
+  defp status("running"), do: {"success", "Running"}
+  defp status("created"), do: {"info", "Created"}
+  defp status("restarting"), do: {"warning", "Restarting"}
+  defp status("paused"), do: {"warning", "Paused"}
+  defp status(nil), do: {"faint", "Unknown"}
+  defp status(state), do: {"faint", String.capitalize(state)}
+
+  defp status_glyph("success"), do: "hero-check-circle-mini"
+  defp status_glyph("warning"), do: "hero-exclamation-circle-mini"
+  defp status_glyph(_ring), do: :ring
+
+  defp count_state(containers, state), do: Enum.count(containers, &(&1.state == state))
+
+  defp plural(1, word), do: "1 #{word}"
+  defp plural(n, word), do: "#{n} #{word}s"
 
   defp short_id(nil), do: "—"
   defp short_id(id), do: String.slice(id, 0, 12)
@@ -171,273 +182,235 @@ defmodule HomelabWeb.ContainersLive do
       notification_count={@notification_count}
       notifications={@notifications}
     >
-      <div class="space-y-8">
-        <%!-- Page header --%>
-        <div class="relative overflow-hidden rounded-lg bg-gradient-to-br from-primary/15 via-primary/5 to-transparent border border-primary/10 px-8 py-8">
-          <div class="absolute -top-20 -right-20 w-64 h-64 bg-primary/5 rounded-full blur-3xl"></div>
-          <div class="relative flex items-start justify-between gap-6">
-            <div>
-              <div class="flex items-center gap-3 mb-2">
-                <div class="w-10 h-10 rounded-lg bg-primary/20 flex items-center justify-center">
-                  <.icon name="hero-cube-solid" class="size-5 text-primary" />
-                </div>
-                <h1 class="text-2xl font-bold text-base-content tracking-tight">Containers</h1>
-              </div>
-              <p class="text-sm text-base-content/50 max-w-2xl">
-                Everything running on the Docker daemon, whether or not this app put it there.
-                Containers without the <code class="text-xs">homelab.managed</code>
-                label are invisible to the rest of the UI — including this app's own
-                infrastructure, which is listed here under
-                <span class="text-secondary">This app</span>
-                rather than as a stray.
-              </p>
-            </div>
-            <button
-              type="button"
-              phx-click="refresh"
-              disabled={@loading}
-              class="shrink-0 flex items-center gap-2 px-4 py-2 rounded-lg bg-base-100 border border-base-content/10 text-sm font-medium hover:bg-base-content/5 disabled:opacity-40 cursor-pointer"
-            >
-              <.icon name="hero-arrow-path" class={["size-4", @loading && "animate-spin"]} /> Rescan
-            </button>
-          </div>
-        </div>
-
-        <div :if={@error} class="rounded-lg border border-error/20 bg-error/5 px-5 py-4">
-          <div class="flex items-start gap-3">
-            <.icon name="hero-exclamation-triangle" class="size-5 text-error shrink-0 mt-0.5" />
-            <div>
-              <p class="text-sm font-medium text-error">Could not read the daemon</p>
-              <p class="text-xs text-base-content/50 mt-1">{@error}</p>
-            </div>
-          </div>
-        </div>
-
-        <%!-- Tabs --%>
-        <div class="flex items-center gap-1 rounded-xl bg-base-200/60 p-1 w-fit">
+      <.page_header id="containers-header" title="Containers">
+        <:fact :if={loaded?(@loading, @error)}>
+          <span id="containers-total">{plural(length(@containers), "container")}</span>
+        </:fact>
+        <:fact :if={loaded?(@loading, @error)}>
+          <.state id="containers-running" tone="success">
+            {count_state(@containers, "running")} running
+          </.state>
+        </:fact>
+        <:fact :if={loaded?(@loading, @error)}>
+          <span id="containers-stopped" class="hl-state hl-ink-faint">
+            {count_state(@containers, "exited")} stopped
+          </span>
+        </:fact>
+        <:actions>
           <button
-            :for={tab <- tabs()}
+            id="containers-rescan"
             type="button"
+            class="hl-btn hl-btn-secondary"
+            phx-click="refresh"
+            disabled={@loading}
+          >
+            <.icon name="hero-arrow-path" class={["hl-icon size-4", @loading && "animate-spin"]} />
+            Rescan
+          </button>
+        </:actions>
+      </.page_header>
+
+      <div class="self-start">
+        <.segmented id="containers-tabs" label="Show" hang>
+          <:option
+            :for={tab <- tabs()}
+            id={"containers-tab-#{tab}"}
+            selected={@active_tab == tab}
             phx-click="switch_tab"
             phx-value-tab={tab}
-            class={[
-              "px-4 py-2 rounded-lg text-sm font-medium transition-all duration-200 cursor-pointer",
-              if(@active_tab == tab,
-                do: "bg-base-100 text-base-content shadow-sm",
-                else: "text-base-content/50 hover:text-base-content/70"
-              )
-            ]}
           >
             {tab_label(tab)}
-            <span class="ml-1.5 text-xs opacity-50">{count(@containers, tab)}</span>
-          </button>
-        </div>
+            <span :if={loaded?(@loading, @error)} class="opacity-60">
+              {count(@containers, tab)}
+            </span>
+          </:option>
+        </.segmented>
+      </div>
 
-        <div
-          :if={@loading}
-          class="rounded-lg border border-base-content/[0.06] bg-base-100 px-6 py-12 text-center"
-        >
-          <.icon name="hero-arrow-path" class="size-6 text-base-content/20 animate-spin mx-auto" />
-          <p class="text-sm text-base-content/40 mt-3">
-            Inspecting every container on the daemon…
-          </p>
-        </div>
+      <.notice :if={@error} id="containers-error" tone="error" title="Could not read the daemon">
+        {@error}
+      </.notice>
 
-        <div :if={not @loading} class="space-y-4">
-          <%!-- Importable callout, unmanaged tab only --%>
-          <div
-            :if={@active_tab == "unmanaged" and importable(@containers) != []}
-            class="rounded-lg border border-primary/20 bg-primary/5 px-5 py-4"
+      <div :if={@loading} id="containers-loading" class="hl-empty" role="status">
+        <div class="hl-empty-mark">
+          <.icon name="hero-arrow-path" class="hl-icon size-6 animate-spin" />
+        </div>
+        <strong>Inspecting every container on the daemon…</strong>
+      </div>
+
+      <div
+        :if={not @loading and @active_tab == "unmanaged" and importable(@containers) != []}
+        id="containers-import"
+        class="hl-notice hl-info"
+        role="status"
+      >
+        <.icon name="hero-arrow-down-tray" class="hl-icon size-5" />
+        <div class="hl-row flex-1 flex-nowrap justify-between gap-4">
+          <div class="min-w-0">
+            <strong>{length(importable(@containers))} of these can be imported now</strong>
+            <p>
+              They have a folder mount under {AdoptionPolicy.adoption_root()}, so adoption
+              knows where their data lives.
+            </p>
+          </div>
+          <.link
+            id="containers-review-import"
+            navigate={~p"/settings?section=import"}
+            class="hl-btn hl-btn-sm hl-btn-secondary"
           >
-            <div class="flex items-start justify-between gap-4">
-              <div class="flex items-start gap-3">
-                <.icon name="hero-arrow-down-tray" class="size-5 text-primary shrink-0 mt-0.5" />
-                <div>
-                  <p class="text-sm font-medium text-base-content">
-                    {length(importable(@containers))} of these can be imported now
-                  </p>
-                  <p class="text-xs text-base-content/50 mt-1">
-                    They have a folder mount under {AdoptionPolicy.adoption_root()}, so adoption
-                    knows where their data lives.
-                  </p>
-                </div>
-              </div>
-              <.link
-                navigate={~p"/settings?section=import"}
-                class="shrink-0 px-4 py-2 rounded-lg bg-primary text-primary-content text-sm font-medium hover:bg-primary/90"
-              >
-                Review import
-              </.link>
-            </div>
-          </div>
-
-          <div class="rounded-lg border border-base-content/[0.06] bg-base-100 overflow-hidden">
-            <div
-              :if={visible(@containers, @active_tab) == []}
-              class="px-6 py-12 text-center"
-            >
-              <.icon name="hero-cube" class="size-8 text-base-content/15 mx-auto" />
-              <p class="text-sm text-base-content/40 mt-3">{empty_message(@active_tab)}</p>
-            </div>
-
-            <div class="divide-y divide-base-content/[0.06]">
-              <div :for={container <- visible(@containers, @active_tab)}>
-                <button
-                  type="button"
-                  phx-click="toggle"
-                  phx-value-id={container.id}
-                  class="w-full text-left px-5 py-4 hover:bg-base-content/[0.02] cursor-pointer"
-                >
-                  <div class="flex items-center gap-4">
-                    <span class={[
-                      "shrink-0 px-2 py-0.5 rounded text-[11px] font-medium",
-                      state_tone(container.state)
-                    ]}>
-                      {container.state || "unknown"}
-                    </span>
-
-                    <div class="min-w-0 flex-1">
-                      <div class="flex items-center gap-2 flex-wrap">
-                        <span class="text-sm font-medium text-base-content truncate">
-                          {container.name}
-                        </span>
-                        <span
-                          :if={container.managed}
-                          class="px-2 py-0.5 rounded text-[10px] font-medium bg-primary/15 text-primary"
-                        >
-                          managed
-                        </span>
-                        <span
-                          :if={container.system}
-                          data-system-role={system_role(container)}
-                          class="px-2 py-0.5 rounded text-[10px] font-medium bg-secondary/15 text-secondary"
-                        >
-                          {system_role(container)}
-                        </span>
-                        <span
-                          :if={not container.managed and not container.system and container.in_scope}
-                          class="px-2 py-0.5 rounded text-[10px] font-medium bg-info/15 text-info"
-                        >
-                          importable
-                        </span>
-                        <span
-                          :if={container.compose_project}
-                          class="px-2 py-0.5 rounded text-[10px] font-medium bg-base-content/[0.06] text-base-content/50"
-                        >
-                          {container.compose_project}
-                        </span>
-                      </div>
-                      <p class="text-xs text-base-content/40 truncate mt-0.5 font-mono">
-                        {container.image}
-                      </p>
-                    </div>
-
-                    <div class="shrink-0 text-right hidden sm:block">
-                      <p class="text-xs text-base-content/40">
-                        {length(container.mounts)} {if length(container.mounts) == 1,
-                          do: "mount",
-                          else: "mounts"}
-                      </p>
-                      <p :if={skip_reason(container)} class="text-[11px] text-base-content/30 mt-0.5">
-                        {skip_reason(container)}
-                      </p>
-                    </div>
-
-                    <.icon
-                      name={
-                        if @expanded == container.id, do: "hero-chevron-up", else: "hero-chevron-down"
-                      }
-                      class="size-4 text-base-content/25 shrink-0"
-                    />
-                  </div>
-                </button>
-
-                <div :if={@expanded == container.id} class="px-5 pb-5 bg-base-200/30">
-                  <div class="grid gap-4 sm:grid-cols-2 pt-4">
-                    <.detail label="Container ID" value={short_id(container.id)} mono />
-                    <.detail label="Restart policy" value={container.restart_policy || "no"} />
-                    <.detail
-                      :if={container.compose_service}
-                      label="Compose service"
-                      value={container.compose_service}
-                    />
-                    <.detail :if={container.user} label="Runs as" value={container.user} mono />
-                    <.detail
-                      :if={container.host_network}
-                      label="Network"
-                      value="host — shares the host's ports directly"
-                    />
-                    <.detail
-                      :if={container.netns_parent_container_id}
-                      label="Network namespace"
-                      value={"inside " <> short_id(container.netns_parent_container_id)}
-                      mono
-                    />
-                    <.detail
-                      :if={container.capabilities_add != []}
-                      label="Added capabilities"
-                      value={Enum.join(container.capabilities_add, ", ")}
-                      mono
-                    />
-                    <.detail
-                      :if={container.devices != []}
-                      label="Devices"
-                      value={Enum.map_join(container.devices, ", ", &device_label/1)}
-                      mono
-                    />
-                  </div>
-
-                  <div class="mt-5">
-                    <p class="text-[10px] font-semibold uppercase tracking-widest text-base-content/25 mb-2">
-                      Mounts
-                    </p>
-                    <p :if={container.mounts == []} class="text-xs text-base-content/30 italic">
-                      No mounts — this container keeps nothing across a recreate.
-                    </p>
-                    <div class="space-y-1">
-                      <div
-                        :for={mount <- container.mounts}
-                        class="flex items-center gap-3 text-xs py-1.5 px-3 rounded bg-base-100 border border-base-content/[0.06]"
-                      >
-                        <span class="shrink-0 w-11 text-[10px] uppercase tracking-wide text-base-content/30">
-                          {mount.type}
-                        </span>
-                        <span class="font-mono text-base-content/70 truncate">{mount.source}</span>
-                        <.icon name="hero-arrow-right" class="size-3 text-base-content/20 shrink-0" />
-                        <span class="font-mono text-base-content/70 truncate">{mount.target}</span>
-                        <span
-                          :if={not mount.rw}
-                          class="shrink-0 px-1.5 py-0.5 rounded text-[10px] bg-base-content/[0.06] text-base-content/40"
-                        >
-                          read-only
-                        </span>
-                        <span class="ml-auto shrink-0 text-[10px] text-base-content/30">
-                          {mount.tier}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
+            Review import
+          </.link>
         </div>
       </div>
+
+      <.empty_state
+        :if={loaded?(@loading, @error) and visible(@containers, @active_tab) == []}
+        id="containers-empty"
+        icon="hero-cube"
+        title={empty_title(@active_tab)}
+      >
+        {empty_message(@active_tab)}
+      </.empty_state>
+
+      <.item_list
+        :if={not @loading and visible(@containers, @active_tab) != []}
+        id="containers-list"
+      >
+        <%= for container <- visible(@containers, @active_tab) do %>
+          <.container_row container={container} expanded={@expanded == container.id} />
+          <.container_details :if={@expanded == container.id} container={container} />
+        <% end %>
+      </.item_list>
     </Layouts.app>
     """
   end
 
-  attr :label, :string, required: true
-  attr :value, :string, required: true
-  attr :mono, :boolean, default: false
+  defp loaded?(loading, error), do: not loading and is_nil(error)
 
-  defp detail(assigns) do
+  attr :container, :map, required: true
+  attr :expanded, :boolean, required: true
+
+  # One container as a list row. Built from the `hl-item` classes rather than `list_item`
+  # because a created container is drawn as an info-tinted ring, which `list_item` only
+  # draws in the faint tone.
+  defp container_row(assigns) do
+    {tone, word} = status(assigns.container.state)
+
+    assigns =
+      assign(assigns,
+        tone: tone,
+        word: word,
+        glyph: status_glyph(tone),
+        reason: skip_reason(assigns.container)
+      )
+
     ~H"""
-    <div>
-      <p class="text-[10px] font-semibold uppercase tracking-widest text-base-content/25">
-        {@label}
-      </p>
-      <p class={["text-xs text-base-content/70 mt-1", @mono && "font-mono"]}>{@value}</p>
+    <div id={"container-#{@container.id}"} class="hl-item">
+      <span
+        class={["hl-item-status", "hl-ink-#{@tone}"]}
+        role="img"
+        aria-label={@word}
+        title={@word}
+      >
+        <span :if={@glyph == :ring} class="size-[10px] rounded-full border-2 border-current"></span>
+        <.icon :if={@glyph != :ring} name={@glyph} class="hl-icon size-5" />
+      </span>
+      <div class="hl-item-text">
+        <div class="hl-item-title">
+          {@container.name}
+          <span :if={@container.managed} class="hl-tag hl-primary">managed</span>
+          <span :if={@container.system} class="hl-tag" data-system-role={system_role(@container)}>
+            <.logo_mark size={12} />{system_role(@container)}
+          </span>
+          <span
+            :if={not @container.managed and not @container.system and @container.in_scope}
+            class="hl-tag hl-info"
+          >
+            importable
+          </span>
+          <span :if={@container.compose_project} class="hl-tag">
+            {@container.compose_project}
+          </span>
+        </div>
+        <div :if={@reason} class="hl-item-sub">{@reason}</div>
+      </div>
+      <span class="hl-mono w-[300px] flex-none truncate text-ink-subtle">{@container.image}</span>
+      <div class="hl-item-meta w-[220px]">{plural(length(@container.mounts), "mount")}</div>
+      <button
+        id={"container-#{@container.id}-toggle"}
+        type="button"
+        class="hl-btn hl-btn-icon"
+        phx-click="toggle"
+        phx-value-id={@container.id}
+        aria-expanded={to_string(@expanded)}
+        aria-controls={"container-#{@container.id}-details"}
+        aria-label={"Details of #{@container.name}"}
+      >
+        <.icon
+          name={if @expanded, do: "hero-chevron-up", else: "hero-chevron-down"}
+          class="hl-icon size-4"
+        />
+      </button>
+    </div>
+    """
+  end
+
+  attr :container, :map, required: true
+
+  defp container_details(assigns) do
+    ~H"""
+    <div
+      id={"container-#{@container.id}-details"}
+      class="hl-stack border-t border-line bg-base-200 p-4"
+    >
+      <.kv_card id={"container-#{@container.id}-facts"} title="Container" icon="hero-cube">
+        <.kv_row label="Container ID">
+          <span class="hl-mono">{short_id(@container.id)}</span>
+        </.kv_row>
+        <.kv_row label="Restart policy">{@container.restart_policy || "no"}</.kv_row>
+        <.kv_row :if={@container.compose_service} label="Compose service">
+          {@container.compose_service}
+        </.kv_row>
+        <.kv_row :if={@container.user} label="Runs as">
+          <span class="hl-mono">{@container.user}</span>
+        </.kv_row>
+        <.kv_row :if={@container.host_network} label="Network">
+          host — shares the host's ports directly
+        </.kv_row>
+        <.kv_row :if={@container.netns_parent_container_id} label="Network namespace">
+          <span class="hl-mono">inside {short_id(@container.netns_parent_container_id)}</span>
+        </.kv_row>
+        <.kv_row :if={@container.capabilities_add != []} label="Added capabilities">
+          <span class="hl-mono">{Enum.join(@container.capabilities_add, ", ")}</span>
+        </.kv_row>
+        <.kv_row :if={@container.devices != []} label="Devices">
+          <span class="hl-mono">{Enum.map_join(@container.devices, ", ", &device_label/1)}</span>
+        </.kv_row>
+      </.kv_card>
+
+      <section class="hl-stack">
+        <.section_heading id={"container-#{@container.id}-mounts-heading"} title="Mounts" />
+        <p
+          :if={@container.mounts == []}
+          id={"container-#{@container.id}-no-mounts"}
+          class="hl-subtle"
+        >
+          No mounts — this container keeps nothing across a recreate.
+        </p>
+        <.table_well
+          :if={@container.mounts != []}
+          id={"container-#{@container.id}-mounts"}
+          rows={@container.mounts}
+        >
+          <:col :let={mount} label="Type">{mount.type}</:col>
+          <:col :let={mount} label="Source" mono>{mount.source || "—"}</:col>
+          <:col :let={mount} label="Target" mono>{mount.target || "—"}</:col>
+          <:col :let={mount} label="Access">
+            {if mount.rw, do: "Read-write", else: "Read-only"}
+          </:col>
+          <:col :let={mount} label="Tier">{mount.tier}</:col>
+        </.table_well>
+      </section>
     </div>
     """
   end
@@ -454,15 +427,18 @@ defmodule HomelabWeb.ContainersLive do
   defp tab_label("system"), do: "This app"
   defp tab_label("all"), do: "All"
 
+  defp empty_title("unmanaged"), do: "Nothing unmanaged"
+  defp empty_title("managed"), do: "No managed containers"
+  defp empty_title("system"), do: "No system containers found"
+  defp empty_title(_), do: "No containers"
+
   defp empty_message("unmanaged"),
-    do:
-      "Nothing unmanaged — every container on this daemon is either deployed by this app or part of it."
+    do: "Every container on this daemon is either deployed by this app or part of it."
 
   defp empty_message("managed"), do: "This app has not deployed any containers yet."
 
   defp empty_message("system"),
-    do:
-      "No system containers found, which is unexpected — this app runs on at least a database and a reverse proxy."
+    do: "That is unexpected: this app runs on at least a database and a reverse proxy."
 
   defp empty_message(_), do: "The daemon reports no containers at all."
 end
