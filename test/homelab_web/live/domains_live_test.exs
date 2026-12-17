@@ -435,9 +435,11 @@ defmodule HomelabWeb.DomainsLiveTest do
       |> expect(:list_domains, fn -> {:ok, []} end)
 
       {:ok, view, _html} = live(conn, ~p"/domains")
-      send(view.pid, :do_sync_registrar)
       ref = Process.monitor(view.pid)
-      refute_receive {:DOWN, ^ref, :process, _, _}, 500
+      send(view.pid, :do_sync_registrar)
+      # The sync runs inside the page's `handle_info`, so this returns once it is done.
+      _ = :sys.get_state(view.pid)
+      refute_received {:DOWN, ^ref, :process, _, _}
       html = render(view)
       assert html =~ "Sync" or html =~ "zone" or html =~ "domain"
     end
