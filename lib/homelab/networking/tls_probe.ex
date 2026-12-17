@@ -4,11 +4,10 @@ defmodule Homelab.Networking.TlsProbe do
   against it and inspecting the leaf the server presents.
 
   This is deliberately not the gateway's opinion. Traefik's router API reports no
-  `notAfter`, so `Traefik.check_tls_expiry/1` falls back to "90 days from now" — an
-  invented date — and `provision_tls/1` reports `:active` merely because a router
-  exists, which is true even while Traefik is serving its built-in self-signed
-  `TRAEFIK DEFAULT CERT` because ACME failed. A wildcard covers `*.<base_domain>`,
-  but an app on its own apex domain (example.org) needs its own certificate, and that
+  `notAfter`, and a router exists, with its TLS section, even while Traefik is serving
+  its built-in self-signed `TRAEFIK DEFAULT CERT` because ACME failed. A wildcard
+  covers `*.<base_domain>`, but an app on its own apex domain (example.org) needs its
+  own certificate, and that
   is exactly the case where a silent fallback to the default cert looks fine and
   serves browser warnings.
 
@@ -91,12 +90,14 @@ defmodule Homelab.Networking.TlsProbe do
   #
   # `:ssl.connect/3` upgrades an already-connected socket, so everything after the
   # handshake — `read_peer_cert/2`, `describe/2` — is the same code the plain path uses.
+  #
+  # The plain socket is the caller's until the upgrade succeeds, so every other outcome
+  # closes it here: the probe runs inside long-lived processes, and an open socket left on
+  # a refusal or a dropped connection is a port leaked per probe.
   defp tls_connect(:postgres, host, port, connect_opts, timeout) do
     with {:ok, socket} <-
-           :gen_tcp.connect(host, port, [:binary, active: false, packet: :raw], timeout),
-         :ok <- :gen_tcp.send(socket, <<8::32, 80_877_103::32>>),
-         {:ok, "S"} <- :gen_tcp.recv(socket, 1, timeout) do
-      case :ssl.connect(socket, connect_opts, timeout) do
+           :gen_tcp.connect(host, port, [:binary, active: false, packet: :raw], timeout) do
+      case starttls_postgres(socket, connect_opts, timeout) do
         {:ok, ssl_socket} ->
           {:ok, ssl_socket}
 
@@ -104,6 +105,13 @@ defmodule Homelab.Networking.TlsProbe do
           :gen_tcp.close(socket)
           {:error, reason}
       end
+    end
+  end
+
+  defp starttls_postgres(socket, connect_opts, timeout) do
+    with :ok <- :gen_tcp.send(socket, <<8::32, 80_877_103::32>>),
+         {:ok, "S"} <- :gen_tcp.recv(socket, 1, timeout) do
+      :ssl.connect(socket, connect_opts, timeout)
     else
       # `N` is a well-formed refusal: the server understood the request and does not offer
       # TLS. Named separately because it means the route is reaching something that speaks

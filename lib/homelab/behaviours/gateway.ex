@@ -1,15 +1,10 @@
 defmodule Homelab.Behaviours.Gateway do
   @moduledoc """
-  Behaviour for reverse proxy / gateway management.
-
-  Implementations report a domain's TLS certificate state for a gateway like Traefik,
-  Caddy, etc.
+  Behaviour for reverse proxy / gateway management: the reverse proxy, such as Traefik or
+  Caddy, that routes to deployments and terminates their TLS.
   """
 
   @callback driver_id() :: String.t()
   @callback display_name() :: String.t()
   @callback description() :: String.t()
-
-  @callback provision_tls(domain :: String.t()) :: {:ok, map()} | {:error, term()}
-  @callback check_tls_expiry(domain :: String.t()) :: {:ok, DateTime.t()} | {:error, term()}
 end

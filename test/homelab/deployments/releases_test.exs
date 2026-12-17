@@ -212,10 +212,10 @@ defmodule Homelab.Deployments.ReleasesTest do
 
     # It must not become a way to lose data quietly. The recorded note is what the UI's
     # confirmation quotes, so it is pinned rather than left to drift.
-    test "records what was and was not touched, and clears the lease" do
+    test "records what was and was not touched, and clears a lease that has run out" do
       deployment = insert(:deployment)
       release = plan(deployment)
-      {:ok, release} = Releases.acquire_lease(release, "node@a")
+      {:ok, release} = Releases.acquire_lease(release, "node@a", -10)
 
       assert {:ok, abandoned} = Releases.abandon_release(release, by: "ops@example.com")
 
@@ -224,7 +224,7 @@ defmodule Homelab.Deployments.ReleasesTest do
       assert abandoned.error_message =~ "ops@example.com"
       assert Releases.abandon_note() =~ "Nothing was stopped, removed or deleted"
 
-      # Cleared, so the reconciler does not resume what an operator just abandoned.
+      # A lease that has run out belongs to a runner that is gone, so it is cleared.
       assert abandoned.lease_owner == nil
       assert abandoned.lease_expires_at == nil
     end

@@ -452,12 +452,14 @@ defmodule Homelab.Deployments.ReleaseRunnerTest do
     end
   end
 
-  # Sends `{:beat, pid}` to the test for every update of `releases` made by a process
-  # `runner` started with its caller chain, which is the lease heartbeat: the runner's
-  # other children are Ecto's parallel preloads, which only read. Repo telemetry runs in
-  # the process that made the query.
-  defp watch_beats(runner) do
+  # Delivers `{:beat, pid}` for every update of `releases` made by a process `runner`
+  # started with its caller chain, which is the lease heartbeat: the runner's other
+  # children are the step it runs, which writes no release in these tests, and Ecto's
+  # parallel preloads, which only read. Repo telemetry runs in the process that made the
+  # query. Delivered to the test unless `deliver` says otherwise.
+  defp watch_beats(runner, deliver \\ nil) do
     test = self()
+    deliver = deliver || fn message -> send(test, message) end
     id = "release-runner-test-beats-#{System.unique_integer([:positive])}"
 
     :telemetry.attach(
@@ -467,7 +469,7 @@ defmodule Homelab.Deployments.ReleaseRunnerTest do
         if metadata.source == "releases" and
              match?({:ok, %{command: :update}}, metadata.result) and
              match?([^runner | _], Process.get(:"$callers")),
-           do: send(test, {:beat, self()})
+           do: deliver.({:beat, self()})
       end,
       nil
     )
@@ -566,26 +568,21 @@ defmodule Homelab.Deployments.ReleaseRunnerTest do
       assert Releases.get_release(release.id).status == :running
     end
 
-    test "losing the lease mid-step does not take the step down with it" do
+    # Someone else takes ownership out from under the running step. The heartbeat must
+    # NOT resurrect it: two runners both believing they own the release is the exact
+    # state the lease exists to prevent. What the runner does about it instead is in
+    # `release_lease_heartbeat_test.exs`.
+    test "a lease another owner holds is not renewed" do
       release = plan(insert(:deployment), [:backup_verify])
-      task = Task.async(fn -> ReleaseRunner.run(release.id, owner: "hb-owner") end)
+      {:ok, _} = Releases.acquire_lease(release, "hb-owner", 1)
 
-      assert_receive {:blocking_started, handler}, 1_000
-
-      # Someone else takes ownership out from under the running step. The heartbeat
-      # must NOT resurrect it (two runners both believing they own the release is
-      # the exact state the lease exists to prevent) — it gives up and logs.
       {1, _} =
         Homelab.Deployments.Release
         |> where([r], r.id == ^release.id)
         |> Homelab.Repo.update_all(set: [lease_owner: "thief"])
 
       assert Releases.renew_lease(release.id, "hb-owner", 1) == :lost
-
-      # The step itself is already running and cannot be un-run, so it finishes
-      # normally; the compare-and-set transitions are what keep the loser honest.
-      send(handler, :proceed)
-      assert :ok = Task.await(task, 5_000)
+      assert Releases.get_release(release.id).lease_owner == "thief"
     end
 
     # The beat is what holds the lease open past its TTL, so a beat that outlives the
@@ -667,10 +664,15 @@ defmodule Homelab.Deployments.ReleaseRunnerTest do
 
     test "the lease is held for the whole walk, not just its first step" do
       release = plan(insert(:deployment), [:network, :app_container, :publish_ingress])
-      watch_beats(self())
 
-      # Runs inside the walk, in this process: the runner is called directly below.
+      # The runner is this process, called directly below, and the walk runs in a process
+      # of its own, so the beats go to the walk once it has said where it is.
+      watch_beats(self(), fn message ->
+        if walk = Process.whereis(:release_runner_test_walk), do: send(walk, message)
+      end)
+
       outlast_lease = fn ->
+        Process.register(self(), :release_runner_test_walk)
         taken_until = Releases.get_release(release.id).lease_expires_at
         await_lease_renewed_past(release.id, taken_until)
       end

@@ -1,7 +1,22 @@
 defmodule Homelab.Services.CertManager do
   @moduledoc """
-  Monitors TLS certificate expiry and triggers renewals through
-  the configured gateway.
+  Records what certificate each domain is serving, from a TLS handshake.
+
+  Traefik orders and renews certificates itself, for every router that names a resolver.
+  Each pass observes every domain (`Homelab.Networking.TlsObserver`, which the Domains
+  page reads) and then keeps each domain's `tls_status` and `tls_expires_at` from that
+  observation:
+
+    * a valid certificate, expiring or not: `:active`, with the certificate's `notAfter`.
+      A later `notAfter` than the one recorded is counted as a renewal.
+    * anything else on a `:pending` domain, which has never served a valid certificate:
+      it stays `:pending`.
+    * anything else on any other domain, which served one before: `:failed`, logged as
+      an error on every pass until it serves a valid certificate again. An expired
+      certificate records the date it expired.
+
+  Every domain is decided on every pass, whatever its status, so no status is one the
+  domain cannot leave.
 
   It also owns the TLS-enforcement latch. A fresh box serves plain HTTP — Traefik is
   provisioned without the HTTP->HTTPS redirect, because redirecting to an entrypoint
@@ -23,8 +38,10 @@ defmodule Homelab.Services.CertManager do
   use GenServer
   require Logger
 
+  alias Homelab.Networking
+  alias Homelab.Networking.TlsObserver
+
   @default_interval :timer.hours(6)
-  @renewal_threshold_days 30
 
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -64,19 +81,13 @@ defmodule Homelab.Services.CertManager do
 
   @impl true
   def handle_info(:check_certs, state) do
-    gateway = Homelab.Config.gateway()
-
-    if gateway do
+    if Homelab.Config.gateway() do
       # FIRST, and once. Every domain's observation is recorded here, which is what the
       # Domains page reads — it does not probe for itself. The decisions below are then
       # made from those observations rather than from a second round of handshakes.
-      observations = Homelab.Networking.TlsObserver.observe_all()
+      observations = TlsObserver.observe_all()
 
-      threshold = DateTime.utc_now() |> DateTime.add(@renewal_threshold_days, :day)
-      expiring = Homelab.Networking.list_expiring_tls(threshold)
-      renewed = renew_certs(gateway, expiring)
-
-      check_pending_domains(gateway, observations)
+      renewed = record_certificates(observations)
       maybe_enforce_tls()
 
       Process.send_after(self(), :check_certs, state.interval)
@@ -137,104 +148,84 @@ defmodule Homelab.Services.CertManager do
   # ticks this loop does not open a real TLS connection to the internet.
   defp tls_probe, do: Application.get_env(:homelab, :tls_probe, Homelab.Networking.TlsProbe)
 
-  defp check_pending_domains(gateway, observations) do
-    pending = Homelab.Networking.list_pending_tls()
-
-    Enum.each(pending, fn domain ->
-      case Map.get(observations, domain.fqdn, {:error, :not_observed}) do
-        # Already serving a certificate a browser accepts, so there is nothing to
-        # provision. This is the common case and it used to be invisible: a wildcard
-        # `*.<base>` covers every subdomain the moment it is issued, and no `pending`
-        # domain under it ever needs its own certificate — but `provision_tls/1` only
-        # answers for a name with a router of its own, so those rows sat at `:pending`
-        # indefinitely while being served perfectly well.
-        #
-        # The handshake also carries the real `notAfter`. What went in here before was
-        # `utc_now() + 90 days`, a date no certificate has, which then drove the
-        # renewal pass above.
-        {:ok, %{status: status, not_after: not_after}} when status in [:valid, :expiring] ->
-          Logger.info("TLS active for #{domain.fqdn} (expires #{DateTime.to_date(not_after)})")
-
-          Homelab.Networking.update_domain(domain, %{
-            tls_status: :active,
-            tls_expires_at: DateTime.truncate(not_after, :second)
-          })
-
-        # Anything else — the self-signed default, a cert for another name, an expired
-        # one, no handshake at all — means the name still needs a certificate. Ask the
-        # gateway to provision, and leave the row `:pending` either way so the next
-        # pass tries again. `provision_tls/1` reporting `:active` is not evidence of a
-        # certificate; it only means a router exists.
-        _ ->
-          case gateway.provision_tls(domain.fqdn) do
-            {:ok, _} -> :ok
-            {:error, _reason} -> :ok
-          end
+  # Decides every domain's `tls_status` and `tls_expires_at` from this pass's
+  # observations, and returns how many were renewed. A domain created after the observer
+  # listed the domains has no observation yet; the next pass observes it.
+  defp record_certificates(observations) do
+    Networking.list_domains()
+    |> Enum.count(fn domain ->
+      case Map.fetch(observations, domain.fqdn) do
+        {:ok, result} -> record_certificate(domain, result)
+        :error -> false
       end
     end)
   end
 
-  defp renew_certs(gateway, domains) do
-    Enum.count(domains, fn domain ->
-      case gateway.provision_tls(domain.fqdn) do
-        {:ok, _cert_info} ->
-          record_renewal(domain)
+  # Serving a certificate a browser accepts. A wildcard `*.<base>` covers every
+  # subdomain the moment it is issued, so this is also how a subdomain that never had a
+  # certificate of its own becomes active. The date is the certificate's own `notAfter`.
+  defp record_certificate(domain, {:ok, %{status: status, not_after: not_after}})
+       when status in [:valid, :expiring] do
+    expires_at = DateTime.truncate(not_after, :second)
 
-        {:error, reason} ->
-          Logger.error("Failed to renew TLS for #{domain.fqdn}: #{inspect(reason)}")
+    if domain.tls_status != :active do
+      Logger.info("TLS active for #{domain.fqdn} (expires #{DateTime.to_date(expires_at)})")
+    end
 
-          Homelab.Networking.update_domain(domain, %{tls_status: :failed})
-
-          false
-      end
-    end)
+    update(domain, %{tls_status: :active, tls_expires_at: expires_at})
+    renewed?(domain, expires_at)
   end
 
-  # Records the expiry the name is ACTUALLY serving, and counts a renewal only when that
-  # date moved forward.
-  #
-  # `provision_tls/1` returning `:ok` means Traefik has a router with a cert resolver
-  # attached — not that ACME issued anything. Writing `utc_now() + 90 days` on the
-  # strength of it took a domain that had just failed to renew straight back out of
-  # `list_expiring_tls/1` for two months, so a renewal that kept failing was reported as
-  # having succeeded every six hours until the certificate expired underneath it.
-  defp record_renewal(domain) do
-    # Re-observed rather than read from the pass-start observation: provisioning has
-    # happened since, and whether it changed anything is the whole question. Goes
-    # through the observer so the row's recorded observation reflects the new answer
-    # too, instead of the page showing a pre-renewal reading until the next pass.
-    observed = Homelab.Networking.TlsObserver.observe_fqdns([domain.fqdn])
+  # Never served a valid certificate: ACME has not issued one for it yet, or is held
+  # back. The observation the Domains page shows says what it serves instead.
+  defp record_certificate(%{tls_status: :pending} = domain, result) do
+    Logger.info("#{domain.fqdn} has not served a valid certificate yet: #{describe(result)}")
+    false
+  end
 
-    case Map.get(observed, domain.fqdn, {:error, :not_observed}) do
-      {:ok, %{status: status, not_after: not_after}} when status in [:valid, :expiring] ->
-        expires_at = DateTime.truncate(not_after, :second)
+  # Served a valid certificate before and does not now.
+  defp record_certificate(domain, result) do
+    Logger.error(
+      "#{domain.fqdn} is not serving a valid certificate: #{describe(result)}. " <>
+        "It served one before; Traefik is not renewing or not serving it."
+    )
 
-        Homelab.Networking.update_domain(domain, %{
-          tls_status: :active,
-          tls_expires_at: expires_at
-        })
+    update(domain, Map.merge(%{tls_status: :failed}, expired_at(result)))
+    false
+  end
 
-        if moved_forward?(domain.tls_expires_at, expires_at) do
-          Logger.info("Renewed TLS for #{domain.fqdn} (expires #{DateTime.to_date(not_after)})")
-          true
-        else
-          # Still the old certificate. ACME is not instant, so this is expected on the
-          # pass that requested it; staying inside the renewal window is what gets it
-          # asked again rather than forgotten.
-          Logger.info("#{domain.fqdn} is still serving its previous certificate")
-          false
-        end
+  defp describe({:ok, %{status: status}}), do: inspect(status)
+  defp describe({:error, reason}), do: inspect(reason)
 
-      other ->
-        Logger.error(
-          "Requested TLS for #{domain.fqdn} but it is not serving a usable certificate: " <>
-            inspect(other)
-        )
+  defp expired_at({:ok, %{status: :expired, not_after: not_after}}),
+    do: %{tls_expires_at: DateTime.truncate(not_after, :second)}
 
-        false
+  defp expired_at(_result), do: %{}
+
+  defp renewed?(%{tls_status: :pending}, _expires_at), do: false
+  defp renewed?(%{tls_expires_at: nil}, _expires_at), do: false
+
+  defp renewed?(domain, expires_at) do
+    if DateTime.compare(expires_at, domain.tls_expires_at) == :gt do
+      Logger.info("Renewed TLS for #{domain.fqdn} (expires #{DateTime.to_date(expires_at)})")
+      true
+    else
+      false
     end
   end
 
-  defp moved_forward?(nil, _new), do: true
-  defp moved_forward?(previous, new), do: DateTime.compare(new, previous) == :gt
+  defp update(domain, attrs) do
+    case Networking.update_domain(domain, attrs) do
+      {:ok, _domain} ->
+        :ok
+
+      {:error, changeset} ->
+        Logger.error(
+          "CertManager: could not record #{domain.fqdn}'s certificate: " <>
+            inspect(changeset.errors)
+        )
+
+        :error
+    end
+  end
 end

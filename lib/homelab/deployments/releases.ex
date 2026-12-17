@@ -299,8 +299,15 @@ defmodule Homelab.Deployments.Releases do
   `error_message` carries the rest. A dedicated status would ripple through every
   list of statuses for a state that behaves identically in all of them.
 
-  The lease is cleared so the reconciler does not resume what an operator just
-  abandoned.
+  ## The lease
+
+  A lease that has run out belongs to a runner that is gone, and is cleared. A live
+  one is left alone: its runner is inside a step that cannot be interrupted, and
+  clearing the lease under it is what would let the deployment's next release
+  (`deployment_leased_elsewhere?/2`) or a resumed runner start on top of that step.
+  That runner finishes the step it is in, starts no other, and hands the lease back
+  (`ReleaseRunner`'s stand-down). Either way the reconciler does not resume the
+  release, since `:failed` is terminal.
   """
   @abandon_note "Abandoned by an operator. Nothing was stopped, removed or deleted: " <>
                   "no container, no volume, no directory, no secret. Any half-finished work " <>
@@ -313,11 +320,22 @@ defmodule Homelab.Deployments.Releases do
         _ -> @abandon_note
       end
 
-    transition_release(release, :failed, Release.active_statuses(),
-      error: note,
-      lease_owner: nil,
-      lease_expires_at: nil
-    )
+    case transition_release(release, :failed, Release.active_statuses(), error: note) do
+      {:ok, abandoned} -> {:ok, clear_expired_lease(abandoned)}
+      {:noop, _} = noop -> noop
+    end
+  end
+
+  defp clear_expired_lease(%Release{id: id} = release) do
+    now = utc_now()
+
+    {count, _} =
+      Release
+      |> where([r], r.id == ^id)
+      |> where([r], is_nil(r.lease_expires_at) or r.lease_expires_at <= ^now)
+      |> Repo.update_all(set: [lease_owner: nil, lease_expires_at: nil, updated_at: naive_now()])
+
+    if count == 1, do: get_release!(id), else: release
   end
 
   @doc "The exact wording an abandoned release records — the UI's confirmation quotes it."
