@@ -21,7 +21,9 @@ defmodule Homelab.Deployments.ReleaseRunner do
       just between steps — a step is not interruptible and can run far longer
       than the TTL, so a HEARTBEAT renews it while the handler works (see
       `with_lease_heartbeat/3`). The same heartbeat wraps the whole
-      COMPENSATION walk, which can outlast the TTL just as easily.
+      COMPENSATION walk, which can outlast the TTL just as easily. A runner that
+      can no longer hold the lease stops the step it is in rather than run on
+      without it.
     * On resume the runner first reclaims any step left `:running` by a crashed
       node back to `:pending` so it re-runs from scratch — which is safe because
       handlers are required to be idempotent.
@@ -276,6 +278,9 @@ defmodule Homelab.Deployments.ReleaseRunner do
           release.deployment_id
         )
 
+      {:lease_lost, holder} ->
+        lost_lease(release.id, owner, holder)
+
       {:error, reason} ->
         Logger.error(
           "[release] #{release.id} could not give its stack back: #{format_error(reason)}"
@@ -326,6 +331,7 @@ defmodule Homelab.Deployments.ReleaseRunner do
             case run_step(step, build_ctx(release), release_id, owner) do
               :ok -> loop(release_id, owner)
               {:error, reason} -> rollback(release_id, owner, reason)
+              {:lease_lost, holder} -> lost_lease(release_id, owner, holder)
             end
         end
     end
@@ -400,7 +406,33 @@ defmodule Homelab.Deployments.ReleaseRunner do
 
       {:error, reason} ->
         fail_step(step, ctx, reason, format_error(reason))
+
+      {:lease_lost, _holder} = lost ->
+        lost
     end
+  end
+
+  # The step was stopped because another runner holds the lease, and that runner owns
+  # the release now: it re-runs the step, and settles or rolls back the release. So this
+  # runner records nothing and only says, loudly, that it was pushed out of a step.
+  defp lost_lease(release_id, owner, holder) do
+    Logger.error(
+      "[release] #{release_id} lost its lease to #{inspect(holder)} while a step was " <>
+        "running; the step was stopped and #{owner} stands down"
+    )
+
+    release = Releases.get_release(release_id)
+
+    activity(
+      :error,
+      "deploy",
+      "#{release_label(release)} release lost its lease while a step was running; " <>
+        "that step was stopped and the release left to the lease's holder " <>
+        "(#{inspect(holder)})",
+      release && release.deployment_id
+    )
+
+    {:cancel, {:lease_lost, holder}}
   end
 
   defp fail_step(step, ctx, reason, message) do
@@ -419,7 +451,8 @@ defmodule Homelab.Deployments.ReleaseRunner do
 
   # --- Lease heartbeat ------------------------------------------------------
 
-  # Holds the lease for as long as `fun` runs.
+  # Holds the lease for as long as `fun` runs, and stops `fun` once the lease can no
+  # longer be held.
   #
   # The lease used to be refreshed only BETWEEN steps, which silently assumed
   # every step finishes inside the 120s TTL. A backup of GitLab's data dir copies
@@ -439,31 +472,176 @@ defmodule Homelab.Deployments.ReleaseRunner do
   # directory`, rolling the whole adoption back. Renewing while the step runs is
   # what makes a long step safe; nothing downstream had to become concurrency-proof.
   #
-  # A lost lease is NOT escalated here. The step is already running and cannot be
-  # un-run, and the transitions that follow it are compare-and-set, so the loser
-  # no-ops rather than corrupting state. Logging it keeps the cause visible.
+  # The same corruption follows from a lease that lapses for any other reason, so a
+  # runner never carries on inside a step once it cannot show the lease is still its
+  # own. That is why `fun` runs in a process of its own: a step cannot be interrupted
+  # from inside, and stopping it the way a crashed node would is the only stop there is.
+  # Handlers are already required to survive that, since `reclaim_running_steps/1`
+  # re-runs a step a crash left behind.
   #
-  # The beat runs in its own process, so it carries the caller chain across explicitly.
-  # `$callers` is what `Ecto.Adapters.SQL.Sandbox` resolves connection ownership through,
-  # and `spawn_monitor` propagates nothing: without this the beat's `renew_lease/3` has no
-  # owner to borrow in a test, raises `DBConnection.OwnershipError` on its FIRST beat, and
-  # dies where nothing is watching — so the lease lapses and the test proves the
-  # un-heartbeated path while reporting green. In production it is inert.
+  # What the runner gets back when the lease fails, instead of `fun`'s result:
+  #
+  #   * `{:lease_lost, holder}` — the lease is no longer this owner's: another runner
+  #     holds it, and has already put the step back to run it itself. The step is
+  #     stopped and NOTHING is written for it: a `:failed` here would land on the
+  #     holder's run of the step, and compensating would undo the holder's work.
+  #   * `{:error, {:lease_renewal_failed, message}}` — renewals kept failing (a pool
+  #     timeout, a dropped connection) until the lease was about to run out. One failed
+  #     beat is retried on the next, since the beat runs at a third of the TTL; the step
+  #     is stopped once no renewal could land before the expiry. The lease is still this
+  #     owner's, so the step fails and the release rolls back as for any failure.
+  #   * `{:error, {:lease_heartbeat_down, reason}}` — the beat process itself went down.
+  #     Nothing renews the lease after that, so the same applies.
+  #
+  # The beat and the step run in their own processes, so each carries the caller's
+  # process-scoped state across explicitly. `$callers` is what `Ecto.Adapters.SQL.Sandbox`
+  # and Mox resolve ownership through, and `spawn_monitor` propagates nothing: without
+  # it the beat's `renew_lease/3` has no connection owner to borrow in a test, raises
+  # `DBConnection.OwnershipError` on its FIRST beat, and the test proves the
+  # un-heartbeated path while reporting green. The step also gets the caller's
+  # `:docker_client`, which `Homelab.Docker.Client` resolves from the calling process
+  # before the configured client. In production both are inert.
   defp with_lease_heartbeat(release_id, owner, fun) do
     callers = [self() | Process.get(:"$callers", [])]
+    renewing_at = now_ms()
 
-    {pid, ref} =
-      spawn_monitor(fn ->
-        Process.put(:"$callers", callers)
-        heartbeat_loop(release_id, owner)
-      end)
+    case Releases.renew_lease(release_id, owner, lease_ttl_seconds()) do
+      :lost ->
+        {:lease_lost, lease_holder(release_id)}
 
-    try do
-      fun.()
-    after
-      stop_heartbeat(pid, ref)
+      :ok ->
+        beat = %{
+          release_id: release_id,
+          owner: owner,
+          runner: self(),
+          deadline: lease_deadline(renewing_at)
+        }
+
+        {beat_pid, beat_ref} =
+          spawn_monitor(fn ->
+            Process.put(:"$callers", callers)
+            heartbeat_loop(Map.put(beat, :runner_ref, Process.monitor(beat.runner)))
+          end)
+
+        {step_pid, step_ref, tag} = start_step(fun, callers)
+
+        await_step(%{
+          release_id: release_id,
+          beat_pid: beat_pid,
+          beat_ref: beat_ref,
+          step_pid: step_pid,
+          step_ref: step_ref,
+          tag: tag
+        })
     end
   end
+
+  # Linked so a runner that dies takes its step with it rather than leaving it running
+  # under a lease nobody renews. The step reports how `fun` ended instead of crashing, so
+  # the link never carries a step failure back to the runner.
+  defp start_step(fun, callers) do
+    runner = self()
+    tag = make_ref()
+    docker_client = Process.get(:docker_client)
+
+    step_pid =
+      spawn_link(fn ->
+        Process.put(:"$callers", callers)
+        if docker_client, do: Process.put(:docker_client, docker_client)
+
+        outcome =
+          try do
+            {:returned, fun.()}
+          catch
+            kind, reason -> {:raised, kind, reason, __STACKTRACE__}
+          end
+
+        send(runner, {tag, outcome})
+      end)
+
+    {step_pid, Process.monitor(step_pid), tag}
+  end
+
+  defp await_step(%{tag: tag, beat_pid: beat_pid, beat_ref: beat_ref} = run) do
+    receive do
+      {^tag, outcome} ->
+        stop_heartbeat(beat_pid, beat_ref)
+        await_down(run.step_pid, run.step_ref)
+        step_outcome(outcome)
+
+      {:lease_failed, ^beat_pid, reason} ->
+        Process.demonitor(beat_ref, [:flush])
+        lease_failed(run, reason)
+
+      {:DOWN, ^beat_ref, :process, ^beat_pid, reason} ->
+        lease_failed(run, {:lease_heartbeat_down, reason})
+    end
+  end
+
+  # A step that raised raises again here, in the runner, so the rescue around the
+  # dispatch and the compensation walk see exactly what they would have if it ran inline.
+  defp step_outcome({:returned, result}), do: result
+
+  defp step_outcome({:raised, kind, reason, stacktrace}),
+    do: :erlang.raise(kind, reason, stacktrace)
+
+  defp lease_failed(run, reason) do
+    stop_step(run.step_pid, run.step_ref)
+
+    case {reason, finished_step(run.tag)} do
+      {{:lease_lost, holder}, _finished} ->
+        {:lease_lost, holder}
+
+      # The step had already returned when the beat gave up. The lease is still this
+      # owner's, since the beat gives up before it runs out, so the result stands; the
+      # next step boundary takes the lease afresh.
+      {_reason, {:ok, outcome}} ->
+        step_outcome(outcome)
+
+      {reason, :none} ->
+        Logger.error(
+          "[release] #{run.release_id} stopped the step in flight: #{format_error(reason)}"
+        )
+
+        {:error, reason}
+    end
+  end
+
+  defp finished_step(tag) do
+    receive do
+      {^tag, outcome} -> {:ok, outcome}
+    after
+      0 -> :none
+    end
+  end
+
+  # The kill is what stops a step that cannot be asked to stop. Unlinked first, so the
+  # `:killed` exit does not travel back over the link to the runner.
+  defp stop_step(pid, ref) do
+    Process.unlink(pid)
+    Process.exit(pid, :kill)
+    await_down(pid, ref)
+  end
+
+  defp await_down(pid, ref) do
+    receive do
+      {:DOWN, ^ref, :process, ^pid, _reason} -> :ok
+    end
+  end
+
+  defp lease_holder(release_id) do
+    case Releases.get_release(release_id) do
+      %Release{lease_owner: holder} -> holder
+      nil -> nil
+    end
+  end
+
+  # The last moment a renewal can be relied on to land before the lease runs out.
+  # `renew_lease/3` writes `utc_now() + ttl` with `utc_now()` truncated to the second, so
+  # the expiry it wrote can fall up to a second before `renewing_at + ttl`.
+  defp lease_deadline(renewing_at), do: renewing_at + lease_ttl_seconds() * 1_000 - 1_000
+
+  defp now_ms, do: System.monotonic_time(:millisecond)
 
   # Asks the beat to finish and waits for it, rather than killing it outright.
   #
@@ -474,8 +652,10 @@ defmodule Homelab.Deployments.ReleaseRunner do
   # between beats, so `:stop` is answered as soon as the beat in flight (if any) finishes.
   #
   # The kill stays as the backstop for a beat wedged on a database that is not answering:
-  # a lost lease is not worth stalling the runner over, and by this point the step it was
-  # protecting is done.
+  # by this point the step it was protecting is done.
+  #
+  # A `{:lease_failed, _, _}` the beat sent before it saw `:stop` is dropped with it: the
+  # step it was about has already returned.
   defp stop_heartbeat(pid, ref) do
     send(pid, :stop)
 
@@ -486,27 +666,56 @@ defmodule Homelab.Deployments.ReleaseRunner do
         Process.demonitor(ref, [:flush])
         Process.exit(pid, :kill)
     end
+
+    receive do
+      {:lease_failed, ^pid, _reason} -> :ok
+    after
+      0 -> :ok
+    end
   end
 
-  # `receive`, not `Process.sleep/1`, so the wait between beats is interruptible.
-  defp heartbeat_loop(release_id, owner) do
+  # `receive`, not `Process.sleep/1`, so the wait between beats is interruptible. The
+  # runner is watched as well, so a runner that dies does not leave its beat holding the
+  # release open for good.
+  defp heartbeat_loop(%{runner: runner, runner_ref: runner_ref} = beat) do
     receive do
       :stop -> :ok
+      {:DOWN, ^runner_ref, :process, ^runner, _reason} -> :ok
     after
-      heartbeat_ms() -> beat(release_id, owner)
+      heartbeat_ms() -> beat(beat)
     end
   end
 
-  defp beat(release_id, owner) do
-    case Releases.renew_lease(release_id, owner, lease_ttl_seconds()) do
+  defp beat(beat) do
+    renewing_at = now_ms()
+
+    case renew(beat) do
       :ok ->
-        heartbeat_loop(release_id, owner)
+        heartbeat_loop(%{beat | deadline: lease_deadline(renewing_at)})
 
       :lost ->
-        Logger.warning(
-          "[release] #{release_id} lost its lease while a step was running (owner #{owner})"
-        )
+        send(beat.runner, {:lease_failed, self(), {:lease_lost, lease_holder(beat.release_id)}})
+
+      {:failed, message} ->
+        if now_ms() + heartbeat_ms() >= beat.deadline do
+          send(beat.runner, {:lease_failed, self(), {:lease_renewal_failed, message}})
+        else
+          Logger.warning(
+            "[release] #{beat.release_id} could not renew its lease (#{message}); " <>
+              "retrying on the next beat, before the lease runs out"
+          )
+
+          heartbeat_loop(beat)
+        end
     end
+  end
+
+  # A renewal the database refuses — a pool or queue timeout, a dropped connection — is
+  # a renewal that did not happen, and `beat/1` decides whether there is time for another.
+  defp renew(beat) do
+    Releases.renew_lease(beat.release_id, beat.owner, lease_ttl_seconds())
+  rescue
+    e -> {:failed, Exception.message(e)}
   end
 
   defp heartbeat_ms do
@@ -521,10 +730,23 @@ defmodule Homelab.Deployments.ReleaseRunner do
 
   # --- Rollback / compensation ----------------------------------------------
 
+  # A release settled while its step was in flight — abandoned by an operator, or
+  # superseded by a newer save — is stood down rather than rolled back when that step
+  # fails, the same as `loop/2` does when it succeeds. Abandoning promises that nothing
+  # this release did is undone, and a successor converges over a superseded release's
+  # work; compensating would break both.
   defp rollback(release_id, owner, reason) do
+    release = Releases.get_release(release_id)
+
+    if Release.terminal?(release),
+      do: stand_down(release, owner),
+      else: roll_back(release, owner, reason)
+  end
+
+  defp roll_back(release, owner, reason) do
+    release_id = release.id
     Logger.warning("[release] #{release_id} failed (#{format_error(reason)}); rolling back")
 
-    release = Releases.get_release(release_id)
     _ = Releases.acquire_lease(release, owner, lease_ttl_seconds())
 
     case Releases.transition_release(release, :rolling_back, [:planning, :provisioning],
@@ -566,12 +788,15 @@ defmodule Homelab.Deployments.ReleaseRunner do
     #
     # Wrapped around the walk rather than around each `handler.compensate/2`, because
     # the gap being closed is the elapsed time of the walk, and the transitions BETWEEN
-    # steps are inside it too. Same non-escalation rule as the forward path: a lost
-    # lease is logged, not raised — compensation that is already running cannot be
-    # un-run, and the loser's CAS transitions no-op.
+    # steps are inside it too. Same rules as the forward path: a walk whose lease cannot
+    # be renewed is stopped and the rollback settles as failed, and a walk whose lease
+    # another runner holds is stopped and left to that runner.
     walk = fn -> compensate_all(Releases.completed_steps_desc(release), ctx) end
 
     case with_lease_heartbeat(release_id, owner, walk) do
+      {:lease_lost, holder} ->
+        lost_lease(release_id, owner, holder)
+
       :ok ->
         release = Releases.get_release(release_id)
 
