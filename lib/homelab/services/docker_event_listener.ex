@@ -155,10 +155,12 @@ defmodule Homelab.Services.DockerEventListener do
     attrs = get_in(event, ["Actor", "Attributes"]) || %{}
     deployment_id_str = attrs["homelab.deployment_id"]
 
+    container_id = get_in(event, ["Actor", "ID"])
+
     if deployment_id_str do
       case Integer.parse(deployment_id_str) do
         {deployment_id, _} ->
-          process_container_event(action, deployment_id, attrs)
+          process_container_event(action, deployment_id, container_id, attrs)
 
         :error ->
           :ok
@@ -168,15 +170,35 @@ defmodule Homelab.Services.DockerEventListener do
 
   defp handle_docker_event(_event), do: :ok
 
-  defp process_container_event(action, deployment_id, attrs) do
+  defp process_container_event(action, deployment_id, container_id, attrs) do
     case Deployments.get_deployment(deployment_id) do
       {:ok, deployment} ->
-        apply_event(action, deployment, attrs)
+        if from_deployments_container?(deployment, container_id, attrs),
+          do: apply_event(action, deployment, attrs),
+          else: :ok
 
       {:error, :not_found} ->
         :ok
     end
   end
+
+  # More than one container carries a deployment's label while it is being replaced:
+  # DockerEngine keeps the previous container, stopped, until the new one is proven, and
+  # removes the new one if it is not. Once the row names a container, only that
+  # container's events describe the deployment. The previous one's stop is the
+  # deployment going down; a rejected replacement's removal is not.
+  #
+  # On Swarm the row names the SERVICE, and the event comes from one of its task
+  # containers, which the daemon labels with `com.docker.swarm.service.id`.
+  #
+  # A row that names no container yet (a first deploy, an adoption before its cutover)
+  # takes events from any container with its label, as it always has: its container's
+  # id is not recorded until the deploy returns.
+  defp from_deployments_container?(%{external_id: nil}, _container_id, _attrs), do: true
+  defp from_deployments_container?(%{external_id: id}, id, _attrs), do: true
+
+  defp from_deployments_container?(%{external_id: id}, _container_id, attrs),
+    do: attrs["com.docker.swarm.service.id"] == id
 
   # A bare start no longer means "running". The container exists but is not yet
   # verified ready, so it stays inaccessible (:deploying). Readiness is signalled
