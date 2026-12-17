@@ -168,7 +168,7 @@ With no token anywhere, the app logs that it cannot provision Traefik and carrie
 
 Let's Encrypt also needs an address to register the account with. Set it as the **ACME email** in Settings → DNS & Domains → TLS certificates. Until it is set, no certificate is requested; see [Before the certificate exists](#before-the-certificate-exists).
 
-An install whose Traefik already holds a Let's Encrypt account (one set up before this setting existed, usually registered as `admin@<base domain>`) has that account's address adopted as the ACME email the first time the app provisions Traefik, so its certificates keep renewing. The adoption is logged and shown on the activity feed. Traefik keeps using a stored account under the address it registered with, so changing the setting later changes the address Traefik is given but not the one on that account. If `acme.json` exists but cannot be read or parsed, provisioning Traefik fails with an `acme_account_unreadable` or `acme_account_unparseable` error (`acme_account_email_invalid` when the account's address is not one the setting accepts) and the running proxy is left as it is.
+An install whose Traefik already holds a Let's Encrypt account (one set up before this setting existed, usually registered as `admin@<base domain>`) has that account's address adopted as the ACME email the first time the app provisions Traefik, so its certificates keep renewing. The adoption is logged and shown on the activity feed. Traefik keeps using a stored account under the address it registered with, so changing the setting later changes the address Traefik is given but not the one on that account. If `acme.json` exists but cannot be read or parsed, provisioning Traefik fails with an `acme_account_unreadable` or `acme_account_unparseable` error (`acme_account_email_invalid` when the account's address is not one the setting accepts) and the running proxy is left as it is. The Domains page names that error in place of the on-hold notice; setting the ACME email skips the read.
 
 Point a wildcard `A` record at the host:
 
@@ -183,14 +183,16 @@ A domain bought this morning can be most of a day from resolving, and the box ha
 
 | State | What the proxy does |
 |---|---|
-| No ACME email set, and no existing account to adopt one from | Traefik gets **no ACME email or challenge** and **no redirect**, and the Domains page says certificates are on hold. Set the address Let's Encrypt registers the account with in Settings → DNS & Domains → TLS certificates. There is no default address. |
+| No ACME email set, and no existing account to adopt one from | Traefik runs with **no ACME resolver**, so no Let's Encrypt account is registered, and **no redirect**, and the Domains page says certificates are on hold. Set the address Let's Encrypt registers the account with in Settings → DNS & Domains → TLS certificates. There is no default address. |
 | Base domain does not resolve yet | Traefik runs with **no ACME resolver** and **no redirect**. The UI answers on plain HTTP. |
 | Domain resolves, certificate not issued yet | ACME starts. Still no redirect — HTTP keeps working, HTTPS starts working the moment the certificate lands. |
 | A real certificate is confirmed | The HTTP→HTTPS redirect switches on, permanently. |
 
-The gate on the first row is about **Let's Encrypt's rate limits**, which is the part that actually costs you a day. LE caps *failed* validations at 5 per hour per hostname. A box left overnight against a domain that isn't delegated yet burns that budget on attempts that could never have worked, and is then still locked out for hours after DNS is finally ready. Holding ACME back until the name resolves is what makes it converge promptly instead.
+The gate on the second row is about **Let's Encrypt's rate limits**, which is the part that actually costs you a day. LE caps *failed* validations at 5 per hour per hostname. A box left overnight against a domain that isn't delegated yet burns that budget on attempts that could never have worked, and is then still locked out for hours after DNS is finally ready. Holding ACME back until the name resolves is what makes it converge promptly instead.
 
 The check is "does this name resolve at all", not "does it resolve to this host" — behind NAT the public record points at your router's WAN address while the container holds an RFC1918 one, and the stricter test would never pass. It also fails open: a resolver timeout or a SERVFAIL is treated as ready, because a false negative here costs you TLS permanently to avoid a transient rate-limit.
+
+While ACME is held back, for either reason, Traefik gets none of the resolver's flags, its storage included. Traefik registers a Let's Encrypt account for any resolver it is given, before it checks for a challenge and with an empty contact when it has no email, and every routed deployment names the resolver. A running Traefik that has the resolver without an email is recreated without it; one that already has a full resolver is left running when the domain stops resolving. A Traefik created while ACME is held back does not serve the certificates stored in `/letsencrypt` until the resolver is back.
 
 The flip to enforced HTTPS is decided by an actual TLS handshake against your domain, not by the proxy's own opinion — Traefik reports a route as healthy while serving its built-in self-signed cert, which is exactly the state this is trying to distinguish.
 

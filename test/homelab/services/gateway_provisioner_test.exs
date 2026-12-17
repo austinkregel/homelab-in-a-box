@@ -44,7 +44,7 @@ defmodule Homelab.Services.GatewayProvisionerTest do
   # `ensure_traefik/0` is a `with` with no `else`, so it returns whatever any clause
   # returned. A shape like this one matches no two-element `{:error, _}`, and a `cond`
   # that classified only the expected shapes would fall through to a silent `:ok` —
-  # while still storing the value in `state.last`, so the `result == prev`
+  # while still storing the value as the last result, so the `result == prev`
   # short-circuit would keep every later tick silent too. A service whose whole job is
   # announcing state transitions would go permanently mute on exactly the failure
   # class nothing else names.
