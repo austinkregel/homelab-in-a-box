@@ -1149,4 +1149,167 @@ defmodule HomelabWeb.DesignComponents do
     </svg>
     """
   end
+
+  # ---------------------------------------------------------------------------
+  # Flows
+  # ---------------------------------------------------------------------------
+
+  @doc """
+  The numbered steps of a flow the person moves through in order, such as first-run setup or
+  the New deployment wizard: what is done, where they are, and what is left.
+
+  Steps before `current` are done and carry a check; the current step is filled and carries
+  `aria-current="step"`; the rest wait. Between every two steps is a rule, primary when the step
+  before it is done. `compact` names only the current step, for a narrow column such as setup's;
+  below 640px every stepper is compact. Steps are not links: the way back is the page's Back
+  button. There is no failed state; an error belongs in the step's content, as a `notice`.
+
+  ## Examples
+
+      <.stepper id="setup-steps" label="Setup steps" current={2} compact
+        steps={["Instance", "Authentication", "Infrastructure", "First space", "Done"]} />
+  """
+  attr :id, :string, default: nil
+  attr :label, :string, required: true, doc: "accessible name of the list, naming the flow"
+  attr :steps, :list, required: true, doc: "each step's label, in order"
+  attr :current, :integer, required: true, doc: "the current step, counted from 1"
+  attr :compact, :boolean, default: false, doc: "names only the current step"
+
+  def stepper(assigns) do
+    count = length(assigns.steps)
+
+    unless assigns.current in 1..count//1 do
+      raise ArgumentError,
+            "stepper #{inspect(assigns.id)}: current #{inspect(assigns.current)} is not one of " <>
+              "its #{count} steps"
+    end
+
+    ~H"""
+    <ol
+      id={@id}
+      class={["hl-stepper", @compact && "hl-stepper-compact"]}
+      aria-label={@label}
+    >
+      <%= for {label, n} <- Enum.with_index(@steps, 1) do %>
+        <li
+          :if={n > 1}
+          class={["hl-stepper-rule", n - 1 < @current && "hl-stepper-done"]}
+          aria-hidden="true"
+        >
+        </li>
+        <li
+          class={["hl-stepper-step", n < @current && "hl-stepper-done"]}
+          aria-current={n == @current && "step"}
+        >
+          <span class="hl-stepper-mark">
+            <.icon :if={n < @current} name="hero-check" class="hl-icon size-4" />
+            {if n >= @current, do: n}
+          </span>
+          <span class="hl-stepper-label">{label}</span>
+        </li>
+      <% end %>
+    </ol>
+    """
+  end
+
+  @doc """
+  A screen with no sidebar, for screens that run before there is an app to navigate: break-glass
+  sign-in and first-run setup. The mark and the product name sit above one centred column.
+
+  `card` is a narrow card for one short form: the title and the body share the card's padded
+  stack, and the form's button goes in the body. `flow` is a wide column for one step of a flow:
+  the compact `stepper`, the title, the step's cards as the body, then the actions with Back on
+  the left and the forward button on the right; a lone button sits on the right. A card has no
+  stepper and no actions.
+
+  ## Examples
+
+      <.auth_page id="setup" variant="flow" context="Initial setup">
+        <:stepper>
+          <.stepper id="setup-steps" label="Setup steps" steps={@steps} current={1} compact />
+        </:stepper>
+        <:title>Configure your Homelab instance</:title>
+        <section class="hl-card"><div class="hl-auth-body">...</div></section>
+        <:actions>
+          <button type="submit" class="hl-btn hl-btn-primary hl-btn-lifted">Next</button>
+        </:actions>
+      </.auth_page>
+
+      <.auth_page id="break-glass" variant="card">
+        <:title subtitle="Emergency access for when OIDC is unavailable.">
+          Break-glass sign in
+        </:title>
+        <label class="hl-field">Break-glass token<input class="hl-input hl-mono" ... /></label>
+        <button type="submit" class="hl-btn hl-btn-primary hl-btn-lifted">Sign in</button>
+      </.auth_page>
+  """
+  attr :id, :string, required: true, doc: "the page; the title is `<id>-title`"
+  attr :variant, :string, required: true, values: ~w(card flow)
+
+  attr :context, :string,
+    default: nil,
+    doc: "subtle text after the product name, such as \"Initial setup\""
+
+  attr :rest, :global
+
+  slot :stepper, doc: "flow only: the flow's compact `stepper`"
+
+  slot :title, required: true, doc: "the page's h1" do
+    attr :subtitle, :string, doc: "one line under the title"
+  end
+
+  slot :inner_block,
+    required: true,
+    doc: "the body: in a card, the fields and the button; in a flow, the step's cards"
+
+  slot :actions, doc: "flow only: Back, then the forward button"
+
+  def auth_page(assigns) do
+    if assigns.variant == "card" and (assigns.stepper != [] or assigns.actions != []) do
+      raise ArgumentError,
+            "auth_page #{assigns.id}: a card has no stepper or actions; its button goes in the body"
+    end
+
+    assigns = assign(assigns, :subtitle, Enum.find_value(assigns.title, & &1[:subtitle]))
+
+    ~H"""
+    <div id={@id} class="hl-auth min-h-screen" {@rest}>
+      <div class="hl-auth-brand">
+        <.logo_mark size={32} /><span>Homelab-in-a-box</span><span
+          :if={@context}
+          class="hl-subtle"
+        >{@context}</span>
+      </div>
+      <section
+        :if={@variant == "card"}
+        class="hl-card hl-auth-card"
+        aria-labelledby={"#{@id}-title"}
+      >
+        <div class="hl-auth-body">
+          <.auth_title id={"#{@id}-title"} title={@title} subtitle={@subtitle} />
+          {render_slot(@inner_block)}
+        </div>
+      </section>
+      <div :if={@variant == "flow"} class="hl-auth-flow">
+        {render_slot(@stepper)}
+        <.auth_title id={"#{@id}-title"} title={@title} subtitle={@subtitle} />
+        {render_slot(@inner_block)}
+        <div :if={@actions != []} class="hl-auth-actions">{render_slot(@actions)}</div>
+      </div>
+    </div>
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :title, :list, required: true
+  attr :subtitle, :string, default: nil
+
+  defp auth_title(assigns) do
+    ~H"""
+    <header class="hl-auth-title">
+      <h1 id={@id}>{render_slot(@title)}</h1>
+      <p :if={@subtitle}>{@subtitle}</p>
+    </header>
+    """
+  end
 end

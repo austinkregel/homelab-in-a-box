@@ -190,6 +190,9 @@ h1,h2,h3,p{margin:0}
 .hl-setting-help{margin-top:2px;font-size:13px;line-height:20px;color:var(--ink-subtle)}
 .hl-setting-control{display:flex;flex-direction:column;align-items:flex-end;gap:6px}
 .hl-setting-control .hl-input{max-width:300px}
+/* An input with its own button: one line, the button never drops below. */
+.hl-setting-control .hl-row{flex-wrap:nowrap;width:100%;max-width:300px}
+.hl-setting-control .hl-row .hl-input{flex:1;min-width:0}
 .hl-setting-note{font-size:12px;line-height:16px;color:var(--ink-subtle);text-align:right}
 
 /* Toggle switch. */
@@ -257,3 +260,30 @@ h1,h2,h3,p{margin:0}
 .hl-log-time{flex:none;color:var(--ink-faint);user-select:none}
 .hl-log-stream{flex:none;width:3ch;color:var(--warning-text);user-select:none}
 .hl-log-text{flex:1;min-width:0;white-space:pre-wrap;overflow-wrap:anywhere}
+
+/* Stepper: the numbered steps of a flow, in order. A done step carries a check, the current step is filled, the rest wait. */
+.hl-stepper{margin:0;padding:0;list-style:none;display:flex;align-items:center;gap:var(--space-3)}
+.hl-stepper-step{display:flex;align-items:center;gap:var(--space-2);flex:none;font-size:14px;line-height:20px;font-weight:500;color:var(--ink-faint);white-space:nowrap}
+.hl-stepper-mark{display:flex;align-items:center;justify-content:center;flex:none;width:28px;height:28px;border-radius:var(--radius-full);background:var(--base-300);font-size:12px;line-height:16px;font-weight:700}
+.hl-stepper-done{color:var(--ink-muted)}
+.hl-stepper-done .hl-stepper-mark{background:var(--primary-soft);color:var(--primary-text)}
+.hl-stepper-step[aria-current=step]{color:var(--ink);font-weight:600}
+.hl-stepper-step[aria-current=step] .hl-stepper-mark{background:var(--primary);color:var(--primary-content);box-shadow:var(--shadow-action)}
+.hl-stepper-rule{flex:1;min-width:var(--space-4);height:1px;background:var(--line)}
+.hl-stepper-rule.hl-stepper-done{background:var(--primary)}
+.hl-stepper-compact .hl-stepper-step:not([aria-current=step]) .hl-stepper-label{display:none}
+@media (max-width:640px){.hl-stepper-step:not([aria-current=step]) .hl-stepper-label{display:none}}
+
+/* AuthPage: a screen with no sidebar, for signing in and first-run setup. The mark and name sit above one centred column. */
+.hl-auth{box-sizing:border-box;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:var(--space-6);padding:var(--space-8) var(--space-4);background:var(--base-200);color:var(--ink);font-family:var(--font-sans)}
+.hl-auth-brand{display:flex;align-items:center;gap:var(--space-3);font-size:16px;line-height:24px;font-weight:700}
+.hl-auth-brand .hl-subtle{font-weight:400}
+.hl-auth-card{width:100%;max-width:352px}
+.hl-auth-flow{width:100%;max-width:576px;display:flex;flex-direction:column;gap:var(--space-6)}
+.hl-auth-body{display:flex;flex-direction:column;gap:var(--space-4);padding:var(--space-6)}
+.hl-auth h1{font-size:20px;line-height:28px;font-weight:700;letter-spacing:-.01em}
+.hl-auth-title p{margin-top:var(--space-1);color:var(--ink-muted)}
+.hl-auth-actions{display:flex;align-items:center;justify-content:space-between;gap:var(--space-3)}
+.hl-auth-actions>:only-child{margin-left:auto}
+.hl-auth .hl-btn{text-decoration:none}
+.hl-auth-body>.hl-btn{justify-content:center}
