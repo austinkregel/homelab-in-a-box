@@ -74,16 +74,20 @@ defmodule HomelabWeb.DesignComponents do
   The bar above an object's pages: crumbs from the section to the object, its state, then the
   tabs for its pages.
 
-  The object's name is the last crumb (`title`); its status pill follows it. Every crumb and
-  every tab is a `<.link>`, so each takes `navigate`, `patch` or `href`. The current tab carries
+  The object's name is the last crumb (`title`); its status pill follows it. Every tab is a
+  `<.link>`, so each takes `navigate`, `patch` or `href`. The current tab carries
   `aria-current="page"`. Render it in the `context` slot of `Layouts.app`, which places it
   above the page column.
+
+  A crumb is a `<.link>` too, unless its `navigate`, `patch` or `href` is `false` or `nil`:
+  then it is the same words as plain text, for a viewer who may not open that page. A crumb
+  must give one of the three, so a misspelt one raises instead of quietly losing its link.
 
   ## Examples
 
       <.context_bar id="deployment-context" title="linuxserver/plex">
         <:crumb navigate={~p"/apps"}>Apps</:crumb>
-        <:crumb navigate={~p"/spaces/\#{@space.id}"}>Media</:crumb>
+        <:crumb navigate={@admin? && ~p"/spaces/\#{@space.id}"}>Media</:crumb>
         <:status><.pill tone="success">Running</.pill></:status>
         <:tab patch={~p"/deployments/\#{@id}"} current={@tab == "overview"}>Overview</:tab>
         <:tab patch={~p"/deployments/\#{@id}?tab=logs"} current={@tab == "logs"}>Logs</:tab>
@@ -96,8 +100,8 @@ defmodule HomelabWeb.DesignComponents do
   slot :crumb,
     validate_attrs: false,
     doc:
-      "a link from the section down to the object, in order; takes `navigate`, `patch` or " <>
-        "`href` and any other link attribute"
+      "a step from the section down to the object, in order; takes `navigate`, `patch` or " <>
+        "`href` (`false` or `nil` for text that is not a link) and any other link attribute"
 
   slot :status, doc: "the object's status pill, after its name"
 
@@ -112,7 +116,11 @@ defmodule HomelabWeb.DesignComponents do
     <div id={@id} class="hl-context">
       <div class="hl-crumbs">
         <%= for crumb <- @crumb do %>
-          <.link {assigns_to_attributes(crumb)}>{render_slot(crumb)}</.link>
+          <%= if crumb_link?(crumb) do %>
+            <.link {assigns_to_attributes(crumb)}>{render_slot(crumb)}</.link>
+          <% else %>
+            <span {assigns_to_attributes(crumb, crumb_destinations())}>{render_slot(crumb)}</span>
+          <% end %>
           <span class="hl-crumb-sep">/</span>
         <% end %>
         <strong>{@title}</strong>
@@ -130,6 +138,19 @@ defmodule HomelabWeb.DesignComponents do
       </nav>
     </div>
     """
+  end
+
+  defp crumb_destinations, do: [:navigate, :patch, :href]
+
+  defp crumb_link?(crumb) do
+    case Map.take(crumb, crumb_destinations()) do
+      destinations when map_size(destinations) == 0 ->
+        raise ArgumentError,
+              "a context_bar crumb needs navigate, patch or href (false or nil for text)"
+
+      destinations ->
+        Enum.any?(destinations, fn {_attr, to} -> to not in [nil, false] end)
+    end
   end
 
   @doc """
