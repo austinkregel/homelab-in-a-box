@@ -43,39 +43,316 @@ defmodule Homelab.Orchestrators.DockerEngine do
     # attached, surfacing as "network <name> not found" at create time. Ensuring the
     # network right before the create closes that window.
     with :ok <- pull_image(spec.image, image_source(spec)),
-         :ok <- ensure_network(spec.network),
-         {:ok, id} <- create_container(spec) do
-      attach_then_start(id, spec)
+         :ok <- recover_interrupted_replace(spec),
+         :ok <- ensure_network(spec.network) do
+      body = build_container_payload(spec)
+
+      case create_named(spec.service_name, body) do
+        {:ok, id} -> attach_then_start(id, spec)
+        {:error, {:conflict, _}} -> replace(spec, body)
+        {:error, reason} -> {:error, reason}
+      end
     end
   end
 
-  # Creates the container, replacing one of the same name if it is already there.
+  defp create_named(name, body) do
+    case Client.post("/containers/create?name=#{name}", body) do
+      {:ok, %{"Id" => id}} -> {:ok, id}
+      {:ok, other} -> {:error, {:unexpected_create_body, other}}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # --- Replacing a running container ---
   #
-  # A name conflict is not an edge case: it is what EVERY redeploy hits, since the
-  # previous container for this deployment still holds the name. Both outcomes have to
-  # hand back an id the caller treats identically, or the common path and the first-ever
-  # deploy drift — which is how the ingress attach came to be correct on one branch and
-  # not the other.
-  defp create_container(spec) do
-    body = build_container_payload(spec)
+  # A name conflict is what EVERY redeploy hits: the previous container for this
+  # deployment still holds the name. The previous container is kept until its
+  # replacement is proven, and the two never run at the same time, because they mount
+  # the same data:
+  #
+  #   1. Stop the previous container, set its restart policy to "no" and rename it to
+  #      `previous_name/1`, so the new one can take the name.
+  #   2. Create the new container, join its networks and start it.
+  #   3. Prove it: see `await_proven/1`.
+  #   4. Only then remove the previous container.
+  #
+  # If anything from step 1 on fails, the new container is removed and the previous one
+  # renamed back, given its restart policy again and started; the deploy fails with the
+  # reason. If bringing the previous one back fails too, both reasons are returned.
+  #
+  # The restart policy is turned off because a stopped container is not always left
+  # stopped: the daemon restarts `always` containers, and `on-failure` ones that exited
+  # non-zero, when it restarts itself. That would run the previous container next to the
+  # new one, on the same data.
+  #
+  # Docker keeps a container's id across stop, rename and start, so the id the
+  # deployment row holds keeps naming the previous container throughout.
+  defp replace(spec, body) do
+    name = spec.service_name
 
-    case Client.post("/containers/create?name=#{spec.service_name}", body) do
-      {:ok, %{"Id" => id}} ->
-        {:ok, id}
+    case read_previous(name) do
+      {:ok, previous} ->
+        result =
+          with :ok <- set_aside(previous, name) do
+            bring_up_replacement(spec, body, previous)
+          end
 
-      {:error, {:conflict, _}} ->
-        _ = Client.post("/containers/#{spec.service_name}/stop")
-        _ = Client.delete("/containers/#{spec.service_name}?force=true")
+        case result do
+          {:ok, new_id} ->
+            {:ok, new_id}
 
-        case Client.post("/containers/create?name=#{spec.service_name}", body) do
-          {:ok, %{"Id" => id}} -> {:ok, id}
-          {:error, reason} -> {:error, reason}
+          {:error, reason} ->
+            {:error, reinstate_after_failed_replace(previous, name, nil, reason)}
+
+          {:error, reason, new_id} ->
+            {:error, reinstate_after_failed_replace(previous, name, new_id, reason)}
         end
+
+      {:error, reason} ->
+        {:error, {:previous_container_unreadable, name, reason}}
+    end
+  end
+
+  defp read_previous(name) do
+    case Client.get("/containers/#{name}/json") do
+      {:ok, %{"Id" => id} = container} when is_binary(id) ->
+        {:ok, %{id: id, restart_policy: get_in(container, ["HostConfig", "RestartPolicy"])}}
+
+      {:ok, other} ->
+        {:error, {:unexpected_inspect_body, other}}
 
       {:error, reason} ->
         {:error, reason}
     end
   end
+
+  # Stop before turning the policy off: the daemon rejects `/update` on a container
+  # that is restarting, and a stopped container is one it will not restart on its own.
+  #
+  # A failure here is undone like any later one. A stop that errored may still have
+  # stopped the container, and starting one that is running is a no-op (304).
+  defp set_aside(previous, name) do
+    with {:ok, _} <- Client.post("/containers/#{previous.id}/stop"),
+         :ok <- put_restart_policy(previous.id, %{"Name" => "no"}),
+         {:ok, _} <- Client.post("/containers/#{previous.id}/rename?name=#{previous_name(name)}") do
+      :ok
+    else
+      {:error, reason} -> {:error, {:set_aside_failed, previous.id, reason}}
+    end
+  end
+
+  defp bring_up_replacement(spec, body, previous) do
+    case create_named(spec.service_name, body) do
+      {:ok, new_id} ->
+        with {:ok, _} <- attach_then_start(new_id, spec),
+             :ok <- await_proven(new_id),
+             :ok <- remove_previous(previous) do
+          {:ok, new_id}
+        else
+          {:error, reason} -> {:error, reason, new_id}
+        end
+
+      {:error, reason} ->
+        {:error, reason, nil}
+    end
+  end
+
+  defp remove_previous(previous) do
+    case Client.delete("/containers/#{previous.id}?force=true") do
+      {:ok, _} -> :ok
+      {:error, reason} -> {:error, {:previous_container_not_removed, previous.id, reason}}
+    end
+  end
+
+  # The name a previous container is kept under while its replacement is proven.
+  defp previous_name(name), do: "#{name}-previous"
+
+  # When a new container is proven.
+  #
+  # With a healthcheck (the image's or the spec's; Docker reports `State.Health` for
+  # either): when Docker reports it `healthy`. It has failed when Docker reports it
+  # `unhealthy`, or when the container has exited or died. No timer of ours is needed:
+  # Docker reports `unhealthy` after `retries` consecutive failed checks once the start
+  # period is over, so the healthcheck's own start period, interval, timeout and retries
+  # bound the wait. The Dockerfile reference gives their defaults as 0s, 30s, 30s and 3.
+  #
+  # Without one: when it is running, the same thing `health_check/1` and the release's
+  # AwaitHealth step count as ready.
+  defp await_proven(id) do
+    case Client.get("/containers/#{id}/json") do
+      {:ok, %{"State" => state}} when is_map(state) ->
+        case proven(state) do
+          :proven ->
+            :ok
+
+          :waiting ->
+            Process.sleep(proof_interval_ms())
+            await_proven(id)
+
+          {:failed, why} ->
+            {:error, {:replacement_not_proven, id, why}}
+        end
+
+      {:ok, other} ->
+        {:error, {:replacement_not_proven, id, {:unexpected_inspect_body, other}}}
+
+      {:error, reason} ->
+        {:error, {:replacement_not_proven, id, reason}}
+    end
+  end
+
+  defp proven(%{"Status" => status} = state) when status in ["exited", "dead"],
+    do: {:failed, {:exited, status, state["ExitCode"]}}
+
+  defp proven(%{"Health" => %{"Status" => "healthy"}}), do: :proven
+
+  defp proven(%{"Health" => %{"Status" => "unhealthy"} = health}),
+    do: {:failed, {:unhealthy, last_health_output(health)}}
+
+  defp proven(%{"Health" => %{"Status" => _starting}}), do: :waiting
+
+  defp proven(%{"Running" => true}), do: :proven
+
+  defp proven(state), do: {:failed, {:not_running, state["Status"]}}
+
+  # What the last check printed: the reason the operator needs to see.
+  defp last_health_output(%{"Log" => [_ | _] = log}) do
+    case List.last(log) do
+      %{"Output" => output} when is_binary(output) -> String.trim(output)
+      _ -> nil
+    end
+  end
+
+  defp last_health_output(_health), do: nil
+
+  # The interval the release's AwaitHealth step polls at.
+  defp proof_interval_ms, do: Application.get_env(:homelab, :await_health_interval_ms, 3_000)
+
+  # Removes the new container, then gives the previous one back its name and restart
+  # policy and starts it. Returns the failure to report: `reason` when the previous
+  # container is running again, or both reasons when it could not be brought back.
+  #
+  # The previous container is never started while the new one may still exist: they
+  # share data.
+  defp reinstate_after_failed_replace(previous, name, new_id, reason) do
+    result =
+      with :ok <- remove_new(new_id),
+           :ok <- rename_back(previous.id, name),
+           :ok <- put_restart_policy(previous.id, previous.restart_policy || %{"Name" => "no"}),
+           {:ok, _} <- Client.post("/containers/#{previous.id}/start") do
+        :ok
+      end
+
+    case result do
+      :ok -> reason
+      {:error, restore_reason} -> {:previous_not_restored, previous.id, restore_reason, reason}
+    end
+  end
+
+  defp remove_new(nil), do: :ok
+
+  defp remove_new(new_id) do
+    case Client.delete("/containers/#{new_id}?force=true") do
+      {:ok, _} -> :ok
+      {:error, {:not_found, _}} -> :ok
+      {:error, reason} -> {:error, {:new_container_not_removed, new_id, reason}}
+    end
+  end
+
+  # Read from the daemon rather than assumed: the failure being undone may have come
+  # before or after the rename.
+  defp rename_back(id, name) do
+    case Client.get("/containers/#{id}/json") do
+      {:ok, %{"Name" => current}} when current in [name, "/" <> name] ->
+        :ok
+
+      {:ok, %{"Name" => _}} ->
+        case Client.post("/containers/#{id}/rename?name=#{name}") do
+          {:ok, _} -> :ok
+          {:error, reason} -> {:error, {:rename_failed, id, reason}}
+        end
+
+      {:ok, other} ->
+        {:error, {:unexpected_inspect_body, other}}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp put_restart_policy(id, policy) do
+    case Client.post("/containers/#{id}/update", %{"RestartPolicy" => policy}) do
+      {:ok, _} -> :ok
+      {:error, reason} -> {:error, {:restart_policy_not_set, id, reason}}
+    end
+  end
+
+  # A replace that never finished, because the app stopped part way, leaves this
+  # deployment's previous container under `previous_name/1`, stopped. The name is then
+  # free, so the deploy would create a container with no replace at all, and the
+  # previous one would stay behind for good.
+  #
+  # So it is put back first: whatever holds the name was never proven and is removed,
+  # and the previous container gets its name back. The deploy then replaces it as usual.
+  # A container under that name that belongs to another deployment is left alone.
+  defp recover_interrupted_replace(spec) do
+    case deployment_label(spec) do
+      nil -> :ok
+      deployment_id -> recover_interrupted_replace(spec.service_name, deployment_id)
+    end
+  end
+
+  defp recover_interrupted_replace(name, deployment_id) do
+    case Client.get("/containers/#{previous_name(name)}/json") do
+      {:error, {:not_found, _}} ->
+        :ok
+
+      {:ok, %{"Id" => previous_id} = previous} ->
+        if container_deployment(previous) == deployment_id,
+          do: put_previous_back(name, previous_id, deployment_id),
+          else: :ok
+
+      {:ok, other} ->
+        {:error, {:interrupted_replace_not_recovered, name, {:unexpected_inspect_body, other}}}
+
+      {:error, reason} ->
+        {:error, {:interrupted_replace_not_recovered, name, reason}}
+    end
+  end
+
+  defp put_previous_back(name, previous_id, deployment_id) do
+    with :ok <- remove_unproven(name, deployment_id),
+         :ok <- rename_back(previous_id, name) do
+      :ok
+    else
+      {:error, reason} -> {:error, {:interrupted_replace_not_recovered, name, reason}}
+    end
+  end
+
+  defp remove_unproven(name, deployment_id) do
+    case Client.get("/containers/#{name}/json") do
+      {:error, {:not_found, _}} ->
+        :ok
+
+      {:ok, %{"Id" => id} = container} ->
+        if container_deployment(container) == deployment_id do
+          remove_new(id)
+        else
+          {:error, {:name_held_by_another_container, name, id}}
+        end
+
+      {:ok, other} ->
+        {:error, {:unexpected_inspect_body, other}}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp deployment_label(spec), do: get_in(spec, [:labels, "homelab.deployment_id"])
+
+  defp container_deployment(container),
+    do: get_in(container, ["Config", "Labels", "homelab.deployment_id"])
 
   # Every network is joined BEFORE the container starts. The order is the whole point.
   #
