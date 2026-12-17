@@ -176,7 +176,7 @@ defmodule HomelabWeb.DeployWizardRedesignTest do
              |> LazyHTML.query("#wizard-search-loading")
              |> Enum.count() == 1
 
-      html = render(view)
+      html = render_async(view)
       assert_no_daisy(html)
       refute has_element?(view, "#wizard-search-loading")
       assert has_element?(view, "#wizard-search-results", "2 results")
@@ -197,6 +197,8 @@ defmodule HomelabWeb.DeployWizardRedesignTest do
              |> LazyHTML.from_document()
              |> LazyHTML.query("#wizard-catalog-loading")
              |> Enum.count() == 1
+
+      render_async(view)
     end
 
     test "a compose file that does not parse shows the error under the form", %{conn: conn} do
