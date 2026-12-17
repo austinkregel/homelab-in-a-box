@@ -5,16 +5,20 @@ defmodule HomelabWeb.ActivityLive do
   alias Homelab.Audit
   alias Homelab.Deployments
 
+  # The page lists the newest this many events.
+  @listed 100
+
   @impl true
   def mount(_params, _session, socket) do
     tenants = Tenants.list_active_tenants()
-    activities = Audit.list_recent(100)
+    activities = Audit.list_recent(@listed)
 
     socket =
       socket
       |> assign(:page_title, "Activity")
       |> assign(:tenants, tenants)
       |> assign(:activities, activities)
+      |> assign(:total_count, Audit.count())
       |> assign(:subjects, subjects_for(activities))
       |> assign(:warning_count, level_count(activities, :warn))
       |> assign(:error_count, level_count(activities, :error))
@@ -80,6 +84,11 @@ defmodule HomelabWeb.ActivityLive do
   defp status_word(:info), do: "Info"
 
   defp level_count(activities, level), do: Enum.count(activities, &(level(&1) == level))
+
+  # The header counts the events listed. When there are more than the page lists, it says
+  # how many of how many; the warning and error counts stay over the events listed.
+  defp events_label(listed, total) when total > listed, do: "Latest #{listed} of #{total} events"
+  defp events_label(listed, _total), do: count_label(listed, "event")
 
   defp count_label(1, word), do: "1 #{word}"
   defp count_label(count, word), do: "#{count} #{word}s"
@@ -157,7 +166,9 @@ defmodule HomelabWeb.ActivityLive do
     >
       <div id="activity-page" class="flex flex-col gap-6">
         <.page_header id="activity-header" title="Activity Log">
-          <:fact><span id="activity-count">{count_label(length(@activities), "event")}</span></:fact>
+          <:fact>
+            <span id="activity-count">{events_label(length(@activities), @total_count)}</span>
+          </:fact>
           <:fact :if={@warning_count > 0}>
             <.state id="activity-warnings" tone="warning">
               {count_label(@warning_count, "warning")}
