@@ -49,20 +49,20 @@ defmodule Homelab.BackupsCoverageTest do
     # An archive outlives the deployment that wrote it: destroying a deployment deletes
     # its rows by cascade and never touches storage. Orphans are what that leaves
     # behind — real bytes, costing real space, that nothing else can see.
-    test "marks an archive no backup job points at as orphaned", %{
+    test "marks an archive of a service no deployment has as orphaned", %{
       deployment: deployment,
       backup_root: root
     } do
       job = insert(:backup_job, deployment: deployment)
       {:ok, tracked} = Backups.execute_backup(job)
 
-      File.mkdir_p!(Path.join([root, "plex/19990101T000000Z", "frames"]))
-      File.write!(Path.join([root, "plex/19990101T000000Z", "frames", "00000000"]), "x")
+      File.mkdir_p!(Path.join([root, "sonarr/19990101T000000Z", "frames"]))
+      File.write!(Path.join([root, "sonarr/19990101T000000Z", "frames", "00000000"]), "x")
 
       assert {:ok, objects} = Backups.repo_snapshots()
 
       assert %{state: :tracked} = Enum.find(objects, &(&1.id == tracked.archive_key))
-      assert %{state: :orphaned} = Enum.find(objects, &(&1.id == "plex/19990101T000000Z"))
+      assert %{state: :orphaned} = Enum.find(objects, &(&1.id == "sonarr/19990101T000000Z"))
     end
 
     test "reports an unconfigured destination rather than pretending it is empty" do
