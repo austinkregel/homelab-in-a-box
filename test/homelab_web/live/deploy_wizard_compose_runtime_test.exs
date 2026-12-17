@@ -118,8 +118,8 @@ defmodule HomelabWeb.DeployWizardComposeRuntimeTest do
     """)
 
     assert imported_template("minio").command == ["minio", "server", "/data"]
-    # The shell form keeps its shell rather than being split on whitespace.
-    assert imported_template("shellform").command == ["/bin/sh", "-c", "serve --port 8080"]
+    # Compose splits the string form into words and runs no shell.
+    assert imported_template("shellform").command == ["serve", "--port", "8080"]
   end
 
   test "a service declaring none of them stores nil, so nothing shadows the catalog", %{

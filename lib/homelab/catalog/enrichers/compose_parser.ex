@@ -24,7 +24,7 @@ defmodule Homelab.Catalog.Enrichers.ComposeParser do
         service = pick_primary_service(data)
 
         if service do
-          {:ok, extract_service_metadata(service, opts)}
+          extract_service_metadata(service, opts)
         else
           {:ok, empty_result()}
         end
@@ -38,13 +38,7 @@ defmodule Homelab.Catalog.Enrichers.ComposeParser do
   def parse_all(yaml_content, opts \\ []) do
     case YamlElixir.read_from_string(yaml_content) do
       {:ok, %{"services" => services}} when is_map(services) ->
-        result =
-          Enum.map(services, fn {name, service} ->
-            metadata = extract_service_metadata(service, opts)
-            Map.merge(metadata, %{name: name, image: service["image"] || ""})
-          end)
-
-        {:ok, result}
+        extract_all(Enum.to_list(services), opts, [])
 
       {:ok, _} ->
         {:ok, []}
@@ -89,7 +83,23 @@ defmodule Homelab.Catalog.Enrichers.ComposeParser do
 
   defp pick_primary_service(_), do: nil
 
+  defp extract_all([], _opts, acc), do: {:ok, Enum.reverse(acc)}
+
+  defp extract_all([{name, service} | rest], opts, acc) do
+    with {:ok, metadata} <- extract_service_metadata(service, opts) do
+      named = Map.merge(metadata, %{name: name, image: service["image"] || ""})
+      extract_all(rest, opts, [named | acc])
+    end
+  end
+
   defp extract_service_metadata(service, opts) do
+    with {:ok, command} <- parse_command("command", service["command"]),
+         {:ok, entrypoint} <- parse_command("entrypoint", service["entrypoint"]) do
+      {:ok, service_metadata(service, opts, command, entrypoint)}
+    end
+  end
+
+  defp service_metadata(service, opts, command, entrypoint) do
     %{
       ports: parse_ports(service["ports"]),
       volumes: parse_volumes(service["volumes"], opts),
@@ -109,8 +119,8 @@ defmodule Homelab.Catalog.Enrichers.ComposeParser do
       # are written by adoption but never by import, so the same stack adopted and
       # imported produced two different deployments.
       restart: parse_restart(service["restart"]),
-      command: parse_command(service["command"]),
-      entrypoint: parse_command(service["entrypoint"])
+      command: command,
+      entrypoint: entrypoint
     }
   end
 
@@ -162,28 +172,79 @@ defmodule Homelab.Catalog.Enrichers.ComposeParser do
 
   defp parse_restart(_restart), do: nil
 
-  # `command: bundle exec rails s` (shell form) vs `command: ["bundle", "exec", ...]`
-  # (exec form). Docker's own rule for the shell form is that it runs through a shell,
-  # so splitting on whitespace is wrong for anything with quoting or a pipe — but
-  # `Cmd` takes a list either way, and `["/bin/sh", "-c", <original>]` preserves the
-  # semantics exactly rather than guessing at the tokens.
-  defp parse_command(nil), do: nil
+  # `command` and `entrypoint`, as the Compose spec defines them (container_spec.md):
+  # `null` uses the image's own value, `[]` and `''` override it to be empty, a list is
+  # the exec form, and a string is split into words. nil and `[]` stay apart here, as
+  # they do on the template and the deployment: nil inherits, `[]` clears.
+  defp parse_command(_key, nil), do: {:ok, nil}
 
-  defp parse_command(command) when is_list(command) do
-    case Enum.map(command, &to_string/1) do
-      [] -> nil
-      parts -> parts
+  defp parse_command(_key, command) when is_list(command),
+    do: {:ok, Enum.map(command, &to_string/1)}
+
+  defp parse_command(key, command) when is_binary(command) do
+    case split_words(command) do
+      {:ok, words} -> {:ok, words}
+      {:error, reason} -> {:error, {:invalid_command, key, command, reason}}
     end
   end
 
-  defp parse_command(command) when is_binary(command) do
-    case String.trim(command) do
-      "" -> nil
-      trimmed -> ["/bin/sh", "-c", trimmed]
+  defp parse_command(_key, _command), do: {:ok, nil}
+
+  # The string form is split the way Compose splits it, with no shell: compose-go's
+  # `ShellCommand` decodes a string with `shellwords.Parse` (types/command.go), from
+  # github.com/mattn/go-shellwords v1.0.12 with environment and backtick expansion off.
+  # Words are separated by spaces, tabs and newlines; single quotes keep everything
+  # literally; double quotes keep everything but a backslash, which escapes the next
+  # character there and outside quotes; a quoted empty string is a word of its own.
+  #
+  # Where that parser does something a shell would not, the string is refused rather
+  # than imported differently from what its author meant. At an unquoted `;`, `&`, `|`,
+  # `<` or `>` it stops reading and Compose runs only the words before it, and it keeps
+  # backticks and `$(...)` as literal text.
+  @shell_syntax [";", "&", "|", "<", ">", "`", "(", ")"]
+
+  defp split_words(string), do: split_words(String.graphemes(string), :bare, "", nil, [])
+
+  defp split_words([], :bare, _word, nil, words), do: {:ok, Enum.reverse(words)}
+  defp split_words([], :bare, word, _got, words), do: {:ok, Enum.reverse([word | words])}
+
+  defp split_words([], quote, _word, _got, _words) when quote in [:single, :double],
+    do: {:error, "a quote is not closed"}
+
+  defp split_words(["\\"], quote, _word, _got, _words) when quote in [:bare, :double],
+    do: {:error, "it ends in a backslash with nothing to escape"}
+
+  defp split_words(["\\", char | rest], quote, word, _got, words)
+       when quote in [:bare, :double],
+       do: split_words(rest, quote, word <> char, :word, words)
+
+  defp split_words(["'" | rest], :bare, word, _got, words),
+    do: split_words(rest, :single, word, :word, words)
+
+  defp split_words(["'" | rest], :single, word, _got, words),
+    do: split_words(rest, :bare, word, :word, words)
+
+  defp split_words(["\"" | rest], :bare, word, _got, words),
+    do: split_words(rest, :double, word, :word, words)
+
+  defp split_words(["\"" | rest], :double, word, _got, words),
+    do: split_words(rest, :bare, word, :word, words)
+
+  defp split_words([char | rest], :bare, word, got, words) when char in [" ", "\t", "\n", "\r"] do
+    case got do
+      nil -> split_words(rest, :bare, "", nil, words)
+      :word -> split_words(rest, :bare, "", nil, [word | words])
     end
   end
 
-  defp parse_command(_command), do: nil
+  defp split_words([char | _rest], :bare, _word, _got, _words) when char in @shell_syntax,
+    do:
+      {:error,
+       "it uses shell syntax (#{char}) that Compose does not run through a shell; " <>
+         ~s(write it as ["sh", "-c", "..."] to run it in one)}
+
+  defp split_words([char | rest], quote, word, _got, words),
+    do: split_words(rest, quote, word <> char, :word, words)
 
   defp parse_ports(nil), do: []
 
