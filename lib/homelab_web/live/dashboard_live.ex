@@ -5,7 +5,10 @@ defmodule HomelabWeb.DashboardLive do
   alias Homelab.Tenants.Tenant
   alias Homelab.Deployments
   alias Homelab.Deployments.Access
+  alias Homelab.Deployments.SpecBuilder
+  alias Homelab.Accounts
   alias Homelab.Catalog
+  alias Homelab.System.TraefikMetrics
   alias Homelab.Telemetry
   alias Homelab.Services.ActivityLog
   alias HomelabWeb.DeploymentLive.Components, as: DeploymentComponents
@@ -16,6 +19,9 @@ defmodule HomelabWeb.DashboardLive do
 
   # The order the header states its deployment counts in.
   @count_order [:running, :failed, :removing, :pending, :deploying, :stopped]
+
+  # The create-space dialog's events, refused to a member however they arrive.
+  @create_space_events ~w(open_create_space validate_space save_space generate_slug)
 
   # Plot geometry of a host chart in viewBox units, taken from the board: the chart in
   # a third-width metric card.
@@ -32,6 +38,10 @@ defmodule HomelabWeb.DashboardLive do
     socket =
       socket
       |> assign(:page_title, "Dashboard")
+      # Members can open the Dashboard; the pages it links to for changing things, and
+      # creating a space, are for administrators, by the predicate the router's
+      # RequireAdmin uses.
+      |> assign(:admin?, Accounts.admin?(socket.assigns.current_user))
       |> assign(:show_create_space, false)
       |> assign(:space_form, to_form(Tenants.change_tenant(%Tenant{})))
       |> assign(:metrics, nil)
@@ -70,6 +80,11 @@ defmodule HomelabWeb.DashboardLive do
   def handle_info(_msg, socket), do: {:noreply, socket}
 
   @impl true
+  def handle_event(event, _params, %{assigns: %{admin?: false}} = socket)
+      when event in @create_space_events do
+    {:noreply, put_flash(socket, :error, "Only an administrator can create a space.")}
+  end
+
   def handle_event("open_create_space", _params, socket) do
     form = to_form(Tenants.change_tenant(%Tenant{}))
 
@@ -274,6 +289,7 @@ defmodule HomelabWeb.DashboardLive do
             <.icon name="hero-signal" class="hl-icon size-4" />Telemetry
           </.link>
           <.link
+            :if={@admin?}
             id="dashboard-deploy"
             navigate={~p"/deploy/new"}
             class="hl-btn hl-btn-primary hl-btn-lifted"
@@ -370,7 +386,7 @@ defmodule HomelabWeb.DashboardLive do
           <.section_heading id="dashboard-deployments-heading" title="Recent deployments">
             <:actions>
               <.link
-                :if={@deployments != []}
+                :if={@admin? and @deployments != []}
                 id="dashboard-all-apps"
                 navigate={~p"/apps"}
                 class="hl-subtle text-ink-muted underline"
@@ -422,7 +438,7 @@ defmodule HomelabWeb.DashboardLive do
 
         <section id="dashboard-spaces" class="min-w-0">
           <.section_heading id="dashboard-spaces-heading" title="Spaces">
-            <:actions>
+            <:actions :if={@admin?}>
               <button
                 id="dashboard-new-space"
                 type="button"
@@ -440,7 +456,7 @@ defmodule HomelabWeb.DashboardLive do
             title="No spaces yet"
           >
             Spaces group your deployments into isolated environments.
-            <.link id="dashboard-first-space" phx-click="open_create_space">
+            <.link :if={@admin?} id="dashboard-first-space" phx-click="open_create_space">
               Create your first space
             </.link>
           </.empty_state>
@@ -448,7 +464,7 @@ defmodule HomelabWeb.DashboardLive do
             <.link_item
               :for={tenant <- @tenants}
               id={"dashboard-space-#{tenant.id}"}
-              navigate={~p"/spaces/#{tenant.id}"}
+              navigate={@admin? && ~p"/spaces/#{tenant.id}"}
               tone="faint"
               icon="hero-folder-solid"
             >
@@ -560,9 +576,10 @@ defmodule HomelabWeb.DashboardLive do
     """
   end
 
-  # A list row that is a link as a whole, for rows that open the thing they name.
+  # A list row that is a link as a whole, for rows that open the thing they name; a plain
+  # row when `navigate` is false, for a viewer who may not open it.
   attr :id, :string, required: true
-  attr :navigate, :string, required: true
+  attr :navigate, :any, required: true, doc: "the path the row opens, or false"
   attr :tone, :string, required: true
   attr :icon, :string, required: true
   attr :status, :string, default: nil, doc: "the state word; decorative icon when nil"
@@ -575,26 +592,64 @@ defmodule HomelabWeb.DashboardLive do
 
   slot :trailing
 
+  defp link_item(%{navigate: false} = assigns) do
+    ~H"""
+    <div id={@id} class="hl-item">
+      <.item_content
+        tone={@tone}
+        icon={@icon}
+        status={@status}
+        title={@title}
+        sub={@sub}
+        meta={@meta}
+        trailing={@trailing}
+      />
+    </div>
+    """
+  end
+
   defp link_item(assigns) do
     ~H"""
     <.link id={@id} navigate={@navigate} class="hl-item text-inherit no-underline">
-      <span
-        class={["hl-item-status", "hl-ink-#{@tone}"]}
-        role={@status && "img"}
-        aria-label={@status}
-        aria-hidden={is_nil(@status) && "true"}
-      >
-        <.icon name={@icon} class="hl-icon size-5" />
-      </span>
-      <div class="hl-item-text">
-        <div class="hl-item-title">{render_slot(@title)}</div>
-        <div :if={@sub != []} class="hl-item-sub">{render_slot(@sub)}</div>
-      </div>
-      <div :for={meta <- @meta} class="hl-item-meta" style={meta[:width] && "width: #{meta[:width]}"}>
-        {render_slot(meta)}
-      </div>
-      {render_slot(@trailing)}
+      <.item_content
+        tone={@tone}
+        icon={@icon}
+        status={@status}
+        title={@title}
+        sub={@sub}
+        meta={@meta}
+        trailing={@trailing}
+      />
     </.link>
+    """
+  end
+
+  attr :tone, :string, required: true
+  attr :icon, :string, required: true
+  attr :status, :string, required: true
+  attr :title, :list, required: true
+  attr :sub, :list, required: true
+  attr :meta, :list, required: true
+  attr :trailing, :list, required: true
+
+  defp item_content(assigns) do
+    ~H"""
+    <span
+      class={["hl-item-status", "hl-ink-#{@tone}"]}
+      role={@status && "img"}
+      aria-label={@status}
+      aria-hidden={is_nil(@status) && "true"}
+    >
+      <.icon name={@icon} class="hl-icon size-5" />
+    </span>
+    <div class="hl-item-text">
+      <div class="hl-item-title">{render_slot(@title)}</div>
+      <div :if={@sub != []} class="hl-item-sub">{render_slot(@sub)}</div>
+    </div>
+    <div :for={meta <- @meta} class="hl-item-meta" style={meta[:width] && "width: #{meta[:width]}"}>
+      {render_slot(meta)}
+    </div>
+    {render_slot(@trailing)}
     """
   end
 
@@ -859,11 +914,11 @@ defmodule HomelabWeb.DashboardLive do
     """
   end
 
-  # One row per deployment with a domain that Traefik has counted requests for.
+  # One row per deployment that Traefik has counted requests for, summed over every router
+  # its labels define, matched the way its Traffic tab matches them.
   defp deployment_traffic_rows(traefik, deployments) do
     deployments
-    |> Enum.filter(&(&1.domain && &1.domain != ""))
-    |> Enum.map(fn d -> {d, find_service_stats(traefik, sanitize_domain_key(d.domain))} end)
+    |> Enum.map(fn d -> {d, deployment_stats(traefik, d)} end)
     |> Enum.filter(fn {_d, stats} -> stats.requests_total > 0 end)
     |> Enum.map(fn {d, stats} ->
       %{
@@ -901,27 +956,11 @@ defmodule HomelabWeb.DashboardLive do
     })
   end
 
-  defp sanitize_domain_key(domain) do
-    domain
-    |> String.downcase()
-    |> String.replace(".", "-")
-    |> String.replace(~r/[^a-z0-9-]/, "")
-  end
-
-  defp find_service_stats(traefik, svc_key) do
-    case Map.get(traefik, svc_key) do
-      nil ->
-        Enum.find_value(
-          traefik,
-          %{requests_total: 0, requests_bytes_total: 0, responses_bytes_total: 0, error_count: 0},
-          fn {key, stats} ->
-            if String.contains?(key, svc_key), do: stats
-          end
-        )
-
-      stats ->
-        stats
-    end
+  defp deployment_stats(traefik, deployment) do
+    deployment
+    |> SpecBuilder.route_names()
+    |> Enum.map(&TraefikMetrics.lookup(traefik, &1.name))
+    |> TraefikMetrics.merge()
   end
 
   defp format_number(n) when is_number(n) and n >= 1_000_000,
