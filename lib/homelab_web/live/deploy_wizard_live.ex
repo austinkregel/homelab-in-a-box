@@ -1520,6 +1520,7 @@ defmodule HomelabWeb.DeployWizardLive do
       current_user={@current_user}
       notification_count={@notification_count}
       notifications={@notifications}
+      system_status={@system_status}
     >
       <.page_header id="wizard-header" title="New deployment">
         <:fact :if={@selected_template}>{@selected_template.name}</:fact>

@@ -407,6 +407,7 @@ defmodule HomelabWeb.DomainsLive do
       current_user={@current_user}
       notification_count={@notification_count}
       notifications={@notifications}
+      system_status={@system_status}
     >
       <.page_header id="domains-header" title="Domains & DNS">
         <:fact :if={@active_tab == "zones"}>

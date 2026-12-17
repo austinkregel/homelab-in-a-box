@@ -18,7 +18,11 @@ defmodule HomelabWeb.HoldPage do
   `HomelabWeb.Plugs.HoldingPage`, which sits in front of `Plug.Static` precisely so that
   a request for `/assets/app.css` on a held host is held too rather than being answered
   with the control plane's stylesheet. So everything the page needs — layout, colours,
-  the mark, the poll script — is inline in the one response.
+  the mark, the poll script — is inline in the one response. Its colours and type are
+  still the design system's: it carries copies of the token values it reads from
+  app.css (`design_tokens/0`), which `HoldPageTokensTest` keeps equal to app.css. The
+  Outfit font file is out of reach for the same reason, so the type falls back along
+  `--font-sans` unless the visitor has Outfit installed.
 
   The states, and what puts a visitor on each:
 
@@ -326,7 +330,7 @@ defmodule HomelabWeb.HoldPage do
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="robots" content="noindex, nofollow">
     <title>#{escape(title)} · #{host}</title>
-    <style>#{styles()}#{accent_css(state)}</style>
+    <style>#{tokens_css()}#{styles()}#{accent_css(state)}</style>
     </head>
     <body>
     <main class="panel">
@@ -344,31 +348,96 @@ defmodule HomelabWeb.HoldPage do
     """
   end
 
-  # The whole visual identity, inline. Both colour schemes are defined as variables and
-  # switched by `prefers-color-scheme`, because a hold page is the one page in the system
-  # that cannot ask the control plane what theme the operator picked.
-  #
-  # Everything that varies by STATE is a variable set by `accent_css/1` instead, so a
-  # page announcing a deploy and a page announcing a failure are the same layout wearing
-  # different colours rather than two things to keep in step.
+  # The design system's tokens, copied from app.css's token blocks: the page cannot load
+  # app.css itself (see the moduledoc). Only the tokens the page reads are here, light from
+  # app.css's `:root` and dark from its `[data-theme=dark]`. `HoldPageTokensTest` fails
+  # when a value here differs from app.css, so an edit to a token there is an edit here.
+  @light_tokens [
+    {"font-sans", "Outfit, ui-sans-serif, system-ui, sans-serif"},
+    {"font-mono", "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"},
+    {"radius-md", "8px"},
+    {"radius-lg", "12px"},
+    {"radius-full", "9999px"},
+    {"shadow-overlay", "0 24px 48px -12px rgb(0 0 0 / 0.45)"},
+    {"success", "oklch(68% 0.095 135)"},
+    {"warning", "oklch(79% 0.115 92)"},
+    {"error", "oklch(60% 0.11 42)"},
+    {"info", "oklch(66% 0.04 225)"},
+    {"base-200", "oklch(96.5% 0.008 70)"},
+    {"base-100", "oklch(99.5% 0.003 70)"},
+    {"ink", "oklch(23% 0.03 30)"},
+    {"ink-muted", "oklch(45% 0.025 30)"},
+    {"ink-subtle", "oklch(50% 0.025 32)"},
+    {"ink-faint", "oklch(76% 0.018 40)"},
+    {"line", "oklch(88% 0.015 50)"},
+    {"wash", "oklch(23% 0.03 30 / 0.05)"},
+    {"success-wash", "oklch(55% 0.115 135 / 0.22)"},
+    {"success-mud", "oklch(46% 0.071 135 / 0.14)"},
+    {"success-text", "oklch(41% 0.11 135)"},
+    {"warning-wash", "oklch(55% 0.135 92 / 0.22)"},
+    {"warning-mud", "oklch(46% 0.086 92 / 0.14)"},
+    {"warning-text", "oklch(41% 0.11 92)"},
+    {"error-wash", "oklch(55% 0.13 42 / 0.22)"},
+    {"error-mud", "oklch(46% 0.083 42 / 0.14)"},
+    {"error-text", "oklch(41% 0.11 42)"},
+    {"info-wash", "oklch(55% 0.06 225 / 0.22)"},
+    {"info-mud", "oklch(46% 0.03 225 / 0.14)"},
+    {"info-text", "oklch(41% 0.06 225)"}
+  ]
+
+  @dark_tokens [
+    {"base-200", "oklch(22% 0.012 30)"},
+    {"base-100", "oklch(27% 0.015 30)"},
+    {"ink", "oklch(96% 0.008 60)"},
+    {"ink-muted", "oklch(76% 0.015 40)"},
+    {"ink-subtle", "oklch(70% 0.015 40)"},
+    {"ink-faint", "oklch(48% 0.02 30)"},
+    {"line", "oklch(36% 0.02 30)"},
+    {"wash", "oklch(96% 0.008 60 / 0.06)"},
+    {"success-wash", "oklch(68% 0.095 135 / 0.28)"},
+    {"success-mud", "oklch(78% 0.071 135 / 0.2)"},
+    {"success-text", "oklch(86% 0.095 135)"},
+    {"warning-wash", "oklch(79% 0.115 92 / 0.28)"},
+    {"warning-mud", "oklch(78% 0.086 92 / 0.2)"},
+    {"warning-text", "oklch(86% 0.115 92)"},
+    {"error-wash", "oklch(60% 0.11 42 / 0.28)"},
+    {"error-mud", "oklch(78% 0.083 42 / 0.2)"},
+    {"error-text", "oklch(86% 0.11 42)"},
+    {"info-wash", "oklch(66% 0.04 225 / 0.28)"},
+    {"info-mud", "oklch(78% 0.03 225 / 0.2)"},
+    {"info-text", "oklch(86% 0.04 225)"}
+  ]
+
+  @doc "The design-system token values the page carries, as `{name, value}` per scheme."
+  @spec design_tokens() :: %{light: [{String.t(), String.t()}], dark: [{String.t(), String.t()}]}
+  def design_tokens, do: %{light: @light_tokens, dark: @dark_tokens}
+
+  @tokens_css ":root{color-scheme:light;" <>
+                Enum.map_join(@light_tokens, fn {name, value} -> "--#{name}:#{value};" end) <>
+                "}\n@media (prefers-color-scheme:dark){:root{color-scheme:dark;" <>
+                Enum.map_join(@dark_tokens, fn {name, value} -> "--#{name}:#{value};" end) <>
+                "}}\n"
+
+  # Both schemes, switched by `prefers-color-scheme`, because a hold page is the one page in
+  # the system that cannot ask the control plane what theme the operator picked.
+  defp tokens_css, do: @tokens_css
+
+  # The page's layout, reading only the tokens above. Everything that varies by STATE is a
+  # variable set by `accent_css/1` instead, so a page announcing a deploy and a page
+  # announcing a failure are the same layout wearing different colours rather than two
+  # things to keep in step.
   defp styles do
     """
-    :root{color-scheme:light dark;
-    --bg:#f5f7fb;--panel:#fff;--ink:#0f131c;--muted:#5b6478;--line:#e5e9f2;--chip:#f8fafd;
-    --dot:rgba(15,19,28,.07);--shadow:0 24px 60px -32px rgba(16,24,40,.45)}
-    @media (prefers-color-scheme:dark){:root{
-    --bg:#11141c;--panel:#1a1e28;--ink:#eef1f8;--muted:#98a2b8;--line:#282e3b;--chip:#151922;
-    --dot:rgba(255,255,255,.045);--shadow:0 24px 60px -28px rgba(0,0,0,.75)}}
     *{box-sizing:border-box}
     body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:28px;
-    color:var(--ink);background-color:var(--bg);
-    background-image:radial-gradient(60rem 32rem at 50% -14rem,var(--accent-glow),transparent 70%),
-    radial-gradient(circle at 1px 1px,var(--dot) 1px,transparent 0);
+    color:var(--ink);background-color:var(--base-200);
+    background-image:radial-gradient(60rem 32rem at 50% -14rem,var(--accent-wash),transparent 70%),
+    radial-gradient(circle at 1px 1px,var(--line) 1px,transparent 0);
     background-size:auto,22px 22px;
-    font:16px/1.55 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    font:400 16px/1.55 var(--font-sans);
     -webkit-font-smoothing:antialiased}
     .panel{position:relative;overflow:hidden;width:100%;max-width:33rem;padding:44px 36px 32px;text-align:center;
-    background:var(--panel);border:1px solid var(--line);border-radius:20px;box-shadow:var(--shadow)}
+    background:var(--base-100);border:1px solid var(--line);border-radius:var(--radius-lg);box-shadow:var(--shadow-overlay)}
     /* A hairline of the state's own colour along the top edge: the first thing that says
        which kind of page this is, before a word has been read. */
     .panel::before{content:"";position:absolute;top:0;left:0;right:0;height:1px;
@@ -376,33 +445,35 @@ defmodule HomelabWeb.HoldPage do
     .mark{position:relative;margin:0 auto 22px;width:84px;height:84px;color:var(--accent);
     animation:float 4.5s ease-in-out infinite}
     .mark::after{content:"";position:absolute;inset:-18%;border-radius:50%;
-    background:radial-gradient(circle,var(--accent-glow),transparent 68%);z-index:-1}
+    background:radial-gradient(circle,var(--accent-wash),transparent 68%);z-index:-1}
     .mark svg{width:100%;height:100%;display:block}
     .lid{transform-origin:50% 60%;animation:lift 3.4s ease-in-out infinite}
     .face{fill:var(--accent);fill-opacity:.14}
     .sand{fill-opacity:.34}
     @keyframes float{0%,100%{transform:translateY(0)}50%{transform:translateY(-5px)}}
     @keyframes lift{0%,100%{transform:translateY(0)}50%{transform:translateY(-8%)}}
-    .pill{display:inline-flex;align-items:center;gap:7px;margin:0 0 16px;padding:5px 13px 5px 10px;
-    border-radius:999px;background:var(--accent-soft);color:var(--accent);
-    font-size:.7rem;font-weight:650;letter-spacing:.1em;text-transform:uppercase}
-    .dot{width:6px;height:6px;border-radius:50%;background:currentColor;flex:none}
+    .pill{display:inline-flex;align-items:center;gap:6px;margin:0 0 16px;padding:2px 10px;
+    border-radius:var(--radius-full);color:var(--accent);
+    background:linear-gradient(135deg,var(--accent-wash),var(--accent-mud));
+    box-shadow:inset 0 0 0 1px var(--accent-wash);
+    font-size:11px;line-height:20px;font-weight:600;letter-spacing:.06em;text-transform:uppercase}
+    .dot{width:6px;height:6px;border-radius:50%;background:var(--accent-solid);flex:none}
     .dot.live{animation:blink 1.8s ease-in-out infinite}
-    @keyframes blink{0%,100%{opacity:1;box-shadow:0 0 0 0 var(--accent-soft)}
+    @keyframes blink{0%,100%{opacity:1;box-shadow:0 0 0 0 var(--accent-wash)}
     50%{opacity:.45;box-shadow:0 0 0 5px transparent}}
-    h1{margin:0 0 12px;font-size:1.75rem;line-height:1.2;font-weight:680;letter-spacing:-.021em}
-    .message{margin:0 auto;max-width:27rem;color:var(--muted);font-size:1.02rem}
+    h1{margin:0 0 12px;font-size:1.75rem;line-height:1.2;font-weight:700;letter-spacing:-.015em}
+    .message{margin:0 auto;max-width:27rem;color:var(--ink-muted);font-size:1.02rem}
     .host{display:inline-flex;align-items:center;gap:9px;margin:26px 0 0;padding:8px 14px;
-    border:1px solid var(--line);border-radius:11px;background:var(--chip);color:var(--muted);
-    font:.83rem/1.3 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;word-break:break-all}
-    .host-dot{width:5px;height:5px;border-radius:50%;background:var(--accent);flex:none}
+    border:1px solid var(--line);border-radius:var(--radius-md);background:var(--base-200);
+    color:var(--ink-muted);font:12px/1.3 var(--font-mono);word-break:break-all}
+    .host-dot{width:5px;height:5px;border-radius:50%;background:var(--accent-solid);flex:none}
     .bar{position:relative;overflow:hidden;margin:26px auto 0;width:min(13rem,70%);height:2px;
     border-radius:2px;background:var(--line)}
     .bar::after{content:"";position:absolute;inset:0;border-radius:2px;
     background:linear-gradient(90deg,transparent,var(--accent),transparent);animation:sweep 2s ease-in-out infinite}
     @keyframes sweep{0%{transform:translateX(-100%)}100%{transform:translateX(100%)}}
     .foot{display:flex;align-items:center;justify-content:center;gap:7px;margin:34px 0 0;
-    font-size:.74rem;font-weight:550;letter-spacing:.05em;color:var(--muted);opacity:.7}
+    font-size:12px;font-weight:500;letter-spacing:.05em;color:var(--ink-subtle)}
     .foot svg{width:15px;height:15px;display:block;opacity:.9}
     /* The two marks that are not the box. */
     .steam{transform-origin:50% 70%;animation:steam 3.4s ease-in-out infinite}
@@ -417,42 +488,36 @@ defmodule HomelabWeb.HoldPage do
     """
   end
 
-  # One colour per state, in both schemes. Amber for a thing that is mid-flight, rose for
-  # a thing that went wrong, slate for a thing that is simply not there -- a visitor who
-  # has seen one of these before knows which kind it is from across the room.
+  # One tone per state, from the design system's status colours, which already switch
+  # with the scheme. Info for a thing that is mid-flight or about who is asking, warning
+  # for a request the visitor can change and send again, error for a thing that went wrong
+  # on the server, neutral ink for a thing that is simply not there -- a visitor who has
+  # seen one of these before knows which kind it is from across the room.
   defp accent_css(state) do
-    {light, dark} = accent(state)
+    {text, solid, wash, mud} = tone_tokens(tone(state))
 
-    """
-    :root{--accent:#{light};--accent-soft:#{tint(light, "0.11")};--accent-glow:#{tint(light, "0.13")}}
-    @media (prefers-color-scheme:dark){:root{--accent:#{dark};
-    --accent-soft:#{tint(dark, "0.14")};--accent-glow:#{tint(dark, "0.10")}}}
-    """
+    ":root{--accent:var(--#{text});--accent-solid:var(--#{solid});" <>
+      "--accent-wash:var(--#{wash});--accent-mud:var(--#{mud})}\n"
   end
 
-  defp accent(:setting_up), do: {"#4f46e5", "#9d9bf8"}
-  defp accent(:updating), do: {"#6d28d9", "#b79cff"}
-  defp accent(:starting), do: {"#b45309", "#f0b45c"}
-  defp accent(:teapot), do: {"#0e7490", "#67e8f9"}
-  defp accent(:calm), do: {"#15803d", "#86efac"}
-  # Sky for the two that are about WHO is asking rather than about the server.
-  defp accent(state) when state in [:sign_in, :forbidden], do: {"#0369a1", "#7dd3fc"}
-  # Amber for a request the visitor can change and send again.
-  defp accent(state) when state in [:bad_request, :too_large, :rate_limited],
-    do: {"#b45309", "#f0b45c"}
+  defp tone(state)
+       when state in [:setting_up, :updating, :starting, :sign_in, :forbidden, :teapot],
+       do: "info"
 
-  # Rose for the ones where the server is what went wrong.
-  defp accent(state) when state in [:app_error, :timeout, :out_of_space, :loop],
-    do: {"#be123c", "#fb8098"}
+  defp tone(state) when state in [:bad_request, :too_large, :rate_limited], do: "warning"
 
-  defp accent(state) when state in [:unavailable, :control_plane], do: {"#be123c", "#fb8098"}
-  defp accent(_state), do: {"#475569", "#94a3b8"}
+  defp tone(state)
+       when state in [:unavailable, :control_plane, :app_error, :timeout, :out_of_space, :loop],
+       do: "error"
 
-  # `#rrggbb` -> `rgba(r,g,b,a)`, so one accent constant can also be its own wash.
-  defp tint("#" <> hex, alpha) do
-    [r, g, b] = for <<pair::binary-2 <- hex>>, do: String.to_integer(pair, 16)
-    "rgba(#{r},#{g},#{b},#{alpha})"
-  end
+  defp tone(:calm), do: "success"
+  defp tone(_state), do: "neutral"
+
+  # The text colour (the mark, the pill's words), the solid colour (the dots), and the
+  # two washes the pill and the glow are drawn in -- the same four `hl-pill` and
+  # `hl-dot` use for a tone.
+  defp tone_tokens("neutral"), do: {"ink-subtle", "ink-faint", "wash", "wash"}
+  defp tone_tokens(tone), do: {"#{tone}-text", tone, "#{tone}-wash", "#{tone}-mud"}
 
   # A teapot, for the one status code that was written as a joke and outlived every
   # serious thing published beside it.

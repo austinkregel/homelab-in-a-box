@@ -29,9 +29,10 @@ defmodule HomelabWeb.CoreComponents do
   alias Phoenix.LiveView.JS
 
   @doc """
-  Renders a flash as the design system's toast, top right: a confirmation (`:info`) with a
-  check in the success tone, or a failure (`:error`) in the error tone, announced as an alert.
-  Clicking it dismisses it.
+  Renders a flash as the design system's toast: a confirmation (`:info`) with a check in the
+  success tone, or a failure (`:error`) in the error tone, announced as an alert. Clicking it
+  dismisses it. It takes its place in the flow; `Layouts.flash_group/1` pins the stack of
+  flashes to the top right.
 
   ## Examples
 
@@ -55,7 +56,7 @@ defmodule HomelabWeb.CoreComponents do
       id={@id}
       phx-click={JS.push("lv:clear-flash", value: %{key: @kind}) |> hide("##{@id}")}
       role={if @kind == :error, do: "alert", else: "status"}
-      class="fixed top-4 right-4 z-50 max-w-[calc(100vw-2rem)]"
+      class="max-w-full"
       {@rest}
     >
       <div class="hl-toast">

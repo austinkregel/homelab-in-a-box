@@ -259,6 +259,7 @@ defmodule HomelabWeb.DashboardLive do
       current_user={@current_user}
       notification_count={@notification_count}
       notifications={@notifications}
+      system_status={@system_status}
     >
       <.page_header id="dashboard-header" title="Dashboard">
         <:fact>

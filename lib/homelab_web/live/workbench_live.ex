@@ -376,6 +376,7 @@ defmodule HomelabWeb.WorkbenchLive do
       page_title={@page_title}
       tenants={@tenants}
       current_user={@current_user}
+      system_status={@system_status}
     >
       <.page_header id="workbench-header" title="Workbench">
         <:fact>

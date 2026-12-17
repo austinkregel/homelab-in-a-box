@@ -1,34 +1,35 @@
 defmodule HomelabWeb.Api.V1.HealthController do
   use HomelabWeb, :controller
 
+  alias Homelab.SystemStatus
+
+  # Reports every check `Homelab.SystemStatus` makes, run now. The status code follows the
+  # database alone: the container's HEALTHCHECK reads it, and a plane whose database
+  # answers can still serve its UI and say what else is wrong.
   def index(conn, _params) do
+    status = SystemStatus.check()
+
     health = %{
       status: "ok",
       version: Application.spec(:homelab, :vsn) |> to_string(),
-      services: %{
-        database: check_database(),
-        docker_event_listener: check_service(Homelab.Services.DockerEventListener),
-        backup_scheduler: check_service(Homelab.Services.BackupScheduler),
-        cert_manager: check_service(Homelab.Services.CertManager)
-      }
+      services:
+        Map.merge(
+          %{
+            database: if(status.database == :ok, do: "ok", else: "unavailable"),
+            docker: if(status.docker == :ok, do: "ok", else: "unreachable")
+          },
+          Map.new(status.services, fn {module, _label, state} ->
+            {service_key(module), if(state == :running, do: "running", else: "not_running")}
+          end)
+        )
     }
 
     conn
-    |> put_status(if health.services.database == "ok", do: 200, else: 503)
+    |> put_status(if status.database == :ok, do: 200, else: 503)
     |> json(health)
   end
 
-  defp check_database do
-    case Ecto.Adapters.SQL.query(Homelab.Repo, "SELECT 1") do
-      {:ok, _} -> "ok"
-      {:error, _} -> "unavailable"
-    end
-  end
-
-  defp check_service(module) do
-    case GenServer.whereis(module) do
-      nil -> "not_running"
-      pid when is_pid(pid) -> "running"
-    end
-  end
+  defp service_key(Homelab.Services.DockerEventListener), do: :docker_event_listener
+  defp service_key(Homelab.Services.BackupScheduler), do: :backup_scheduler
+  defp service_key(Homelab.Services.CertManager), do: :cert_manager
 end

@@ -181,6 +181,7 @@ defmodule HomelabWeb.ContainersLive do
       current_user={@current_user}
       notification_count={@notification_count}
       notifications={@notifications}
+      system_status={@system_status}
     >
       <.page_header id="containers-header" title="Containers">
         <:fact :if={loaded?(@loading, @error)}>

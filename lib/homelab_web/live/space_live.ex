@@ -187,6 +187,7 @@ defmodule HomelabWeb.SpaceLive do
       current_user={@current_user}
       notification_count={@notification_count}
       notifications={@notifications}
+      system_status={@system_status}
     >
       <:context>
         <.context_bar id="space-context" title={@space.name}>

@@ -4,6 +4,8 @@ defmodule HomelabWeb.Layouts do
   """
   use HomelabWeb, :html
 
+  alias Homelab.SystemStatus
+
   embed_templates "layouts/*"
 
   defp notif_dot("error"), do: "bg-[var(--error)]"
@@ -32,6 +34,10 @@ defmodule HomelabWeb.Layouts do
   attr :current_user, :map, default: nil, doc: "the currently logged-in user"
   attr :notification_count, :integer, default: 0, doc: "unread notification count"
   attr :notifications, :list, default: [], doc: "recent notifications for the dropdown"
+
+  attr :system_status, :any,
+    required: true,
+    doc: "Homelab.SystemStatus.current/0, as the :system_status on_mount hook assigns it"
 
   slot :context, doc: "the page's context bar, above the column"
   slot :inner_block, required: true
@@ -231,10 +237,7 @@ defmodule HomelabWeb.Layouts do
               </div>
             </div>
           </div>
-          <div id="sidebar-status" class="hl-row px-3 py-1">
-            <span class="hl-dot bg-[var(--success)]"></span>
-            <span class="hl-subtle">System ready</span>
-          </div>
+          <.system_status status={@system_status} />
           <.theme_toggle />
         </div>
       </aside>
@@ -282,6 +285,38 @@ defmodule HomelabWeb.Layouts do
     """
   end
 
+  attr :status, :any, required: true
+
+  # "System ready" only when every check in `Homelab.SystemStatus` passed; otherwise a line
+  # for each one that failed.
+  defp system_status(assigns) do
+    {state, tone, lines} =
+      case assigns.status do
+        :monitor_not_running ->
+          {"unknown", "bg-[var(--warning)]", ["Status monitor not running"]}
+
+        :checking ->
+          {"checking", "bg-[var(--ink-faint)]", ["Checking system status"]}
+
+        %SystemStatus{} = status ->
+          case SystemStatus.problems(status) do
+            [] -> {"ready", "bg-[var(--success)]", ["System ready"]}
+            problems -> {"not-ready", "bg-[var(--error)]", problems}
+          end
+      end
+
+    assigns = assign(assigns, state: state, tone: tone, lines: lines)
+
+    ~H"""
+    <div id="sidebar-status" data-state={@state} class="flex flex-col gap-0.5 px-3 py-1">
+      <div :for={line <- @lines} class="hl-row flex-nowrap">
+        <span class={["hl-dot", @tone]}></span>
+        <span class="hl-subtle">{line}</span>
+      </div>
+    </div>
+    """
+  end
+
   attr :path, :string, required: true
   attr :icon, :string, required: true
   attr :label, :string, required: true
@@ -301,14 +336,19 @@ defmodule HomelabWeb.Layouts do
   end
 
   @doc """
-  Shows the flash group with standard titles and content.
+  Shows the flash group with standard titles and content: the flashes stacked in the top-right
+  corner, one under the other, so an info and an error shown together are both readable.
   """
   attr :flash, :map, required: true, doc: "the map of flash messages"
   attr :id, :string, default: "flash-group", doc: "the optional id of flash container"
 
   def flash_group(assigns) do
     ~H"""
-    <div id={@id} aria-live="polite">
+    <div
+      id={@id}
+      aria-live="polite"
+      class="fixed top-4 right-4 z-50 flex max-w-[calc(100vw-2rem)] flex-col items-end gap-2"
+    >
       <.flash kind={:info} flash={@flash} />
       <.flash kind={:error} flash={@flash} />
 

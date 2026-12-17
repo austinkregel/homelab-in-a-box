@@ -87,6 +87,7 @@ defmodule HomelabWeb.SpacesLive do
       current_user={@current_user}
       notification_count={@notification_count}
       notifications={@notifications}
+      system_status={@system_status}
     >
       <.page_header id="spaces-header" title="Spaces">
         <:fact><span id="spaces-count">{count_of(length(@spaces), "space")}</span></:fact>

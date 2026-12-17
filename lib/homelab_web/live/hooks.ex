@@ -9,6 +9,7 @@ defmodule HomelabWeb.Live.Hooks do
   alias Homelab.Settings
   alias Homelab.Accounts
   alias Homelab.Notifications
+  alias Homelab.SystemStatus
 
   def on_mount(:require_setup, _params, _session, socket) do
     if Settings.setup_completed?() do
@@ -82,6 +83,20 @@ defmodule HomelabWeb.Live.Hooks do
     end
   end
 
+  # Seeds `:system_status` for the sidebar from `Homelab.SystemStatus.current/0` and keeps
+  # it current: the monitor broadcasts each check, and the hook takes those messages so
+  # no LiveView has to forward them.
+  def on_mount(:system_status, _params, _session, socket) do
+    if connected?(socket) do
+      Phoenix.PubSub.subscribe(Homelab.PubSub, SystemStatus.topic())
+    end
+
+    {:cont,
+     socket
+     |> assign(:system_status, SystemStatus.current())
+     |> attach_hook(:system_status, :handle_info, &system_status_info/2)}
+  end
+
   def on_mount(:redirect_if_setup_done, _params, _session, socket) do
     if Settings.setup_completed?() do
       {:halt, redirect(socket, to: "/")}
@@ -89,6 +104,11 @@ defmodule HomelabWeb.Live.Hooks do
       {:cont, socket}
     end
   end
+
+  defp system_status_info({:system_status, status}, socket),
+    do: {:halt, assign(socket, :system_status, status)}
+
+  defp system_status_info(_msg, socket), do: {:cont, socket}
 
   # --- Notification hook internals ---
 
