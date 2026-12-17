@@ -234,23 +234,32 @@ defmodule Homelab.Deployments.ReleaseRunner do
     end
   end
 
-  # Handing the lease back is the half that matters: `deployment_leased_elsewhere?/2`
-  # holds the successor's job in a snooze loop until this returns, so dropping it here
-  # turns a 120s TTL wait into an immediate handover.
   defp stand_down(release, owner) do
     Logger.info(
       "[release] #{release.id} stood down as #{release.status}; " <>
         "leaving its work in place for the release that replaced it"
     )
 
-    Releases.clear_lease(release.id, owner)
+    hand_back_lease(release.id, owner)
+    :ok
+  end
+
+  # Every way a runner leaves a release it has settled, or found settled under it, goes
+  # through here. `deployment_leased_elsewhere?/2` holds the deployment's next release in
+  # a snooze loop for as long as any other release for it holds a live lease, so a lease
+  # kept past the settle turns the next deploy into a wait for the TTL.
+  #
+  # Scoped to `owner`: a lease that has since been granted to another runner is that
+  # runner's to hand back, since it may still be inside a step.
+  defp hand_back_lease(release_id, owner) do
+    _ = Releases.clear_lease(release_id, owner)
     :ok
   end
 
   defp continue(release, release_id, owner) do
     case Releases.next_pending_step(release) do
       nil ->
-        finalize(release)
+        finalize(release, owner)
 
       step ->
         # Refresh the lease before each step so long plans don't lose ownership.
@@ -267,7 +276,7 @@ defmodule Homelab.Deployments.ReleaseRunner do
     end
   end
 
-  defp finalize(release) do
+  defp finalize(release, owner) do
     case Releases.transition_release(release, :running, [:provisioning, :planning]) do
       {:ok, _} ->
         activity(:info, "deploy", "#{release_label(release)} deployed", release.deployment_id)
@@ -276,7 +285,7 @@ defmodule Homelab.Deployments.ReleaseRunner do
         :ok
     end
 
-    :ok
+    hand_back_lease(release.id, owner)
   end
 
   defp run_step(step, ctx, release_id, owner) do
@@ -524,6 +533,8 @@ defmodule Homelab.Deployments.ReleaseRunner do
             :ok
         end
 
+        hand_back_lease(release_id, owner)
+
         notify_admins_rollback(
           ctx.deployment,
           "Release rolled back",
@@ -550,6 +561,8 @@ defmodule Homelab.Deployments.ReleaseRunner do
           {:noop, _} ->
             :ok
         end
+
+        hand_back_lease(release_id, owner)
 
         notify_admins_rollback(
           ctx.deployment,

@@ -53,6 +53,9 @@ defmodule Homelab.Services.Reconciler do
   @stranded_grace_ms 120_000
   @stable_ms 10_000
   @sweep_mode_setting "reconciler_sweep_mode"
+  # How a release that did not finish settles: rolled back, with a failed rollback, or
+  # abandoned by an operator.
+  @failed_release_statuses [:rolled_back, :rollback_failed, :failed]
 
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -403,39 +406,86 @@ defmodule Homelab.Services.Reconciler do
   # supersedable during precisely the window this sweep would fire in.
   #
   # So the guard is the release, not the lease: the child's own, or its donor's, since
-  # the donor's is what invalidates the pin. Nothing is lost by waiting — a release that
-  # genuinely dies leaves the children stale and terminal, and the next pass re-drives
-  # them then.
+  # the donor's is what invalidates the pin.
+  #
+  # ## Why a stack whose newest release failed is not re-driven
+  #
+  # A stack release re-creates the donor before it reaches the children, so one that
+  # fails on a child (a pull that fails, say) settles with the donor re-created and the
+  # children still pinned to the old one. Re-driving that stack plans the same release
+  # again: it re-creates the donor, restarting everything in its namespace, and fails the
+  # same way, on every pass. So a stale pin left by a failed release is reported once, on
+  # the child, and the stack waits for an operator to deploy it again. A release that then
+  # succeeds re-creates the children and clears the pin.
   defp sweep_stale_netns(leased) do
     Netns.stale_children()
     |> Enum.reject(&owned_by_release?(&1, leased))
     |> Enum.group_by(& &1.network_parent_id)
-    |> Enum.each(fn {_donor_id, children} ->
-      Enum.each(children, fn child ->
-        transition(child, :failed, [:pending, :deploying, :running, :stopped],
-          error:
-            "Its network container was re-created, so this container can no longer start. " <>
-              "Re-deploying the stack."
-        )
+    |> Enum.each(fn {donor_id, children} ->
+      case Releases.driving_release(donor_id) do
+        %{status: status} = release when status in @failed_release_statuses ->
+          hold_stale_stack(children, release)
 
-        alert(
-          :warning,
-          "Network container re-created",
-          "#{label(child)}: the container whose network it shares was replaced; re-deploying " <>
-            "the stack so it can start again.",
-          child.id
-        )
-      end)
-
-      # One release per stack, driven from any member — it resolves the donor itself.
-      case Deployments.redeploy_netns_stack(hd(children)) do
-        {:ok, _release} ->
-          :ok
-
-        {:error, reason} ->
-          Logger.error("[Reconciler] stale netns redeploy failed: #{inspect(reason)}")
+        _drift ->
+          redrive_stale_stack(children)
       end
     end)
+  end
+
+  defp hold_stale_stack(children, release) do
+    Enum.each(children, fn child ->
+      error =
+        "Its network container was re-created by a deploy that then failed " <>
+          "(#{release.error_message}), so this container can no longer start. " <>
+          "Deploy the stack again once the cause is fixed."
+
+      case Deployments.transition_status(
+             child,
+             :failed,
+             [:pending, :deploying, :running, :stopped],
+             error: error
+           ) do
+        {:ok, _} ->
+          broadcast(child.id, :failed)
+
+          alert(
+            :error,
+            "Network container re-created by a failed deploy",
+            "#{label(child)}: #{error}",
+            child.id
+          )
+
+        {:noop, _} ->
+          :ok
+      end
+    end)
+  end
+
+  defp redrive_stale_stack(children) do
+    Enum.each(children, fn child ->
+      transition(child, :failed, [:pending, :deploying, :running, :stopped],
+        error:
+          "Its network container was re-created, so this container can no longer start. " <>
+            "Re-deploying the stack."
+      )
+
+      alert(
+        :warning,
+        "Network container re-created",
+        "#{label(child)}: the container whose network it shares was replaced; re-deploying " <>
+          "the stack so it can start again.",
+        child.id
+      )
+    end)
+
+    # One release per stack, driven from any member — it resolves the donor itself.
+    case Deployments.redeploy_netns_stack(hd(children)) do
+      {:ok, _release} ->
+        :ok
+
+      {:error, reason} ->
+        Logger.error("[Reconciler] stale netns redeploy failed: #{inspect(reason)}")
+    end
   end
 
   # 3. Ingress invariant — the single, idempotent owner of external reachability.

@@ -21,7 +21,7 @@ defmodule HomelabWeb.BackupsLive do
       # Runs are written by the scheduler's tasks, so the page learns that one was
       # queued, started, finished or failed only by being told: of any deployment,
       # including one created after the page opened. Deployments created or deleted
-      # since are announced on the same topic.
+      # since, and a destination changed in Settings, are announced on the same topic.
       Phoenix.PubSub.subscribe(Homelab.PubSub, Backups.topic())
     end
 
@@ -49,15 +49,19 @@ defmodule HomelabWeb.BackupsLive do
     {:noreply, reload_snapshots(socket)}
   end
 
-  # The repository's snapshots change with the jobs: a run that completes writes one,
-  # and a job deleted, on its own or with its deployment, leaves its snapshot with no
-  # deployment.
+  # The repository's snapshots change with the jobs and deployments: a run that
+  # completes writes one, and a deployment deleted, with its jobs, leaves its snapshots
+  # with no deployment.
   def handle_info({:backup_job_changed, _deployment_id}, socket) do
     {:noreply, socket |> reload_jobs() |> reload_snapshots()}
   end
 
   def handle_info({:deployment_changed, _deployment_id}, socket) do
     {:noreply, socket |> reload_jobs() |> reload_snapshots()}
+  end
+
+  def handle_info(:destination_changed, socket) do
+    {:noreply, reload_snapshots(socket)}
   end
 
   defp reload_snapshots(socket) do

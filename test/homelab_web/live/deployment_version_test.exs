@@ -72,6 +72,15 @@ defmodule HomelabWeb.DeploymentVersionTest do
     view
   end
 
+  # Opening the editor starts the tag fetch. It is waited for, so that no request is
+  # still being answered by the fake registry when the test ends: Bypass's end-of-test
+  # check crashes its instance when it has to wait for a handler (see
+  # `Homelab.HeldRequests`).
+  defp open_editor(view) do
+    render_click(view, "start_settings_edit", %{})
+    await_tags(view)
+  end
+
   describe "showing the running version" do
     test "an unpinned deployment reports it follows the catalog", %{
       conn: conn,
@@ -105,7 +114,7 @@ defmodule HomelabWeb.DeploymentVersionTest do
       deployment: deployment
     } do
       view = settings_view(conn, deployment)
-      render_click(view, "start_settings_edit", %{})
+      open_editor(view)
 
       html =
         render_submit(view, "save_settings", %{
@@ -126,7 +135,7 @@ defmodule HomelabWeb.DeploymentVersionTest do
       sibling = insert(:deployment, app_template: template, tenant: other_tenant)
 
       view = settings_view(conn, deployment)
-      render_click(view, "start_settings_edit", %{})
+      open_editor(view)
 
       render_submit(view, "save_settings", %{
         "settings" => %{"image" => "gitlab/gitlab-ce:17.0.0"}
@@ -144,7 +153,7 @@ defmodule HomelabWeb.DeploymentVersionTest do
         Deployments.update_deployment(deployment, %{image_override: "gitlab/gitlab-ce:17.0.0"})
 
       view = settings_view(conn, pinned)
-      render_click(view, "start_settings_edit", %{})
+      open_editor(view)
 
       render_submit(view, "save_settings", %{
         "settings" => %{"image" => "gitlab/gitlab-ce:16.11.0"}
@@ -161,7 +170,7 @@ defmodule HomelabWeb.DeploymentVersionTest do
         Deployments.update_deployment(deployment, %{image_override: "gitlab/gitlab-ce:17.0.0"})
 
       view = settings_view(conn, pinned)
-      render_click(view, "start_settings_edit", %{})
+      open_editor(view)
 
       render_submit(view, "save_settings", %{"settings" => %{"image" => ""}})
 
@@ -173,7 +182,7 @@ defmodule HomelabWeb.DeploymentVersionTest do
       deployment: deployment
     } do
       view = settings_view(conn, deployment)
-      render_click(view, "start_settings_edit", %{})
+      open_editor(view)
 
       html =
         render_submit(view, "save_settings", %{"settings" => %{"image" => "not a valid ref"}})
@@ -184,7 +193,7 @@ defmodule HomelabWeb.DeploymentVersionTest do
 
     test "the operator is warned before committing", %{conn: conn, deployment: deployment} do
       view = settings_view(conn, deployment)
-      render_click(view, "start_settings_edit", %{})
+      open_editor(view)
 
       html =
         render_change(view, "settings_changed", %{

@@ -13,6 +13,7 @@ defmodule HomelabWeb.BackupsPageRedesignTest do
   alias Homelab.Backups
   alias Homelab.Backups.Failure
   alias Homelab.BackupTarget
+  alias Homelab.Deployments
   alias HomelabWeb.DaisyClasses
 
   setup :set_mox_global
@@ -157,7 +158,7 @@ defmodule HomelabWeb.BackupsPageRedesignTest do
       refute has_element?(view, "#repository-count")
     end
 
-    test "each snapshot shows its key and size, and whether a run still points at it", %{
+    test "each snapshot shows its key and size, and whether its deployment still exists", %{
       conn: conn
     } do
       kept = deploy("Plex")
@@ -168,7 +169,7 @@ defmodule HomelabWeb.BackupsPageRedesignTest do
 
       {:ok, kept_job} = Backups.execute_backup(insert(:backup_job, deployment: kept))
       {:ok, dropped_job} = Backups.execute_backup(insert(:backup_job, deployment: dropped))
-      {:ok, _} = Backups.delete_backup_job(dropped_job)
+      {:ok, _} = Deployments.delete_deployment(dropped)
 
       {view, html} = open(conn)
 
