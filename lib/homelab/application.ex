@@ -12,7 +12,14 @@ defmodule Homelab.Application do
       {:error, reason} -> raise "Bootstrap failed: #{inspect(reason)}"
     end
 
-    children = [
+    opts = [strategy: :one_for_one, name: Homelab.Supervisor]
+    Supervisor.start_link(children(), opts)
+  end
+
+  @doc false
+  # The supervision tree's children, in start order.
+  def children do
+    [
       HomelabWeb.Telemetry,
       Homelab.Repo,
       # Oban's repo points at a dedicated Postgres instance; start it before the
@@ -27,6 +34,9 @@ defmodule Homelab.Application do
       {Task.Supervisor, name: Homelab.TlsProbeSupervisor},
       Homelab.Services.ActivityLog,
       Homelab.MigrationRunner,
+      # Needs the settings the runner just migrated and cached; stops the app before
+      # anything below can route under a base domain that does not exist.
+      Homelab.BaseDomainCheck,
       # Oban starts after migrations so its job table exists.
       {Oban, Application.fetch_env!(:homelab, Oban)},
       %{
@@ -38,9 +48,6 @@ defmodule Homelab.Application do
       },
       HomelabWeb.Endpoint
     ]
-
-    opts = [strategy: :one_for_one, name: Homelab.Supervisor]
-    Supervisor.start_link(children, opts)
   end
 
   @impl true

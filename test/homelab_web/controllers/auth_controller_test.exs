@@ -40,7 +40,8 @@ defmodule HomelabWeb.AuthControllerTest do
           "issuer" => url,
           "authorization_endpoint" => "#{url}/authorize",
           "token_endpoint" => "#{url}/token",
-          "userinfo_endpoint" => "#{url}/userinfo"
+          "userinfo_endpoint" => "#{url}/userinfo",
+          "response_types_supported" => ["code"]
         })
       )
     end)

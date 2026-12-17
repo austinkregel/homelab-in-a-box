@@ -186,26 +186,65 @@ defmodule Homelab.Config do
 
   # -- Other settings --
 
+  @base_domain_unconfigured_message """
+  No base domain is configured, so there is nothing to put this app's routes, the
+  registry and the wildcard certificate under.
+
+  Set HOMELAB_BASE_DOMAIN on the container to the public base domain, for example:
+
+      HOMELAB_BASE_DOMAIN=homelab.example.com
+
+  With docker-compose.prod.yml, put that line in the .env file next to it. With
+  build_from_scratch.sh, export it before running the script. Once a base domain is
+  saved in Settings › General (the setup wizard saves one), the saved one is used.
+  """
+
   @doc """
-  The domain every deployment, the registry and the app's own route live under.
+  The domain every deployment, the registry and the app's own route live under, or
+  `{:error, :base_domain_unconfigured}` when there is none.
 
   Resolution order, the same as `AdoptionPolicy.fetch_adoption_root/0`:
 
     1. the `:base_domain` app env, a test-only override that nothing sets outside tests;
     2. the operator's `base_domain` Setting, from the setup wizard or Settings › General;
-    3. `HOMELAB_BASE_DOMAIN`, via the `:env_base_domain` app env (runtime.exs);
-    4. the placeholder `"homelab.local"`.
+    3. `HOMELAB_BASE_DOMAIN`, via the `:env_base_domain` app env (runtime.exs).
+
+  There is no default: `Homelab.BaseDomainCheck` refuses to start the app without one.
 
   Read through `get_cached/2`, like `wildcard_domains/0` and `forward_auth_address/0`:
   `HomelabWeb.Plugs.HoldingPage` calls this on every request and `SpecBuilder` on paths
   with no database checked out. `Settings.set/3` and `delete/1` keep the cache current.
   """
-  def base_domain do
-    Application.get_env(:homelab, :base_domain) ||
-      Homelab.Settings.get_cached("base_domain") ||
-      Application.get_env(:homelab, :env_base_domain) ||
-      "homelab.local"
+  @spec fetch_base_domain() :: {:ok, String.t()} | {:error, :base_domain_unconfigured}
+  def fetch_base_domain do
+    configured =
+      Application.get_env(:homelab, :base_domain) ||
+        Homelab.Settings.get_cached("base_domain") ||
+        Application.get_env(:homelab, :env_base_domain)
+
+    case configured do
+      domain when is_binary(domain) -> {:ok, domain}
+      nil -> {:error, :base_domain_unconfigured}
+    end
   end
+
+  @doc """
+  The base domain; see `fetch_base_domain/0`. Raises, saying how to set one, when none
+  is configured.
+  """
+  @spec base_domain() :: String.t()
+  def base_domain do
+    case fetch_base_domain() do
+      {:ok, domain} ->
+        domain
+
+      {:error, :base_domain_unconfigured} ->
+        raise ArgumentError, @base_domain_unconfigured_message
+    end
+  end
+
+  @doc "How to configure a base domain, for an operator who has none."
+  def base_domain_unconfigured_message, do: @base_domain_unconfigured_message
 
   @doc """
   The parent domains a wildcard certificate is held for, most specific first.
