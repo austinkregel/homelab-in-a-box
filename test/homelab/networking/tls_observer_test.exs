@@ -22,7 +22,8 @@ defmodule Homelab.Networking.TlsObserverTest do
 
       Application.put_env(:homelab, :tls_probe_result, :wildcard)
 
-      assert %{"grafana.homelab.local" => {:ok, _}} = TlsObserver.observe_all()
+      assert %{"grafana.homelab.local" => %{result: {:ok, _}, renewed?: false}} =
+               TlsObserver.observe_all()
 
       reloaded = reload(domain)
       assert reloaded.tls_observed_status == :valid
@@ -57,10 +58,10 @@ defmodule Homelab.Networking.TlsObserverTest do
       assert reload(domain).tls_observed_status == :unreachable
     end
 
-    # `tls_status` is the lifecycle CertManager intends; this writes only what was seen.
-    # Collapsing the two would make "serving the default cert, ACME still needs to try"
-    # indistinguishable from "renewal errored".
-    test "leaves the lifecycle column alone" do
+    # The status carries what the domain served before, which the observation alone does
+    # not: "serving the default cert, never had a real one" stays distinguishable from
+    # "lost its certificate".
+    test "keeps a domain that never served a valid certificate pending" do
       domain =
         insert(:domain,
           fqdn: "pending.example.org",
@@ -105,12 +106,15 @@ defmodule Homelab.Networking.TlsObserverTest do
       before = reload(domain).tls_checked_at
       Application.put_env(:homelab, :tls_probe_result, :self_signed)
 
-      TlsObserver.observe_all()
+      log = capture_log([level: :error], fn -> TlsObserver.observe_all() end)
 
       reloaded = reload(domain)
       assert reloaded.tls_observed_status == :self_signed
       assert reloaded.tls_matched_name == nil
       assert DateTime.compare(reloaded.tls_checked_at, before) == :gt
+      # Written with the observation it was decided from.
+      assert reloaded.tls_status == :failed
+      assert log =~ "changed.example.org is not serving a valid certificate"
     end
   end
 
