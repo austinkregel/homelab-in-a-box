@@ -105,8 +105,7 @@ defmodule HomelabWeb.CatalogRedesignTest do
       {:ok, view, _html} = live(conn, ~p"/catalog")
 
       view |> form("#catalog-search-form", %{"query" => "redis"}) |> render_submit()
-      _ = :sys.get_state(view.pid)
-      html = render(view)
+      html = render_async(view)
 
       refute has_element?(view, "#catalog-search-loading")
       assert has_element?(view, "#search-result-0 .hl-item-title", "Redis")
@@ -122,7 +121,7 @@ defmodule HomelabWeb.CatalogRedesignTest do
     test "a result row opens the deploy dialog", %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/catalog")
       send(view.pid, {:do_search, "redis", nil})
-      _ = :sys.get_state(view.pid)
+      render_async(view)
 
       view |> element("#search-result-0") |> render_click()
 
@@ -133,8 +132,7 @@ defmodule HomelabWeb.CatalogRedesignTest do
       {:ok, view, _html} = live(conn, ~p"/catalog")
 
       view |> form("#catalog-search-form", %{"query" => "nothing-here"}) |> render_submit()
-      _ = :sys.get_state(view.pid)
-      html = render(view)
+      html = render_async(view)
 
       assert has_element?(view, "#catalog-search-empty", "No results found")
       assert has_element?(view, "#catalog-search-empty", "nothing-here")
