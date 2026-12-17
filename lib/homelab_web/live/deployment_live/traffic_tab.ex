@@ -249,10 +249,12 @@ defmodule HomelabWeb.DeploymentLive.TrafficTab do
   defp wide, do: @wide
   defp half, do: @half
 
-  # One bar per sample, in the tone's colour at 55%; the hovered bar is drawn at full
-  # strength with its values in a tip. Gridlines and axis labels are SVG; the bars are
-  # HTML laid over the SVG's plot area so each can carry its own hover tip without
-  # script. The SVG keeps its aspect ratio, so percentages of its box are plot units.
+  # One bar per bucket of samples, in the tone's colour at 55%; the hovered bar is drawn
+  # at full strength with its values in a tip, which says how many samples the bucket's
+  # average rate spans when there was more than one. Gridlines and axis labels are SVG;
+  # the bars are HTML laid over the SVG's plot area so each can carry its own hover tip
+  # without script. The SVG keeps its aspect ratio, so percentages of its box are plot
+  # units.
   attr :id, :string, required: true
   attr :series, :list, required: true
   attr :geometry, :map, required: true
@@ -325,6 +327,9 @@ defmodule HomelabWeb.DeploymentLive.TrafficTab do
                 {label}<b>{format_rate_tick(Map.fetch!(values, bar.point.recorded_at))}</b>
               </div>
             <% end %>
+            <div :if={bar.point.samples > 1} class="hl-subtle">
+              Average of {bar.point.samples} samples
+            </div>
           </div>
         </div>
       </div>
