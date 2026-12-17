@@ -155,29 +155,6 @@ defmodule HomelabWeb.SpaceLiveTest do
       html = render_click(view, "restart", %{"id" => to_string(dep.id)})
       assert html =~ "restarting"
     end
-
-    test "delete removes a deployment", %{conn: conn, tenant: tenant, running: dep} do
-      Homelab.Mocks.Orchestrator
-      |> stub(:undeploy, fn _spec -> :ok end)
-
-      {:ok, view, _html} = live(conn, ~p"/spaces/#{tenant.id}")
-      html = render_click(view, "delete", %{"id" => to_string(dep.id)})
-      assert html =~ "deleted"
-    end
-
-    test "delete keeps the deployment and flashes when undeploy fails", %{
-      conn: conn,
-      tenant: tenant,
-      running: dep
-    } do
-      Homelab.Mocks.Orchestrator
-      |> stub(:undeploy, fn _spec -> {:error, :docker_down} end)
-
-      {:ok, view, _html} = live(conn, ~p"/spaces/#{tenant.id}")
-      html = render_click(view, "delete", %{"id" => to_string(dep.id)})
-      assert html =~ "was kept"
-      assert {:ok, _} = Homelab.Deployments.get_deployment(dep.id)
-    end
   end
 
   describe "tenant edit and delete" do

@@ -13,14 +13,19 @@ defmodule Homelab.Auth.OidcDiscovery do
     :jwks_uri,
     :device_authorization_endpoint,
     :end_session_endpoint,
+    :response_types_supported,
     grant_types_supported: [],
     scopes_supported: [],
-    response_types_supported: [],
     token_endpoint_auth_methods_supported: [],
     raw: %{}
   ]
 
   @type t :: %__MODULE__{}
+
+  # OpenID Connect Discovery 1.0, section 3: `grant_types_supported` is OPTIONAL, and "If
+  # omitted, the default value is ["authorization_code", "implicit"]".
+  # `response_types_supported` is REQUIRED and has no default, so an absent one stays nil.
+  @default_grant_types ["authorization_code", "implicit"]
 
   @doc """
   Fetches the OIDC discovery document from the given issuer URL.
@@ -54,6 +59,45 @@ defmodule Homelab.Auth.OidcDiscovery do
   def supports_authorization_code?(discovery) do
     supports_grant?(discovery, "authorization_code")
   end
+
+  @doc """
+  Whether the issuer can sign a user in the way HIAB does it: the authorization code
+  flow, which sends `response_type=code` and then redeems the code with the
+  `authorization_code` grant.
+
+  Returns `{:error, {:code_flow_unsupported, reason}}`, with a sentence saying which
+  field rules it out, when the document says the issuer cannot.
+  """
+  @spec check_code_flow(t()) :: :ok | {:error, {:code_flow_unsupported, String.t()}}
+  def check_code_flow(%__MODULE__{} = discovery) do
+    cond do
+      not supports_authorization_code?(discovery) ->
+        {:error,
+         {:code_flow_unsupported,
+          "The issuer's grant_types_supported (#{listed(discovery.grant_types_supported)}) " <>
+            "does not include authorization_code, the grant sign-in uses."}}
+
+      is_nil(discovery.response_types_supported) ->
+        {:error,
+         {:code_flow_unsupported,
+          "The issuer's discovery document has no response_types_supported, which OpenID " <>
+            "Connect Discovery requires, so it does not say whether the issuer supports the " <>
+            "code response type sign-in uses."}}
+
+      "code" not in discovery.response_types_supported ->
+        {:error,
+         {:code_flow_unsupported,
+          "The issuer's response_types_supported " <>
+            "(#{listed(discovery.response_types_supported)}) does not include code, the " <>
+            "response type sign-in uses."}}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp listed([]), do: "empty"
+  defp listed(values), do: Enum.join(values, ", ")
 
   def supports_device_flow?(discovery) do
     supports_grant?(discovery, "urn:ietf:params:oauth:grant-type:device_code") ||
@@ -101,9 +145,9 @@ defmodule Homelab.Auth.OidcDiscovery do
       jwks_uri: body["jwks_uri"],
       device_authorization_endpoint: body["device_authorization_endpoint"],
       end_session_endpoint: body["end_session_endpoint"],
-      grant_types_supported: body["grant_types_supported"] || [],
+      grant_types_supported: Map.get(body, "grant_types_supported", @default_grant_types) || [],
       scopes_supported: body["scopes_supported"] || [],
-      response_types_supported: body["response_types_supported"] || [],
+      response_types_supported: body["response_types_supported"],
       token_endpoint_auth_methods_supported: body["token_endpoint_auth_methods_supported"] || [],
       raw: body
     }

@@ -442,11 +442,11 @@ defmodule HomelabWeb.DeployWizardLiveTest do
           }
         },
         "ports" => %{},
-        "env" => %{}
+        "env" => %{},
+        "env_overrides" => %{"APP_SECRET" => "s3cret"}
       })
 
-      {:ok, reloaded} = Homelab.Catalog.get_app_template_by_slug(updated.slug)
-      assert [vol] = reloaded.volumes
+      assert [vol] = deployed_volumes(updated)
       assert vol["type"] == "bind"
       assert vol["source"] == "/srv/homelab/app/storage"
     end
@@ -490,11 +490,11 @@ defmodule HomelabWeb.DeployWizardLiveTest do
           }
         },
         "ports" => %{},
-        "env" => %{}
+        "env" => %{},
+        "env_overrides" => %{"APP_SECRET" => "s3cret"}
       })
 
-      {:ok, reloaded} = Homelab.Catalog.get_app_template_by_slug(updated.slug)
-      assert [vol] = reloaded.volumes
+      assert [vol] = deployed_volumes(updated)
       assert vol["type"] == "bind"
       assert vol["source"] == "/srv/homelab/app/storage"
     end
@@ -600,8 +600,7 @@ defmodule HomelabWeb.DeployWizardLiveTest do
         "env" => %{}
       })
 
-      {:ok, reloaded} = Homelab.Catalog.get_app_template_by_slug(template.slug)
-      assert [vol] = reloaded.volumes
+      assert [vol] = deployed_volumes(template)
       assert vol["source"] == nil
     end
 
@@ -648,11 +647,11 @@ defmodule HomelabWeb.DeployWizardLiveTest do
           }
         },
         "ports" => %{},
-        "env" => %{}
+        "env" => %{},
+        "env_overrides" => %{"APP_SECRET" => "s3cret"}
       })
 
-      {:ok, reloaded} = Homelab.Catalog.get_app_template_by_slug(template.slug)
-      assert [vol] = reloaded.volumes
+      assert [vol] = deployed_volumes(template)
       assert vol["source"] == "homelab-media-plex-music"
       assert vol["type"] == "volume"
       assert vol["read_only"] == true
@@ -686,11 +685,11 @@ defmodule HomelabWeb.DeployWizardLiveTest do
           }
         },
         "ports" => %{},
-        "env" => %{}
+        "env" => %{},
+        "env_overrides" => %{"APP_SECRET" => "s3cret"}
       })
 
-      {:ok, reloaded} = Homelab.Catalog.get_app_template_by_slug(template.slug)
-      borrowed = Map.new(reloaded.volumes, &{&1["source"], &1["borrowed"]})
+      borrowed = Map.new(deployed_volumes(template), &{&1["source"], &1["borrowed"]})
 
       assert borrowed["music-library"] == true
       # A name the daemon does not have is a volume this app is about to own.
@@ -1014,18 +1013,22 @@ defmodule HomelabWeb.DeployWizardLiveTest do
     end
   end
 
-  describe "toggle_view_mode" do
+  describe "set_view_mode" do
     test "switches between form and visual mode", %{conn: conn, template: template} do
       {:ok, view, _html} = live(conn, ~p"/deploy/new?step=config&template_id=#{template.id}")
 
-      assert has_element?(view, "[phx-click=toggle_view_mode]")
-
       view
-      |> element("button[phx-click=toggle_view_mode]", "Visual")
+      |> element("#wizard-view-mode button[phx-value-mode=visual]")
       |> render_click()
 
-      html = render(view)
-      assert html =~ "Visual" or html =~ "Form"
+      assert has_element?(view, "#wizard-visual")
+
+      view
+      |> element("#wizard-view-mode button[phx-value-mode=form]")
+      |> render_click()
+
+      refute has_element?(view, "#wizard-visual")
+      assert has_element?(view, "#wizard-step-config")
     end
   end
 
@@ -1185,11 +1188,14 @@ defmodule HomelabWeb.DeployWizardLiveTest do
     test "enrichment_progress updates the enriching stage", %{conn: conn, template: template} do
       {:ok, view, _html} = live(conn, ~p"/deploy/new?step=config&template_id=#{template.id}")
 
+      # The wizard's own discovery task finishes with :enrichment_complete, which clears
+      # the stage. Let it finish first, or it can land between this message and the render.
+      settle_enrichment(view)
       send(view.pid, {:enrichment_progress, "scanning"})
       _ = :sys.get_state(view.pid)
 
-      html = render(view)
-      assert html =~ "Scanning" or html =~ "Discovering"
+      assert has_element?(view, "#wizard-env", "Scanning repo...")
+      assert has_element?(view, "#wizard-ports", "Discovered")
     end
 
     test "enrichment_complete with no selected_template just clears enriching", %{conn: conn} do
@@ -1894,10 +1900,43 @@ defmodule HomelabWeb.DeployWizardLiveTest do
     end
   end
 
+  # The wizard records the volumes it deployed on the deployment, as its override; the
+  # template is shared and stays as it was.
+  defp deployed_volumes(template) do
+    Homelab.Repo.get_by!(Homelab.Deployments.Deployment, app_template_id: template.id).volumes_override
+  end
+
   defp count_occurrences(html, pattern) do
     html
     |> String.split(pattern)
     |> length()
     |> Kernel.-(1)
+  end
+
+  # Waits for the discovery task the wizard started, then for the wizard to handle what it
+  # sent. The task is started with `Task.start/1` from the LiveView process, so it is the
+  # process whose `$callers` begins with the view; the tasks it starts in turn begin with
+  # the discovery task instead. One that has already exited sent everything before it did, and
+  # `:sys.get_state/1` drains that.
+  #
+  # No receive timeout of its own: how long the task takes depends on the machine's load,
+  # and a task that never ends fails the test at ExUnit's per-test timeout.
+  defp settle_enrichment(view) do
+    for task <- Process.list(), started_by?(task, view.pid) do
+      ref = Process.monitor(task)
+
+      receive do
+        {:DOWN, ^ref, :process, ^task, _reason} -> :ok
+      end
+    end
+
+    _ = :sys.get_state(view.pid)
+  end
+
+  defp started_by?(pid, parent) do
+    case Process.info(pid, :dictionary) do
+      {:dictionary, dictionary} -> match?([^parent | _], dictionary[:"$callers"])
+      nil -> false
+    end
   end
 end

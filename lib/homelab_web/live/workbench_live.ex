@@ -231,6 +231,9 @@ defmodule HomelabWeb.WorkbenchLive do
 
   def handle_event("validate_upload", _params, socket), do: {:noreply, socket}
 
+  def handle_event("cancel_upload", %{"ref" => ref}, socket),
+    do: {:noreply, cancel_upload(socket, :context_files, ref)}
+
   def handle_event("delete_workspace_file", %{"name" => name}, socket) do
     Workbench.delete_file(socket.assigns.current_user.id, name)
     {:noreply, refresh_workspace(socket)}
@@ -376,6 +379,7 @@ defmodule HomelabWeb.WorkbenchLive do
       page_title={@page_title}
       tenants={@tenants}
       current_user={@current_user}
+      system_status={@system_status}
     >
       <.page_header id="workbench-header" title="Workbench">
         <:fact>
@@ -507,6 +511,39 @@ defmodule HomelabWeb.WorkbenchLive do
             >
               {upload_error_to_string(err)}
             </p>
+
+            <%!-- A refused file stays in the upload's entries without being uploaded, so
+                  each one is named here with why, until it is dismissed. --%>
+            <ul
+              :if={Enum.any?(@uploads.context_files.entries, &(not &1.valid?))}
+              id="upload-entry-errors"
+              class="flex flex-col gap-1"
+            >
+              <li
+                :for={entry <- @uploads.context_files.entries}
+                :if={not entry.valid?}
+                id={"upload-entry-error-#{entry.ref}"}
+                data-upload-entry={entry.client_name}
+                class="hl-row justify-between gap-2 text-xs leading-4"
+              >
+                <span class="hl-err">
+                  <span class="hl-mono">{entry.client_name}</span>: {Enum.map_join(
+                    upload_errors(@uploads.context_files, entry),
+                    " ",
+                    &upload_error_to_string/1
+                  )}
+                </span>
+                <button
+                  type="button"
+                  class="hl-btn hl-btn-icon size-6"
+                  aria-label={"Dismiss #{entry.client_name}"}
+                  phx-click="cancel_upload"
+                  phx-value-ref={entry.ref}
+                >
+                  <.icon name="hero-x-mark" class="hl-icon size-3.5" />
+                </button>
+              </li>
+            </ul>
 
             <.table_well
               :if={@workspace_files != []}

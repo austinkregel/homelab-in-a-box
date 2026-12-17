@@ -16,7 +16,10 @@ defmodule HomelabWeb.TelemetryLive do
 
   # Look-back windows offered by the selector: {label, minutes}.
   @windows [{"30m", 30}, {"3h", 180}, {"24h", 1440}]
-  @point_cap 240
+
+  # The most bars a chart draws. A window holding more samples than this is drawn as
+  # time buckets, each the average of the samples in it (`Telemetry.bucketed_series/1`).
+  @max_points 240
 
   # Plot geometry in viewBox units: a chart in a half-width card (CPU, Memory) and one in
   # a third-width card (a disk mount).
@@ -87,23 +90,25 @@ defmodule HomelabWeb.TelemetryLive do
   end
 
   defp load_series(socket) do
-    opts = [minutes: socket.assigns.window_minutes, limit: @point_cap]
+    opts = [minutes: socket.assigns.window_minutes, points: @max_points]
 
     socket
-    |> assign(:cpu_series, safe_series(fn -> Telemetry.host_series("cpu_percent", opts) end))
-    |> assign(:mem_series, safe_series(fn -> Telemetry.host_series("memory_percent", opts) end))
+    |> assign(:cpu_series, safe_series(fn -> host_series("cpu_percent", opts) end))
+    |> assign(:mem_series, safe_series(fn -> host_series("memory_percent", opts) end))
     |> assign(:disk_series, load_disk_series(opts))
     |> assign(
       :docker_series,
       safe_series(fn ->
-        Telemetry.series([source: "docker", metric: "containers_running"] ++ opts)
+        Telemetry.bucketed_series([source: "docker", metric: "containers_running"] ++ opts)
       end)
     )
     |> assign(:traefik_series, load_traefik_series(opts))
   end
 
-  # One entry per disk mount seen in the window, newest value first-class for the
-  # headline. Subjects are stored as "disk:<mount>".
+  defp host_series(metric, opts),
+    do: Telemetry.bucketed_series([source: "host", metric: metric] ++ opts)
+
+  # One entry per disk mount seen in the window. Subjects are stored as "disk:<mount>".
   defp load_disk_series(opts) do
     safe_series(fn -> Telemetry.subjects("host", "disk_percent", opts) end)
     |> Enum.map(fn subject ->
@@ -111,10 +116,12 @@ defmodule HomelabWeb.TelemetryLive do
 
       series =
         safe_series(fn ->
-          Telemetry.series([source: "host", subject: subject, metric: "disk_percent"] ++ opts)
+          Telemetry.bucketed_series(
+            [source: "host", subject: subject, metric: "disk_percent"] ++ opts
+          )
         end)
 
-      %{mount: mount, series: series, current: last_value(series)}
+      %{mount: mount, series: series}
     end)
   end
 
@@ -123,14 +130,16 @@ defmodule HomelabWeb.TelemetryLive do
     |> Enum.map(fn service ->
       requests =
         safe_series(fn ->
-          Telemetry.series(
+          Telemetry.bucketed_series(
             [source: "traefik", subject: service, metric: "requests_total"] ++ opts
           )
         end)
 
       errors =
         safe_series(fn ->
-          Telemetry.series([source: "traefik", subject: service, metric: "error_count"] ++ opts)
+          Telemetry.bucketed_series(
+            [source: "traefik", subject: service, metric: "error_count"] ++ opts
+          )
         end)
 
       %{
@@ -151,8 +160,9 @@ defmodule HomelabWeb.TelemetryLive do
     _ -> []
   end
 
+  # The newest sample's value, not the newest bucket's average.
   defp last_value([]), do: nil
-  defp last_value(series), do: List.last(series)[:value]
+  defp last_value(series), do: List.last(series).last
 
   # --- Render ---------------------------------------------------------------
 
@@ -176,6 +186,7 @@ defmodule HomelabWeb.TelemetryLive do
       current_user={@current_user}
       notification_count={@notification_count}
       notifications={@notifications}
+      system_status={@system_status}
     >
       <div id="telemetry-page" class="flex flex-col gap-6">
         <.page_header id="telemetry-header" title="Telemetry">
@@ -418,8 +429,8 @@ defmodule HomelabWeb.TelemetryLive do
     """
   end
 
-  # A metric card for one percentage series: the newest value, the window's max and min,
-  # and a bar per sample.
+  # A metric card for one percentage series: the newest sample, the window's max and min
+  # sample, and a bar per bucket of samples.
   attr :id, :string, required: true
   attr :title, :string, required: true
   attr :series, :list, required: true
@@ -430,13 +441,13 @@ defmodule HomelabWeb.TelemetryLive do
   attr :foot, :string, required: true
 
   defp percent_card(assigns) do
-    values = Enum.map(assigns.series, & &1.value)
+    series = assigns.series
 
     assigns =
       assigns
-      |> assign(:current, format_percent(List.last(values)))
-      |> assign(:max, format_percent(values != [] && Enum.max(values)))
-      |> assign(:min, format_percent(values != [] && Enum.min(values)))
+      |> assign(:current, format_percent(last_value(series)))
+      |> assign(:max, format_percent(series != [] && series |> Enum.map(& &1.max) |> Enum.max()))
+      |> assign(:min, format_percent(series != [] && series |> Enum.map(& &1.min) |> Enum.min()))
 
     ~H"""
     <.metric_card id={@id} title={@title} value={@current}>
@@ -457,10 +468,12 @@ defmodule HomelabWeb.TelemetryLive do
     """
   end
 
-  # One bar per sample in the series' colour at 55%; the hovered bar is drawn at full
-  # strength with its value in a tip. Gridlines and axis labels are SVG; the bars are HTML
-  # laid over the SVG's plot area so each can carry its own hover tip without script. The
-  # SVG keeps its aspect ratio, so percentages of its box are plot units.
+  # One bar per bucket in the series' colour at 55%, as tall as the bucket's average; the
+  # hovered bar is drawn at full strength with its value in a tip, which says how many
+  # samples were averaged when there was more than one. Gridlines and axis labels are
+  # SVG; the bars are HTML laid over the SVG's plot area so each can carry its own hover
+  # tip without script. The SVG keeps its aspect ratio, so percentages of its box are plot
+  # units.
   attr :id, :string, required: true
   attr :series, :list, required: true
   attr :geometry, :map, required: true
@@ -540,6 +553,9 @@ defmodule HomelabWeb.TelemetryLive do
               {format_tip_time(bar.point.recorded_at)}
             </div>
             <div class="hl-tip-row">{@tip_label}<b>{format_percent(bar.point.value)}</b></div>
+            <div :if={bar.point.samples > 1} class="hl-subtle">
+              Average of {bar.point.samples} samples
+            </div>
           </div>
         </div>
       </div>
@@ -613,11 +629,11 @@ defmodule HomelabWeb.TelemetryLive do
     if rounded == Float.round(rounded), do: to_string(trunc(rounded)), else: to_string(rounded)
   end
 
-  # The span from the oldest to the newest sample drawn in any chart. The `limit` on each
-  # series keeps the newest points, so this can be shorter than the selected window.
-  # Samples are stored in UTC, so the range says so.
+  # The span from the oldest to the newest sample drawn in any chart: the selected window,
+  # or less of it when the samples start later. Samples are stored in UTC, so the range
+  # says so.
   defp range_text(series_list) do
-    case series_list |> Enum.concat() |> Enum.map(& &1.recorded_at) do
+    case series_list |> Enum.concat() |> Enum.flat_map(&[&1.first_at, &1.recorded_at]) do
       [] ->
         "Waiting for the first samples"
 

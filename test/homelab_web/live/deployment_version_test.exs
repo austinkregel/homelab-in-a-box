@@ -56,6 +56,13 @@ defmodule HomelabWeb.DeploymentVersionTest do
     %{deployment: deployment, template: template, registry: registry}
   end
 
+  # `render_async/2` returns when the tag fetch's task is DOWN, which is the completion
+  # itself; its timeout is only how long it waits before raising. The default is ExUnit's
+  # assert_receive_timeout, 100ms, and the fetch makes several HTTP round trips to the fake
+  # registry, which a loaded machine stretches past that. The test's own timeout is the
+  # bound instead, so a fetch that never finishes still fails.
+  defp await_tags(view), do: render_async(view, ExUnit.configuration()[:timeout])
+
   defp restore(key, nil), do: Application.delete_env(:homelab, key)
   defp restore(key, value), do: Application.put_env(:homelab, key, value)
 
@@ -199,7 +206,7 @@ defmodule HomelabWeb.DeploymentVersionTest do
       render_click(view, "start_settings_edit", %{})
 
       # The fetch is async; wait for it to land.
-      assert render_async(view) =~ "17.0.0"
+      assert await_tags(view) =~ "17.0.0"
 
       html = render_click(view, "settings_select_tag", %{"tag" => "17.0.0"})
       assert html =~ "gitlab/gitlab-ce:17.0.0"
@@ -214,7 +221,7 @@ defmodule HomelabWeb.DeploymentVersionTest do
     } do
       view = settings_view(conn, deployment)
       render_click(view, "start_settings_edit", %{})
-      render_async(view)
+      await_tags(view)
 
       toggle = "#settings-prereleases-toggle"
       assert has_element?(view, "#{toggle}[aria-checked=false][aria-label='Include prereleases']")
@@ -222,7 +229,7 @@ defmodule HomelabWeb.DeploymentVersionTest do
       refute has_element?(view, "[phx-value-tag='17.1.0-rc1']")
 
       view |> element(toggle) |> render_click()
-      render_async(view)
+      await_tags(view)
 
       assert has_element?(view, "#{toggle}[aria-checked=true][aria-label='Include prereleases']")
       assert has_element?(view, "[phx-value-tag='17.1.0-rc1']")
@@ -238,7 +245,7 @@ defmodule HomelabWeb.DeploymentVersionTest do
       view = settings_view(conn, deployment)
       render_click(view, "start_settings_edit", %{})
 
-      html = render_async(view)
+      html = await_tags(view)
       assert html =~ "registry did not answer"
       # The control that always works is still there.
       assert html =~ "settings[image]"

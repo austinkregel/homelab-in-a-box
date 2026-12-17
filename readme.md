@@ -439,7 +439,9 @@ Running against databases you manage (`BOOTSTRAP=false`) requires both `DATABASE
 curl -s https://homelab.example.com/api/v1/health | jq
 ```
 
-Reports per-service up/down for the database, Docker event listener, backup scheduler, and cert manager, plus the version. `503` when the database is unreachable.
+Reports per-service up/down for the database, the Docker daemon (a ping), the Docker event listener, backup scheduler, and cert manager, plus the version. `503` when the database is unreachable; the other checks do not change the status code.
+
+The sidebar's status line runs the same checks (`Homelab.SystemStatus`) every 10 seconds and says "System ready" only when all of them pass; otherwise it names each one that failed.
 
 ### The reconciler
 

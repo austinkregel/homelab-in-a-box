@@ -84,6 +84,8 @@ defmodule HomelabWeb.DeployWizardLive do
       # Suggestions for the volume rows' name field, read when the config step is first
       # reached — see `maybe_load_known_volumes/2`.
       |> assign(:known_volumes, [])
+      # Why that list could not be read, when it could not. A deploy is refused while set.
+      |> assign(:known_volumes_error, nil)
       # Extra hostnames beyond the primary domain, as editable rows. A template can seed
       # these (Synapse's /.well-known/matrix apex row); any operator can add their own.
       |> assign(:additional_domains, [])
@@ -124,16 +126,24 @@ defmodule HomelabWeb.DeployWizardLive do
 
   # The daemon's volume list, read once, when the operator first reaches the step that
   # has a field for it. Not on mount: most of the wizard never shows a volume row, and
-  # the first two steps are the ones people abandon.
-  defp maybe_load_known_volumes(socket, "config") do
+  # the first two steps are the ones people abandon. The review step reads it too, since
+  # the deploy decides from it which rows borrow another app's volume, and a review
+  # reached straight from a link has not been through the config step.
+  defp maybe_load_known_volumes(socket, step) when step in ["config", "review"] do
     if connected?(socket) and socket.assigns.known_volumes == [] do
-      assign(socket, :known_volumes, Storage.volume_names())
+      assign_known_volumes(socket, Storage.volume_names())
     else
       socket
     end
   end
 
   defp maybe_load_known_volumes(socket, _step), do: socket
+
+  defp assign_known_volumes(socket, {:ok, names}),
+    do: assign(socket, known_volumes: names, known_volumes_error: nil)
+
+  defp assign_known_volumes(socket, {:error, reason}),
+    do: assign(socket, known_volumes: [], known_volumes_error: reason)
 
   defp maybe_load_from_params(socket, %{"template_id" => tid}, false = _already_loaded) do
     case Catalog.get_app_template(String.to_integer(tid)) do
@@ -147,6 +157,7 @@ defmodule HomelabWeb.DeployWizardLive do
         socket
         |> assign(:deploy_type, "container")
         |> assign(:selected_template, template)
+        |> assign_template_exposure(template)
         |> assign(:ports, template.ports || [])
         |> assign(:volumes, template.volumes || [])
         # Seeded from the template's suggestion as EDITABLE rows -- the host is left blank
@@ -317,6 +328,7 @@ defmodule HomelabWeb.DeployWizardLive do
       socket
       |> assign(:selected_entry, entry)
       |> assign(:selected_template, template)
+      |> assign_template_exposure(template)
       |> assign(:ports, template.ports || [])
       |> assign(:volumes, template.volumes || [])
       |> assign(:env_vars, env_vars)
@@ -393,6 +405,7 @@ defmodule HomelabWeb.DeployWizardLive do
       socket =
         socket
         |> assign(:selected_template, template)
+        |> assign_template_exposure(template)
         |> assign(:image_override, image_override)
         |> assign(:ports, template.ports || [])
         |> assign(:volumes, template.volumes || [])
@@ -794,9 +807,9 @@ defmodule HomelabWeb.DeployWizardLive do
     end
   end
 
-  def handle_event("toggle_view_mode", _params, socket) do
-    new_mode = if socket.assigns.view_mode == :form, do: :visual, else: :form
-    {:noreply, assign(socket, :view_mode, new_mode)}
+  # Each option names its own mode, so clicking the one already selected keeps it.
+  def handle_event("set_view_mode", %{"mode" => mode}, socket) when mode in ~w(form visual) do
+    {:noreply, assign(socket, :view_mode, String.to_existing_atom(mode))}
   end
 
   def handle_event(
@@ -935,6 +948,23 @@ defmodule HomelabWeb.DeployWizardLive do
 
   # --- Events: Deploy ---
 
+  # Which rows borrow another app's volume is decided from the daemon's list. Without it
+  # the deploy is refused: an empty list would record every shared volume as one this
+  # app owns. The list is read again first, so a daemon that has come back is used.
+  def handle_event(event, params, %{assigns: %{known_volumes_error: reason}} = socket)
+      when event in ["deploy", "deploy_compose"] and not is_nil(reason) do
+    case Storage.volume_names() do
+      {:ok, names} ->
+        handle_event(event, params, assign_known_volumes(socket, {:ok, names}))
+
+      {:error, reason} ->
+        {:noreply,
+         socket
+         |> assign_known_volumes({:error, reason})
+         |> put_flash(:error, Storage.volume_names_error(reason))}
+    end
+  end
+
   def handle_event("deploy", params, socket) do
     tenant_id = params["tenant_id"] || socket.assigns.tenant_id
     exposure_mode = params["exposure_mode"] || socket.assigns.exposure_mode
@@ -953,22 +983,19 @@ defmodule HomelabWeb.DeployWizardLive do
       ports = parse_port_params(params["ports"])
       volumes = parse_volume_params(params["volumes"], socket, template)
 
-      template_updates =
-        %{
-          ports: ports,
-          volumes: volumes,
-          exposure_mode: String.to_existing_atom(exposure_mode)
-        }
-
-      if template.id do
-        Catalog.update_app_template(template, template_updates)
-      end
-
+      # The ports, volumes and access chosen here belong to THIS deployment, as its
+      # overrides. The template is shared by every deployment of the app, and the ones
+      # without an override of their own inherit from it, so writing these onto it would
+      # change what those deployments run. `blank_to_nil_list` because `Access` inherits
+      # only on nil: an empty list would override the template rather than defer to it.
       attrs =
         %{
           tenant_id: String.to_integer(tenant_id),
           env_overrides: env_overrides,
-          image_override: socket.assigns[:image_override]
+          image_override: socket.assigns[:image_override],
+          ports_override: blank_to_nil_list(ports),
+          volumes_override: blank_to_nil_list(volumes),
+          exposure_mode_override: exposure_mode
         }
         |> Map.put(:app_template_id, template.id)
         |> Map.merge(domain_attrs)
@@ -978,23 +1005,9 @@ defmodule HomelabWeb.DeployWizardLive do
 
       # The saga, not `deploy_now/1`: it re-deploys the netns donor first (re-deriving
       # its kill-switch env from the new child) and records `netns_parent_external_id`.
-      case Homelab.Deployments.create_and_deploy_release(attrs) do
-        {:ok, %{deployment: _deployment, release: _release}} ->
-          {:noreply,
-           socket
-           |> put_flash(:info, "#{template.name} deployment started!")
-           |> push_navigate(to: ~p"/")}
-
-        # `inspect(changeset.errors)` put a keyword list on screen with its `%{count}`
-        # placeholders still unresolved. Same messages, rendered as a sentence.
-        {:error, %Ecto.Changeset{} = changeset} ->
-          {:noreply,
-           put_flash(socket, :error, "Deployment failed: #{changeset_message(changeset)}")}
-
-        {:error, reason} ->
-          {:noreply,
-           put_flash(socket, :error, "Deployment failed: #{deploy_error_message(reason)}")}
-      end
+      attrs
+      |> Homelab.Deployments.create_and_deploy_release()
+      |> deploy_reply(socket, template)
     end
   end
 
@@ -1032,19 +1045,16 @@ defmodule HomelabWeb.DeployWizardLive do
 
       main_result =
         if main_template && main_template.id do
-          template_updates = %{
-            ports: ports,
-            volumes: volumes,
-            exposure_mode: String.to_existing_atom(exposure_mode)
-          }
-
-          Catalog.update_app_template(main_template, template_updates)
-
+          # Overrides on this deployment, never writes to the shared template — see the
+          # "deploy" handler.
           Homelab.Deployments.create_deployment(
             %{
               tenant_id: String.to_integer(tenant_id),
               app_template_id: main_template.id,
-              env_overrides: env_overrides
+              env_overrides: env_overrides,
+              ports_override: blank_to_nil_list(ports),
+              volumes_override: blank_to_nil_list(volumes),
+              exposure_mode_override: exposure_mode
             }
             |> Map.merge(domain_attrs)
             # The Advanced panel is rendered on the review step for BOTH paths, but only
@@ -1214,6 +1224,23 @@ defmodule HomelabWeb.DeployWizardLive do
            |> push_navigate(to: ~p"/")}
       end
     end
+  end
+
+  defp deploy_reply({:ok, %{deployment: _deployment, release: _release}}, socket, template) do
+    {:noreply,
+     socket
+     |> put_flash(:info, "#{template.name} deployment started!")
+     |> push_navigate(to: ~p"/")}
+  end
+
+  # `inspect(changeset.errors)` put a keyword list on screen with its `%{count}`
+  # placeholders still unresolved. Same messages, rendered as a sentence.
+  defp deploy_reply({:error, %Ecto.Changeset{} = changeset}, socket, _template) do
+    {:noreply, put_flash(socket, :error, "Deployment failed: #{changeset_message(changeset)}")}
+  end
+
+  defp deploy_reply({:error, reason}, socket, _template) do
+    {:noreply, put_flash(socket, :error, "Deployment failed: #{deploy_error_message(reason)}")}
   end
 
   defp compose_failure_message([]), do: "Could not start the deployment."
@@ -1520,6 +1547,7 @@ defmodule HomelabWeb.DeployWizardLive do
       current_user={@current_user}
       notification_count={@notification_count}
       notifications={@notifications}
+      system_status={@system_status}
     >
       <.page_header id="wizard-header" title="New deployment">
         <:fact :if={@selected_template}>{@selected_template.name}</:fact>
@@ -1534,8 +1562,20 @@ defmodule HomelabWeb.DeployWizardLive do
         </:fact>
         <:actions :if={@step not in ["type", "app"] && @selected_template}>
           <.segmented id="wizard-view-mode" label="View">
-            <:option selected={@view_mode == :form} phx-click="toggle_view_mode">Form</:option>
-            <:option selected={@view_mode == :visual} phx-click="toggle_view_mode">Visual</:option>
+            <:option
+              selected={@view_mode == :form}
+              phx-click="set_view_mode"
+              phx-value-mode="form"
+            >
+              Form
+            </:option>
+            <:option
+              selected={@view_mode == :visual}
+              phx-click="set_view_mode"
+              phx-value-mode="visual"
+            >
+              Visual
+            </:option>
           </.segmented>
         </:actions>
       </.page_header>
@@ -1612,6 +1652,7 @@ defmodule HomelabWeb.DeployWizardLive do
           adv_routed_port={@adv_routed_port}
           volumes={@volumes}
           known_volumes={@known_volumes}
+          known_volumes_error={@known_volumes_error}
           tenant_id={@tenant_id}
           tenants={@tenants}
           env_vars={@env_vars}
@@ -2328,6 +2369,16 @@ defmodule HomelabWeb.DeployWizardLive do
               </div>
             </:actions>
           </.section_heading>
+          <.notice
+            :if={@known_volumes_error}
+            id="wizard-volumes-list-error"
+            tone="error"
+            title="Could not read this host's volumes from Docker"
+          >
+            Deploying is refused until it answers: that list decides whether a shared volume
+            belongs to another app.
+            <:details>{inspect(@known_volumes_error)}</:details>
+          </.notice>
           <%!-- The skeleton stands in for rows we are still DISCOVERING; it must never
                 stand in for the editor itself. Gating the whole card on enrichment left
                 an operator staring at a shimmer with no way to add a volume, and if
@@ -2441,8 +2492,8 @@ defmodule HomelabWeb.DeployWizardLive do
               </div>
               <div
                 :if={
-                  VolumeSpec.kind(vol) == "shared" && vol["source"] not in [nil, ""] &&
-                    vol["source"] not in @known_volumes
+                  !@known_volumes_error && VolumeSpec.kind(vol) == "shared" &&
+                    vol["source"] not in [nil, ""] && vol["source"] not in @known_volumes
                 }
                 class="hl-subtle mt-1 text-warning-text"
               >
@@ -3927,6 +3978,11 @@ defmodule HomelabWeb.DeployWizardLive do
   end
 
   defp assign_exposure(socket, _), do: socket
+
+  # A template's exposure_mode is the app's default access (`Access.effective_exposure/1`
+  # falls back to it), so the wizard opens on it rather than on a fixed choice.
+  defp assign_template_exposure(socket, template),
+    do: assign_exposure(socket, to_string(template.exposure_mode))
 
   # config_changed sync: merge the indexed form params back into the existing
   # rows, preserving fields the form doesn't render (descriptions, roles, etc.).

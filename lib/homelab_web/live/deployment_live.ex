@@ -39,9 +39,10 @@ defmodule HomelabWeb.DeploymentLive do
   # telemetry dashboard uses, so a number read on one page means the same thing here.
   @traffic_windows [{"30m", 30}, {"3h", 180}, {"24h", 1440}]
 
-  # Samples land every 10s, so a 24h window holds ~8600 points. Charting every one of
-  # them is invisible detail at 100 SVG units wide; the cap keeps the payload small.
-  @traffic_point_cap 240
+  # The most bars a traffic chart draws. A window holding more samples than this is drawn
+  # as time buckets, each the average rate across the samples in it
+  # (`Telemetry.bucketed_delta_series/1`); the window's totals still count every sample.
+  @traffic_max_points 240
 
   # Both re-run refusals mean the same thing to the operator: something else is driving
   # a deployment this would touch.
@@ -76,6 +77,7 @@ defmodule HomelabWeb.DeploymentLive do
       |> assign(:volumes_edit_mode, false)
       |> assign(:volumes_rows, [])
       |> assign(:known_volumes, [])
+      |> assign(:known_volumes_error, nil)
       |> assign(:gpu_advertised_kinds, [])
       |> assign(:netns_candidates, [])
       |> assign(:netns_donor, nil)
@@ -520,7 +522,7 @@ defmodule HomelabWeb.DeploymentLive do
      socket
      |> assign(:volumes_edit_mode, true)
      |> assign(:volumes_rows, rows)
-     |> assign(:known_volumes, Storage.volume_names())}
+     |> assign_known_volumes(Storage.volume_names())}
   end
 
   def handle_event("cancel_volumes_edit", _params, socket) do
@@ -557,25 +559,18 @@ defmodule HomelabWeb.DeploymentLive do
     # mount path -- gets derived, and `VolumeSpec.apply_kind/1` is what clears its source.
     # Which rows borrow their data is decided against what this deployment mounted
     # BEFORE this save, so re-pointing a row at an existing volume marks it while editing
-    # any other field leaves the answer alone.
-    volumes =
-      VolumeSpec.mark_borrowed(
-        VolumeSpec.parse(params["volumes"]),
-        Access.effective_volumes(deployment),
-        socket.assigns.known_volumes
-      )
+    # any other field leaves the answer alone. The list is read again here, so the answer
+    # is the daemon's now; without it the save is refused rather than recording a
+    # borrowed volume as owned.
+    case Storage.volume_names() do
+      {:ok, names} ->
+        save_volumes(socket, deployment, params["volumes"], names)
 
-    case apply_config(deployment, %{volumes_override: volumes}) do
-      {:ok, updated, _release} ->
+      {:error, reason} ->
         {:noreply,
          socket
-         |> assign_applied(updated)
-         |> assign(:volumes_edit_mode, false)
-         |> assign(:volumes_rows, [])
-         |> put_flash(:info, "Volumes updated — #{release_started_flash(false)}")}
-
-      {:error, message} ->
-        {:noreply, put_flash(socket, :error, message)}
+         |> assign_known_volumes({:error, reason})
+         |> put_flash(:error, Storage.volume_names_error(reason))}
     end
   end
 
@@ -830,7 +825,7 @@ defmodule HomelabWeb.DeploymentLive do
   defp build_traffic([], _snapshot, _minutes), do: nil
 
   defp build_traffic(routes, snapshot, minutes) do
-    opts = [minutes: minutes, limit: @traffic_point_cap]
+    opts = [minutes: minutes, points: @traffic_max_points]
 
     recorded =
       safely(fn -> Telemetry.subjects("traefik", "requests_total", minutes: minutes) end, [])
@@ -886,14 +881,16 @@ defmodule HomelabWeb.DeploymentLive do
   end
 
   # Increments per minute, so every point means the same thing no matter how far apart
-  # the two samples behind it happened to land.
+  # the samples behind it happened to land. A bucket's rate is its increments over the
+  # seconds they span: the average rate across the bucket.
   defp as_rate(deltas) do
     Enum.map(deltas, fn point ->
       seconds = point.seconds || 0
 
       %{
         recorded_at: point.recorded_at,
-        value: if(seconds > 0, do: point.value / seconds * 60, else: 0.0)
+        value: if(seconds > 0, do: point.value / seconds * 60, else: 0.0),
+        samples: point.samples
       }
     end)
   end
@@ -906,28 +903,32 @@ defmodule HomelabWeb.DeploymentLive do
       List.first(TraefikMetrics.match_keys(recorded, name))
   end
 
-  # One deployment can own several routers, each metered separately. Their samples are
-  # written in a single insert_all per tick, so they share a `recorded_at` exactly and
-  # group cleanly into one series for the deployment as a whole.
+  # One deployment can own several routers, each metered separately. Every router's
+  # series is cut into the same time buckets, so they group by bucket into one series for
+  # the deployment as a whole: the increments add up, while the time a bucket spans is the
+  # same time for each router and is counted once.
   defp window_deltas(subjects, metric, opts) do
     subjects
     |> Enum.flat_map(fn subject ->
       safely(
         fn ->
-          Telemetry.delta_series([source: "traefik", subject: subject, metric: metric] ++ opts)
+          Telemetry.bucketed_delta_series(
+            [source: "traefik", subject: subject, metric: metric] ++ opts
+          )
         end,
         []
       )
     end)
-    |> Enum.group_by(& &1.recorded_at)
-    |> Enum.map(fn {at, points} ->
+    |> Enum.group_by(& &1.bucket)
+    |> Enum.sort_by(fn {bucket, _points} -> bucket end)
+    |> Enum.map(fn {_bucket, points} ->
       %{
-        recorded_at: at,
+        recorded_at: points |> Enum.map(& &1.recorded_at) |> Enum.max(DateTime),
         value: Enum.reduce(points, 0, fn point, sum -> sum + point.value end),
-        seconds: points |> List.first() |> Map.get(:seconds)
+        seconds: points |> Enum.map(& &1.seconds) |> Enum.max(),
+        samples: points |> Enum.map(& &1.samples) |> Enum.max()
       }
     end)
-    |> Enum.sort_by(& &1.recorded_at, DateTime)
   end
 
   # The live scrape, preferring the collector's cached one. The collector polls every
@@ -991,6 +992,7 @@ defmodule HomelabWeb.DeploymentLive do
       current_user={@current_user}
       notification_count={@notification_count}
       notifications={@notifications}
+      system_status={@system_status}
     >
       <:context :if={@deployment}>
         <.context_bar id="deployment-context" title={@deployment.app_template.name}>
@@ -1079,6 +1081,7 @@ defmodule HomelabWeb.DeploymentLive do
           volumes_edit_mode={@volumes_edit_mode}
           volumes_rows={@volumes_rows}
           known_volumes={@known_volumes}
+          known_volumes_error={@known_volumes_error}
         />
 
         <BackupsTab.tab :if={@active_tab == "backups"} deployment={@deployment} />
@@ -1448,4 +1451,33 @@ defmodule HomelabWeb.DeploymentLive do
   defp volume_rows(volumes), do: volumes |> List.wrap() |> VolumeSpec.parse_editor_rows()
 
   defp volume_rows_from_params(params), do: VolumeSpec.parse_editor_rows(params)
+
+  defp save_volumes(socket, deployment, rows, existing_names) do
+    volumes =
+      VolumeSpec.mark_borrowed(
+        VolumeSpec.parse(rows),
+        Access.effective_volumes(deployment),
+        existing_names
+      )
+
+    case apply_config(deployment, %{volumes_override: volumes}) do
+      {:ok, updated, _release} ->
+        {:noreply,
+         socket
+         |> assign_applied(updated)
+         |> assign(:volumes_edit_mode, false)
+         |> assign(:volumes_rows, [])
+         |> put_flash(:info, "Volumes updated — #{release_started_flash(false)}")}
+
+      {:error, message} ->
+        {:noreply, put_flash(socket, :error, message)}
+    end
+  end
+
+  # The names fill a shared row's picker; the error is shown in the editor instead.
+  defp assign_known_volumes(socket, {:ok, names}),
+    do: assign(socket, known_volumes: names, known_volumes_error: nil)
+
+  defp assign_known_volumes(socket, {:error, reason}),
+    do: assign(socket, known_volumes: [], known_volumes_error: reason)
 end

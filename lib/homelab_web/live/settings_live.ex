@@ -1340,6 +1340,7 @@ defmodule HomelabWeb.SettingsLive do
       current_user={@current_user}
       notification_count={@notification_count}
       notifications={@notifications}
+      system_status={@system_status}
     >
       <.page_header id="settings-header" title="Settings">
         <:fact class="hl-mono">{@header_base_domain}</:fact>
