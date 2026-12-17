@@ -25,23 +25,20 @@ defmodule HomelabWeb.DeploymentLive.SettingsTab do
   # of them went round twice and nothing could state the combined change.
   def tab(assigns) do
     ~H"""
-    <div id="settings-tab" class="flex flex-col gap-4">
-      <div class="flex items-center justify-between gap-3">
-        <p class="text-xs text-base-content/40">
-          {if @settings_edit_mode,
-            do: "Changes are applied together, once, when you recreate.",
-            else: "The configuration this container is running with."}
-        </p>
-        <button
-          :if={!@settings_edit_mode}
-          id="settings-edit"
-          type="button"
-          phx-click="start_settings_edit"
-          class="px-3 py-1.5 rounded-lg bg-primary/10 text-primary text-sm font-medium hover:bg-primary/20 transition-colors cursor-pointer"
-        >
-          Edit configuration
-        </button>
-      </div>
+    <div id="settings-tab" class="flex flex-col gap-6">
+      <.page_header id="settings-header" title="Settings">
+        <:fact class="hl-mono">{@settings_base.image}</:fact>
+        <:actions :if={!@settings_edit_mode}>
+          <button
+            id="settings-edit"
+            type="button"
+            phx-click="start_settings_edit"
+            class="hl-btn hl-btn-primary hl-btn-lifted"
+          >
+            <.icon name="hero-pencil-square" class="hl-icon size-4" />Edit configuration
+          </button>
+        </:actions>
+      </.page_header>
 
       <DeploymentSettings.settings_tab
         form={@settings_form}
