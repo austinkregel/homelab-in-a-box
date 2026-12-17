@@ -289,7 +289,7 @@ defmodule HomelabWeb.DeploymentLive do
   defp fetch_logs(socket, external_id) do
     socket = assign(socket, :logs_notice, nil)
 
-    case Homelab.Config.orchestrator().logs(external_id, tail: 200) do
+    case Homelab.Config.orchestrator().logs(external_id, tail: LogsTab.tail_lines()) do
       {:ok, lines} ->
         socket
         |> assign(:log_lines, lines)

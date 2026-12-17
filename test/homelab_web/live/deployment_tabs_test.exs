@@ -241,8 +241,8 @@ defmodule HomelabWeb.DeploymentTabsTest do
       _ = :sys.get_state(view.pid)
 
       assert_only_panel(view, "logs-tab")
-      assert has_element?(view, "#log-viewer[phx-hook]")
-      assert has_element?(view, "#log-lines", "ready")
+      assert has_element?(view, "#logs-body[phx-hook]")
+      assert has_element?(view, "#logs-body", "ready")
       assert has_element?(view, "#logs-follow")
       assert has_element?(view, "#logs-refresh")
     end
@@ -258,7 +258,7 @@ defmodule HomelabWeb.DeploymentTabsTest do
       view |> element("#logs-refresh") |> render_click()
       _ = :sys.get_state(view.pid)
 
-      assert has_element?(view, "#log-lines", "after refresh")
+      assert has_element?(view, "#logs-body", "after refresh")
     end
   end
 
@@ -306,9 +306,17 @@ defmodule HomelabWeb.DeploymentTabsTest do
 
       assert has_element?(view, "#env-form")
       assert has_element?(view, "#env-add-var")
-      assert has_element?(view, "#env-save")
-      assert has_element?(view, "#env-header-save[form=env-form]")
       refute has_element?(view, "#env-table")
+
+      # Save lives in the save bar, which shows once a row differs from what is saved.
+      refute has_element?(view, "#env-save")
+
+      view
+      |> form("#env-form", %{"env" => %{"0" => %{"value" => "edited"}}})
+      |> render_change()
+
+      assert has_element?(view, "#env-savebar #env-save[form=env-form]")
+      assert has_element?(view, "#env-savebar #env-cancel")
 
       view |> element("#env-cancel") |> render_click()
 

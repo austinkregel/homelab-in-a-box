@@ -116,8 +116,8 @@ defmodule HomelabWeb.DeploymentLiveTest do
 
     test "switch to environment tab", %{conn: conn, deployment: dep} do
       {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}")
-      html = render_click(view, "switch_tab", %{"tab" => "environment"})
-      assert html =~ "Environment variables"
+      render_click(view, "switch_tab", %{"tab" => "environment"})
+      assert has_element?(view, "#env-header h1", "Environment")
     end
 
     test "switch to backups tab", %{conn: conn, deployment: dep} do
@@ -526,8 +526,17 @@ defmodule HomelabWeb.DeploymentLiveTest do
       refute html =~ ~s(phx-click="save_env"),
              "a control fires save_env as a bare click — no <input> value reaches the handler"
 
-      assert html =~ ~s(form="env-form"),
-             "the header Save is not associated with #env-form, so it submits nothing"
+      # Save sits in the save bar, which shows once a row differs from what is saved.
+      html =
+        view
+        |> form("#env-form", %{"env" => %{"0" => %{"key" => "APP_ENV", "value" => "staging"}}})
+        |> render_change()
+
+      refute html =~ ~s(phx-click="save_env"),
+             "a control fires save_env as a bare click — no <input> value reaches the handler"
+
+      assert has_element?(view, ~s(#env-save[type="submit"][form="env-form"])),
+             "the save bar's Save is not associated with #env-form, so it submits nothing"
     end
 
     # The class, not just the instance: whatever reaches this handler, "no variables were
@@ -970,10 +979,14 @@ defmodule HomelabWeb.DeploymentLiveTest do
 
       view = open_logs(conn, dep)
 
-      assert has_element?(view, ~s(#log-lines [data-stream="stdout"]), "all good")
-      assert has_element?(view, ~s(#log-lines [data-stream="stderr"]), "it broke")
-      assert has_element?(view, ~s(#log-lines [data-stream="stderr"]), "stderr")
-      refute has_element?(view, ~s(#log-lines [data-stream="stdout"]), "stderr")
+      # Only a stderr line carries `data-stream`, and only it is labelled `err`.
+      stdout = "#logs-body > .hl-log-line:not([data-stream])"
+      stderr = ~s(#logs-body > .hl-log-line[data-stream="stderr"])
+
+      assert has_element?(view, stdout, "all good")
+      assert has_element?(view, stderr, "it broke")
+      assert has_element?(view, stderr <> " > .hl-log-stream", "err")
+      refute has_element?(view, stdout <> " > .hl-log-stream", "err")
       refute has_element?(view, "#logs-error")
     end
 
@@ -995,7 +1008,7 @@ defmodule HomelabWeb.DeploymentLiveTest do
 
       assert has_element?(view, "#logs-error", "econnrefused")
       assert has_element?(view, "#logs-error", "last successful fetch")
-      assert has_element?(view, "#log-lines", "before the failure")
+      assert has_element?(view, "#logs-body", "before the failure")
 
       Homelab.Mocks.Orchestrator
       |> stub(:logs, fn _id, _opts -> {:ok, [log_line("after recovery")]} end)
@@ -1004,7 +1017,7 @@ defmodule HomelabWeb.DeploymentLiveTest do
       _ = :sys.get_state(view.pid)
 
       refute has_element?(view, "#logs-error")
-      assert has_element?(view, "#log-lines", "after recovery")
+      assert has_element?(view, "#logs-body", "after recovery")
     end
 
     test "a failed first load does not claim to show older lines", %{conn: conn, deployment: dep} do

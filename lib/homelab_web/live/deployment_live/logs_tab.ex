@@ -5,6 +5,13 @@ defmodule HomelabWeb.DeploymentLive.LogsTab do
   """
   use HomelabWeb, :html
 
+  # How many of the newest lines one fetch asks the orchestrator for. The summary tells
+  # "the last N" (more may exist) from "all of them" (fewer came back) by comparing to it.
+  @tail_lines 200
+
+  @doc "How many of the newest lines one fetch asks the orchestrator for."
+  def tail_lines, do: @tail_lines
+
   attr :follow_logs, :boolean, required: true
   attr :logs_loading, :boolean, required: true
   attr :logs_error, :string, required: true
@@ -13,71 +20,45 @@ defmodule HomelabWeb.DeploymentLive.LogsTab do
 
   def tab(assigns) do
     ~H"""
-    <div id="logs-tab" class="rounded-lg bg-base-100 border border-base-content/5 overflow-hidden">
-      <div class="flex items-center justify-between px-4 py-3 border-b border-base-content/5 bg-base-200/50">
-        <div class="flex items-center gap-4">
-          <label class="flex items-center gap-2 text-sm cursor-pointer">
-            <input
-              id="logs-follow"
-              type="checkbox"
-              phx-click="toggle_follow_logs"
-              checked={@follow_logs}
-              class="rounded border-base-content/20"
-            />
-            <span class="text-base-content/70">Follow</span>
-          </label>
-          <button
-            id="logs-refresh"
-            type="button"
-            phx-click="refresh_logs"
-            disabled={@logs_loading}
-            class="text-sm text-primary hover:text-primary/80 disabled:opacity-50"
-          >
-            Refresh
-          </button>
-        </div>
-      </div>
-      <div
-        id="log-viewer"
-        phx-hook=".LogViewer"
-        class="h-[400px] overflow-auto bg-base-300 p-4"
-      >
-        <pre :if={@logs_loading} class="text-sm text-base-content/50 font-mono">
-              Loading logs...
-            </pre>
-        <div :if={!@logs_loading} class="text-sm text-base-content font-mono">
-          <div :if={@logs_error} id="logs-error" role="alert" class="mb-3 text-error">
-            <p>Failed to load logs: {@logs_error}</p>
-            <p :if={@log_lines != []}>
-              The lines below are from the last successful fetch.
-            </p>
-          </div>
-          <p :if={@logs_notice} id="logs-notice" class="whitespace-pre-wrap">{@logs_notice}</p>
-          <div id="log-lines">
-            <div
-              :for={line <- @log_lines}
-              data-stream={line.stream}
-              class={[
-                "flex gap-2",
-                line.stream == :stderr && "border-l-2 border-error bg-error/10 pl-2"
-              ]}
-            >
-              <span :if={line.stream == :stderr} class="shrink-0 select-none text-error">
-                stderr
-              </span>
-              <span class="min-w-0 whitespace-pre-wrap break-all">{line.text}</span>
-            </div>
-          </div>
-        </div>
-      </div>
-      <script :type={Phoenix.LiveView.ColocatedHook} name=".LogViewer">
-        export default {
-          updated() {
-            this.el.scrollTop = this.el.scrollHeight
-          }
-        }
-      </script>
+    <div id="logs-tab" class="flex flex-col gap-6">
+      <.page_header id="logs-header" title="Logs" />
+
+      <.notice :if={@logs_error} id="logs-error" tone="error" title="Failed to load logs">
+        {if @log_lines == [],
+          do: "Refresh to try again.",
+          else: "The lines below are from the last successful fetch."}
+        <:details>{@logs_error}</:details>
+      </.notice>
+
+      <%= if @logs_notice do %>
+        <.empty_state id="logs-notice" icon="hero-cube" title="No container">
+          <span class="whitespace-pre-wrap">{@logs_notice}</span>
+          <.link id="logs-refresh" phx-click="refresh_logs">Refresh</.link>
+        </.empty_state>
+      <% else %>
+        <.log_view
+          id="logs"
+          summary={summary(@log_lines, @logs_loading, @logs_error)}
+          lines={@log_lines}
+          follow={@follow_logs}
+          on_follow="toggle_follow_logs"
+          on_refresh="refresh_logs"
+          refreshing={@logs_loading}
+        />
+      <% end %>
     </div>
     """
+  end
+
+  defp summary([], true, _error), do: "Loading logs…"
+  defp summary([], false, error) when is_binary(error), do: "No lines loaded"
+  defp summary([], false, nil), do: "No output"
+
+  defp summary(lines, _loading, _error) do
+    case length(lines) do
+      count when count >= @tail_lines -> "Last #{@tail_lines} lines · stdout and stderr"
+      1 -> "All 1 line · stdout and stderr"
+      count -> "All #{count} lines · stdout and stderr"
+    end
   end
 end
