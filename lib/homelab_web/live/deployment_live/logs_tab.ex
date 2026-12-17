@@ -13,11 +13,12 @@ defmodule HomelabWeb.DeploymentLive.LogsTab do
 
   def tab(assigns) do
     ~H"""
-    <div class="rounded-lg bg-base-100 border border-base-content/5 overflow-hidden">
+    <div id="logs-tab" class="rounded-lg bg-base-100 border border-base-content/5 overflow-hidden">
       <div class="flex items-center justify-between px-4 py-3 border-b border-base-content/5 bg-base-200/50">
         <div class="flex items-center gap-4">
           <label class="flex items-center gap-2 text-sm cursor-pointer">
             <input
+              id="logs-follow"
               type="checkbox"
               phx-click="toggle_follow_logs"
               checked={@follow_logs}
@@ -26,6 +27,7 @@ defmodule HomelabWeb.DeploymentLive.LogsTab do
             <span class="text-base-content/70">Follow</span>
           </label>
           <button
+            id="logs-refresh"
             type="button"
             phx-click="refresh_logs"
             disabled={@logs_loading}

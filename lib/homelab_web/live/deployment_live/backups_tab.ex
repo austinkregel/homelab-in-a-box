@@ -12,10 +12,11 @@ defmodule HomelabWeb.DeploymentLive.BackupsTab do
 
   def tab(assigns) do
     ~H"""
-    <div class="rounded-lg bg-base-100 border border-base-content/5 overflow-hidden">
+    <div id="backups-tab" class="rounded-lg bg-base-100 border border-base-content/5 overflow-hidden">
       <div class="flex items-center justify-between px-4 py-3 border-b border-base-content/5">
         <h3 class="text-sm font-semibold text-base-content">Backups</h3>
         <.button
+          id="backup-now"
           type="button"
           phx-click="trigger_backup"
           label="Back up"
@@ -23,7 +24,7 @@ defmodule HomelabWeb.DeploymentLive.BackupsTab do
         />
       </div>
       <div class="p-4">
-        <table class="w-full text-sm">
+        <table id="backups-table" class="w-full text-sm">
           <thead>
             <tr class="border-b border-base-content/10">
               <th class="text-left py-2 font-medium text-base-content/70">Status</th>
@@ -34,6 +35,7 @@ defmodule HomelabWeb.DeploymentLive.BackupsTab do
           <tbody>
             <tr
               :for={job <- Backups.list_backup_jobs_for_deployment(@deployment.id)}
+              id={"backup-job-#{job.id}"}
               class="border-b border-base-content/5"
             >
               <td class="py-2"><.status_pill status={job.status} /></td>
@@ -44,6 +46,7 @@ defmodule HomelabWeb.DeploymentLive.BackupsTab do
         </table>
         <p
           :if={Backups.list_backup_jobs_for_deployment(@deployment.id) == []}
+          id="backups-empty"
           class="text-sm text-base-content/50 py-4"
         >
           No backups yet.

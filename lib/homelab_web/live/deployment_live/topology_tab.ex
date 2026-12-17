@@ -10,8 +10,8 @@ defmodule HomelabWeb.DeploymentLive.TopologyTab do
 
   def tab(assigns) do
     ~H"""
-    <div class="space-y-4">
-      <div class="rounded-lg bg-base-100 border border-base-content/5 p-4">
+    <div id="topology-tab" class="space-y-4">
+      <div id="topology-graph" class="rounded-lg bg-base-100 border border-base-content/5 p-4">
         <h3 class="text-sm font-semibold text-base-content mb-4">Infrastructure Topology</h3>
         <p class="text-xs text-base-content/40 mb-6">
           Showing {@deployment.app_template.name} in context with {length(@siblings)} deployment(s) in this space.

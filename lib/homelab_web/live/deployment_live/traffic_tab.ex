@@ -245,7 +245,10 @@ defmodule HomelabWeb.DeploymentLive.TrafficTab do
             </div>
           </div>
         <% else %>
-          <div class="rounded-lg bg-base-100 border border-base-content/5 p-8 text-center">
+          <div
+            id="traffic-unseen"
+            class="rounded-lg bg-base-100 border border-base-content/5 p-8 text-center"
+          >
             <.icon name="hero-chart-bar" class="size-8 text-base-content/15 mx-auto mb-3" />
             <p class="text-sm text-base-content/50">
               Traefik has not reported anything for {if length(@traffic.routes) == 1,
@@ -319,7 +322,10 @@ defmodule HomelabWeb.DeploymentLive.TrafficTab do
           </div>
         </div>
       <% else %>
-        <div class="rounded-lg bg-base-100 border border-base-content/5 overflow-hidden">
+        <div
+          id="traffic-unavailable"
+          class="rounded-lg bg-base-100 border border-base-content/5 overflow-hidden"
+        >
           <div class="px-4 py-3 border-b border-base-content/5">
             <h3 class="text-sm font-semibold text-base-content">Traffic</h3>
           </div>

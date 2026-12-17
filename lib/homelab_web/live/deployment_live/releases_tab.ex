@@ -16,12 +16,13 @@ defmodule HomelabWeb.DeploymentLive.ReleasesTab do
 
   def tab(assigns) do
     ~H"""
-    <div class="space-y-4">
+    <div id="releases-tab" class="space-y-4">
       <div class="flex items-center justify-between">
         <p class="text-xs text-base-content/40">
           Each release runs an ordered set of steps. A failed step stops the deploy — fix the cause and re-run.
         </p>
         <.redeploy_button
+          id="releases-redeploy"
           release={@driving_release}
           size="px-3 py-1.5 text-xs"
           subjects={@step_subjects}
@@ -34,7 +35,7 @@ defmodule HomelabWeb.DeploymentLive.ReleasesTab do
       <%!-- Companion deployments (db/redis) have no release of their own —
             surface the app's release that provisions them, so their state and
             errors are visible instead of a bare "no releases yet". --%>
-      <div :if={@releases == [] && @driving_release}>
+      <div :if={@releases == [] && @driving_release} id="releases-driving">
         <p class="text-xs text-base-content/50 mb-2">
           This deployment is provisioned as part of another release:
         </p>
@@ -43,6 +44,7 @@ defmodule HomelabWeb.DeploymentLive.ReleasesTab do
 
       <p
         :if={@releases == [] && is_nil(@driving_release)}
+        id="releases-empty"
         class="text-sm text-base-content/50 py-4"
       >
         No releases yet. Multi-step deploys and adoptions appear here as they run.
@@ -119,7 +121,10 @@ defmodule HomelabWeb.DeploymentLive.ReleasesTab do
 
   defp release_card(assigns) do
     ~H"""
-    <div class="rounded-lg bg-base-100 border border-base-content/5 overflow-hidden">
+    <div
+      id={"release-#{@release.id}"}
+      class="rounded-lg bg-base-100 border border-base-content/5 overflow-hidden"
+    >
       <div class="flex items-center justify-between px-4 py-3 border-b border-base-content/5">
         <div class="flex items-center gap-3">
           <.status_pill status={@release.status} />
@@ -157,7 +162,11 @@ defmodule HomelabWeb.DeploymentLive.ReleasesTab do
           {stage_label(stage)}
         </p>
         <ul class="divide-y divide-base-content/5">
-          <li :for={step <- steps} class="flex items-start gap-3 px-4 py-2.5">
+          <li
+            :for={step <- steps}
+            id={"release-step-#{step.id}"}
+            class="flex items-start gap-3 px-4 py-2.5"
+          >
             <% {icon, icon_class} = step_icon(step.status) %>
             <.icon name={icon} class={["size-4 mt-0.5 shrink-0", icon_class]} />
             <div class="min-w-0">

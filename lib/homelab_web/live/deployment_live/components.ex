@@ -97,6 +97,7 @@ defmodule HomelabWeb.DeploymentLive.Components do
       "disabled:cursor-not-allowed disabled:opacity-50 disabled:active:scale-100"
   end
 
+  attr :id, :string, required: true
   attr :release, :any, required: true
   attr :size, :string, required: true
   attr :subjects, :map, default: %{}
@@ -108,6 +109,7 @@ defmodule HomelabWeb.DeploymentLive.Components do
   def redeploy_button(assigns) do
     ~H"""
     <button
+      id={@id}
       type="button"
       phx-click="redeploy"
       disabled={not can_redeploy?(@release)}

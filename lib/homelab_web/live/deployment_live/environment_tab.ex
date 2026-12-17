@@ -13,12 +13,16 @@ defmodule HomelabWeb.DeploymentLive.EnvironmentTab do
 
   def tab(assigns) do
     ~H"""
-    <div class="rounded-lg bg-base-100 border border-base-content/5 overflow-hidden">
+    <div
+      id="environment-tab"
+      class="rounded-lg bg-base-100 border border-base-content/5 overflow-hidden"
+    >
       <div class="flex items-center justify-between px-4 py-3 border-b border-base-content/5">
         <h3 class="text-sm font-semibold text-base-content">Environment variables</h3>
         <%= if @env_edit_mode do %>
           <div class="flex gap-2">
             <button
+              id="env-cancel"
               type="button"
               phx-click="cancel_env_edit"
               class="px-3 py-1.5 rounded-lg text-sm text-base-content/70 hover:bg-base-200 transition-colors"
@@ -31,6 +35,7 @@ defmodule HomelabWeb.DeploymentLive.EnvironmentTab do
          submitted no inputs at all, and the handler read that as "zero variables" and
          deleted every one of them. -->
             <button
+              id="env-header-save"
               type="submit"
               form="env-form"
               class="px-3 py-1.5 rounded-lg bg-primary text-primary-content text-sm font-medium"
@@ -40,6 +45,7 @@ defmodule HomelabWeb.DeploymentLive.EnvironmentTab do
           </div>
         <% else %>
           <button
+            id="env-edit"
             type="button"
             phx-click="start_env_edit"
             class="px-3 py-1.5 rounded-lg bg-primary/10 text-primary text-sm font-medium hover:bg-primary/20 transition-colors"
@@ -94,6 +100,7 @@ defmodule HomelabWeb.DeploymentLive.EnvironmentTab do
             </div>
 
             <button
+              id="env-add-var"
               type="button"
               phx-click="add_env_var"
               class="text-xs text-primary hover:underline cursor-pointer"
@@ -107,13 +114,14 @@ defmodule HomelabWeb.DeploymentLive.EnvironmentTab do
             </p>
 
             <.button
+              id="env-save"
               type="submit"
               label="Save"
               class="px-4 py-2 rounded-lg bg-primary text-primary-content text-sm font-medium"
             />
           </.form>
         <% else %>
-          <table class="w-full text-sm">
+          <table id="env-table" class="w-full text-sm">
             <thead>
               <tr class="border-b border-base-content/10">
                 <th class="text-left py-2 font-medium text-base-content/70">Variable</th>
@@ -123,6 +131,7 @@ defmodule HomelabWeb.DeploymentLive.EnvironmentTab do
             <tbody>
               <tr
                 :for={{key, val} <- merged_env(@deployment)}
+                id={"env-var-#{key}"}
                 class="border-b border-base-content/5"
               >
                 <td class="py-2 font-mono text-base-content/70">{key}</td>

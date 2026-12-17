@@ -19,7 +19,7 @@ defmodule HomelabWeb.DeploymentLive.OverviewTab do
 
   def tab(assigns) do
     ~H"""
-    <div class="space-y-4">
+    <div id="overview-tab" class="space-y-4">
       <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div class="flex items-center gap-5">
           <div class="w-14 h-14 rounded-lg bg-primary/10 flex items-center justify-center overflow-hidden">
@@ -40,9 +40,10 @@ defmodule HomelabWeb.DeploymentLive.OverviewTab do
             <.status_pill status={@deployment.status} />
           </div>
         </div>
-        <div class="flex flex-wrap gap-2">
+        <div id="deployment-actions" class="flex flex-wrap gap-2">
           <button
             :if={@deployment.status in [:stopped, :failed]}
+            id="start-deployment"
             type="button"
             phx-click="start"
             class={[
@@ -54,6 +55,7 @@ defmodule HomelabWeb.DeploymentLive.OverviewTab do
           </button>
           <button
             :if={@deployment.status == :running}
+            id="stop-deployment"
             type="button"
             phx-click="stop"
             class={[
@@ -65,6 +67,7 @@ defmodule HomelabWeb.DeploymentLive.OverviewTab do
           </button>
           <button
             :if={@deployment.status == :running && @deployment.external_id}
+            id="restart-deployment"
             type="button"
             phx-click="restart"
             class={[
@@ -75,11 +78,13 @@ defmodule HomelabWeb.DeploymentLive.OverviewTab do
             Restart
           </button>
           <.redeploy_button
+            id="overview-redeploy"
             release={@driving_release}
             size="px-4 py-2 text-sm"
             subjects={@step_subjects}
           />
           <button
+            id="delete-deployment"
             type="button"
             phx-click="delete"
             data-confirm="Are you sure you want to delete this deployment?"
@@ -92,6 +97,7 @@ defmodule HomelabWeb.DeploymentLive.OverviewTab do
       <.tls_card tls={@tls} domain={@deployment.domain} />
       <div
         :if={@deployment.status == :failed && @deployment.error_message}
+        id="deployment-error"
         class="rounded-lg bg-error/10 border border-error/20 px-4 py-3 flex items-start gap-3"
       >
         <.icon name="hero-exclamation-triangle" class="size-5 text-error flex-shrink-0 mt-0.5" />
@@ -106,6 +112,7 @@ defmodule HomelabWeb.DeploymentLive.OverviewTab do
             error of its own. --%>
       <div
         :if={failed_step(@driving_release)}
+        id="release-failure"
         class="rounded-lg bg-error/10 border border-error/20 px-4 py-3 flex items-start gap-3"
       >
         <.icon name="hero-exclamation-triangle" class="size-5 text-error flex-shrink-0 mt-0.5" />
@@ -130,7 +137,7 @@ defmodule HomelabWeb.DeploymentLive.OverviewTab do
       </div>
 
       <%!-- Production-readiness checklist: the bridge from iterating to prod --%>
-      <div class="rounded-lg bg-base-100 p-4 border border-base-content/5">
+      <div id="readiness-checklist" class="rounded-lg bg-base-100 p-4 border border-base-content/5">
         <div class="flex items-center justify-between mb-3">
           <h3 class="text-sm font-semibold text-base-content/70">Production readiness</h3>
           <span class="text-xs text-base-content/40">
@@ -140,6 +147,7 @@ defmodule HomelabWeb.DeploymentLive.OverviewTab do
         <ul class="space-y-2.5">
           <li
             :for={check <- Enum.sort_by(@readiness, &(&1.status == :pass))}
+            id={"readiness-#{check.key}"}
             class="flex items-start gap-3"
           >
             <.icon
@@ -160,6 +168,7 @@ defmodule HomelabWeb.DeploymentLive.OverviewTab do
             </div>
             <button
               :if={check.status == :gap}
+              id={"readiness-fix-#{check.key}"}
               type="button"
               phx-click="switch_tab"
               phx-value-tab={check.fix_tab}
@@ -172,7 +181,7 @@ defmodule HomelabWeb.DeploymentLive.OverviewTab do
       </div>
 
       <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <div class="rounded-lg bg-base-100 p-4 border border-base-content/5">
+        <div id="deployment-details" class="rounded-lg bg-base-100 p-4 border border-base-content/5">
           <h3 class="text-sm font-semibold text-base-content/70 mb-4">Details</h3>
           <dl class="space-y-3 text-sm">
             <div>
@@ -221,7 +230,11 @@ defmodule HomelabWeb.DeploymentLive.OverviewTab do
           </dl>
         </div>
 
-        <div :if={@resource_stats} class="rounded-lg bg-base-100 p-4 border border-base-content/5">
+        <div
+          :if={@resource_stats}
+          id="resource-usage"
+          class="rounded-lg bg-base-100 p-4 border border-base-content/5"
+        >
           <h3 class="text-sm font-semibold text-base-content/70 mb-4">Resource usage</h3>
           <div class="space-y-4">
             <div>
@@ -304,7 +317,11 @@ defmodule HomelabWeb.DeploymentLive.OverviewTab do
 
   defp tls_card(assigns) do
     ~H"""
-    <div :if={@tls != :no_domain} class="rounded-lg bg-base-100 border border-base-content/5 p-4">
+    <div
+      :if={@tls != :no_domain}
+      id="tls-card"
+      class="rounded-lg bg-base-100 border border-base-content/5 p-4"
+    >
       <div class="flex items-center justify-between gap-3">
         <div class="flex items-center gap-2">
           <.icon name="hero-lock-closed" class="size-4 text-base-content/40" />

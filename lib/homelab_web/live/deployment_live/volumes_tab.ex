@@ -16,11 +16,12 @@ defmodule HomelabWeb.DeploymentLive.VolumesTab do
 
   def tab(assigns) do
     ~H"""
-    <div class="rounded-lg bg-base-100 border border-base-content/5 overflow-hidden">
+    <div id="volumes-tab" class="rounded-lg bg-base-100 border border-base-content/5 overflow-hidden">
       <div class="px-4 py-3 border-b border-base-content/5 flex items-center justify-between">
         <h3 class="text-sm font-semibold text-base-content">Volumes</h3>
         <button
           :if={!@volumes_edit_mode}
+          id="volumes-edit"
           type="button"
           phx-click="start_volumes_edit"
           class="text-xs text-primary hover:underline cursor-pointer"
@@ -29,6 +30,7 @@ defmodule HomelabWeb.DeploymentLive.VolumesTab do
         </button>
         <button
           :if={@volumes_edit_mode}
+          id="volumes-cancel"
           type="button"
           phx-click="cancel_volumes_edit"
           class="text-xs text-base-content/50 hover:underline cursor-pointer"
@@ -48,6 +50,7 @@ defmodule HomelabWeb.DeploymentLive.VolumesTab do
         >
           <div
             :for={{vol, idx} <- Enum.with_index(@volumes_rows)}
+            id={"volume-row-#{idx}"}
             class="flex items-center gap-2"
           >
             <%!-- The row posts its KIND, not its Docker mount type. Docker has two
@@ -178,6 +181,7 @@ defmodule HomelabWeb.DeploymentLive.VolumesTab do
           </p>
 
           <button
+            id="volumes-add"
             type="button"
             phx-click="add_volume"
             class="text-xs text-primary hover:underline cursor-pointer"
@@ -219,13 +223,14 @@ defmodule HomelabWeb.DeploymentLive.VolumesTab do
           </div>
 
           <.button
+            id="volumes-save"
             type="submit"
             label="Save"
             class="px-4 py-2 rounded-lg bg-primary text-primary-content text-sm font-medium"
           />
         </.form>
 
-        <table :if={!@volumes_edit_mode} class="w-full text-sm">
+        <table :if={!@volumes_edit_mode} id="volumes-table" class="w-full text-sm">
           <thead>
             <tr class="border-b border-base-content/10">
               <th class="text-left py-2 font-medium text-base-content/70">Name</th>
@@ -275,6 +280,7 @@ defmodule HomelabWeb.DeploymentLive.VolumesTab do
         </table>
         <p
           :if={!@volumes_edit_mode and Access.effective_volumes(@deployment) == []}
+          id="volumes-empty"
           class="text-sm text-base-content/50 py-4"
         >
           No volumes configured.
