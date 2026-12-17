@@ -235,7 +235,7 @@ defmodule HomelabWeb.BackupsPageRedesignTest do
 
       assert has_element?(
                view,
-               "#{row} #restore-#{job.id}.hl-btn-secondary[phx-click=restore][phx-value-backup_id='#{job.id}']",
+               "#{row} #restore-#{job.id}.hl-btn-secondary[phx-click=confirm_restore][phx-value-backup_id='#{job.id}']",
                "Restore"
              )
 

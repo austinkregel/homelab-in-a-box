@@ -36,6 +36,10 @@ defmodule HomelabWeb.CatalogLive do
       |> assign(:custom_form, to_form(%{"image" => "", "tag" => "latest", "name" => ""}))
       |> assign(:search_loading, false)
       |> assign(:curated_entries, [])
+      # :loading until every source has answered, then :loaded; `{:failed, reason}` when
+      # the load itself died. A source that answered with an error is in `curated_failures`.
+      |> assign(:curated_status, :loading)
+      |> assign(:curated_failures, [])
       |> assign(:show_all_registries, false)
       |> assign(:tenants, tenants)
 
@@ -78,30 +82,20 @@ defmodule HomelabWeb.CatalogLive do
 
   def handle_params(_params, _uri, socket), do: {:noreply, socket}
 
+  # The sources are browsed in a task, so the page keeps answering events while a slow
+  # one is still fetching its index.
   @impl true
   def handle_info(:load_curated, socket) do
-    task =
-      Task.async(fn ->
-        Homelab.Config.application_catalogs()
-        |> Task.async_stream(
-          fn mod ->
-            case mod.browse([]) do
-              {:ok, list} -> list
-              {:error, _} -> []
-            end
-          end,
-          max_concurrency: 4,
-          timeout: :infinity
-        )
-        |> Enum.flat_map(fn {:ok, list} -> list end)
-      end)
+    sources = Homelab.Config.application_catalogs()
 
-    send(self(), {:curated_loaded, Task.await(task)})
-    {:noreply, socket}
+    {:noreply,
+     socket
+     |> assign(curated_status: :loading, curated_failures: [])
+     |> start_async(:load_curated, fn -> browse_sources(sources) end)}
   end
 
   def handle_info({:curated_loaded, entries}, socket) do
-    {:noreply, assign(socket, :curated_entries, Dedup.deduplicate_entries(entries))}
+    {:noreply, assign_curated(socket, entries, [])}
   end
 
   def handle_info(
@@ -435,6 +429,51 @@ defmodule HomelabWeb.CatalogLive do
   end
 
   @impl true
+  def handle_async(:load_curated, {:ok, results}, socket) do
+    entries = for {_source, {:ok, list}} <- results, entry <- list, do: entry
+
+    failures =
+      for {source, {:error, reason}} <- results,
+          do: %{source: source.display_name(), reason: reason}
+
+    {:noreply, assign_curated(socket, entries, failures)}
+  end
+
+  def handle_async(:load_curated, {:exit, reason}, socket) do
+    {:noreply, assign(socket, :curated_status, {:failed, reason})}
+  end
+
+  # Each source answers `{source, {:ok, entries} | {:error, reason}}`. One that raises
+  # answers with the exception, so the others still load and the page names the one
+  # that failed and why.
+  defp browse_sources(sources) do
+    sources
+    |> Task.async_stream(
+      fn source ->
+        result =
+          try do
+            source.browse([])
+          catch
+            kind, reason -> {:error, Exception.format_banner(kind, reason, __STACKTRACE__)}
+          end
+
+        {source, result}
+      end,
+      max_concurrency: 4,
+      timeout: :infinity
+    )
+    |> Enum.map(fn {:ok, result} -> result end)
+  end
+
+  defp assign_curated(socket, entries, failures) do
+    assign(socket,
+      curated_entries: Dedup.deduplicate_entries(entries),
+      curated_failures: failures,
+      curated_status: :loaded
+    )
+  end
+
+  @impl true
   def render(assigns) do
     ~H"""
     <Layouts.app
@@ -513,7 +552,7 @@ defmodule HomelabWeb.CatalogLive do
           to add an app.
         </.empty_state>
         <div
-          :if={@curated_entries == [] && @catalogs != [] && connected?(@socket)}
+          :if={@catalogs != [] && @curated_status == :loading && connected?(@socket)}
           id="catalog-curated-loading"
           class="hl-row justify-center py-12 text-ink-muted"
         >
@@ -527,6 +566,36 @@ defmodule HomelabWeb.CatalogLive do
         >
           Connect to load the catalog.
         </p>
+        <.notice
+          :if={match?({:failed, _}, @curated_status)}
+          id="catalog-curated-error"
+          tone="error"
+          title="Could not load the curated catalog"
+        >
+          Reload the page to try again.
+          <:details>{curated_failed_reason(@curated_status)}</:details>
+        </.notice>
+        <.notice
+          :if={@curated_failures != []}
+          id="catalog-curated-error"
+          tone="error"
+          title={sources_failed_title(@curated_failures)}
+        >
+          <span :for={failure <- @curated_failures} class="block">
+            {failure.source}: <span class="hl-mono">{failure_reason(failure.reason)}</span>
+          </span>
+        </.notice>
+        <.empty_state
+          :if={
+            @catalogs != [] && @curated_status == :loaded && @curated_entries == [] &&
+              @curated_failures == []
+          }
+          id="catalog-curated-none"
+          icon="hero-book-open"
+          title="The catalog sources list no apps"
+        >
+          Enable more sources under <.link navigate={~p"/settings?section=catalog"}>Settings → Catalog</.link>.
+        </.empty_state>
         <.item_list
           :for={
             {category, entries} <-
@@ -1103,6 +1172,15 @@ defmodule HomelabWeb.CatalogLive do
   defp filtered_entry_count(entries, show_all) do
     length(filter_by_registry(entries, show_all))
   end
+
+  defp curated_failed_reason({:failed, reason}), do: Exception.format_exit(reason)
+
+  defp sources_failed_title([_one]), do: "A catalog source could not be read"
+  defp sources_failed_title(_many), do: "Some catalog sources could not be read"
+
+  # A raised exception arrives already formatted; any other reason is a term.
+  defp failure_reason(reason) when is_binary(reason), do: reason
+  defp failure_reason(reason), do: inspect(reason)
 
   defp group_by_category(entries) do
     entries

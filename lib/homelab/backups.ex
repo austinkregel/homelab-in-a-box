@@ -351,11 +351,17 @@ defmodule Homelab.Backups do
 
   defp archive_manifest(%BackupJob{}), do: {:error, :no_archive_manifest}
 
-  # Restores INTO the deployment's own managed directory, not a hardcoded `/data/restore`
-  # scratch path that no container ever mounts — restoring there succeeded and put the
-  # data nowhere useful, while the UI flashed "restore completed successfully".
-  defp restore_target(%BackupJob{deployment: %{app_template: %{slug: slug}}}),
+  @doc """
+  The directory `restore_backup/1` replaces with the archive's contents. Whatever is in
+  it when the restore runs is deleted once the restored tree is in place. Raises, as
+  `PermanentHome.managed_root/0` does, when no managed root is configured.
+
+  The deployment's own managed directory, not a hardcoded `/data/restore` scratch path
+  that no container ever mounts — restoring there succeeded and put the data nowhere
+  useful, while the UI flashed "restore completed successfully".
+  """
+  def restore_target(%BackupJob{deployment: %{app_template: %{slug: slug}}}),
     do: PermanentHome.service_dir(slug)
 
-  defp restore_target(_job), do: PermanentHome.managed_root()
+  def restore_target(%BackupJob{}), do: PermanentHome.managed_root()
 end

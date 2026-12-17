@@ -76,6 +76,7 @@ defmodule HomelabWeb.DeploymentLive do
       |> assign(:volumes_edit_mode, false)
       |> assign(:volumes_rows, [])
       |> assign(:known_volumes, [])
+      |> assign(:known_volumes_error, nil)
       |> assign(:gpu_advertised_kinds, [])
       |> assign(:netns_candidates, [])
       |> assign(:netns_donor, nil)
@@ -520,7 +521,7 @@ defmodule HomelabWeb.DeploymentLive do
      socket
      |> assign(:volumes_edit_mode, true)
      |> assign(:volumes_rows, rows)
-     |> assign(:known_volumes, Storage.volume_names())}
+     |> assign_known_volumes(Storage.volume_names())}
   end
 
   def handle_event("cancel_volumes_edit", _params, socket) do
@@ -557,25 +558,18 @@ defmodule HomelabWeb.DeploymentLive do
     # mount path -- gets derived, and `VolumeSpec.apply_kind/1` is what clears its source.
     # Which rows borrow their data is decided against what this deployment mounted
     # BEFORE this save, so re-pointing a row at an existing volume marks it while editing
-    # any other field leaves the answer alone.
-    volumes =
-      VolumeSpec.mark_borrowed(
-        VolumeSpec.parse(params["volumes"]),
-        Access.effective_volumes(deployment),
-        socket.assigns.known_volumes
-      )
+    # any other field leaves the answer alone. The list is read again here, so the answer
+    # is the daemon's now; without it the save is refused rather than recording a
+    # borrowed volume as owned.
+    case Storage.volume_names() do
+      {:ok, names} ->
+        save_volumes(socket, deployment, params["volumes"], names)
 
-    case apply_config(deployment, %{volumes_override: volumes}) do
-      {:ok, updated, _release} ->
+      {:error, reason} ->
         {:noreply,
          socket
-         |> assign_applied(updated)
-         |> assign(:volumes_edit_mode, false)
-         |> assign(:volumes_rows, [])
-         |> put_flash(:info, "Volumes updated — #{release_started_flash(false)}")}
-
-      {:error, message} ->
-        {:noreply, put_flash(socket, :error, message)}
+         |> assign_known_volumes({:error, reason})
+         |> put_flash(:error, Storage.volume_names_error(reason))}
     end
   end
 
@@ -1079,6 +1073,7 @@ defmodule HomelabWeb.DeploymentLive do
           volumes_edit_mode={@volumes_edit_mode}
           volumes_rows={@volumes_rows}
           known_volumes={@known_volumes}
+          known_volumes_error={@known_volumes_error}
         />
 
         <BackupsTab.tab :if={@active_tab == "backups"} deployment={@deployment} />
@@ -1448,4 +1443,33 @@ defmodule HomelabWeb.DeploymentLive do
   defp volume_rows(volumes), do: volumes |> List.wrap() |> VolumeSpec.parse_editor_rows()
 
   defp volume_rows_from_params(params), do: VolumeSpec.parse_editor_rows(params)
+
+  defp save_volumes(socket, deployment, rows, existing_names) do
+    volumes =
+      VolumeSpec.mark_borrowed(
+        VolumeSpec.parse(rows),
+        Access.effective_volumes(deployment),
+        existing_names
+      )
+
+    case apply_config(deployment, %{volumes_override: volumes}) do
+      {:ok, updated, _release} ->
+        {:noreply,
+         socket
+         |> assign_applied(updated)
+         |> assign(:volumes_edit_mode, false)
+         |> assign(:volumes_rows, [])
+         |> put_flash(:info, "Volumes updated — #{release_started_flash(false)}")}
+
+      {:error, message} ->
+        {:noreply, put_flash(socket, :error, message)}
+    end
+  end
+
+  # The names fill a shared row's picker; the error is shown in the editor instead.
+  defp assign_known_volumes(socket, {:ok, names}),
+    do: assign(socket, known_volumes: names, known_volumes_error: nil)
+
+  defp assign_known_volumes(socket, {:error, reason}),
+    do: assign(socket, known_volumes: [], known_volumes_error: reason)
 end
