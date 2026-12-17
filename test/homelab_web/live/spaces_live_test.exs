@@ -33,12 +33,13 @@ defmodule HomelabWeb.SpacesLiveTest do
   end
 
   test "shows spaces the sidebar hides", %{conn: conn} do
-    insert(:tenant, name: "Retired", slug: "retired", status: :suspended)
+    retired = insert(:tenant, name: "Retired", slug: "retired", status: :suspended)
 
-    {:ok, _view, html} = live(conn, ~p"/spaces")
+    {:ok, view, html} = live(conn, ~p"/spaces")
 
     assert html =~ "Retired"
-    assert html =~ "suspended"
+    assert has_element?(view, "#space-#{retired.id} [role=img][aria-label=Suspended]")
+    assert has_element?(view, "#space-#{retired.id}-sub", "Suspended")
   end
 
   test "explains itself when there are no spaces", %{conn: conn} do
