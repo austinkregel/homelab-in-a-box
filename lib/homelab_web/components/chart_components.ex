@@ -108,21 +108,22 @@ defmodule HomelabWeb.ChartComponents do
       |> assign(:has_data, geom.has_data)
       |> assign(:grid, gridlines(@area_h))
       |> assign(:text_color, text_color(assigns.color))
+      |> assign(:value_color, value_color(assigns.color))
       |> assign(:current_label, if(current, do: fmt.(current), else: "—"))
       |> assign(:min_label, if(geom.has_data, do: fmt.(min_v), else: "—"))
       |> assign(:max_label, if(geom.has_data, do: fmt.(max_v), else: "—"))
       |> assign(:count, length(values))
 
     ~H"""
-    <div class="rounded-lg border border-base-content/[0.06] bg-base-100 p-4">
+    <div class="rounded-lg border border-line bg-base-100 p-4">
       <div class="flex items-start justify-between mb-2">
         <div>
-          <p class="text-xs font-semibold text-base-content/40 uppercase tracking-wider">
+          <p class="text-xs font-semibold text-ink-subtle uppercase tracking-wider">
             {@label}
           </p>
-          <p class={["text-2xl font-bold tracking-tight mt-0.5", @text_color]}>{@current_label}</p>
+          <p class={["text-2xl font-bold tracking-tight mt-0.5", @value_color]}>{@current_label}</p>
         </div>
-        <div class="text-right text-[11px] text-base-content/30 leading-4">
+        <div class="text-right text-[11px] text-ink-subtle leading-4">
           <p>max {@max_label}</p>
           <p>min {@min_label}</p>
         </div>
@@ -161,12 +162,12 @@ defmodule HomelabWeb.ChartComponents do
         </svg>
         <p
           :if={!@has_data}
-          class="absolute inset-0 flex items-center justify-center text-xs text-base-content/30"
+          class="absolute inset-0 flex items-center justify-center text-xs text-ink-faint"
         >
           Collecting data…
         </p>
       </div>
-      <p class="text-[11px] text-base-content/30 mt-2">
+      <p class="text-[11px] text-ink-subtle mt-2">
         {@count} samples over the window
       </p>
     </div>
@@ -249,5 +250,14 @@ defmodule HomelabWeb.ChartComponents do
   defp text_color("success"), do: "text-success"
   defp text_color("warning"), do: "text-warning"
   defp text_color("error"), do: "text-error"
-  defp text_color(_), do: "text-base-content"
+  defp text_color(_), do: "text-ink"
+
+  # The headline figure is text on the card, so it takes the tone's text colour, which stays
+  # readable on the surface where the plain tone is drawn for marks.
+  defp value_color("primary"), do: "text-primary-text"
+  defp value_color("info"), do: "text-info-text"
+  defp value_color("success"), do: "text-success-text"
+  defp value_color("warning"), do: "text-warning-text"
+  defp value_color("error"), do: "text-error-text"
+  defp value_color(_), do: "text-ink"
 end

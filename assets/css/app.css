@@ -243,3 +243,46 @@ html, body { height: 100%; margin: 0; }
     --shadow-action: 0 4px 12px -2px oklch(56% 0.22 29 / 0.35);
   }
 }
+
+/* The colour tokens above as Tailwind colours, each under the token's own name: --color-ink gives
+   text-ink, bg-ink and border-ink. `inline` writes var(--ink) into each utility, so the utility
+   follows the theme blocks above rather than a value fixed at build time. */
+@theme inline {
+  --color-base-100: var(--base-100);
+  --color-base-200: var(--base-200);
+  --color-base-300: var(--base-300);
+
+  --color-ink: var(--ink);
+  --color-ink-muted: var(--ink-muted);
+  --color-ink-on-wash: var(--ink-on-wash);
+  --color-ink-subtle: var(--ink-subtle);
+  --color-ink-faint: var(--ink-faint);
+
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-wash: var(--wash);
+
+  --color-primary: var(--primary);
+  --color-primary-content: var(--primary-content);
+  --color-primary-wash: var(--primary-wash);
+  --color-primary-soft: var(--primary-soft);
+  --color-primary-mud: var(--primary-mud);
+  --color-primary-text: var(--primary-text);
+
+  --color-success: var(--success);
+  --color-success-wash: var(--success-wash);
+  --color-success-mud: var(--success-mud);
+  --color-success-text: var(--success-text);
+  --color-warning: var(--warning);
+  --color-warning-wash: var(--warning-wash);
+  --color-warning-mud: var(--warning-mud);
+  --color-warning-text: var(--warning-text);
+  --color-error: var(--error);
+  --color-error-wash: var(--error-wash);
+  --color-error-mud: var(--error-mud);
+  --color-error-text: var(--error-text);
+  --color-info: var(--info);
+  --color-info-wash: var(--info-wash);
+  --color-info-mud: var(--info-mud);
+  --color-info-text: var(--info-text);
+}

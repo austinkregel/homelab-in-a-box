@@ -8,12 +8,9 @@ defmodule HomelabWeb.CoreComponents do
   with doc strings and declarative assigns. You may customize and style
   them in any way you want, based on your application growth and needs.
 
-  The foundation for styling is Tailwind CSS, a utility-first CSS framework,
-  augmented with daisyUI, a Tailwind CSS plugin that provides UI components
-  and themes. Here are useful references:
-
-    * [daisyUI](https://daisyui.com/docs/intro/) - a good place to get
-      started and see the available components.
+  They are styled with the HIAB design system: its `hl-` classes in `assets/css/hiab.css` and
+  Tailwind utilities on its colour tokens (`text-ink`, `bg-base-200`, `border-line`), which
+  `assets/css/app.css` exposes to Tailwind. Here are useful references:
 
     * [Tailwind CSS](https://tailwindcss.com) - the foundational framework
       we build on. You will use it for layout, sizing, flexbox, grid, and
@@ -32,7 +29,9 @@ defmodule HomelabWeb.CoreComponents do
   alias Phoenix.LiveView.JS
 
   @doc """
-  Renders flash notices.
+  Renders a flash as the design system's toast, top right: a confirmation (`:info`) with a
+  check in the success tone, or a failure (`:error`) in the error tone, announced as an alert.
+  Clicking it dismisses it.
 
   ## Examples
 
@@ -55,24 +54,21 @@ defmodule HomelabWeb.CoreComponents do
       :if={msg = render_slot(@inner_block) || Phoenix.Flash.get(@flash, @kind)}
       id={@id}
       phx-click={JS.push("lv:clear-flash", value: %{key: @kind}) |> hide("##{@id}")}
-      role="alert"
-      class="toast toast-top toast-end z-50"
+      role={if @kind == :error, do: "alert", else: "status"}
+      class="fixed top-4 right-4 z-50 max-w-[calc(100vw-2rem)]"
       {@rest}
     >
-      <div class={[
-        "alert w-80 sm:w-96 max-w-80 sm:max-w-96 text-wrap",
-        @kind == :info && "alert-info",
-        @kind == :error && "alert-error"
-      ]}>
-        <.icon :if={@kind == :info} name="hero-information-circle" class="size-5 shrink-0" />
-        <.icon :if={@kind == :error} name="hero-exclamation-circle" class="size-5 shrink-0" />
-        <div>
+      <div class="hl-toast">
+        <span class={[@kind == :info && "text-success-text", @kind == :error && "text-error-text"]}>
+          <.icon :if={@kind == :info} name="hero-check-circle" class="hl-icon size-5" />
+          <.icon :if={@kind == :error} name="hero-exclamation-circle" class="hl-icon size-5" />
+        </span>
+        <div class="min-w-0 flex-1 break-words">
           <p :if={@title} class="font-semibold">{@title}</p>
           <p>{msg}</p>
         </div>
-        <div class="flex-1" />
-        <button type="button" class="group self-start cursor-pointer" aria-label={gettext("close")}>
-          <.icon name="hero-x-mark" class="size-5 opacity-40 group-hover:opacity-70" />
+        <button type="button" class="hl-btn hl-btn-icon" aria-label={gettext("close")}>
+          <.icon name="hero-x-mark" class="hl-icon size-4" />
         </button>
       </div>
     </div>
@@ -107,11 +103,11 @@ defmodule HomelabWeb.CoreComponents do
   slot :inner_block
 
   def button(%{rest: rest} = assigns) do
-    variants = %{"primary" => "btn-primary", nil => "btn-primary btn-soft"}
+    variants = %{"primary" => "hl-btn-primary", nil => "hl-btn-secondary"}
 
     assigns =
       assigns
-      |> assign_new(:class, fn -> ["btn", Map.fetch!(variants, assigns[:variant])] end)
+      |> assign_new(:class, fn -> ["hl-btn", Map.fetch!(variants, assigns[:variant])] end)
       |> assign(:loading_enabled, is_binary(assigns[:label]) and assigns[:loading])
 
     cond do
@@ -213,7 +209,10 @@ defmodule HomelabWeb.CoreComponents do
   attr :options, :list, doc: "the options to pass to Phoenix.HTML.Form.options_for_select/2"
   attr :multiple, :boolean, default: false, doc: "the multiple flag for select inputs"
   attr :class, :any, default: nil, doc: "the input class to use over defaults"
-  attr :error_class, :any, default: nil, doc: "the input error class to use over defaults"
+
+  attr :error_class, :any,
+    default: nil,
+    doc: "classes added to the input while it has errors; `aria-invalid` already marks it"
 
   attr :rest, :global,
     include: ~w(accept autocomplete capture cols disabled form list max maxlength min minlength
@@ -243,8 +242,8 @@ defmodule HomelabWeb.CoreComponents do
       end)
 
     ~H"""
-    <div class="fieldset mb-2">
-      <label>
+    <div class="mb-2">
+      <label class="inline-flex cursor-pointer items-center gap-3 text-ink">
         <input
           type="hidden"
           name={@name}
@@ -252,17 +251,19 @@ defmodule HomelabWeb.CoreComponents do
           disabled={@rest[:disabled]}
           form={@rest[:form]}
         />
-        <span class="label">
-          <input
-            type="checkbox"
-            id={@id}
-            name={@name}
-            value="true"
-            checked={@checked}
-            class={@class || "checkbox checkbox-sm"}
-            {@rest}
-          />{@label}
-        </span>
+        <input
+          type="checkbox"
+          id={@id}
+          name={@name}
+          value="true"
+          role={is_nil(@class) && "switch"}
+          checked={@checked}
+          aria-invalid={@errors != [] && "true"}
+          class={@class || "peer sr-only"}
+          {@rest}
+        />
+        <span :if={is_nil(@class)} class={switch_classes()} aria-hidden="true"></span>
+        {@label}
       </label>
       <.error :for={msg <- @errors}>{msg}</.error>
     </div>
@@ -271,14 +272,18 @@ defmodule HomelabWeb.CoreComponents do
 
   def input(%{type: "select"} = assigns) do
     ~H"""
-    <div class="fieldset mb-2">
-      <label>
-        <span :if={@label} class="label mb-1">{@label}</span>
+    <div class="mb-2">
+      <label class="hl-field">
+        <span :if={@label}>{@label}</span>
         <select
           id={@id}
           name={@name}
-          class={[@class || "w-full select", @errors != [] && (@error_class || "select-error")]}
+          class={[
+            @class || ["hl-input", @multiple && "h-auto py-2"],
+            @errors != [] && @error_class
+          ]}
           multiple={@multiple}
+          aria-invalid={@errors != [] && "true"}
           {@rest}
         >
           <option :if={@prompt} value="">{@prompt}</option>
@@ -292,16 +297,14 @@ defmodule HomelabWeb.CoreComponents do
 
   def input(%{type: "textarea"} = assigns) do
     ~H"""
-    <div class="fieldset mb-2">
-      <label>
-        <span :if={@label} class="label mb-1">{@label}</span>
+    <div class="mb-2">
+      <label class="hl-field">
+        <span :if={@label}>{@label}</span>
         <textarea
           id={@id}
           name={@name}
-          class={[
-            @class || "w-full textarea",
-            @errors != [] && (@error_class || "textarea-error")
-          ]}
+          class={[@class || "hl-input h-auto min-h-20 py-2", @errors != [] && @error_class]}
+          aria-invalid={@errors != [] && "true"}
           {@rest}
         >{Phoenix.HTML.Form.normalize_value("textarea", @value)}</textarea>
       </label>
@@ -313,18 +316,16 @@ defmodule HomelabWeb.CoreComponents do
   # All other inputs text, datetime-local, url, password, etc. are handled here...
   def input(assigns) do
     ~H"""
-    <div class="fieldset mb-2">
-      <label>
-        <span :if={@label} class="label mb-1">{@label}</span>
+    <div class="mb-2">
+      <label class="hl-field">
+        <span :if={@label}>{@label}</span>
         <input
           type={@type}
           name={@name}
           id={@id}
           value={Phoenix.HTML.Form.normalize_value(@type, @value)}
-          class={[
-            @class || "w-full input",
-            @errors != [] && (@error_class || "input-error")
-          ]}
+          class={[@class || "hl-input", @errors != [] && @error_class]}
+          aria-invalid={@errors != [] && "true"}
           {@rest}
         />
       </label>
@@ -359,7 +360,7 @@ defmodule HomelabWeb.CoreComponents do
         toggle="toggle_env_visibility"
         toggle_value={idx}
         field_label={row["key"]}
-        class="w-full rounded-lg bg-base-200 ..."
+        class="hl-input hl-mono"
       />
   """
   attr :name, :string, required: true
@@ -400,7 +401,7 @@ defmodule HomelabWeb.CoreComponents do
             else: "Show #{@field_label || "value"}"
         }
         title={if @revealed, do: "Hide value", else: "Show value"}
-        class="absolute inset-y-0 right-0 flex items-center px-2.5 text-base-content/30 hover:text-base-content/70 transition-colors cursor-pointer"
+        class="absolute inset-y-0 right-0 flex items-center px-2.5 text-ink-faint hover:text-ink-muted transition-colors cursor-pointer"
       >
         <.icon name={if @revealed, do: "hero-eye-slash", else: "hero-eye"} class={@icon_class} />
       </button>
@@ -411,11 +412,25 @@ defmodule HomelabWeb.CoreComponents do
   # Helper used by inputs to generate form errors
   defp error(assigns) do
     ~H"""
-    <p class="mt-1.5 flex gap-2 items-center text-sm text-error">
+    <p class="mt-1.5 flex gap-2 items-center text-sm text-error-text">
       <.icon name="hero-exclamation-circle" class="size-5" />
       {render_slot(@inner_block)}
     </p>
     """
+  end
+
+  # The design system's switch, drawn beside the real checkbox of `input/1`. `hl-switch`
+  # marks its on state with `aria-checked`, which a checkbox the browser toggles never
+  # updates, so the on state here follows the checkbox itself through `peer-checked`.
+  defp switch_classes do
+    [
+      "hl-switch",
+      "peer-checked:border-primary peer-checked:bg-primary",
+      "peer-checked:after:bg-primary-content peer-checked:after:[transform:translateX(16px)]",
+      "peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2",
+      "peer-focus-visible:outline-primary-text",
+      "peer-disabled:cursor-default peer-disabled:opacity-50"
+    ]
   end
 
   @doc """
@@ -432,7 +447,7 @@ defmodule HomelabWeb.CoreComponents do
         <h1 class="text-lg font-semibold leading-8">
           {render_slot(@inner_block)}
         </h1>
-        <p :if={@subtitle != []} class="text-sm text-base-content/70">
+        <p :if={@subtitle != []} class="text-sm text-ink-muted">
           {render_slot(@subtitle)}
         </p>
       </div>
@@ -442,7 +457,8 @@ defmodule HomelabWeb.CoreComponents do
   end
 
   @doc """
-  Renders a table with generic styling.
+  Renders a table on the design system's sunken well: `HomelabWeb.DesignComponents.table_well/1`
+  with the same attributes and slots.
 
   ## Examples
 
@@ -466,46 +482,11 @@ defmodule HomelabWeb.CoreComponents do
 
   slot :action, doc: "the slot for showing user actions in the last table column"
 
-  def table(assigns) do
-    assigns =
-      with %{rows: %Phoenix.LiveView.LiveStream{}} <- assigns do
-        assign(assigns, row_id: assigns.row_id || fn {id, _item} -> id end)
-      end
-
-    ~H"""
-    <table class="table table-zebra">
-      <thead>
-        <tr>
-          <th :for={col <- @col}>{col[:label]}</th>
-          <th :if={@action != []}>
-            <span class="sr-only">{gettext("Actions")}</span>
-          </th>
-        </tr>
-      </thead>
-      <tbody id={@id} phx-update={is_struct(@rows, Phoenix.LiveView.LiveStream) && "stream"}>
-        <tr :for={row <- @rows} id={@row_id && @row_id.(row)}>
-          <td
-            :for={col <- @col}
-            phx-click={@row_click && @row_click.(row)}
-            class={@row_click && "hover:cursor-pointer"}
-          >
-            {render_slot(col, @row_item.(row))}
-          </td>
-          <td :if={@action != []} class="w-0 font-semibold">
-            <div class="flex gap-4">
-              <%= for action <- @action do %>
-                {render_slot(action, @row_item.(row))}
-              <% end %>
-            </div>
-          </td>
-        </tr>
-      </tbody>
-    </table>
-    """
-  end
+  def table(assigns), do: HomelabWeb.DesignComponents.table_well(assigns)
 
   @doc """
-  Renders a data list.
+  Renders a data list as the design system's key-value rows: each item's title on the left,
+  its value on the right.
 
   ## Examples
 
@@ -520,12 +501,10 @@ defmodule HomelabWeb.CoreComponents do
 
   def list(assigns) do
     ~H"""
-    <ul class="list">
-      <li :for={item <- @item} class="list-row">
-        <div class="list-col-grow">
-          <div class="font-bold">{item.title}</div>
-          <div>{render_slot(item)}</div>
-        </div>
+    <ul class="hl-kv">
+      <li :for={item <- @item} class="hl-kv-row">
+        <span class="hl-kv-key">{item.title}</span>
+        <span class="hl-kv-value">{render_slot(item)}</span>
       </li>
     </ul>
     """

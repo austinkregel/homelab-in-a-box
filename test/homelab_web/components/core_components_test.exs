@@ -28,11 +28,12 @@ defmodule HomelabWeb.CoreComponentsTest do
         })
 
       assert html =~ "Welcome back!"
-      assert html =~ "alert-info"
-      assert html =~ "hero-information-circle"
-      assert html =~ ~s(role="alert")
+      assert html =~ "hl-toast"
+      assert html =~ "text-success-text"
+      assert html =~ "hero-check-circle"
+      assert html =~ ~s(role="status")
       assert html =~ ~s(id="flash-info")
-      refute html =~ "alert-error"
+      refute html =~ "text-error-text"
       refute html =~ "hero-exclamation-circle"
     end
 
@@ -44,11 +45,13 @@ defmodule HomelabWeb.CoreComponentsTest do
         })
 
       assert html =~ "Something broke"
-      assert html =~ "alert-error"
+      assert html =~ "hl-toast"
+      assert html =~ "text-error-text"
       assert html =~ "hero-exclamation-circle"
+      assert html =~ ~s(role="alert")
       assert html =~ ~s(id="flash-error")
-      refute html =~ "alert-info"
-      refute html =~ "hero-information-circle"
+      refute html =~ "text-success-text"
+      refute html =~ "hero-check-circle"
     end
 
     test "renders a title when provided" do
@@ -92,8 +95,8 @@ defmodule HomelabWeb.CoreComponentsTest do
           flash: %{}
         })
 
-      refute html =~ "role=\"alert\""
-      refute html =~ "alert-info"
+      refute html =~ "role="
+      refute html =~ "hl-toast"
     end
 
     test "honors a custom id" do
@@ -136,7 +139,7 @@ defmodule HomelabWeb.CoreComponentsTest do
       assert html =~ ~s(name="title")
       assert html =~ ~s(id="title-id")
       assert html =~ ~s(value="hello")
-      assert html =~ "input"
+      assert html =~ "hl-input"
     end
 
     test "renders a label when provided" do
@@ -147,8 +150,8 @@ defmodule HomelabWeb.CoreComponentsTest do
           label: "Title"
         })
 
-      assert html =~ "Title"
-      assert html =~ "label"
+      assert html =~ "<span>Title</span>"
+      assert html =~ "hl-field"
     end
 
     test "omits the label span when no label given" do
@@ -158,7 +161,7 @@ defmodule HomelabWeb.CoreComponentsTest do
           value: ""
         })
 
-      refute html =~ ~s(class="label mb-1")
+      refute html =~ "<span"
     end
 
     test "renders error class and error message when errors present" do
@@ -169,10 +172,10 @@ defmodule HomelabWeb.CoreComponentsTest do
           errors: ["is required"]
         })
 
-      assert html =~ "input-error"
+      assert html =~ ~s(aria-invalid="true")
       assert html =~ "is required"
       assert html =~ "hero-exclamation-circle"
-      assert html =~ "text-error"
+      assert html =~ "text-error-text"
     end
 
     test "no error markup when errors empty" do
@@ -182,8 +185,8 @@ defmodule HomelabWeb.CoreComponentsTest do
           value: ""
         })
 
-      refute html =~ "input-error"
-      refute html =~ "text-error"
+      refute html =~ "aria-invalid"
+      refute html =~ "text-error-text"
     end
 
     test "supports a custom class override" do
@@ -258,8 +261,9 @@ defmodule HomelabWeb.CoreComponentsTest do
       assert html =~ ~s(type="hidden")
       assert html =~ ~s(value="false")
       assert html =~ ~s(value="true")
-      assert html =~ "checkbox checkbox-sm"
-      refute html =~ "checked"
+      assert html =~ ~s(role="switch")
+      assert html =~ "hl-switch"
+      refute html =~ ~r/\schecked/
     end
 
     test "renders a checked checkbox for a truthy value" do
@@ -270,7 +274,7 @@ defmodule HomelabWeb.CoreComponentsTest do
           value: true
         })
 
-      assert html =~ "checked"
+      assert html =~ ~r/\schecked/
     end
 
     test "renders the label text next to the checkbox" do
@@ -295,7 +299,7 @@ defmodule HomelabWeb.CoreComponentsTest do
         })
 
       assert html =~ "must be accepted"
-      assert html =~ "text-error"
+      assert html =~ "text-error-text"
     end
   end
 
@@ -359,7 +363,7 @@ defmodule HomelabWeb.CoreComponentsTest do
           errors: ["bad role"]
         })
 
-      assert html =~ "select-error"
+      assert html =~ ~s(aria-invalid="true")
       assert html =~ "bad role"
     end
 
@@ -393,7 +397,7 @@ defmodule HomelabWeb.CoreComponentsTest do
       assert html =~ "<textarea"
       assert html =~ ~s(name="bio")
       assert html =~ "some text"
-      assert html =~ "textarea"
+      assert html =~ "hl-input"
     end
 
     test "renders textarea label and error" do
@@ -407,7 +411,7 @@ defmodule HomelabWeb.CoreComponentsTest do
         })
 
       assert html =~ "Bio"
-      assert html =~ "textarea-error"
+      assert html =~ ~s(aria-invalid="true")
       assert html =~ "too long"
     end
 
@@ -419,7 +423,7 @@ defmodule HomelabWeb.CoreComponentsTest do
           value: ""
         })
 
-      refute html =~ "textarea-error"
+      refute html =~ "aria-invalid"
     end
   end
 
@@ -474,14 +478,14 @@ defmodule HomelabWeb.CoreComponentsTest do
         })
 
       assert html =~ "A subtitle"
-      assert html =~ "text-base-content/70"
+      assert html =~ "text-ink-muted"
     end
 
     test "omits the subtitle paragraph when absent" do
       html =
         render_component(&CoreComponents.header/1, %{inner_block: inner_slot("Title")})
 
-      refute html =~ "text-base-content/70"
+      refute html =~ "text-ink-muted"
     end
 
     test "renders an actions slot and applies the flex layout class" do
@@ -578,7 +582,7 @@ defmodule HomelabWeb.CoreComponentsTest do
         })
 
       assert html =~ "clicked-1"
-      assert html =~ "hover:cursor-pointer"
+      assert html =~ "cursor-pointer"
     end
 
     test "applies row_id to each row when provided" do
@@ -615,7 +619,7 @@ defmodule HomelabWeb.CoreComponentsTest do
       assert html =~ "My Post"
       assert html =~ "Views"
       assert html =~ "42"
-      assert html =~ "font-bold"
+      assert html =~ "hl-kv-key"
     end
   end
 
