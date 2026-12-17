@@ -1156,16 +1156,16 @@ defmodule Homelab.Deployments do
         reachability_steps() ++
         verify_steps() ++ child_verify_steps
 
-    # Settled first, for the reason on `reconverge_release/1`: the newest plan wins, and a
-    # refusal must not have reset the donor and its children on the way to being refused.
+    # Settled first: the newest plan wins.
     #
     # There was no guard here at all before — a second save while the stack was still
     # going round collided on `releases_one_active_per_deployment` inside `plan_release/3`,
     # which surfaced to the operator as a raw constraint error on a form that had already
     # saved their edit.
+    #
+    # The rows are left as they are, naming the containers still running. See
+    # `reconverge_release/1`.
     with :ok <- supersede_or_refuse(donor.id),
-         {:ok, donor} <- reset_to_pending(donor),
-         {:ok, _children} <- reset_all_to_pending(children),
          {:ok, release} <- Releases.plan_release(donor, steps, Keyword.take(opts, [:plan])) do
       ReleaseRunner.enqueue_or_log(release)
       {:ok, release}
@@ -1176,8 +1176,7 @@ defmodule Homelab.Deployments do
   Re-drives the stack that governs `deployment` by planning a FRESH release and
   enqueuing it. Works from any member of the stack — the app or one of its
   companions: it resolves the driving release, rebuilds the app + companion set
-  from that release's steps, resets them to `:pending`, and re-runs
-  `deploy_release/2`.
+  from that release's steps, and re-runs `deploy_release/2`.
 
   Refuses with `{:error, :release_active}` while a release is still in flight —
   the one-active-per-deployment constraint would reject a new plan, and
@@ -1203,13 +1202,9 @@ defmodule Homelab.Deployments do
   defp netns_member?(%Deployment{} = deployment),
     do: Netns.child?(deployment) or Netns.donor?(deployment)
 
-  defp deploy_standalone(deployment) do
-    with {:ok, app} <- reset_to_pending(deployment) do
-      deploy_release(app)
-    end
-  end
+  defp deploy_standalone(deployment), do: deploy_release(get_deployment!(deployment.id))
 
-  # The same app and companion set the prior release drove, reset and planned afresh.
+  # The same app and companion set the prior release drove, planned afresh.
   defp replay(%Release{} = release) do
     app = get_deployment!(release.deployment_id)
 
@@ -1221,16 +1216,13 @@ defmodule Homelab.Deployments do
       |> Enum.uniq()
       |> Enum.map(&get_deployment!/1)
 
-    with {:ok, app} <- reset_to_pending(app),
-         {:ok, companions} <- reset_all_to_pending(companions) do
-      deploy_release(app, companions)
-    end
+    deploy_release(app, companions)
   end
 
   @doc """
   Re-drives ONE deployment through the release saga after its configuration changed:
   plans the lifecycle backbone with no companions against the row as it now stands,
-  resets it to `:pending`, and enqueues `ReleaseRunner`.
+  and enqueues `ReleaseRunner`.
 
   This is what a config save runs. It replaces `recreate_deployment/1` on that path,
   which called `start_deployment/1` synchronously inside the LiveView process — the
@@ -1244,7 +1236,7 @@ defmodule Homelab.Deployments do
   ## Why the companions are left alone
 
   Deliberately NOT `redeploy/1`, which resolves the driving release, pulls the companion
-  set out of its `:dependency_container` steps and resets those rows too. That is right
+  set out of its `:dependency_container` steps and re-creates those too. That is right
   for "re-run this deploy from the start" — it is what the button means — and wrong for
   a config save: bumping an app's image tag would recreate the Postgres behind it,
   minting a new container id and taking the datastore down for a change that never
@@ -1274,11 +1266,11 @@ defmodule Homelab.Deployments do
 
     steps = prepare_steps() ++ workload_steps() ++ ingress_steps()
 
-    # Settled BEFORE the reset, so a refused save leaves the row exactly as the caller
-    # persisted it. Resetting first would clear `external_id` on a deployment another
-    # release is actively driving — the one thing that release needs to compensate.
+    # The row is not reset. Until `DeployContainer` replaces the container, the old one
+    # is still the one running, and a release that fails before that point (a pull that
+    # fails, a spec that will not build) leaves it running. The row has to keep naming
+    # it, or the deployment reads as failed with no container while it serves.
     with :ok <- supersede_or_refuse(deployment.id),
-         {:ok, deployment} <- reset_to_pending(deployment),
          {:ok, release} <-
            Releases.plan_release(deployment, steps, plan: %{"kind" => "reconfigure"}) do
       ReleaseRunner.enqueue_or_log(release)
@@ -1343,27 +1335,6 @@ defmodule Homelab.Deployments do
 
   defp adoption?(%{plan: plan}) when is_map(plan), do: Map.get(plan, "kind") == "adoption"
   defp adoption?(_release), do: false
-
-  # Resets a deployment to `:pending` and clears the stale container id so the
-  # re-driven release provisions it fresh; returns a fully-preloaded struct.
-  defp reset_to_pending(%Deployment{} = deployment) do
-    with {:ok, _} <- update_deployment(deployment, %{status: :pending, external_id: nil}) do
-      {:ok, get_deployment!(deployment.id)}
-    end
-  end
-
-  defp reset_all_to_pending(deployments) do
-    Enum.reduce_while(deployments, {:ok, []}, fn deployment, {:ok, acc} ->
-      case reset_to_pending(deployment) do
-        {:ok, reset} -> {:cont, {:ok, [reset | acc]}}
-        error -> {:halt, error}
-      end
-    end)
-    |> case do
-      {:ok, reset} -> {:ok, Enum.reverse(reset)}
-      error -> error
-    end
-  end
 
   defp do_deploy(deployment) do
     ensure_traefik_if_needed(deployment)

@@ -64,8 +64,8 @@ defmodule HomelabWeb.HoldPage do
   def state_for(%Deployment{}), do: :unavailable
 
   # `last_reconciled_at` is only ever SET (`Deployment.reconciled_changeset/1`), never
-  # cleared, so it survives the `status: :pending` reset a redeploy writes — which is
-  # what makes "have we ever been up?" answerable at all. `external_id` is checked
+  # cleared, so it outlives every status change and every cleared `external_id` — which
+  # is what makes "have we ever been up?" answerable at all. `external_id` is checked
   # alongside it for a deployment adopted into the plane, which has a container before
   # it has ever been reconciled.
   defp first_deploy?(%Deployment{last_reconciled_at: nil, external_id: nil}), do: true

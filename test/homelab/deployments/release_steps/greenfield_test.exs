@@ -103,7 +103,15 @@ defmodule Homelab.Deployments.ReleaseSteps.GreenfieldTest do
       {:ok, _} = Deployments.update_deployment(app, %{external_id: "ext-9", status: :deploying})
       expect(Homelab.Mocks.Orchestrator, :undeploy, fn "ext-9" -> :ok end)
 
-      s = step(%{"external_id" => "ext-9", "deployment_id" => app.id})
+      # The deployment had no container before the step ran.
+      s =
+        step(%{
+          "external_id" => "ext-9",
+          "deployment_id" => app.id,
+          "previous_external_id" => nil,
+          "previous_status" => "pending"
+        })
+
       assert :ok = DeployContainer.compensate(s, ctx(app))
       assert Deployments.get_deployment!(app.id).external_id == nil
     end

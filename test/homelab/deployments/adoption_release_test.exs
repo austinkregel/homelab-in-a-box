@@ -113,8 +113,8 @@ defmodule Homelab.Deployments.AdoptionReleaseTest do
     %{src: src, base: base}
   end
 
-  # Builds the adopted deployment + a real 8-step release from the planner.
-  defp plan_adoption(src) do
+  # Builds the adopted deployment + a real release from the planner.
+  defp plan_adoption(src, strategy \\ :migrate) do
     review = %{
       name: "homelab-pg",
       image: "postgres:16",
@@ -134,7 +134,7 @@ defmodule Homelab.Deployments.AdoptionReleaseTest do
       out_of_scope: []
     }
 
-    plan = AdoptionPlanner.build_plan([review])
+    plan = AdoptionPlanner.build_plan([review], strategy: strategy)
     [service] = plan.services
 
     tenant = insert(:tenant, slug: "acme")
@@ -189,36 +189,58 @@ defmodule Homelab.Deployments.AdoptionReleaseTest do
     assert File.read!(Path.join(src, "data.txt")) == "important-bytes"
   end
 
-  test "deploy failure at cutover rolls back, resumes the original, leaves source intact", %{
-    src: src
-  } do
-    test_pid = self()
-    stub(Homelab.Mocks.Orchestrator, :deploy, fn _spec -> {:error, :boom} end)
+  # The original's state after every container operation the run sent, in order. It
+  # starts out serving with its own policy; each stop, start and policy write moves it.
+  # Reading the FINAL state matters: phase 1 already sends a `start` and an "always"
+  # policy write from `:resume_old`, so asserting that those messages arrived at all
+  # passes whether or not anything brought the original back after the cutover's stop.
+  defp original_final_state(container) do
+    {:messages, messages} = Process.info(self(), :messages)
 
-    stub(Homelab.Mocks.Orchestrator, :get_service, fn _id ->
-      {:ok, %{id: "x", state: :running, health: :healthy}}
+    Enum.reduce(messages, %{running: true, policy: "always", stopped: 0}, fn
+      {:stop, ^container}, acc -> %{acc | running: false, stopped: acc.stopped + 1}
+      {:start, ^container}, acc -> %{acc | running: true}
+      {:set_restart_policy, ^container, policy}, acc -> %{acc | policy: policy}
+      _other, acc -> acc
     end)
+  end
 
-    stub(Homelab.Mocks.Orchestrator, :undeploy, fn id ->
-      send(test_pid, {:undeployed, id})
-      :ok
-    end)
+  for strategy <- [:migrate, :in_place] do
+    @strategy strategy
 
-    %{deployment: deployment, release: release} = plan_adoption(src)
+    test "#{strategy}: deploy failure at cutover rolls back, resumes the original, leaves source intact",
+         %{src: src} do
+      test_pid = self()
+      stub(Homelab.Mocks.Orchestrator, :deploy, fn _spec -> {:error, :boom} end)
 
-    assert {:cancel, {:rolled_back, _}} = ReleaseRunner.run(release.id, owner: "t")
+      stub(Homelab.Mocks.Orchestrator, :get_service, fn _id ->
+        {:ok, %{id: "x", state: :running, health: :healthy}}
+      end)
 
-    release = Releases.get_release(release.id)
-    assert release.status == :rolled_back
+      stub(Homelab.Mocks.Orchestrator, :undeploy, fn id ->
+        send(test_pid, {:undeployed, id})
+        :ok
+      end)
 
-    # Original resumed with its original policy; never removed.
-    assert_received {:set_restart_policy, "old-pg", "always"}
-    assert_received {:start, "old-pg"}
-    refute_received {:undeployed, "old-pg"}
+      %{deployment: deployment, release: release} = plan_adoption(src, @strategy)
 
-    # Row reset; source intact.
-    assert Deployments.get_deployment!(deployment.id).external_id == nil
-    assert File.read!(Path.join(src, "data.txt")) == "important-bytes"
+      assert {:cancel, {:rolled_back, _}} = ReleaseRunner.run(release.id, owner: "t")
+
+      release = Releases.get_release(release.id)
+      assert release.status == :rolled_back
+
+      # The cutover stopped the original, and the rollback left it serving again with
+      # its original policy. Never removed.
+      state = original_final_state("old-pg")
+      assert state.stopped > 0
+      assert state.running
+      assert state.policy == "always"
+      refute_received {:undeployed, "old-pg"}
+
+      # Row reset; source intact.
+      assert Deployments.get_deployment!(deployment.id).external_id == nil
+      assert File.read!(Path.join(src, "data.txt")) == "important-bytes"
+    end
   end
 
   test "verify_integrity failure rolls back after a successful deploy", %{src: src} do

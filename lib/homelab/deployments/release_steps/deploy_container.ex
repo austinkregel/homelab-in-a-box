@@ -10,15 +10,16 @@ defmodule Homelab.Deployments.ReleaseSteps.DeployContainer do
   resulting container id is stored on `deployments.external_id` (where the
   reconciler's steady-state path already expects it) and in the step handle.
 
-  `compensate/2` undeploys the container and clears the row's `external_id`, so a
-  rolled-back release leaves no orphan. Idempotent: undeploy of a missing
-  container is a no-op.
+  Before deploying, it records on the step which container the row named and its
+  status. `compensate/2` uses that to give the deployment back what it had: a
+  rolled-back release removes a container it created from nothing, and never takes
+  down one that was running before it started. See `compensate/2`.
 
-  Both failure branches mark the deployment `:failed`. That is not cosmetic: a row
-  left `:pending` with no `external_id` is a row the reconciler skips forever
-  (`converge_one/2` returns on `external_id: nil`), so a saga deploy that failed to
-  build a spec or failed at the orchestrator would sit "pending" with no convergence
-  path and no error on the page.
+  Both failure branches mark a deployment with no container `:failed`. That is not
+  cosmetic: a row left `:pending` with no `external_id` is a row the reconciler skips
+  forever (`converge_one/2` returns on `external_id: nil`), so a saga deploy that
+  failed to build a spec or failed at the orchestrator would sit "pending" with no
+  convergence path and no error on the page.
   """
 
   @behaviour Homelab.Deployments.ReleaseStep.Handler
@@ -26,13 +27,14 @@ defmodule Homelab.Deployments.ReleaseSteps.DeployContainer do
   require Logger
 
   alias Homelab.Deployments
-  alias Homelab.Deployments.SpecBuilder
+  alias Homelab.Deployments.{Releases, SpecBuilder}
 
   @deployable_from [:pending, :deploying, :failed, :stopped]
 
   @impl true
   def run(step, ctx) do
     deployment = load_target(step, ctx)
+    previous = record_previous(step, deployment)
 
     with {:ok, spec} <- SpecBuilder.build(deployment) do
       # Secrets are merged by `SpecBuilder.build_env/5` now, so every deploy path gets
@@ -72,11 +74,11 @@ defmodule Homelab.Deployments.ReleaseSteps.DeployContainer do
           Logger.info("[deploy_container] deployed #{deployment.id} -> #{external_id}")
 
           {:ok,
-           %{
+           Map.merge(previous, %{
              "kind" => "container",
              "external_id" => external_id,
              "deployment_id" => deployment.id
-           }}
+           })}
 
         {:error, reason} ->
           mark_failed(deployment, reason)
@@ -95,33 +97,113 @@ defmodule Homelab.Deployments.ReleaseSteps.DeployContainer do
     end
   end
 
+  # What the row named before this step deployed anything: the container compensation
+  # has to give the deployment back. Persisted on the step BEFORE the deploy, because a
+  # step re-run after a crash finds the row already naming the container its first
+  # attempt created, and recording that would make the rollback treat the release's own
+  # container as the one that was there before.
+  defp record_previous(step, deployment) do
+    case step.resource_handle do
+      %{"previous_external_id" => id, "previous_status" => status} ->
+        %{"previous_external_id" => id, "previous_status" => status}
+
+      _ ->
+        previous = %{
+          "previous_external_id" => deployment.external_id,
+          "previous_status" => to_string(deployment.status)
+        }
+
+        _ = Releases.record_step_handle(step, previous)
+        previous
+    end
+  end
+
   # Same shape `do_deploy/1` wrote: a terminal status plus the reason, so the failure
   # is legible on the deployment page and not only in the release's step row.
-  defp mark_failed(deployment, reason) do
+  #
+  # Only for a deployment with no container. One that has a container keeps naming it:
+  # every failure here happens before the orchestrator replaces anything (a spec that
+  # will not build, an image that will not pull), or else inside a replace, where the
+  # reconciler's next pass sees whether the old container survived and marks the row
+  # from that. The failure itself is on the release, the Activity log and the
+  # rollback notification.
+  defp mark_failed(%{external_id: nil} = deployment, reason) do
     _ = Deployments.update_status(deployment, :failed, error: inspect(reason))
     :ok
   end
 
+  defp mark_failed(_deployment, _reason), do: :ok
+
+  @doc """
+  Gives the deployment back the container it had before this step ran.
+
+    * It had none: the container this step created is removed and the row cleared.
+    * The deploy updated that container in place (same id): nothing is removed.
+    * The previous container still exists: this step's container is removed and the
+      row points at the previous one again.
+    * The previous container is gone, replaced by this step's container under the same
+      name: this step's container stays. Removing it would leave the deployment with
+      nothing running, so the row keeps naming it.
+
+  When the orchestrator cannot say whether the previous container exists, compensation
+  fails and the release settles `:rollback_failed`, with nothing removed.
+  """
   @impl true
   def compensate(step, _ctx) do
     case step.resource_handle do
-      %{"external_id" => external_id, "deployment_id" => deployment_id}
+      %{"external_id" => external_id, "deployment_id" => deployment_id} = handle
       when is_binary(external_id) ->
-        _ = orchestrator().undeploy(external_id)
-
-        case Deployments.get_deployment(deployment_id) do
-          {:ok, deployment} ->
-            Deployments.update_deployment(deployment, %{status: :stopped, external_id: nil})
-            :ok
-
-          _ ->
-            :ok
-        end
+        give_back(handle, external_id, Deployments.get_deployment(deployment_id))
 
       _ ->
         :ok
     end
   end
+
+  defp give_back(%{"previous_external_id" => nil}, created, deployment) do
+    _ = orchestrator().undeploy(created)
+    restore_row(deployment, %{status: :stopped, external_id: nil})
+  end
+
+  defp give_back(%{"previous_external_id" => created} = handle, created, deployment),
+    do: restore_row(deployment, previous_row(handle))
+
+  defp give_back(%{"previous_external_id" => previous} = handle, created, deployment) do
+    case orchestrator().get_service(previous) do
+      {:ok, _service} ->
+        _ = orchestrator().undeploy(created)
+        restore_row(deployment, previous_row(handle))
+
+      {:error, :not_found} ->
+        Logger.info(
+          "[deploy_container] kept #{created}: it replaced #{previous}, which no longer exists"
+        )
+
+        :ok
+
+      {:error, reason} ->
+        {:error, {:previous_container_unknown, previous, reason}}
+    end
+  end
+
+  defp give_back(_handle, created, _deployment),
+    do: {:error, {:previous_container_not_recorded, created}}
+
+  defp previous_row(handle) do
+    %{
+      status: String.to_existing_atom(handle["previous_status"]),
+      external_id: handle["previous_external_id"]
+    }
+  end
+
+  defp restore_row({:ok, deployment}, attrs) do
+    case Deployments.update_deployment(deployment, attrs) do
+      {:ok, _} -> :ok
+      {:error, reason} -> {:error, {:restore_row_failed, deployment.id, reason}}
+    end
+  end
+
+  defp restore_row(_missing, _attrs), do: :ok
 
   # Which donor CONTAINER this child was actually created against. The child's create
   # payload embeds that id, so once the donor is re-created the child cannot be started

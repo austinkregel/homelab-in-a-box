@@ -6,8 +6,8 @@ defmodule Homelab.Deployments.PullFailureTest do
   give is needed).
 
   The rule: a pull that could have fetched the image fails the deploy, with the pull's
-  reason, and leaves the running container alone. Only an image no registry has may run
-  from the host's copy.
+  reason, and leaves the running container alone, still named by the deployment's row.
+  Only an image no registry has may run from the host's copy.
   """
 
   # Not async: the Docker Hub cases point `Distribution` at a fake through app env.
@@ -15,14 +15,16 @@ defmodule Homelab.Deployments.PullFailureTest do
 
   import Mox
   import Homelab.Factory
+  import Phoenix.LiveViewTest, only: [render_component: 2]
 
   alias Homelab.Catalog.AppTemplate
   alias Homelab.Deployments
-  alias Homelab.Deployments.{ImageOrigin, SpecBuilder}
+  alias Homelab.Deployments.{ImageOrigin, ReleaseRunner, Releases, SpecBuilder}
   alias Homelab.Deployments.ReleaseSteps.DeployContainer
   alias Homelab.FakeRegistry
   alias Homelab.Orchestrators.DockerEngine
   alias Homelab.Registries.Distribution
+  alias HomelabWeb.DeploymentLive.OverviewTab
 
   setup :verify_on_exit!
 
@@ -231,13 +233,18 @@ defmodule Homelab.Deployments.PullFailureTest do
   end
 
   describe "the deployment's failure" do
-    test "a failed pull marks the deployment failed with the pull's reason" do
+    # The old container is untouched, so the row keeps saying it is running and keeps
+    # naming it. The failure is the release's: rolled back with the pull's reason, and
+    # the Overview shows that reason while the previous version keeps serving.
+    test "a failed pull leaves the deployment running and the Overview says why" do
       registry = registry_serving("team/app", "1.0")
       image = "#{registry.host}/team/app:1.0"
-      deployment = deployment_running(%{source: "adopted", image: image})
+      deployment = deployment_running(%{source: "adopted", image: image}, %{domain: nil})
       daemon(true)
 
       stub(Homelab.Mocks.Orchestrator, :deploy, &DockerEngine.deploy/1)
+      Application.put_env(:homelab, :ingress_proxy_ensurer, fn -> {:ok, :already_running} end)
+      on_exit(fn -> Application.delete_env(:homelab, :ingress_proxy_ensurer) end)
 
       step = %Homelab.Deployments.ReleaseStep{type: :app_container, resource_handle: %{}}
 
@@ -247,10 +254,35 @@ defmodule Homelab.Deployments.PullFailureTest do
       assert id == deployment.id
       refute_container_touched()
 
-      failed = Deployments.get_deployment!(deployment.id)
-      assert failed.status == :failed
-      assert failed.error_message =~ "pull_failed"
-      assert failed.error_message =~ "pull refused"
+      {:ok, release} = Deployments.reconverge_release(deployment)
+
+      assert {:cancel, {:rolled_back, message}} =
+               ReleaseRunner.run(release.id, owner: "pull-failure-test")
+
+      assert message =~ "pull_failed"
+      assert message =~ "pull refused"
+      refute_container_touched()
+
+      after_release = Deployments.get_deployment!(deployment.id)
+      assert after_release.status == :running
+      assert after_release.external_id == "old-container"
+
+      overview =
+        render_component(&OverviewTab.tab/1,
+          admin?: true,
+          deployment: after_release,
+          driving_release: Releases.driving_release(deployment.id),
+          step_subjects: %{},
+          tls: :no_domain,
+          readiness: [],
+          resource_stats: nil
+        )
+        |> LazyHTML.from_fragment()
+
+      notice = LazyHTML.query(overview, "#last-deploy-failed")
+      assert LazyHTML.text(notice) =~ "pull refused"
+      assert LazyHTML.text(notice) =~ "The previous version is still running."
+      assert LazyHTML.text(LazyHTML.query(overview, "#overview-state")) =~ "Running"
     end
   end
 

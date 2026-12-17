@@ -515,8 +515,9 @@ defmodule Homelab.Services.ReconcilerTest do
       start_and_sync!()
 
       # Re-driven: a fresh stack release now exists, anchored on the donor and carrying a
-      # step for the child. The child reads `:pending` rather than the `:failed` the sweep
-      # writes, because `redeploy_netns_stack/2` resets it on the way to planning.
+      # step for the child. The child keeps the `:failed` the sweep wrote: its container is
+      # pinned to a donor that no longer exists, and that stays true until the release
+      # re-creates it.
       release = Releases.get_active_release(donor.id)
       assert release
 
@@ -525,7 +526,7 @@ defmodule Homelab.Services.ReconcilerTest do
                &(get_in(&1.resource_handle, ["deployment_id"]) == child.id)
              )
 
-      assert Deployments.get_deployment!(child.id).status == :pending
+      assert Deployments.get_deployment!(child.id).status == :failed
     end
 
     test "leaves a donor with no routed children off the ingress network" do
