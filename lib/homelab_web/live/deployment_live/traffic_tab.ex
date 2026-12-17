@@ -32,6 +32,10 @@ defmodule HomelabWeb.DeploymentLive.TrafficTab do
     required: true,
     doc: "why the metrics collector could not answer, or nil"
 
+  attr :history_error, :string,
+    required: true,
+    doc: "why the collector's latest snapshot could not be saved to the metric history, or nil"
+
   attr :traffic_windows, :list, required: true
   attr :traffic_window, :integer, required: true
 
@@ -69,6 +73,16 @@ defmodule HomelabWeb.DeploymentLive.TrafficTab do
       >
         The window figures and charts stop at the last snapshot it recorded.
         <:details>{@metrics_collector_error}</:details>
+      </.notice>
+
+      <.notice
+        :if={@history_error}
+        id="traffic-history-error"
+        tone="error"
+        title="Could not save the latest snapshot to the metric history"
+      >
+        The window figures and charts stop at the last snapshot saved.
+        <:details>{@history_error}</:details>
       </.notice>
 
       <%!-- The counters since Traefik last restarted come from this scrape, so they are not

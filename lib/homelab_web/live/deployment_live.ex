@@ -108,6 +108,7 @@ defmodule HomelabWeb.DeploymentLive do
       |> assign(:traffic_error, nil)
       |> assign(:traefik_error, nil)
       |> assign(:metrics_collector_error, nil)
+      |> assign(:history_error, nil)
       |> assign(:traffic_windows, @traffic_windows)
       |> assign(:traffic_window, 30)
       |> assign(:tenants, [])
@@ -255,7 +256,7 @@ defmodule HomelabWeb.DeploymentLive do
     {:noreply,
      socket
      |> load_resource_stats()
-     |> load_traffic_stats(broadcast_scrape(metrics), nil)}
+     |> load_traffic_stats(broadcast_scrape(metrics), collector_state(metrics))}
   end
 
   def handle_info({:deployment_status, deployment_id, _new_status}, socket) do
@@ -863,20 +864,27 @@ defmodule HomelabWeb.DeploymentLive do
   # without it.
   defp load_traffic_stats(socket) do
     case MetricsCollector.fetch_latest() do
-      {:ok, %{traefik: traefik}} when map_size(traefik) > 0 ->
-        load_traffic_stats(socket, {:ok, traefik}, nil)
+      {:ok, %{traefik: traefik} = snapshot} when map_size(traefik) > 0 ->
+        load_traffic_stats(socket, {:ok, traefik}, collector_state(snapshot))
 
-      {:ok, _no_scrape} ->
-        load_traffic_stats(socket, TraefikMetrics.collect(), nil)
+      {:ok, snapshot} ->
+        load_traffic_stats(socket, TraefikMetrics.collect(), collector_state(snapshot))
 
       {:error, reason} ->
-        load_traffic_stats(
-          socket,
-          TraefikMetrics.collect(),
-          MetricsCollector.error_message(reason)
-        )
+        load_traffic_stats(socket, TraefikMetrics.collect(), %{
+          metrics_collector_error: MetricsCollector.error_message(reason),
+          history_error: nil
+        })
     end
   end
+
+  # What the collector's snapshot says about itself: it answered, and whether it could
+  # save the snapshot to the history the window figures are read from. `snapshot` is nil
+  # before its first poll.
+  defp collector_state(nil), do: %{metrics_collector_error: nil, history_error: nil}
+
+  defp collector_state(snapshot),
+    do: %{metrics_collector_error: nil, history_error: Map.get(snapshot, :history_error)}
 
   # `scrape` is `{:ok, metrics}` with Traefik's whole `/metrics` scrape, keyed by
   # provider-qualified service name, or `{:error, reason}`. It is passed in rather than
@@ -888,11 +896,13 @@ defmodule HomelabWeb.DeploymentLive do
   # from the metric history, so when that read fails the tab shows the database's error
   # instead of any of them; the next snapshot reads them again. A failed scrape only
   # takes away the counters since Traefik last restarted, which come from the scrape.
-  defp load_traffic_stats(socket, scrape, collector_error) do
+  #
+  # `collector` is `collector_state/1`'s map, or the collector's own failure.
+  defp load_traffic_stats(socket, scrape, collector) do
     routes = SpecBuilder.route_names(socket.assigns.deployment)
 
     socket
-    |> assign_traffic_sources(routes, scrape, collector_error)
+    |> assign_traffic_sources(routes, scrape, collector)
     |> assign_traffic(routes, scrape)
   end
 
@@ -906,18 +916,20 @@ defmodule HomelabWeb.DeploymentLive do
       assign(socket, traffic: nil, traffic_error: Exception.message(error))
   end
 
-  # A deployment with no routes has no traffic to read, so neither source can fail it.
-  defp assign_traffic_sources(socket, [], _scrape, _collector_error),
-    do: assign(socket, traefik_error: nil, metrics_collector_error: nil)
+  # A deployment with no routes has no traffic to read, so no source can fail it.
+  defp assign_traffic_sources(socket, [], _scrape, _collector),
+    do: assign(socket, traefik_error: nil, metrics_collector_error: nil, history_error: nil)
 
-  defp assign_traffic_sources(socket, _routes, scrape, collector_error) do
+  defp assign_traffic_sources(socket, _routes, scrape, collector) do
     traefik_error =
       case scrape do
         {:ok, _metrics} -> nil
         {:error, reason} -> TraefikMetrics.error_message(reason)
       end
 
-    assign(socket, traefik_error: traefik_error, metrics_collector_error: collector_error)
+    socket
+    |> assign(:traefik_error, traefik_error)
+    |> assign(collector)
   end
 
   defp broadcast_scrape(%{traefik_error: reason}), do: {:error, reason}
@@ -1116,6 +1128,7 @@ defmodule HomelabWeb.DeploymentLive do
           traffic_error={@traffic_error}
           traefik_error={@traefik_error}
           metrics_collector_error={@metrics_collector_error}
+          history_error={@history_error}
           traffic_windows={@traffic_windows}
           traffic_window={@traffic_window}
         />

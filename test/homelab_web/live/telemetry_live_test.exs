@@ -77,8 +77,8 @@ defmodule HomelabWeb.TelemetryLiveTest do
       assert html =~ "Docker storage"
       assert html =~ "refresh_docker_disk"
 
-      # After the connected-mount :load_docker_disk message is processed.
-      assert render(view) =~ "Docker daemon unavailable"
+      # Once the read started on the connected mount has answered.
+      assert render_async(view) =~ "Docker daemon unavailable"
     end
 
     test "renders svg trend marks once samples exist", %{conn: conn} do

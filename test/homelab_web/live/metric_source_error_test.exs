@@ -93,6 +93,7 @@ defmodule HomelabWeb.MetricSourceErrorTest do
       docker_df_answers({:error, {:connection_error, %Req.TransportError{reason: :econnrefused}}})
 
       {:ok, view, _html} = live(conn, ~p"/telemetry")
+      render_async(view)
 
       assert text(view, "#telemetry-docker-storage-error strong") == "Docker daemon unavailable"
 
@@ -108,6 +109,7 @@ defmodule HomelabWeb.MetricSourceErrorTest do
       )
 
       {:ok, view, _html} = live(conn, ~p"/telemetry")
+      render_async(view)
 
       assert text(view, "#telemetry-docker-storage-error strong") ==
                "Could not read Docker disk usage"

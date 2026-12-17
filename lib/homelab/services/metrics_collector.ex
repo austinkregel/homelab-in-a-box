@@ -8,6 +8,12 @@ defmodule Homelab.Services.MetricsCollector do
 
   A snapshot carries Traefik's scrape under `:traefik`, or, when the scrape
   failed, the reason under `:traefik_error` instead.
+
+  A snapshot also says when the metric history went wrong behind it, as text:
+  `:history_error` when it could not be saved, so every chart and window figure read
+  from the history stops at the last snapshot saved, and `:prune_error` while the last
+  attempt to delete samples older than the retention window failed. Both are left out
+  when the step succeeded.
   """
 
   use GenServer
@@ -51,15 +57,17 @@ defmodule Homelab.Services.MetricsCollector do
   def error_message(reason),
     do: "The metrics collector stopped while answering: #{Exception.format_exit(reason)}"
 
+  # `latest` is the last snapshot broadcast, nil before the first poll; `prune_error` is
+  # why the last prune failed, nil once one succeeds.
   @impl true
   def init(_opts) do
     schedule_poll()
     schedule_prune()
-    {:ok, nil}
+    {:ok, %{latest: nil, prune_error: nil}}
   end
 
   @impl true
-  def handle_info(:poll, _state) do
+  def handle_info(:poll, state) do
     metrics = Homelab.System.Metrics.collect()
 
     # A failed scrape leaves `:traefik` out and says why under `:traefik_error`, so no
@@ -72,49 +80,62 @@ defmodule Homelab.Services.MetricsCollector do
 
     # Persist before broadcasting so a subscriber that reloads series on the
     # broadcast sees this tick's sample already written.
-    persist_snapshot(combined)
-    Phoenix.PubSub.broadcast(Homelab.PubSub, "metrics:update", {:metrics, combined})
+    snapshot =
+      combined
+      |> put_error(:history_error, persist_snapshot(combined))
+      |> put_error(:prune_error, state.prune_error)
+
+    Phoenix.PubSub.broadcast(Homelab.PubSub, "metrics:update", {:metrics, snapshot})
     schedule_poll()
-    {:noreply, combined}
+    {:noreply, %{state | latest: snapshot}}
   end
 
   def handle_info(:prune, state) do
-    # Retention is best-effort; a DB hiccup must not take the collector down.
-    try do
-      {deleted, _} = Telemetry.prune()
-      if deleted > 0, do: Logger.debug("MetricsCollector pruned #{deleted} old metric samples")
-    rescue
-      e -> Logger.warning("MetricsCollector prune failed: #{Exception.message(e)}")
-    end
+    prune_error =
+      try do
+        {deleted, _} = Telemetry.prune()
+        if deleted > 0, do: Logger.debug("MetricsCollector pruned #{deleted} old metric samples")
+        nil
+      rescue
+        e ->
+          message = describe(e)
+          Logger.warning("MetricsCollector prune failed: #{message}")
+          message
+      end
 
     schedule_prune()
-    {:noreply, state}
+    {:noreply, %{state | prune_error: prune_error}}
   end
 
   @impl true
   def handle_call(:get_latest, _from, state) do
-    {:reply, state, state}
+    {:reply, state.latest, state}
   end
 
-  # Persisting is best-effort: the live PubSub broadcast already went out, so a
-  # transient DB error just means one missing sample, never a crashed collector.
+  # A failed save does not stop the collector: the live snapshot is still broadcast, and
+  # it carries the failure so the pages that read the history say theirs has stopped.
+  # Returns nil once saved, or why it was not.
   #
-  # The exception type is logged alongside the message because the two failure
-  # kinds need different responses: a Postgrex or connection error clears on its
-  # own, while an ownership/configuration error (the collector running with no
-  # sandbox owner, or against an unstarted repo) drops every future sample until
-  # someone changes the wiring, and reads identically otherwise.
+  # The exception type is kept alongside the message because the two failure kinds
+  # need different responses: a Postgrex or connection error clears on its own, while an
+  # ownership/configuration error (the collector running with no sandbox owner, or
+  # against an unstarted repo) drops every future sample until someone changes the
+  # wiring, and reads identically otherwise.
   defp persist_snapshot(combined) do
-    try do
-      Telemetry.record_snapshot(combined)
-    rescue
-      e ->
-        Logger.warning(
-          "MetricsCollector failed to persist snapshot: " <>
-            "#{inspect(e.__struct__)}: #{Exception.message(e)}"
-        )
-    end
+    Telemetry.record_snapshot(combined)
+    nil
+  rescue
+    e ->
+      message = describe(e)
+      Logger.warning("MetricsCollector failed to persist snapshot: #{message}")
+      message
   end
+
+  defp describe(exception),
+    do: "#{inspect(exception.__struct__)}: #{Exception.message(exception)}"
+
+  defp put_error(snapshot, _key, nil), do: snapshot
+  defp put_error(snapshot, key, message), do: Map.put(snapshot, key, message)
 
   defp schedule_poll do
     Process.send_after(self(), :poll, @poll_interval)
