@@ -17,6 +17,7 @@ defmodule Homelab.Backups.RunLifecycleTest do
   alias Homelab.Backups.Failure
   alias Homelab.Backups.TargetConfig
   alias Homelab.BackupTarget
+  alias Homelab.HeldRequests
   alias Homelab.Services.BackupScheduler
   alias Homelab.Services.BackupSupervisor
   alias Homelab.Settings
@@ -40,13 +41,12 @@ defmodule Homelab.Backups.RunLifecycleTest do
   # An S3 destination whose first request is held open until the test lets it go, so a
   # run can be caught in the middle of writing.
   defp hold_uploads(slug) do
-    bypass = Bypass.open()
+    held = HeldRequests.open()
     keys = TargetConfig.settings_keys()
-    test = self()
 
     settings = [
       {keys.kind, "s3"},
-      {keys.s3.endpoint, "http://localhost:#{bypass.port}"},
+      {keys.s3.endpoint, "http://localhost:#{held.bypass.port}"},
       {keys.s3.bucket, "b"},
       {keys.s3.access_key_id, "key"},
       {keys.s3.secret_access_key, "secret"}
@@ -58,18 +58,12 @@ defmodule Homelab.Backups.RunLifecycleTest do
       for {key, _value} <- settings, do: Settings.evict(key)
     end)
 
-    Bypass.stub(bypass, "POST", "/b/#{slug}/:stamp", fn conn ->
-      send(test, {:upload_started, self()})
-
-      receive do
-        :release -> Plug.Conn.resp(conn, 500, "released")
-      end
-    end)
+    HeldRequests.hold(held, "POST", "/b/#{slug}/:stamp", &Plug.Conn.resp(&1, 500, "released"))
 
     # The run holding this request open is killed, which closes its connection, and
     # the server shuts the handler down with it. Bypass reports a handler that exited as
     # a failure of the test; here that exit is the point.
-    Bypass.pass(bypass)
+    Bypass.pass(held.bypass)
   end
 
   defp running_job(slug) do
@@ -84,9 +78,8 @@ defmodule Homelab.Backups.RunLifecycleTest do
 
     start_backups()
     BackupScheduler.check_now()
-    assert_receive {:upload_started, handler}, 5_000
+    assert_receive {:request_held, _handler}, 5_000
     assert Repo.get!(BackupJob, job.id).status == :running
-    on_exit(fn -> send(handler, :release) end)
 
     job
   end

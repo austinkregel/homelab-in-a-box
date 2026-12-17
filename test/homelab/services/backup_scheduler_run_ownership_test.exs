@@ -23,6 +23,7 @@ defmodule Homelab.Services.BackupSchedulerRunOwnershipTest do
   alias Homelab.Backups.Failure
   alias Homelab.Backups.TargetConfig
   alias Homelab.BackupTarget
+  alias Homelab.HeldRequests
   alias Homelab.Services.ActivityLog
   alias Homelab.Services.BackupScheduler
   alias Homelab.Services.BackupSupervisor
@@ -38,13 +39,12 @@ defmodule Homelab.Services.BackupSchedulerRunOwnershipTest do
   # An S3 destination whose first request is held open until the test lets it go, so a
   # run can be caught in the middle of writing.
   defp hold_uploads(slug) do
-    bypass = Bypass.open()
+    held = HeldRequests.open()
     keys = TargetConfig.settings_keys()
-    test = self()
 
     settings = [
       {keys.kind, "s3"},
-      {keys.s3.endpoint, "http://localhost:#{bypass.port}"},
+      {keys.s3.endpoint, "http://localhost:#{held.bypass.port}"},
       {keys.s3.bucket, "b"},
       {keys.s3.access_key_id, "key"},
       {keys.s3.secret_access_key, "secret"}
@@ -56,15 +56,8 @@ defmodule Homelab.Services.BackupSchedulerRunOwnershipTest do
       for {key, _value} <- settings, do: Settings.evict(key)
     end)
 
-    Bypass.stub(bypass, "POST", "/b/#{slug}/:stamp", fn conn ->
-      send(test, {:upload_started, self()})
-
-      receive do
-        :release -> Plug.Conn.resp(conn, 403, "released")
-      end
-    end)
-
-    Bypass.pass(bypass)
+    HeldRequests.hold(held, "POST", "/b/#{slug}/:stamp", &Plug.Conn.resp(&1, 403, "released"))
+    Bypass.pass(held.bypass)
   end
 
   defp set_status(job_id, status) do
@@ -101,8 +94,7 @@ defmodule Homelab.Services.BackupSchedulerRunOwnershipTest do
     scheduler = Process.whereis(BackupScheduler)
 
     BackupScheduler.check_now()
-    assert_receive {:upload_started, handler}, 5_000
-    on_exit(fn -> send(handler, :release) end)
+    assert_receive {:request_held, handler}, 5_000
     [writer] = Task.Supervisor.children(Homelab.Backups.RunSupervisor)
     assert Repo.get!(BackupJob, job.id).status == :running
 
@@ -146,7 +138,7 @@ defmodule Homelab.Services.BackupSchedulerRunOwnershipTest do
     # The first run finishes its write and records its own outcome: the destination
     # refuses its upload.
     writer_ref = Process.monitor(writer)
-    send(handler, :release)
+    HeldRequests.release(handler)
     assert_receive {:DOWN, ^writer_ref, :process, ^writer, :normal}, 5_000
 
     finished = Repo.get!(BackupJob, job.id)
