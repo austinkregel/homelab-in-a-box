@@ -69,6 +69,7 @@ defmodule HomelabWeb.CatalogLive do
           {:ok, template} ->
             {:noreply,
              socket
+             |> stop_enrichment()
              |> assign(:selected_template, template)
              |> assign(:deploy_form, build_deploy_form(template))
              |> assign(:deploy_env, deploy_env(template))
@@ -101,27 +102,6 @@ defmodule HomelabWeb.CatalogLive do
 
   def handle_info({:curated_loaded, entries}, socket) do
     {:noreply, assign_curated(socket, entries, [])}
-  end
-
-  def handle_info(
-        {:enrichment_complete, _enriched_entry},
-        %{assigns: %{selected_entry: nil}} = socket
-      ),
-      do: {:noreply, assign(socket, :enriching, false)}
-
-  def handle_info({:enrichment_complete, enriched_entry}, socket) do
-    template = update_template_from_enrichment(socket.assigns.selected_template, enriched_entry)
-    deploy_form = build_deploy_form(template)
-
-    {:noreply,
-     socket
-     |> assign(:selected_entry, enriched_entry)
-     |> assign(:selected_template, template)
-     |> assign(:deploy_form, deploy_form)
-     |> assign(:deploy_env, deploy_env(template, socket.assigns.deploy_env))
-     |> assign(:deploy_ports, template.ports || [])
-     |> assign(:deploy_volumes, template.volumes || [])
-     |> assign(:enriching, false)}
   end
 
   # Enrichment reports its stage as it goes; the modal shows a single spinner
@@ -192,16 +172,7 @@ defmodule HomelabWeb.CatalogLive do
       |> assign(:revealed_env, MapSet.new())
       |> assign(:deploy_ports, template.ports || [])
       |> assign(:deploy_volumes, template.volumes || [])
-
-    # Enrich the entry in the background (inspect the image, scan the repo) and
-    # fold the results into the open modal via {:enrichment_complete, ...}.
-    socket =
-      if connected?(socket) do
-        start_enrichment(entry)
-        assign(socket, :enriching, true)
-      else
-        assign(socket, :enriching, false)
-      end
+      |> start_enrichment(entry)
 
     {:noreply, socket}
   end
@@ -235,6 +206,7 @@ defmodule HomelabWeb.CatalogLive do
 
         {:noreply,
          socket
+         |> stop_enrichment()
          |> assign(:selected_template, template)
          |> assign(:deploy_form, deploy_form)
          |> assign(:deploy_env, deploy_env(template))
@@ -251,6 +223,7 @@ defmodule HomelabWeb.CatalogLive do
   def handle_event("close_deploy", _params, socket) do
     {:noreply,
      socket
+     |> stop_enrichment()
      |> assign(:selected_template, nil)
      |> assign(:selected_entry, nil)}
   end
@@ -412,6 +385,7 @@ defmodule HomelabWeb.CatalogLive do
       {:ok, _deployment} ->
         {:noreply,
          socket
+         |> stop_enrichment()
          |> assign(:selected_template, nil)
          |> assign(:selected_entry, nil)
          |> put_flash(:info, "#{template.name} deployment started!")}
@@ -450,6 +424,28 @@ defmodule HomelabWeb.CatalogLive do
 
   def handle_async(:search, {:exit, reason}, socket) do
     {:noreply, assign(socket, search_results: [], search_failed: reason, search_loading: false)}
+  end
+
+  def handle_async(:enrichment, {:ok, {:ok, enriched_entry}}, socket) do
+    {:noreply, apply_enrichment(socket, enriched_entry)}
+  end
+
+  # Closing the dialog cancels its enrichment; that is not a failure.
+  def handle_async(:enrichment, {:exit, {:shutdown, :cancel}}, socket) do
+    {:noreply, socket}
+  end
+
+  # Enrichment crashed. Nothing extra is known about the image, and the operator
+  # configures it by hand; clearing :enriching puts the form back in place of the
+  # skeleton.
+  def handle_async(:enrichment, {:exit, reason}, socket) do
+    {:noreply,
+     socket
+     |> assign(:enriching, false)
+     |> put_flash(
+       :info,
+       "Couldn't inspect that image (#{enrichment_failure(reason)}) — configure its ports and volumes by hand below."
+     )}
   end
 
   defp assign_curated(socket, entries, failures) do
@@ -1230,19 +1226,49 @@ defmodule HomelabWeb.CatalogLive do
     |> Jason.encode!()
   end
 
-  # Kicks off background enrichment for a selected entry, folding the result back
-  # into the open deploy modal. Falls back to the original entry if enrichment
-  # fails so the spinner never gets stuck.
-  defp start_enrichment(entry) do
-    pid = self()
+  # Enrichment (inspect the image, scan the repo) runs in this page's own async task, so
+  # it ends when the page does and its outcome always reaches `handle_async/3`: the
+  # enriched entry, or the `{:exit, reason}` of a crash. Selecting another entry cancels
+  # the previous one's.
+  defp start_enrichment(socket, %CatalogEntry{} = entry) do
+    if connected?(socket) do
+      pid = self()
 
-    Task.start(fn ->
-      case MetadataEnricher.enrich(entry, progress: pid) do
-        {:ok, enriched} -> send(pid, {:enrichment_complete, enriched})
-        _ -> send(pid, {:enrichment_complete, entry})
-      end
-    end)
+      socket
+      |> cancel_async(:enrichment)
+      |> assign(:enriching, true)
+      |> start_async(:enrichment, fn -> MetadataEnricher.enrich(entry, progress: pid) end)
+    else
+      assign(socket, :enriching, false)
+    end
   end
+
+  # The dialog the enrichment was for has closed or now shows another app, so its result
+  # has nowhere to go.
+  defp stop_enrichment(socket) do
+    socket
+    |> cancel_async(:enrichment)
+    |> assign(:enriching, false)
+  end
+
+  defp apply_enrichment(socket, enriched_entry) do
+    template = update_template_from_enrichment(socket.assigns.selected_template, enriched_entry)
+
+    socket
+    |> assign(:selected_entry, enriched_entry)
+    |> assign(:selected_template, template)
+    |> assign(:deploy_form, build_deploy_form(template))
+    |> assign(:deploy_env, deploy_env(template, socket.assigns.deploy_env))
+    |> assign(:deploy_ports, template.ports || [])
+    |> assign(:deploy_volumes, template.volumes || [])
+    |> assign(:enriching, false)
+  end
+
+  defp enrichment_failure({exception, stacktrace})
+       when is_exception(exception) and is_list(stacktrace),
+       do: Exception.message(exception)
+
+  defp enrichment_failure(reason), do: inspect(reason)
 
   defp parse_entry(json) do
     data = Jason.decode!(json)

@@ -166,6 +166,13 @@ defmodule Homelab.Backups do
   """
   def topic(deployment_id), do: "backups:deployment:#{deployment_id}"
 
+  @doc """
+  Every deployment's backups topic. Each write announced on a deployment's own topic is
+  announced here too, so a page showing every deployment's jobs follows deployments
+  created after it subscribed.
+  """
+  def topic, do: "backups:deployments"
+
   def create_backup_job(attrs) do
     %BackupJob{}
     |> BackupJob.changeset(attrs)
@@ -232,14 +239,25 @@ defmodule Homelab.Backups do
 
     for job <- failed do
       announce_change({:ok, job})
-
-      job
-      |> Repo.preload(deployment: [:app_template])
-      |> Map.fetch!(:deployment)
-      |> announce_failure(reason)
+      announce_failure_in_task(job, reason)
     end
 
     failed
+  end
+
+  # `fail_running/2` runs inside `Homelab.Services.BackupScheduler` (its init and its
+  # :DOWN handler). An announcement that raised there would take the scheduler down and,
+  # through `Homelab.Services.BackupSupervisor`'s one_for_all, every run in flight with
+  # it. So it runs as a task of its own, whose crash is reported as a crash and touches
+  # nothing else.
+  defp announce_failure_in_task(job, reason) do
+    {:ok, _pid} =
+      Task.Supervisor.start_child(Homelab.Backups.RunSupervisor, fn ->
+        job
+        |> Repo.preload(deployment: [:app_template])
+        |> Map.fetch!(:deployment)
+        |> announce_failure(reason)
+      end)
   end
 
   defp naive_now, do: NaiveDateTime.utc_now() |> NaiveDateTime.truncate(:second)
@@ -261,12 +279,10 @@ defmodule Homelab.Backups do
   # A run is written from a scheduler task, not from the page that asked for it, so the
   # page only learns that it started, finished or failed by being told.
   defp announce_change({:ok, %BackupJob{deployment_id: deployment_id}} = result) do
-    :ok =
-      Phoenix.PubSub.broadcast(
-        Homelab.PubSub,
-        topic(deployment_id),
-        {:backup_job_changed, deployment_id}
-      )
+    for topic <- [topic(deployment_id), topic()] do
+      :ok =
+        Phoenix.PubSub.broadcast(Homelab.PubSub, topic, {:backup_job_changed, deployment_id})
+    end
 
     result
   end
@@ -322,19 +338,20 @@ defmodule Homelab.Backups do
       reason: inspect(reason)
     })
 
+    # An announcement that can't be stored raises: a lapse nobody hears about is the
+    # failure this exists to prevent. The outcome is already recorded either way.
     for user <- Accounts.list_admins() do
-      Notifications.create(%{
-        user_id: user.id,
-        title: "Backup failed: #{label}",
-        body: summary,
-        severity: "error",
-        link: "/deployments/#{deployment.id}?tab=backups"
-      })
+      {:ok, _notification} =
+        Notifications.create(%{
+          user_id: user.id,
+          title: "Backup failed: #{label}",
+          body: summary,
+          severity: "error",
+          link: "/deployments/#{deployment.id}?tab=backups"
+        })
     end
 
     :ok
-  rescue
-    _ -> :ok
   end
 
   defp announce_success(deployment) do
@@ -343,8 +360,6 @@ defmodule Homelab.Backups do
     })
 
     :ok
-  rescue
-    _ -> :ok
   end
 
   defp deployment_label(%{app_template: %{name: name}}) when is_binary(name), do: name

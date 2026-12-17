@@ -96,6 +96,30 @@ defmodule Homelab.Auth.OidcDiscovery do
     end
   end
 
+  @doc """
+  Discovers `issuer` and checks it can do the authorization code flow, for a save that
+  must refuse an issuer sign-in can't use. The error is a sentence for the operator.
+  """
+  @spec verify_code_flow(String.t()) :: :ok | {:error, String.t()}
+  def verify_code_flow(issuer) do
+    with {:ok, discovery} <- discover(issuer),
+         :ok <- check_code_flow(discovery) do
+      :ok
+    else
+      {:error, {:code_flow_unsupported, reason}} ->
+        {:error, reason}
+
+      {:error, {:http_error, status}} ->
+        {:error,
+         "#{issuer}/.well-known/openid-configuration returned HTTP #{status}. " <>
+           "Check the issuer is the provider's BASE url."}
+
+      {:error, {:connection_error, _reason}} ->
+        {:error,
+         "Could not reach #{issuer}. Is the provider up, and resolvable from this container?"}
+    end
+  end
+
   defp listed([]), do: "empty"
   defp listed(values), do: Enum.join(values, ", ")
 

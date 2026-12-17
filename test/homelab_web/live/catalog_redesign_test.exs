@@ -369,18 +369,27 @@ defmodule HomelabWeb.CatalogRedesignTest do
           project_url: "https://github.com/example/vaultwarden"
         })
 
-      # The dialog folds enrichment in only while an entry is selected; opening it from
-      # ?template= selects none, so put the bare entry in place first.
-      bare_entry = %{docs_entry | setup_url: nil, project_url: nil}
+      # The repo scanner finds the setup guide; the image has no ports or volumes. A
+      # successful scan is cached in :persistent_term by source and name, so the cache
+      # entry is erased with the staged answer.
+      Application.put_env(
+        :homelab,
+        :repo_scanner_result,
+        {:ok, %{setup_url: docs_entry.setup_url}}
+      )
 
-      :sys.replace_state(view.pid, fn %{socket: socket} = state ->
-        assigns = Map.put(socket.assigns, :selected_entry, bare_entry)
-        %{state | socket: %{socket | assigns: assigns}}
+      on_exit(fn ->
+        Application.delete_env(:homelab, :repo_scanner_result)
+        :persistent_term.erase({:enrichment, docs_entry.source, docs_entry.name})
       end)
 
-      send(view.pid, {:enrichment_complete, docs_entry})
-      _ = :sys.get_state(view.pid)
-      html = render(view)
+      selected = %{docs_entry | setup_url: nil}
+
+      render_click(view, "select_entry", %{
+        "entry" => selected |> Map.from_struct() |> Jason.encode!()
+      })
+
+      html = render_async(view, ExUnit.configuration()[:timeout])
 
       assert has_element?(view, "#deploy-docs.hl-notice", "No ports or volumes auto-detected")
       assert has_element?(view, "#deploy-setup-guide[href='https://docs.example.com/setup']")
