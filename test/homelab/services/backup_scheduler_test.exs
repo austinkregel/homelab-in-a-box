@@ -54,11 +54,12 @@ defmodule Homelab.Services.BackupSchedulerTest do
       insert(:backup_job, deployment: deployment, scheduled_at: past, status: :pending)
 
       start_supervised!({BackupSupervisor, enabled: false, interval: :timer.hours(1)})
-      BackupScheduler.check_now()
-      Process.sleep(300)
+      check_now_and_wait()
 
       status = BackupScheduler.status()
       assert status.jobs_dispatched == 1
+
+      await_runs()
     end
 
     test "does not dispatch future backup jobs" do
@@ -67,8 +68,7 @@ defmodule Homelab.Services.BackupSchedulerTest do
       insert(:backup_job, deployment: deployment, scheduled_at: future, status: :pending)
 
       start_supervised!({BackupSupervisor, enabled: false, interval: :timer.hours(1)})
-      BackupScheduler.check_now()
-      Process.sleep(200)
+      check_now_and_wait()
 
       status = BackupScheduler.status()
       assert status.jobs_dispatched == 0
@@ -96,5 +96,27 @@ defmodule Homelab.Services.BackupSchedulerTest do
       assert Map.has_key?(status, :enabled)
       assert status.enabled == false
     end
+  end
+
+  # `check_now/0` is a cast whose handler sends `:check_schedules` to the scheduler
+  # itself. The first `:sys.get_state/1` returns once the cast is handled, which puts
+  # `:check_schedules` in the mailbox ahead of the second; that one returns once the
+  # check has dispatched every due job.
+  defp check_now_and_wait do
+    BackupScheduler.check_now()
+    _ = :sys.get_state(BackupScheduler)
+    _ = :sys.get_state(BackupScheduler)
+    :ok
+  end
+
+  # Waits for every run the scheduler is still watching to end, so none is cut off
+  # mid-write when the test stops the supervisor.
+  defp await_runs do
+    %{runs: runs} = :sys.get_state(BackupScheduler)
+
+    Enum.each(runs, fn {_ref, %{pid: pid}} ->
+      ref = Process.monitor(pid)
+      assert_receive {:DOWN, ^ref, :process, ^pid, _reason}, 5_000
+    end)
   end
 end

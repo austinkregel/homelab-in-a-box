@@ -68,18 +68,15 @@ defmodule Homelab.Services.DockerEventListenerTest do
     pid
   end
 
-  defp wait_until_connected(pid, attempts \\ 50)
-  defp wait_until_connected(_pid, 0), do: flunk("listener never connected to the (fake) stream")
+  # `init/1` continues to `:startup`, which sends `:connect` to the listener itself. A
+  # continue runs before the process takes any message, so the first `:sys.get_state/1`
+  # returns with `:connect` already in the mailbox ahead of the second; that one returns
+  # once the connect has run.
+  defp wait_until_connected(pid) do
+    _ = :sys.get_state(pid)
 
-  defp wait_until_connected(pid, attempts) do
-    state = :sys.get_state(pid)
-
-    if state.connected and match?(%Req.Response{}, state.stream_resp) do
-      :ok
-    else
-      Process.sleep(10)
-      wait_until_connected(pid, attempts - 1)
-    end
+    assert %{connected: true, stream_resp: %Req.Response{}} = :sys.get_state(pid)
+    :ok
   end
 
   # Pushes one or more NDJSON-encoded events through the stream as a single data chunk.

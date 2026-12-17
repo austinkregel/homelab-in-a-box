@@ -36,21 +36,16 @@ defmodule HomelabWeb.WorkbenchLiveTest do
     {:ok, conn: conn, tenant: tenant}
   end
 
-  defp wait_until(view, text, retries \\ 60) do
+  # The page builds in a task of its own and learns the outcome from the task's messages.
+  # The stubbed `build/3` reports the task's pid. Once that task is down, everything it
+  # sent is in the page's mailbox, and `:sys.get_state/1` returns once the page has
+  # handled it.
+  defp await_build(view) do
+    assert_receive {:building, builder}, 5_000
+    ref = Process.monitor(builder)
+    assert_receive {:DOWN, ^ref, :process, ^builder, _reason}, 5_000
     _ = :sys.get_state(view.pid)
-    html = render(view)
-
-    cond do
-      html =~ text ->
-        html
-
-      retries == 0 ->
-        flunk("timed out waiting for #{inspect(text)}")
-
-      true ->
-        Process.sleep(20)
-        wait_until(view, text, retries - 1)
-    end
+    render(view)
   end
 
   describe "mount / editor" do
@@ -108,7 +103,10 @@ defmodule HomelabWeb.WorkbenchLiveTest do
 
   describe "build_image" do
     test "builds, registers the image, and shows the success + run panels", %{conn: conn} do
+      test_pid = self()
+
       stub(Homelab.Mocks.DockerClient, :build, fn _query, _context, on_event ->
+        send(test_pid, {:building, self()})
         on_event.(%{"stream" => "Step 1/1 : FROM alpine:latest\n"})
         :ok
       end)
@@ -123,8 +121,9 @@ defmodule HomelabWeb.WorkbenchLiveTest do
       |> form("form[phx-submit=build_image]", %{"name" => "My App", "tag" => "latest"})
       |> render_submit()
 
-      html = wait_until(view, "Configure &amp; deploy")
+      html = await_build(view)
 
+      assert html =~ "Configure &amp; deploy"
       assert html =~ "Step 1/1"
       assert html =~ "homelab-built/my-app:latest"
       assert html =~ "Quick run"
@@ -149,6 +148,7 @@ defmodule HomelabWeb.WorkbenchLiveTest do
       test_pid = self()
 
       stub(Homelab.Mocks.DockerClient, :build, fn _q, _c, on_event ->
+        send(test_pid, {:building, self()})
         on_event.(%{"stream" => "built\n"})
         :ok
       end)
@@ -175,7 +175,7 @@ defmodule HomelabWeb.WorkbenchLiveTest do
       |> form("form[phx-submit=build_image]", %{"name" => "Runner", "tag" => "latest"})
       |> render_submit()
 
-      wait_until(view, "Quick run")
+      assert await_build(view) =~ "Quick run"
 
       {:ok, view: view, test_pid: test_pid}
     end

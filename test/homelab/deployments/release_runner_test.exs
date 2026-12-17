@@ -452,6 +452,51 @@ defmodule Homelab.Deployments.ReleaseRunnerTest do
     end
   end
 
+  # Sends `{:beat, pid}` to the test for every update of `releases` made by a process
+  # `runner` started with its caller chain, which is the lease heartbeat: the runner's
+  # other children are Ecto's parallel preloads, which only read. Repo telemetry runs in
+  # the process that made the query.
+  defp watch_beats(runner) do
+    test = self()
+    id = "release-runner-test-beats-#{System.unique_integer([:positive])}"
+
+    :telemetry.attach(
+      id,
+      [:homelab, :repo, :query],
+      fn _event, _measurements, metadata, _config ->
+        if metadata.source == "releases" and
+             match?({:ok, %{command: :update}}, metadata.result) and
+             match?([^runner | _], Process.get(:"$callers")),
+           do: send(test, {:beat, self()})
+      end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach(id) end)
+  end
+
+  # Returns once a beat has pushed the lease's expiry past `taken_until`. A beat writes
+  # `utc_now() + ttl` truncated to the second, so the expiry only moves past
+  # `taken_until` once the wall clock has reached it: the lease has outlived the TTL it
+  # was taken with.
+  defp await_lease_renewed_past(release_id, taken_until) do
+    assert_receive {:beat, _beat}, 2_000
+    expires = Releases.get_release(release_id).lease_expires_at
+
+    if DateTime.compare(expires, taken_until) == :gt,
+      do: expires,
+      else: await_lease_renewed_past(release_id, taken_until)
+  end
+
+  # The live processes whose caller chain starts at `parent`: the ones it started with
+  # `Task` or with its caller chain carried over, as the heartbeat is.
+  defp started_by(parent) do
+    for pid <- Process.list(),
+        {:dictionary, dictionary} <- [Process.info(pid, :dictionary)],
+        match?({_, [^parent | _]}, List.keyfind(dictionary, :"$callers", 0)),
+        do: pid
+  end
+
   # THE GitLab adoption bug. The lease was refreshed only BETWEEN steps, so a step
   # that outran the TTL (a backup copying tens of GB) let it lapse mid-flight. The
   # reconciler re-enqueues every release whose lease has expired, the second runner
@@ -497,15 +542,23 @@ defmodule Homelab.Deployments.ReleaseRunnerTest do
     test "the release never becomes resumable while its step is still running" do
       release = plan(insert(:deployment), [:backup_verify])
       task = Task.async(fn -> ReleaseRunner.run(release.id, owner: "hb-owner") end)
+      watch_beats(task.pid)
 
       assert_receive {:blocking_started, handler}, 1_000
+      taken_until = Releases.get_release(release.id).lease_expires_at
 
-      # Sit here past the 1s TTL. Without the heartbeat the lease lapses and the
-      # reconciler's resumable query picks the release up — which is what let a
-      # second runner start on top of the first.
-      Process.sleep(1_500)
+      # Stay blocked until a beat has carried the lease past the 1s TTL it was taken
+      # with. Without the heartbeat the lease lapses and the reconciler's resumable
+      # query picks the release up — which is what let a second runner start on top of
+      # the first.
+      await_lease_renewed_past(release.id, taken_until)
 
-      resumable = Enum.map(Releases.list_resumable_releases(), & &1.id)
+      resumable =
+        taken_until
+        |> DateTime.add(1, :second)
+        |> Releases.list_resumable_releases()
+        |> Enum.map(& &1.id)
+
       refute release.id in resumable, "a running step must keep its lease alive"
 
       send(handler, :proceed)
@@ -538,23 +591,25 @@ defmodule Homelab.Deployments.ReleaseRunnerTest do
     # The beat is what holds the lease open past its TTL, so a beat that outlives the
     # step it was protecting holds the release open forever — nothing else ever writes
     # `lease_expires_at` back down, and the reconciler's resumable query is keyed on it.
-    # The stop is a message the loop answers between beats, not a kill, so the proof is
-    # that the renewals stop rather than that a process is gone.
+    # So once the run has returned, nothing the runner started may still be running:
+    # the beat it ran the step under, or any other.
     test "the heartbeat stops when the step it protects does" do
       release = plan(insert(:deployment), [:backup_verify])
       task = Task.async(fn -> ReleaseRunner.run(release.id, owner: "hb-owner") end)
+      watch_beats(task.pid)
 
       assert_receive {:blocking_started, handler}, 1_000
+      assert_receive {:beat, _beat}, 2_000
+
       send(handler, :proceed)
       assert :ok = Task.await(task, 5_000)
 
-      settled = Releases.get_release(release.id).lease_expires_at
+      runner = task.pid
+      runner_ref = Process.monitor(runner)
+      assert_receive {:DOWN, ^runner_ref, :process, ^runner, _reason}
 
-      # Several beat intervals, and past the 1s TTL: a leaked beat would have pushed
-      # the expiry forward at least four times by now.
-      Process.sleep(1_200)
-
-      assert Releases.get_release(release.id).lease_expires_at == settled
+      assert started_by(runner) == [],
+             "a process the runner started is still running after the run returned"
     end
   end
 
@@ -584,11 +639,8 @@ defmodule Homelab.Deployments.ReleaseRunnerTest do
         # The FIRST step compensated (the walk is descending) sits past the TTL. The
         # next one then reports whether a rival runner could have taken the release
         # out from under it — which is the actual damage, not the elapsed time.
-        # Comfortably past the 1s TTL. `lease_expires_at` is `:utc_datetime`, so both
-        # sides of the comparison are truncated to whole seconds and a margin under
-        # ~1s makes the answer depend on where in the second the walk started.
         if step.position == cfg[:slow_at] do
-          Process.sleep(2_500)
+          cfg.outlast_lease.()
         else
           send(
             cfg.pid,
@@ -615,19 +667,28 @@ defmodule Homelab.Deployments.ReleaseRunnerTest do
 
     test "the lease is held for the whole walk, not just its first step" do
       release = plan(insert(:deployment), [:network, :app_container, :publish_ingress])
+      watch_beats(self())
+
+      # Runs inside the walk, in this process: the runner is called directly below.
+      outlast_lease = fn ->
+        taken_until = Releases.get_release(release.id).lease_expires_at
+        await_lease_renewed_past(release.id, taken_until)
+      end
 
       Application.put_env(:homelab, :test_release_handler, %{
         pid: self(),
         fail_at: 3,
         slow_at: 2,
-        release: release
+        release: release,
+        outlast_lease: outlast_lease
       })
 
       assert {:cancel, _} = ReleaseRunner.run(release.id, owner: "rb-owner")
 
-      # Step 2 compensated slowly; step 1 then asked whether anyone else could have
-      # grabbed the release mid-walk. Without a heartbeat the 1s lease has lapsed and
-      # the answer is yes.
+      # Step 2 compensated until a beat had carried the lease past its 1s TTL; step 1
+      # then asked whether anyone else could have grabbed the release mid-walk. Without
+      # a heartbeat no beat comes, step 2's compensation fails, and the walk stops
+      # before step 1 asks.
       assert_received {:rival, 1, result}
 
       assert result == :taken,
