@@ -1,8 +1,8 @@
 defmodule HomelabWeb.SettingsLive.ImportSection do
   @moduledoc """
   The Import section of Settings: deployments stranded on Swarm, imports that never
-  finished, the adoption and managed roots, and the discover → preview → apply flow that
-  adopts an existing stack.
+  finished, the adoption and managed roots it imports with (set under Infrastructure), and
+  the discover → preview → apply flow that adopts an existing stack.
   """
   use HomelabWeb, :html
 
@@ -23,449 +23,298 @@ defmodule HomelabWeb.SettingsLive.ImportSection do
 
   def section(assigns) do
     ~H"""
-    <div class="p-4 space-y-4">
+    <div class="hl-settings">
       <%!-- Deployments whose workload still belongs to Swarm after the orchestrator was
             switched. Shown here rather than on each deployment page because the operator
             arrives looking for "why does the UI say my running container is missing", and
             this is the answer to all of them at once. --%>
-      <div
+      <.settings_group
         :if={@stranded != []}
-        class="rounded-lg border border-warning/30 bg-warning/5 p-4 space-y-3"
+        id="import-stranded"
+        title={"#{length(@stranded)} deployment(s) still running under Docker Swarm"}
       >
-        <div>
-          <h2 class="text-sm font-semibold text-base-content flex items-center gap-2">
-            <.icon name="hero-exclamation-triangle" class="size-4 text-warning" />
-            {length(@stranded)} deployment(s) still running under Docker Swarm
-          </h2>
-          <p class="text-xs text-base-content/60 mt-1 leading-relaxed">
-            These were deployed as Swarm services, so their containers are running but the
-            platform cannot see them — it looks up a container by what is actually a service
-            id, which is why they read as <span class="font-mono">Container not found</span>.
-            Reclaiming removes the Swarm service and recreates the workload under the active
-            orchestrator. The volumes are untouched, so the data carries over; the service is
-            briefly down while it is recreated.
-          </p>
+        <div class="px-6 py-4">
+          <.notice
+            id="import-stranded-notice"
+            tone="warning"
+            title="Their containers run, but read as Container not found"
+          >
+            They were deployed as Swarm services, so the platform looks each one up by what is
+            actually a service id. Reclaiming removes the Swarm service and recreates the
+            workload under the active orchestrator. The volumes are untouched, so the data
+            carries over; the service is briefly down while it is recreated.
+          </.notice>
         </div>
-
-        <div
+        <.import_row
           :for={entry <- @stranded}
-          class="flex items-center justify-between gap-3 rounded-md bg-base-100 p-2.5"
+          id={"import-stranded-#{entry.deployment.id}"}
+          label={entry.deployment.app_template.name}
         >
-          <div class="min-w-0">
-            <p class="text-sm text-base-content truncate">
-              {entry.deployment.app_template.name}
-              <span class="text-base-content/40 font-mono text-xs">
-                {entry.service_name}
-              </span>
-            </p>
-            <p class="text-[11px] text-base-content/40 font-mono">
-              service {String.slice(entry.service_id, 0, 12)} · {length(entry.containers)} task container(s)
-            </p>
-          </div>
+          <:help>
+            <span class="hl-mono">{entry.service_name}</span>
+            · service <span class="hl-mono">{String.slice(entry.service_id, 0, 12)}</span>
+            · {length(entry.containers)} task container(s)
+          </:help>
           <button
             type="button"
+            id={"import-reclaim-#{entry.deployment.id}"}
             phx-click="reclaim_deployment"
             phx-value-id={entry.deployment.id}
             data-confirm={"Remove the Swarm service for #{entry.deployment.app_template.name} and recreate it under the active orchestrator? It will be briefly unavailable."}
-            class="px-3 py-1.5 rounded-md bg-warning text-warning-content text-xs font-medium hover:bg-warning/90 transition-colors cursor-pointer whitespace-nowrap"
+            class="hl-btn hl-btn-sm hl-btn-secondary"
           >
             Reclaim
           </button>
-        </div>
-      </div>
+        </.import_row>
+      </.settings_group>
 
       <%!-- Read-only, on purpose. These rows are the residue of imports that never
             finished — including the ones the inert space selector left in the wrong space.
             PRODUCTION.md's policy is that a fix stops the bleeding and never rewrites
             existing rows, because the platform cannot tell damage from a deliberate
             choice. So this lists them and offers no button that changes them. --%>
-      <div
+      <.settings_group
         :if={@incomplete_imports != []}
-        class="rounded-lg border border-base-content/[0.08] bg-base-200/40 p-4 space-y-3"
+        id="import-incomplete"
+        title={"#{length(@incomplete_imports)} import(s) that never finished"}
+        description="Adopted deployments still pending with no container of their own: a previous import planned them and did not complete."
       >
-        <div>
-          <h2 class="text-sm font-semibold text-base-content flex items-center gap-2">
-            <.icon name="hero-clock" class="size-4 text-base-content/40" />
-            {length(@incomplete_imports)} import(s) that never finished
-          </h2>
-          <p class="text-xs text-base-content/60 mt-1 leading-relaxed">
-            Adopted deployments still <span class="font-mono">pending</span>
-            with no container of their own — a previous import planned them and did not
-            complete. They are shown here and <strong>nothing is changed automatically</strong>:
-            a half-finished import and a deliberate choice look identical from here. Open one
-            to retry or remove it.
-          </p>
+        <div class="px-6 py-4">
+          <.notice id="import-incomplete-notice" tone="info" title="Nothing is changed automatically">
+            A half-finished import and a deliberate choice look identical from here. Open one to
+            retry or remove it.
+          </.notice>
         </div>
-
-        <div
+        <.import_row
           :for={deployment <- @incomplete_imports}
-          class="flex items-center justify-between gap-3 rounded-md bg-base-100 p-2.5"
+          id={"import-incomplete-#{deployment.id}"}
+          label={deployment.app_template.name}
         >
-          <div class="min-w-0">
-            <p class="text-sm text-base-content truncate">
-              {deployment.app_template.name}
-              <span class="text-base-content/40 text-xs">
-                in {deployment.tenant.name}
-              </span>
-            </p>
-            <p class="text-[11px] text-base-content/40 font-mono">
-              deployment {deployment.id} · {deployment.app_template.slug} · pending, no container
-            </p>
-          </div>
+          <:help>
+            In {deployment.tenant.name} · deployment {deployment.id} ·
+            <span class="hl-mono">{deployment.app_template.slug}</span>
+            · pending, no container
+          </:help>
           <.link
+            id={"import-incomplete-open-#{deployment.id}"}
             navigate={~p"/deployments/#{deployment.id}"}
-            class="px-3 py-1.5 rounded-md bg-base-content/10 text-xs font-medium hover:bg-base-content/15 transition-colors whitespace-nowrap"
+            class="hl-btn hl-btn-sm hl-btn-secondary"
           >
             Open
           </.link>
-        </div>
-      </div>
+        </.import_row>
+      </.settings_group>
 
-      <div class="flex items-start justify-between gap-4">
-        <div>
-          <h2 class="text-lg font-semibold text-base-content">Import existing stack</h2>
-          <p class="text-sm text-base-content/50">
-            Discover containers whose folders live under the adoption root below, and migrate
-            them into managed, plane-owned volumes. Preview the plan, then Apply — your
-            original containers are kept and never deleted.
-          </p>
-        </div>
-        <button
-          type="button"
-          phx-click="run_discovery"
-          class="px-4 py-2 rounded-lg bg-primary text-primary-content text-sm font-medium hover:bg-primary/90 transition-colors cursor-pointer whitespace-nowrap"
+      <.settings_group id="import-stack" title="Import existing stack">
+        <.setting_row
+          id="import-scan-row"
+          label="Scan for containers"
+          help="Looks for containers with a folder mount under the adoption root."
         >
-          {if(@import_services, do: "Re-scan", else: "Discover")}
-        </button>
-      </div>
+          <button
+            type="button"
+            id="import-discover"
+            phx-click="run_discovery"
+            class="hl-btn hl-btn-sm hl-btn-secondary"
+          >
+            {if(@import_services, do: "Re-scan", else: "Discover")}
+          </button>
+          <:note :if={is_nil(@import_services) && is_nil(@import_error)}>Not scanned yet</:note>
+        </.setting_row>
 
-      <.form
-        for={%{}}
-        as={:adoption}
-        id="adoption-root-form"
-        phx-submit="save_adoption_root"
-        class="rounded-lg bg-base-200/50 p-3 space-y-2"
-      >
-        <label class="block text-xs font-medium text-base-content/70">Adoption root</label>
-        <div class="flex items-center gap-2">
-          <input
-            type="text"
-            name="adoption[root]"
-            value={@adoption_root}
-            placeholder="/home/you/.homelab"
-            class="flex-1 rounded-lg bg-base-100 border-0 text-sm font-mono text-base-content py-2 px-3"
-          />
-          <.button
-            type="submit"
-            label="Save"
-            class="px-3 py-2 rounded-lg bg-base-content/10 text-sm font-medium whitespace-nowrap"
-          />
+        <div :if={@import_error} class="px-6 pb-4">
+          <.notice id="import-error" tone="error" title="Discovery did not run">
+            {@import_error}
+          </.notice>
         </div>
-        <p class="text-[10px] text-base-content/40 leading-snug">
-          A container is adoptable when one of its <strong>folder mounts</strong>
-          lives under this path. This is a <strong>host</strong>
-          path — it is matched against the source Docker reports, not against anything inside this container. The default
-          (<code>~/homelab</code>) resolves to <code>/root/homelab</code>
-          in here, which no host mount will ever match, so it almost always needs setting.
-        </p>
-      </.form>
 
-      <%!-- The managed root belongs here, not only under Infrastructure: it is the OTHER
-            half of the same decision, set in the same sitting, and an unset one is the
-            more dangerous of the two. `PermanentHome` refuses to guess it on a
-            containerized install rather than write adopted data to the host's
-            /root/homelab-managed — a directory the operator never chose, that no backup
-            covers, and that they will not think to look in. --%>
-      <.form
-        for={%{}}
-        as={:managed}
-        id="managed-root-form"
-        phx-submit="save_managed_root"
-        class={[
-          "rounded-lg p-3 space-y-2",
-          if(@managed_root, do: "bg-base-200/50", else: "bg-error/10 border border-error/25")
-        ]}
-      >
-        <label class="block text-xs font-medium text-base-content/70">Managed root</label>
-        <div class="flex items-center gap-2">
-          <input
-            type="text"
-            name="managed[root]"
-            value={@managed_root}
-            placeholder="/home/you/homelab-managed"
-            class="flex-1 rounded-lg bg-base-100 border-0 text-sm font-mono text-base-content py-2 px-3"
-          />
-          <.button
-            type="submit"
-            label="Save"
-            class="px-3 py-2 rounded-lg bg-base-content/10 text-sm font-medium whitespace-nowrap"
-          />
+        <%!-- Read-only here: both roots are set under Infrastructure. The managed root is
+              shown beside the adoption root because an unset one blocks every import that
+              copies data. --%>
+        <div id="import-roots">
+          <.setting_row
+            id="import-adoption-root-row"
+            label="Adoption root"
+            help="A container is adoptable when one of its folder mounts lives under this host path."
+          >
+            <span id="import-adoption-root" class="hl-mono">{@adoption_root || "Not set"}</span>
+          </.setting_row>
+
+          <.setting_row
+            id="import-managed-root-row"
+            label="Managed root"
+            help="The host path imported data is copied into."
+          >
+            <span :if={@managed_root} id="import-managed-root" class="hl-mono">
+              {@managed_root}
+            </span>
+            <.state :if={is_nil(@managed_root)} id="import-managed-root-unset" tone="error">
+              Not set
+            </.state>
+          </.setting_row>
+
+          <div :if={is_nil(@managed_root)} class="px-6 pb-4">
+            <.notice
+              id="import-managed-root-notice"
+              tone="error"
+              title="Managed root not set: imports that copy data are blocked."
+            >
+              This instance runs in a container, so there is no safe default:
+              <code>~/homelab-managed</code>
+              means <code>/root/homelab-managed</code>
+              in here, and the daemon would apply that to the host. Set an absolute host path
+              under Infrastructure (or the <code>HOMELAB_MANAGED_ROOT</code>
+              env var).
+            </.notice>
+          </div>
+
+          <.setting_row
+            id="import-roots-edit-row"
+            label="Storage roots"
+            help="Both roots are set under Infrastructure."
+          >
+            <.link
+              id="import-roots-edit"
+              patch={~p"/settings?section=infrastructure"}
+              class="hl-btn hl-btn-sm hl-btn-secondary"
+            >
+              Change in Infrastructure
+            </.link>
+          </.setting_row>
         </div>
-        <p :if={@managed_root} class="text-[10px] text-base-content/40 leading-snug">
-          The <strong>host</strong>
-          disk where copied data physically lives, when you choose "Copy into a managed home".
-          Needs headroom, and must be a local disk — a database on a network mount corrupts.
-        </p>
-        <p :if={is_nil(@managed_root)} class="text-[11px] text-error leading-snug">
-          <strong>Not set — imports that copy data are blocked.</strong>
-          This instance runs in a container, so there is no safe default:
-          <code>~/homelab-managed</code>
-          means <code>/root/homelab-managed</code>
-          in here, and the daemon would apply that to the <strong>host</strong>. Set an
-          absolute host path (or the <code>HOMELAB_MANAGED_ROOT</code>
-          env var).
-        </p>
-      </.form>
+      </.settings_group>
 
-      <div
-        :if={@import_error}
-        class="rounded-lg bg-error/10 border border-error/20 p-3 text-sm text-error"
+      <.settings_group
+        :if={is_list(@import_services) && is_nil(@import_error)}
+        id="import-discovered"
+        title="Discovered"
+        description={"#{length(@import_services)} found · #{MapSet.size(@import_selected)} selected"}
       >
-        {@import_error}
-      </div>
+        <div :if={@import_services == []} class="px-6 py-4">
+          <.notice id="import-nothing-found" tone="warning" title="Nothing adoptable found">
+            Scanned <strong>{@adoption_total || 0}</strong>
+            container(s); none had a folder mount under <code>{@adoption_root}</code>. Either the
+            root is wrong, or the old stack's containers no longer exist: adoption reads
+            containers from Docker, not <code>docker-compose.yml</code>
+            files, so a stack that has been <code>compose down</code>ed has nothing left to
+            discover. Bring it back up first; your folders are untouched.
+          </.notice>
+        </div>
 
-      <div
-        :if={@import_services == [] && is_nil(@import_error)}
-        class="rounded-lg bg-warning/10 border border-warning/20 p-3 text-sm text-base-content/80"
-      >
-        <p class="font-medium mb-1">Nothing adoptable found.</p>
-        <p class="text-xs leading-snug">
-          Scanned <strong>{@adoption_total || 0}</strong>
-          container(s); none had a folder mount under <code class="font-mono">{@adoption_root}</code>
-          . Either the root above is wrong, or the old stack's containers no longer exist —
-          adoption reads containers from Docker, not <code>docker-compose.yml</code>
-          files, so a stack that has been <code>compose down</code>ed has nothing left to
-          discover. Bring it back up first; your folders are untouched.
-        </p>
-      </div>
-
-      <p
-        :if={is_nil(@import_services) && is_nil(@import_error)}
-        class="text-sm text-base-content/40 py-6 text-center"
-      >
-        Click <strong>Discover</strong> to scan the running daemon for in-scope services.
-      </p>
-
-      <p :if={@import_services == []} class="text-sm text-base-content/40 py-6 text-center">
-        No in-scope services found under the adoption root.
-      </p>
-
-      <div :if={@import_services not in [nil, []]} class="space-y-2">
-        <div
+        <.import_row
           :for={svc <- @import_services}
-          class="rounded-lg border border-base-content/[0.06] p-3"
+          id={"import-service-row-#{svc.name}"}
+          label={svc.name}
         >
-          <label class="flex items-start gap-3 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={MapSet.member?(@import_selected, svc.name)}
-              phx-click="toggle_import_service"
-              phx-value-name={svc.name}
-              class="mt-1 rounded"
-            />
-            <div class="min-w-0 flex-1">
-              <div class="flex items-center gap-2 flex-wrap">
-                <span class="font-semibold text-sm text-base-content">{svc.name}</span>
-                <span class="text-[11px] text-base-content/40 font-mono">{svc.image}</span>
-                <span
-                  :if={svc.user}
-                  class="text-[10px] bg-base-200 rounded px-1.5 py-0.5 text-base-content/60"
-                >
-                  uid {svc.user}
-                </span>
-              </div>
-
-              <%!-- A failed import leaves the original container untouched and unlabelled,
-                    so discovery offers it again as though nothing had happened — while a
-                    :pending deployment and an adopted template already exist from the
-                    previous attempt. Say so, with retry framing, instead of presenting it
-                    as a new candidate. --%>
-              <div
-                :if={existing = Map.get(@import_existing, svc.name)}
-                class="mt-2 rounded-md border border-warning/30 bg-warning/5 p-2 space-y-1.5"
-              >
-                <p class="text-[11px] text-base-content/80 leading-snug">
-                  <strong>Already imported into {existing.space || "another space"}</strong>
-                  — deployment
-                  <.link
-                    navigate={~p"/deployments/#{existing.deployment_id}"}
-                    class="text-primary hover:underline font-mono"
-                  >
-                    #{existing.deployment_id}
-                  </.link>
-                  , status <span class="font-mono">{existing.status}</span>{if existing.external_id,
-                    do: "",
-                    else: ", no container of its own yet"}. Importing again is a
-                  <strong>retry</strong>
-                  of that same deployment, not a new one — and it can only be retried into
-                  the space it is already in.
-                </p>
-
-                <div :if={existing.active_release} class="pt-1 border-t border-warning/20">
-                  <p class="text-[11px] text-base-content/70 leading-snug">
-                    Release <span class="font-mono">#{existing.active_release.id}</span>
-                    is still <span class="font-mono">{existing.active_release.status}</span>, so a
-                    retry is blocked. If it is stuck, abandon it — that only marks the release
-                    finished; it stops nothing and deletes nothing.
-                  </p>
-                  <button
-                    type="button"
-                    phx-click="abandon_release"
-                    phx-value-id={existing.active_release.id}
-                    data-confirm={abandon_confirm(svc.name, existing)}
-                    class="mt-1.5 px-2.5 py-1 rounded-md bg-warning/20 text-warning text-[11px] font-medium hover:bg-warning/30 transition-colors cursor-pointer"
-                  >
-                    Abandon release #{existing.active_release.id}
-                  </button>
-                </div>
-              </div>
-              <div class="flex items-center gap-1.5 mt-1.5 flex-wrap">
-                <span
-                  :if={svc.preserve != []}
-                  class="text-[11px] font-semibold text-success bg-success/15 rounded px-2 py-0.5"
-                >
-                  {length(svc.preserve)} preserve
-                </span>
-                <span
-                  :if={svc.rebuildable != []}
-                  class="text-[11px] font-semibold text-info bg-info/15 rounded px-2 py-0.5"
-                >
-                  {length(svc.rebuildable)} rebuildable
-                </span>
-                <span
-                  :if={Map.get(svc, :external, []) != []}
-                  class="text-[11px] font-semibold text-warning bg-warning/15 rounded px-2 py-0.5"
-                >
-                  {length(Map.get(svc, :external, []))} mounted as-is
-                </span>
-                <span
-                  :if={svc.out_of_scope != []}
-                  class="text-[11px] font-semibold text-base-content/50 bg-base-content/10 rounded px-2 py-0.5"
-                >
-                  {length(svc.out_of_scope)} out of scope
-                </span>
-              </div>
-              <ul :if={svc.preserve != []} class="mt-1.5 space-y-0.5">
-                <li :for={m <- svc.preserve} class="text-[11px] text-base-content/45 font-mono">
-                  {m.target} ← {m.source}
-                </li>
-              </ul>
-              <%!-- Listed, not just counted. These are the mounts the import will NOT
-              back up or copy, and the operator is the only one who can tell whether that
-              is right — a NAS share should be passed through, a data dir that merely sits
-              outside the adoption root probably means the root is set wrong. --%>
-              <ul :if={Map.get(svc, :external, []) != []} class="mt-1.5 space-y-0.5">
-                <li
-                  :for={m <- Map.get(svc, :external, [])}
-                  class="text-[11px] text-warning/70 font-mono"
-                >
-                  {m.target} ← {m.source} <span class="not-italic">· mounted as-is, not copied</span>
-                </li>
-              </ul>
+          <:help>
+            <span class="hl-mono">{svc.image}</span>{if svc.user, do: " · uid #{svc.user}"}
+            <div :for={m <- svc.preserve} class="hl-mono">{m.target} ← {m.source}</div>
+            <%!-- Listed, not just counted. These are the mounts the import will NOT back up
+                  or copy, and the operator is the only one who can tell whether that is
+                  right — a NAS share should be passed through, a data dir that merely sits
+                  outside the adoption root probably means the root is set wrong. --%>
+            <div :for={m <- Map.get(svc, :external, [])} class="hl-mono">
+              {m.target} ← {m.source} · mounted as-is, not copied
             </div>
-          </label>
-        </div>
-
-        <div class="mt-4 space-y-2">
-          <p class="text-xs font-semibold text-base-content/70">Where should the data live?</p>
-
-          <label class={[
-            "flex gap-3 rounded-lg border p-3 cursor-pointer transition-colors",
-            if(@import_strategy == :migrate,
-              do: "border-primary bg-primary/5",
-              else: "border-base-content/[0.06] hover:bg-base-content/[0.02]"
-            )
-          ]}>
-            <input
-              type="radio"
-              name="import_strategy"
-              value="migrate"
-              checked={@import_strategy == :migrate}
-              phx-click="select_import_strategy"
-              phx-value-strategy="migrate"
-              class="mt-0.5"
+            <%!-- A failed import leaves the original container untouched and unlabelled,
+                  so discovery offers it again as though nothing had happened — while a
+                  :pending deployment and an adopted template already exist from the
+                  previous attempt. Say so, with retry framing, instead of presenting it
+                  as a new candidate. --%>
+            <.existing_adoption
+              :if={existing = Map.get(@import_existing, svc.name)}
+              service={svc.name}
+              existing={existing}
             />
-            <div>
-              <p class="text-sm font-medium text-base-content">Copy into a managed home</p>
-              <p class="text-[11px] text-base-content/50 leading-snug">
-                Copies each folder into storage this system owns, then cuts over onto the
-                copy. Your original folders are never written to, so a failed import rolls
-                back to bytes that were never touched. Needs enough free disk for a second
-                copy, and takes as long as the copy takes.
-              </p>
-            </div>
-          </label>
+          </:help>
+          <.switch
+            id={"import-service-#{svc.name}"}
+            checked={MapSet.member?(@import_selected, svc.name)}
+            label={"Import #{svc.name}"}
+            phx-click="toggle_import_service"
+            phx-value-name={svc.name}
+          />
+          <:note :if={mount_counts(svc) != []}>{Enum.join(mount_counts(svc), " · ")}</:note>
+        </.import_row>
+      </.settings_group>
 
-          <label class={[
-            "flex gap-3 rounded-lg border p-3 cursor-pointer transition-colors",
-            if(@import_strategy == :in_place,
-              do: "border-primary bg-primary/5",
-              else: "border-base-content/[0.06] hover:bg-base-content/[0.02]"
-            )
-          ]}>
-            <input
-              type="radio"
-              name="import_strategy"
-              value="in_place"
-              checked={@import_strategy == :in_place}
-              phx-click="select_import_strategy"
-              phx-value-strategy="in_place"
-              class="mt-0.5"
-            />
-            <div>
-              <p class="text-sm font-medium text-base-content">
-                Keep the folders where they are
-              </p>
-              <p class="text-[11px] text-base-content/50 leading-snug">
-                Mounts your existing folders straight into the managed container. Nothing is
-                copied, so it is near-instant and needs no extra disk — and the folders stay
-                exactly where your compose files put them.
-                <strong class="text-base-content/70">
-                  There is no second copy to fall back on:
-                </strong>
-                the new container writes to the same directories, so a verified backup is
-                the only thing standing between a bad import and your data.
-              </p>
-            </div>
-          </label>
-        </div>
-
-        <button
-          type="button"
-          phx-click="preview_plan"
-          disabled={MapSet.size(@import_selected) == 0}
-          class="mt-3 px-4 py-2 rounded-lg bg-base-200 text-base-content text-sm font-medium hover:bg-base-300 transition-colors cursor-pointer disabled:opacity-50"
+      <.settings_group
+        :if={@import_services not in [nil, []] && is_nil(@import_error)}
+        id="import-data-location"
+        title="Data location"
+      >
+        <.setting_row
+          id="import-strategy-row"
+          label="Data location"
+          help="Copy into a managed home copies each folder, then cuts over to the copy; originals are never written to, and it needs free disk for a second copy. Keep the folders where they are copies nothing and needs no extra disk, but leaves no second copy: a verified backup is the only recovery."
         >
-          Preview migration plan
-        </button>
-      </div>
+          <div
+            id="import-strategy"
+            class="flex flex-col items-end gap-2"
+            role="group"
+            aria-label="Data location"
+          >
+            <button
+              :for={
+                {value, label} <- [
+                  {:migrate, "Copy into a managed home"},
+                  {:in_place, "Keep the folders where they are"}
+                ]
+              }
+              type="button"
+              id={"import-strategy-#{value}"}
+              phx-click="select_import_strategy"
+              phx-value-strategy={value}
+              aria-pressed={to_string(@import_strategy == value)}
+              class={["hl-btn hl-btn-sm hl-btn-secondary", @import_strategy == value && "hl-primary"]}
+            >
+              {label}
+            </button>
+          </div>
+        </.setting_row>
+      </.settings_group>
 
-      <div :if={@import_plan} class="rounded-lg border border-base-content/[0.06] p-4 space-y-3">
-        <h3 class="text-sm font-semibold text-base-content">
-          Plan preview — {length(@import_plan.services)} service(s), not executed
-        </h3>
-        <div>
-          <p class="text-xs font-semibold text-base-content/60 mb-1">
-            Phase 1 — copy while the stack stays up
-          </p>
-          <ol class="list-decimal list-inside space-y-0.5">
-            <li :for={step <- @import_plan.phase1} class="text-[11px] font-mono text-base-content/60">
-              {step.type} {plan_step_detail(step)}
-            </li>
-          </ol>
-        </div>
-        <div>
-          <p class="text-xs font-semibold text-warning/80 mb-1">
-            Phase 2 — cutover (one outage; run only after Phase 1 is verified)
-          </p>
-          <ol class="list-decimal list-inside space-y-0.5">
-            <li :for={step <- @import_plan.phase2} class="text-[11px] font-mono text-base-content/60">
-              {step.type} {plan_step_detail(step)}
-            </li>
-          </ol>
-        </div>
+      <.settings_group
+        :if={@import_services not in [nil, []] && is_nil(@import_error)}
+        id="import-migration-plan"
+        title="Migration plan"
+        description={@import_plan && "#{count(length(@import_plan.services), "service")} · not run"}
+      >
+        <.setting_row
+          id="import-preview-row"
+          label="Plan"
+          help="Lists every step without running it."
+        >
+          <button
+            type="button"
+            id="import-preview"
+            phx-click="preview_plan"
+            disabled={MapSet.size(@import_selected) == 0}
+            class="hl-btn hl-btn-sm hl-btn-secondary"
+          >
+            Preview migration plan
+          </button>
+          <:note :if={MapSet.size(@import_selected) == 0}>Select a service first</:note>
+        </.setting_row>
 
-        <div class="flex items-end gap-3 pt-2 border-t border-base-content/[0.06]">
+        <%= if @import_plan do %>
+          <.table_well
+            id="import-plan-steps"
+            rows={plan_rows(@import_plan)}
+            row_id={&"import-plan-step-#{&1.index}"}
+          >
+            <:col :let={row} label="Phase">{phase_label(row.phase)}</:col>
+            <:col :let={row} label="Step" mono>{row.step.type}</:col>
+            <:col :let={row} label="Target">
+              <%= case plan_step_target(row.step) do %>
+                <% {:container, id} -> %>
+                  <span class="hl-mono">{String.slice(id, 0, 12)}</span>
+                <% {:text, text} -> %>
+                  {text}
+              <% end %>
+            </:col>
+          </.table_well>
+
           <%!-- The form is load-bearing, not decoration. LiveView serializes a change
                 event from the input's OWNING FORM (`serializeForm(inputEl.form, ...)`);
                 a bare input with `phx-change` and no ancestor form throws
@@ -474,12 +323,12 @@ defmodule HomelabWeb.SettingsLive.ImportSection do
                 space did nothing at all and every import silently landed in whichever
                 space happened to be first. --%>
           <.form for={%{}} as={:import} id="import-tenant-form" phx-change="select_import_tenant">
-            <label class="text-xs text-base-content/60">
-              Import into space
+            <.setting_row id="import-tenant-row" label="Import into space">
               <select
                 name="tenant_id"
                 id="import-tenant-select"
-                class="mt-1 block rounded-lg border border-base-content/15 bg-base-100 px-3 py-1.5 text-sm"
+                aria-label="Import into space"
+                class="hl-input"
               >
                 <option
                   :for={tenant <- @tenants}
@@ -489,31 +338,105 @@ defmodule HomelabWeb.SettingsLive.ImportSection do
                   {tenant.name}
                 </option>
               </select>
-            </label>
+            </.setting_row>
           </.form>
-          <button
-            type="button"
-            phx-click="apply_import"
-            disabled={is_nil(@import_tenant_id)}
-            data-confirm="This briefly stops each selected service and cuts it over to a managed container. Originals are kept and never deleted. Continue?"
-            class="px-4 py-2 rounded-lg bg-primary text-primary-content text-sm font-semibold hover:bg-primary/90 disabled:opacity-40 cursor-pointer"
-          >
-            Apply — run migration
-          </button>
-        </div>
-      </div>
 
-      <div :if={@import_result} class="rounded-lg border border-success/20 bg-success/5 p-4 space-y-1">
-        <h3 class="text-sm font-semibold text-base-content mb-1">Import started</h3>
-        <p :for={r <- @import_result} class="text-xs">
-          <.link
-            navigate={~p"/deployments/#{r.deployment_id}"}
-            class="text-primary hover:underline font-mono"
+          <.setting_row
+            id="import-apply-row"
+            label="Apply"
+            help="Briefly stops each selected service and cuts it over to a managed container. Originals are kept and never deleted."
           >
-            {r.service}
+            <button
+              type="button"
+              id="import-apply"
+              phx-click="apply_import"
+              disabled={is_nil(@import_tenant_id)}
+              data-confirm="This briefly stops each selected service and cuts it over to a managed container. Originals are kept and never deleted. Continue?"
+              class="hl-btn hl-btn-sm hl-btn-primary"
+            >
+              Apply — run migration
+            </button>
+          </.setting_row>
+        <% end %>
+      </.settings_group>
+
+      <.settings_group
+        :if={@import_result}
+        id="import-result"
+        title="Import started"
+        description="Follow each one's progress on its Releases tab."
+      >
+        <.setting_row
+          :for={r <- @import_result}
+          id={"import-result-#{r.deployment_id}"}
+          label={r.service}
+        >
+          <.link
+            id={"import-result-open-#{r.deployment_id}"}
+            navigate={~p"/deployments/#{r.deployment_id}"}
+            class="hl-btn hl-btn-sm hl-btn-secondary"
+          >
+            Open
           </.link>
-          <span class="text-base-content/50">— follow progress on its Releases tab</span>
-        </p>
+        </.setting_row>
+      </.settings_group>
+    </div>
+    """
+  end
+
+  # A `setting_row` whose help holds markup: mono values, mount lines, a link.
+  attr :id, :string, required: true
+  attr :label, :string, required: true
+  slot :help, required: true
+  slot :inner_block, required: true, doc: "the control"
+  slot :note, doc: "a fact under the control"
+
+  defp import_row(assigns) do
+    ~H"""
+    <div id={@id} class="hl-setting">
+      <div class="min-w-0">
+        <div class="hl-setting-label">{@label}</div>
+        <div class="hl-setting-help break-words">{render_slot(@help)}</div>
+      </div>
+      <div class="hl-setting-control">
+        {render_slot(@inner_block)}
+        <span :for={note <- @note} class="hl-setting-note">{render_slot(note)}</span>
+      </div>
+    </div>
+    """
+  end
+
+  attr :service, :string, required: true
+  attr :existing, :map, required: true
+
+  defp existing_adoption(assigns) do
+    ~H"""
+    <div id={"import-existing-#{@service}"} class="mt-1">
+      <strong class="text-ink">Already imported into {@existing.space || "another space"}</strong>,
+      deployment <.link
+        navigate={~p"/deployments/#{@existing.deployment_id}"}
+        class="hl-mono text-primary-text hover:underline"
+      >#{@existing.deployment_id}</.link>, status <span class="hl-mono">{@existing.status}</span>{if @existing.external_id,
+        do: "",
+        else: ", no container of its own yet"}. Importing again is a retry of that deployment,
+      into {@existing.space || "the space it is in"} only.
+    </div>
+    <div :if={@existing.active_release} class="mt-2">
+      Release <span class="hl-mono">#{@existing.active_release.id}</span>
+      is still <span class="hl-mono">{@existing.active_release.status}</span>, so a retry is
+      blocked. If it is stuck, abandon it: that only marks the release finished; it stops
+      nothing and deletes nothing.
+      <div class="mt-2">
+        <button
+          type="button"
+          id={"import-abandon-#{@existing.active_release.id}"}
+          phx-click="abandon_release"
+          phx-value-id={@existing.active_release.id}
+          data-confirm={abandon_confirm(@service, @existing)}
+          class="hl-btn hl-btn-sm hl-btn-danger"
+        >
+          Abandon release #{@existing.active_release.id}
+        </button>
       </div>
     </div>
     """
@@ -532,12 +455,37 @@ defmodule HomelabWeb.SettingsLive.ImportSection do
       "is, and you should check the service by hand before retrying."
   end
 
-  # A short human summary of a plan step's resource_handle for the preview.
-  defp plan_step_detail(%{resource_handle: %{"container" => c}}), do: "· #{c}"
+  # "1 preserve · 1 rebuildable · 1 mounted as-is", leaving out the kinds it has none of.
+  defp mount_counts(svc) do
+    [
+      {length(svc.preserve), "preserve"},
+      {length(svc.rebuildable), "rebuildable"},
+      {length(Map.get(svc, :external, [])), "mounted as-is"},
+      {length(svc.out_of_scope), "out of scope"}
+    ]
+    |> Enum.reject(fn {n, _} -> n == 0 end)
+    |> Enum.map(fn {n, kind} -> "#{n} #{kind}" end)
+  end
 
-  defp plan_step_detail(%{resource_handle: %{"targets" => t}}) when is_list(t),
-    do: "· #{length(t)} target(s)"
+  # Every step of both phases, in run order, each tagged with its phase.
+  defp plan_rows(plan) do
+    (Enum.map(plan.phase1, &{1, &1}) ++ Enum.map(plan.phase2, &{2, &1}))
+    |> Enum.with_index(fn {phase, step}, index -> %{index: index, phase: phase, step: step} end)
+  end
 
-  defp plan_step_detail(%{resource_handle: %{"service" => s}}), do: "· #{s}"
-  defp plan_step_detail(_), do: ""
+  defp phase_label(1), do: "1 · Copy, stack stays up"
+  defp phase_label(2), do: "2 · Cutover, one outage"
+
+  # What a plan step acts on, from its resource_handle: the original container's id, how
+  # many mount targets, or the service.
+  defp plan_step_target(%{resource_handle: %{"container" => c}}), do: {:container, c}
+
+  defp plan_step_target(%{resource_handle: %{"targets" => t}}) when is_list(t),
+    do: {:text, count(length(t), "target")}
+
+  defp plan_step_target(%{resource_handle: %{"service" => s}}), do: {:text, s}
+  defp plan_step_target(_), do: {:text, "—"}
+
+  defp count(1, noun), do: "1 #{noun}"
+  defp count(n, noun), do: "#{n} #{noun}s"
 end

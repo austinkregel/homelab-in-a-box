@@ -46,7 +46,7 @@ defmodule HomelabWeb.Layouts do
             <.logo_mark size={32} />
             <div>
               <b>Homelab</b>
-              <div class="hl-subtle">Home-Lab-in-a-Box</div>
+              <div class="hl-subtle">Homelab-in-a-box</div>
             </div>
           </a>
 
@@ -253,36 +253,30 @@ defmodule HomelabWeb.Layouts do
   end
 
   @doc """
-  Minimal layout for the setup wizard -- no sidebar navigation.
+  The first-run setup screen: no sidebar, the mark and product name with "Initial setup",
+  the compact stepper at `current` of `steps`, the step's title, its cards, then its actions.
   """
   attr :flash, :map, required: true
   attr :page_title, :string, default: nil
+  attr :steps, :list, required: true, doc: "each step's label, in order"
+  attr :current, :integer, required: true, doc: "the current step, counted from 1"
 
-  slot :inner_block, required: true
+  slot :title, required: true, doc: "the step's h1"
+  slot :inner_block, required: true, doc: "the step's cards"
+  slot :actions, required: true, doc: "Back, then the forward button"
 
   def setup(assigns) do
     ~H"""
-    <div class="min-h-screen bg-base-200">
-      <div class="fixed top-0 left-0 right-0 z-10 bg-base-300 border-b border-base-content/5">
-        <div class="max-w-xl mx-auto px-6 py-3 flex items-center gap-3">
-          <div class="w-8 h-8 rounded-lg bg-primary/90 flex items-center justify-center">
-            <.icon name="hero-server-stack-solid" class="size-4 text-primary-content" />
-          </div>
-          <div>
-            <span class="font-bold text-sm text-base-content tracking-tight">Homelab</span>
-            <span class="block text-[11px] text-base-content/40 font-medium">
-              Initial Setup
-            </span>
-          </div>
-        </div>
-      </div>
-
-      <main class="pt-16 pb-8">
-        <div class="max-w-7xl mx-auto px-6">
-          {render_slot(@inner_block)}
-        </div>
-      </main>
-    </div>
+    <main id="setup-main">
+      <.auth_page id="setup" variant="flow" context="Initial setup">
+        <:stepper>
+          <.stepper id="setup-steps" label="Setup steps" steps={@steps} current={@current} compact />
+        </:stepper>
+        <:title>{render_slot(@title)}</:title>
+        {render_slot(@inner_block)}
+        <:actions>{render_slot(@actions)}</:actions>
+      </.auth_page>
+    </main>
 
     <.flash_group flash={@flash} />
     """

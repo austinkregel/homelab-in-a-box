@@ -14,203 +14,211 @@ defmodule HomelabWeb.SettingsLive.BackupsSection do
 
   def section(assigns) do
     ~H"""
-    <div class="p-4 space-y-4">
-      <h2 class="text-lg font-semibold text-base-content mb-4">Backups</h2>
-
-      <div class="rounded-xl border border-base-content/[0.08] bg-base-100 p-5">
-        <div class="flex items-start justify-between gap-4 mb-4">
-          <div>
-            <h3 class="text-sm font-semibold text-base-content">Destination</h3>
-            <p class="text-xs text-base-content/60 mt-1 max-w-xl leading-relaxed">
-              Where archives are written. A local disk protects a volume; object storage
-              is what survives losing this machine.
-            </p>
-          </div>
-          <span
-            class={[
-              "shrink-0 px-2.5 py-1 rounded-lg text-xs font-medium",
-              match?({:ok, _, _}, @backup_target_status) && "bg-success/15 text-success",
-              !match?({:ok, _, _}, @backup_target_status) && "bg-warning/15 text-warning"
-            ]}
-            id="backup-target-status"
+    <div class="hl-settings">
+      <.form
+        for={@backup_target_form}
+        id="settings-form"
+        phx-change="settings_change"
+        phx-submit="save_settings"
+      >
+        <.settings_group id="backups-destination" title="Destination">
+          <.setting_row
+            id="backup-kind-row"
+            label="Destination"
+            help="A local disk protects a volume; object storage is what survives losing this machine."
           >
-            {case @backup_target_status do
-              {:ok, module, _} -> module.display_name()
-              {:error, _} -> "Not configured"
-            end}
-          </span>
-        </div>
-
-        <.form
-          for={@backup_target_form}
-          id="backup-target-form"
-          phx-submit="save_backup_target"
-          class="space-y-4"
-        >
-          <div class="flex gap-2">
-            <button
-              :for={{value, label} <- [{"local_disk", "Local disk"}, {"s3", "S3-compatible"}]}
-              type="button"
-              id={"backup-kind-#{value}"}
-              phx-click="select_backup_target_kind"
-              phx-value-kind={value}
-              class={[
-                "px-3 py-1.5 rounded-lg text-sm font-medium transition-colors cursor-pointer border",
-                @backup_target_kind == value && "border-primary bg-primary/10 text-primary",
-                @backup_target_kind != value &&
-                  "border-base-content/[0.12] text-base-content/60 hover:bg-base-content/[0.04]"
-              ]}
-            >
-              {label}
-            </button>
-          </div>
+            <div class="hl-row justify-end" role="group" aria-label="Destination">
+              <button
+                :for={{value, label} <- [{"local_disk", "Local disk"}, {"s3", "S3-compatible"}]}
+                type="button"
+                id={"backup-kind-#{value}"}
+                phx-click="select_backup_target_kind"
+                phx-value-kind={value}
+                aria-pressed={to_string(@backup_target_kind == value)}
+                class={[
+                  "hl-btn hl-btn-sm hl-btn-secondary",
+                  @backup_target_kind == value && "hl-primary"
+                ]}
+              >
+                {label}
+              </button>
+            </div>
+            <:note>
+              <%= case @backup_target_status do %>
+                <% {:ok, module, _} -> %>
+                  <.state id="backup-target-status" tone="success">
+                    Backups are written to {module.display_name()}
+                  </.state>
+                <% {:error, _} -> %>
+                  <.state id="backup-target-status" tone="warning">Not configured</.state>
+              <% end %>
+            </:note>
+          </.setting_row>
 
           <input type="hidden" name="target[kind]" value={@backup_target_kind} />
 
-          <div :if={@backup_target_kind == "local_disk"}>
-            <.input
+          <.setting_row
+            :if={@backup_target_kind == "local_disk"}
+            id="backup-root-row"
+            label="Backup root"
+            help="An absolute host path, mounted into the container at the same path."
+          >
+            <.target_input
               field={@backup_target_form[:root]}
-              type="text"
               label="Backup root"
               placeholder="/srv/homelab/backups"
             />
-            <p class="text-xs text-base-content/50 mt-1.5 leading-relaxed">
-              An absolute host path, bind-mounted into this container at the same path.
-            </p>
-          </div>
+          </.setting_row>
 
-          <div :if={@backup_target_kind == "s3"} class="grid grid-cols-2 gap-3">
-            <.input
-              field={@backup_target_form[:s3_endpoint]}
-              type="text"
-              label="Endpoint"
-              placeholder="https://s3.us-west-002.backblazeb2.com"
-            />
-            <.input field={@backup_target_form[:s3_bucket]} type="text" label="Bucket" />
-            <.input
-              field={@backup_target_form[:s3_region]}
-              type="text"
-              label="Region"
-              placeholder="us-east-1"
-            />
-            <.input
-              field={@backup_target_form[:s3_prefix]}
-              type="text"
-              label="Prefix"
-              placeholder="homelab"
-            />
-            <.input field={@backup_target_form[:s3_access_key_id]} type="text" label="Access key" />
-            <.input
-              field={@backup_target_form[:s3_secret_access_key]}
-              type="password"
-              label="Secret key"
-              placeholder="unchanged"
-            />
-            <div class="col-span-2">
-              <.input
+          <%= if @backup_target_kind == "s3" do %>
+            <.setting_row id="backup-s3-endpoint-row" label="Endpoint">
+              <.target_input
+                field={@backup_target_form[:s3_endpoint]}
+                label="Endpoint"
+                placeholder="https://s3.us-west-002.backblazeb2.com"
+              />
+            </.setting_row>
+            <.setting_row id="backup-s3-bucket-row" label="Bucket">
+              <.target_input field={@backup_target_form[:s3_bucket]} label="Bucket" />
+            </.setting_row>
+            <.setting_row id="backup-s3-region-row" label="Region">
+              <.target_input
+                field={@backup_target_form[:s3_region]}
+                label="Region"
+                placeholder="us-east-1"
+              />
+            </.setting_row>
+            <.setting_row id="backup-s3-prefix-row" label="Prefix">
+              <.target_input
+                field={@backup_target_form[:s3_prefix]}
+                label="Prefix"
+                placeholder="homelab"
+              />
+            </.setting_row>
+            <.setting_row id="backup-s3-access-key-row" label="Access key">
+              <.target_input field={@backup_target_form[:s3_access_key_id]} label="Access key" />
+            </.setting_row>
+            <.setting_row id="backup-s3-secret-key-row" label="Secret key">
+              <input
+                type="password"
+                id={@backup_target_form[:s3_secret_access_key].id}
+                name={@backup_target_form[:s3_secret_access_key].name}
+                value=""
+                placeholder="unchanged"
+                autocomplete="off"
+                aria-label="Secret key"
+                phx-update="ignore"
+                class="hl-input hl-mono"
+              />
+            </.setting_row>
+            <.setting_row
+              id="backup-s3-storage-class-row"
+              label="Storage class"
+              help="GLACIER_IR or DEEP_ARCHIVE cost less to keep and take hours to read back."
+            >
+              <.target_input
                 field={@backup_target_form[:s3_storage_class]}
-                type="text"
                 label="Storage class"
                 placeholder="STANDARD"
               />
-              <p class="text-xs text-base-content/50 mt-1.5 leading-relaxed">
-                GLACIER_IR or DEEP_ARCHIVE cost less to keep and take hours to read back.
-              </p>
-            </div>
-          </div>
+            </.setting_row>
+          <% end %>
 
-          <div>
-            <.input
-              field={@backup_target_form[:compression]}
-              type="select"
-              label="Compression"
-              options={[{"gzip", "gzip"}, {"None", "none"}]}
-            />
-            <p class="text-xs text-base-content/50 mt-1.5 leading-relaxed">
-              Already-compressed libraries (FLAC, MP4) will not shrink, so gzip costs CPU
-              for nothing on those.
-            </p>
-          </div>
-
-          <button
-            type="submit"
-            id="save-backup-target"
-            class="px-4 py-2 rounded-lg bg-primary text-primary-content text-sm font-semibold hover:shadow-md transition-all cursor-pointer"
+          <.setting_row
+            id="backup-compression-row"
+            label="Compression"
+            help="Already-compressed libraries (FLAC, MP4) will not shrink, so gzip costs CPU for nothing on those."
           >
-            Save destination
-          </button>
-        </.form>
-      </div>
+            <select
+              id={@backup_target_form[:compression].id}
+              name={@backup_target_form[:compression].name}
+              aria-label="Compression"
+              class="hl-input"
+            >
+              {Phoenix.HTML.Form.options_for_select(
+                [{"gzip", "gzip"}, {"None", "none"}],
+                @backup_target_form[:compression].value
+              )}
+            </select>
+          </.setting_row>
+        </.settings_group>
+      </.form>
 
-      <div class="rounded-xl border border-base-content/[0.08] bg-base-100 p-5">
-        <div class="flex items-start justify-between gap-4 mb-3">
-          <div>
-            <h3 class="text-sm font-semibold text-base-content">Recovery key</h3>
-            <p class="text-xs text-base-content/60 mt-1 max-w-xl leading-relaxed">
-              Every backup and the instance bundle are encrypted under this key. It exists
-              nowhere but this machine — store it in a password manager, with the bundle
-              location, and you can rebuild this instance on new hardware from the two.
-            </p>
-          </div>
-          <span
-            :if={@recovery_key_fingerprint}
-            class={[
-              "shrink-0 px-2.5 py-1 rounded-lg text-xs font-medium",
-              @recovery_key_escrowed? && "bg-success/15 text-success",
-              !@recovery_key_escrowed? && "bg-warning/15 text-warning"
-            ]}
+      <.settings_group id="backups-recovery-key" title="Recovery key">
+        <.setting_row
+          id="recovery-key-row"
+          label="Recovery key"
+          help="Every backup is encrypted under this key. It exists only on this machine: store it in a password manager so backups can still be read on new hardware."
+        >
+          <.pill
+            :if={@recovery_key_fingerprint && @recovery_key_escrowed?}
+            id="recovery-key-escrow"
+            tone="success"
           >
-            {if @recovery_key_escrowed?, do: "Stored off this machine", else: "Not yet stored"}
-          </span>
-        </div>
-
-        <div :if={is_nil(@recovery_key_fingerprint)} class="mt-4">
-          <p class="text-sm text-base-content/70 mb-3">
-            No recovery key yet. Generating one takes a moment and does not touch existing data.
-          </p>
+            Stored off this machine
+          </.pill>
+          <.pill
+            :if={@recovery_key_fingerprint && !@recovery_key_escrowed?}
+            id="recovery-key-escrow"
+            tone="warning"
+          >
+            Not yet stored
+          </.pill>
           <button
+            :if={is_nil(@recovery_key_fingerprint)}
             type="button"
             id="generate-recovery-key"
             phx-click="generate_recovery_key"
-            class="px-4 py-2 rounded-lg bg-primary text-primary-content text-sm font-semibold hover:shadow-md transition-all cursor-pointer"
+            class="hl-btn hl-btn-sm hl-btn-primary"
           >
             Generate recovery key
           </button>
-        </div>
+          <:note :if={is_nil(@recovery_key_fingerprint)}>
+            None yet. Generating one does not touch existing data.
+          </:note>
+        </.setting_row>
 
-        <div :if={@recovery_key_fingerprint} class="mt-4 space-y-4">
-          <div class="flex items-center gap-2 text-xs">
-            <span class="text-base-content/50">Fingerprint</span>
-            <code class="px-2 py-0.5 rounded bg-base-content/[0.06] font-mono text-base-content/80">
-              {@recovery_key_fingerprint}
-            </code>
-          </div>
+        <.setting_row
+          :if={@recovery_key_fingerprint}
+          id="recovery-key-fingerprint-row"
+          label="Fingerprint"
+        >
+          <span id="recovery-key-fingerprint" class="hl-mono">{@recovery_key_fingerprint}</span>
+        </.setting_row>
 
-          <div :if={is_nil(@revealed_recovery_key)}>
-            <button
-              type="button"
-              id="reveal-recovery-key"
-              phx-click="reveal_recovery_key"
-              class="px-4 py-2 rounded-lg border border-base-content/[0.12] text-sm font-medium text-base-content hover:bg-base-content/[0.04] transition-colors cursor-pointer"
-            >
-              Reveal recovery key
-            </button>
-          </div>
+        <.setting_row
+          :if={@recovery_key_fingerprint && is_nil(@revealed_recovery_key)}
+          id="recovery-key-reveal-row"
+          label="Reveal recovery key"
+          help="It is hidden again each time you leave the page."
+        >
+          <button
+            type="button"
+            id="reveal-recovery-key"
+            phx-click="reveal_recovery_key"
+            class="hl-btn hl-btn-sm hl-btn-secondary"
+          >
+            Reveal recovery key
+          </button>
+        </.setting_row>
 
-          <div :if={@revealed_recovery_key} class="space-y-3">
-            <code
-              id="recovery-key-value"
-              class="block px-4 py-3 rounded-lg bg-base-content/[0.06] font-mono text-sm text-base-content break-all leading-relaxed select-all"
-            >
-              {@revealed_recovery_key}
-            </code>
-            <div class="flex items-center gap-2">
+        <%= if @revealed_recovery_key do %>
+          <.setting_row
+            id="recovery-key-revealed-row"
+            label="Your recovery key"
+            help={
+              if @recovery_key_escrowed?,
+                do: "It is hidden again each time you leave the page.",
+                else: "Store it in a password manager, then confirm."
+            }
+          >
+            <div class="hl-row justify-end">
               <button
                 :if={!@recovery_key_escrowed?}
                 type="button"
                 id="confirm-recovery-key-escrow"
                 phx-click="confirm_recovery_key_escrow"
-                class="px-4 py-2 rounded-lg bg-primary text-primary-content text-sm font-semibold hover:shadow-md transition-all cursor-pointer"
+                class="hl-btn hl-btn-sm hl-btn-primary"
               >
                 I've stored it safely
               </button>
@@ -218,15 +226,41 @@ defmodule HomelabWeb.SettingsLive.BackupsSection do
                 type="button"
                 id="hide-recovery-key"
                 phx-click="hide_recovery_key"
-                class="px-4 py-2 rounded-lg border border-base-content/[0.12] text-sm font-medium text-base-content hover:bg-base-content/[0.04] transition-colors cursor-pointer"
+                class="hl-btn hl-btn-sm hl-btn-secondary"
               >
                 Hide
               </button>
             </div>
+          </.setting_row>
+          <div class="px-6 pb-4">
+            <code
+              id="recovery-key-value"
+              class="hl-mono block rounded-md bg-base-300 px-4 py-3 text-ink break-all select-all"
+            >
+              {@revealed_recovery_key}
+            </code>
           </div>
-        </div>
-      </div>
+        <% end %>
+      </.settings_group>
     </div>
+    """
+  end
+
+  attr :field, Phoenix.HTML.FormField, required: true
+  attr :label, :string, required: true, doc: "the row's label, the input's accessible name"
+  attr :placeholder, :string, default: nil
+
+  defp target_input(assigns) do
+    ~H"""
+    <input
+      type="text"
+      id={@field.id}
+      name={@field.name}
+      value={@field.value}
+      placeholder={@placeholder}
+      aria-label={@label}
+      class="hl-input hl-mono"
+    />
     """
   end
 end

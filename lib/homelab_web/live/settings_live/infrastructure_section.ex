@@ -2,7 +2,11 @@ defmodule HomelabWeb.SettingsLive.InfrastructureSection do
   @moduledoc """
   The Infrastructure section of Settings: the Docker connection, the cluster panel for
   the selected orchestrator (Swarm levers, or read-only Docker Engine daemon facts), the
-  orchestrator and reverse-proxy choices, and the storage roots.
+  orchestrator and reverse-proxy choices, the storage roots, and the orphan sweep with the
+  orphans it is tracking.
+
+  The storage roots and the Swarm levers are fields of `#settings-form`, saved from the
+  save bar. The orchestrator, reverse-proxy and sweep-mode choices save on click.
   """
   use HomelabWeb, :html
 
@@ -28,494 +32,439 @@ defmodule HomelabWeb.SettingsLive.InfrastructureSection do
   attr :daemon_facts, :any,
     doc: "`DaemonFacts.load/0`'s result; only loaded, and only read, without `swarm_mode?`"
 
+  attr :sweep_mode, :string, required: true
+  attr :orphans, :list, required: true
+
   def section(assigns) do
     ~H"""
-    <div class="p-4 space-y-5">
-      <div>
-        <h2 class="text-lg font-semibold text-base-content mb-4">Docker Connection</h2>
-        <div class="space-y-4 max-w-md">
-          <div>
-            <label class="block text-sm font-medium text-base-content/70 mb-1.5">Socket Path</label>
+    <div class="hl-settings">
+      <.form
+        for={%{}}
+        id="settings-form"
+        phx-change="settings_change"
+        phx-submit="save_settings"
+        class="hl-settings"
+      >
+        <.settings_group id="infra-docker-connection" title="Docker connection">
+          <.setting_row id="infra-socket-path" label="Socket path">
             <input
               type="text"
               value={@docker_socket_path}
               readonly
-              class="w-full rounded-lg bg-base-200 border-0 text-sm text-base-content/70 py-2.5 px-3 font-mono"
+              aria-label="Socket path"
+              class="hl-input hl-mono"
             />
-          </div>
-          <div>
-            <label class="block text-sm font-medium text-base-content/70 mb-1.5">
-              Connection Status
-            </label>
-            <%= case @docker_version_info do %>
-              <% {:ok, info} -> %>
-                <div class="rounded-lg border border-success/20 bg-success/5 p-4">
-                  <div class="flex items-center gap-2 text-success font-medium mb-2">
-                    <.icon name="hero-check-circle" class="size-5" />
-                    <span>Connected</span>
-                  </div>
-                  <p class="text-sm text-base-content/70">
-                    Version: {info["Version"] || info["ApiVersion"] || "—"}
-                  </p>
-                </div>
-              <% {:error, reason} -> %>
-                <div class="rounded-lg border border-error/20 bg-error/5 p-4">
-                  <div class="flex items-center gap-2 text-error font-medium">
-                    <.icon name="hero-x-mark" class="size-5" />
-                    <span>Disconnected</span>
-                  </div>
-                  <p class="text-sm text-base-content/70 mt-1">{inspect(reason)}</p>
-                </div>
-            <% end %>
-          </div>
-        </div>
-      </div>
+          </.setting_row>
+          <%= case @docker_version_info do %>
+            <% {:ok, info} -> %>
+              <.setting_row id="infra-connection" label="Connection">
+                <.pill id="infra-connection-state" tone="success">Connected</.pill>
+                <:note>{docker_version_note(info)}</:note>
+              </.setting_row>
+            <% {:error, reason} -> %>
+              <.setting_row id="infra-connection" label="Connection">
+                <.pill id="infra-connection-state" tone="error">Disconnected</.pill>
+                <:note><span class="hl-mono break-all">{inspect(reason)}</span></:note>
+              </.setting_row>
+          <% end %>
+        </.settings_group>
 
-      <hr class="border-base-content/[0.06]" />
+        {if @swarm_mode?, do: render_swarm_cluster(assigns), else: render_engine_daemon(assigns)}
 
-      {if @swarm_mode?, do: render_swarm_cluster(assigns), else: render_engine_daemon(assigns)}
-
-      <hr class="border-base-content/[0.06]" />
-
-      <div>
-        <h2 class="text-lg font-semibold text-base-content mb-2">Container Orchestrator</h2>
-        <p class="text-sm text-base-content/50 mb-4">
-          Controls how containers are managed and deployed.
-        </p>
-        <div class="space-y-2 max-w-md">
-          <button
-            :for={mod <- @orchestrators}
-            type="button"
-            phx-click="save_orchestrator"
-            phx-value-driver={mod.driver_id()}
-            class={[
-              "w-full text-left rounded-lg border p-4 transition-all cursor-pointer",
-              if(@selected_orchestrator == mod.driver_id(),
-                do: "border-primary bg-primary/5 ring-1 ring-primary/20",
-                else: "border-base-content/10 hover:border-base-content/20 bg-base-100"
-              )
-            ]}
+        <.settings_group id="infra-orchestration" title="Orchestration">
+          <.setting_row
+            id="infra-orchestrator"
+            label="Container orchestrator"
+            help={choice_help(@orchestrators)}
           >
-            <div class="flex items-center gap-3">
-              <div class={[
-                "w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0",
-                if(@selected_orchestrator == mod.driver_id(),
-                  do: "border-primary",
-                  else: "border-base-content/20"
-                )
-              ]}>
-                <div
-                  :if={@selected_orchestrator == mod.driver_id()}
-                  class="w-2 h-2 rounded-full bg-primary"
-                >
-                </div>
-              </div>
-              <div>
-                <p class="text-sm font-medium text-base-content">{mod.display_name()}</p>
-                <p class="text-xs text-base-content/50 mt-0.5">{mod.description()}</p>
-              </div>
-            </div>
-          </button>
-        </div>
-      </div>
-
-      <div>
-        <h2 class="text-lg font-semibold text-base-content mb-2">Reverse Proxy</h2>
-        <p class="text-sm text-base-content/50 mb-4">
-          Routes traffic to deployed apps via their domains on ports 80/443.
-        </p>
-        <div class="space-y-2 max-w-md">
-          <button
-            :for={mod <- @gateways}
-            type="button"
-            phx-click="save_gateway"
-            phx-value-driver={mod.driver_id()}
-            class={[
-              "w-full text-left rounded-lg border p-4 transition-all cursor-pointer",
-              if(@selected_gateway == mod.driver_id(),
-                do: "border-primary bg-primary/5 ring-1 ring-primary/20",
-                else: "border-base-content/10 hover:border-base-content/20 bg-base-100"
-              )
-            ]}
+            <.choices id="orchestrator-choices" label="Container orchestrator">
+              <:option
+                :for={mod <- @orchestrators}
+                id={"orchestrator-#{mod.driver_id()}"}
+                selected={@selected_orchestrator == mod.driver_id()}
+                phx-click="save_orchestrator"
+                phx-value-driver={mod.driver_id()}
+              >
+                {mod.display_name()}
+              </:option>
+            </.choices>
+          </.setting_row>
+          <.setting_row
+            id="infra-gateway"
+            label="Reverse proxy"
+            help={
+              "Routes traffic to deployed apps by domain on ports 80 and 443. " <>
+                choice_help(@gateways)
+            }
           >
-            <div class="flex items-center gap-3">
-              <div class={[
-                "w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0",
-                if(@selected_gateway == mod.driver_id(),
-                  do: "border-primary",
-                  else: "border-base-content/20"
-                )
-              ]}>
-                <div
-                  :if={@selected_gateway == mod.driver_id()}
-                  class="w-2 h-2 rounded-full bg-primary"
-                >
-                </div>
-              </div>
-              <div>
-                <p class="text-sm font-medium text-base-content">{mod.display_name()}</p>
-                <p class="text-xs text-base-content/50 mt-0.5">{mod.description()}</p>
-              </div>
-            </div>
-          </button>
-        </div>
-      </div>
+            <.choices id="gateway-choices" label="Reverse proxy">
+              <:option
+                :for={mod <- @gateways}
+                id={"gateway-#{mod.driver_id()}"}
+                selected={@selected_gateway == mod.driver_id()}
+                phx-click="save_gateway"
+                phx-value-driver={mod.driver_id()}
+              >
+                {mod.display_name()}
+              </:option>
+            </.choices>
+          </.setting_row>
+        </.settings_group>
 
-      <div>
-        <h2 class="text-lg font-semibold text-base-content mb-2">Storage roots</h2>
-        <p class="text-sm text-base-content/50 mb-4">
-          Where migration reads from and writes to. Set these to match your host's disk layout
-          <em>before</em>
-          importing an existing stack. (Also settable via the <code>HOMELAB_ADOPTION_ROOT</code>
-          / <code>HOMELAB_MANAGED_ROOT</code>
-          env vars; a value saved here wins.)
-        </p>
-        <.form
-          for={%{}}
-          id="storage-roots-form"
-          phx-submit="save_storage_roots"
-          class="space-y-4 max-w-md"
+        <.settings_group
+          id="storage-roots"
+          title="Storage roots"
+          description="Where migration reads from and writes to. Set them to match the host's disk layout before importing an existing stack."
         >
-          <div>
-            <label class="block text-sm font-medium text-base-content/70 mb-1.5">
-              Adoption root
-            </label>
+          <.setting_row
+            id="infra-adoption-root"
+            label="Adoption root"
+            help="Only bind mounts under this path can be imported. A value saved here wins over HOMELAB_ADOPTION_ROOT."
+          >
             <input
               type="text"
+              id="storage-adoption-root"
               name="storage[adoption_root]"
               value={@adoption_root}
               placeholder="/home/you/homelab"
-              class="w-full rounded-lg border border-base-content/15 bg-base-100 px-3 py-2 text-sm font-mono"
+              aria-label="Adoption root"
+              class="hl-input hl-mono"
             />
-            <p class="text-xs text-base-content/40 mt-1">
-              Only bind mounts under this path are discoverable for import.
-            </p>
-          </div>
-          <div>
-            <label class="block text-sm font-medium text-base-content/70 mb-1.5">
-              Managed root
-            </label>
+          </.setting_row>
+          <.setting_row
+            id="infra-managed-root"
+            label="Managed root"
+            help="Local disk with headroom, not a network mount. A value saved here wins over HOMELAB_MANAGED_ROOT."
+          >
             <input
               type="text"
+              id="storage-managed-root"
               name="storage[managed_root]"
               value={@managed_root}
               placeholder="/home/you/homelab-managed"
-              class="w-full rounded-lg border border-base-content/15 bg-base-100 px-3 py-2 text-sm font-mono"
+              aria-label="Managed root"
+              class="hl-input hl-mono"
             />
-            <p class="text-xs text-base-content/40 mt-1">
-              Local disk (with headroom) where plane-managed volumes physically live. Not a network mount.
-            </p>
-          </div>
-          <button
-            type="submit"
-            class="px-4 py-2 rounded-lg bg-primary text-primary-content text-sm font-semibold hover:bg-primary/90 cursor-pointer"
-          >
-            Save storage roots
-          </button>
-        </.form>
-      </div>
+          </.setting_row>
+        </.settings_group>
+      </.form>
+
+      <.settings_group id="infra-danger" title="Danger" danger>
+        <.setting_row
+          id="infra-sweep-mode"
+          label="Orphan sweep"
+          help="An orphan is a managed container with no deployment record. Sever only removes its public route and lists it below, never deleting it. Armed deletes it after the grace period; use it only when you trust every managed label. Paused does nothing, so severed routes are not re-enforced."
+        >
+          <.choices id="sweep-mode-choices" label="Orphan sweep">
+            <:option
+              id="sweep-mode-sever_only"
+              selected={@sweep_mode == "sever_only"}
+              phx-click="save_sweep_mode"
+              phx-value-mode="sever_only"
+            >
+              Sever only
+            </:option>
+            <:option
+              id="sweep-mode-armed"
+              selected={@sweep_mode == "armed"}
+              phx-click="save_sweep_mode"
+              phx-value-mode="armed"
+              data-confirm="Arm the orphan sweep? Managed containers without a deployment record will be PERMANENTLY REMOVED after the grace period."
+            >
+              Armed
+            </:option>
+            <:option
+              id="sweep-mode-paused"
+              selected={@sweep_mode == "paused"}
+              phx-click="save_sweep_mode"
+              phx-value-mode="paused"
+            >
+              Paused
+            </:option>
+          </.choices>
+        </.setting_row>
+
+        <.table_well :if={@orphans != []} id="orphans" rows={@orphans} row_id={&"orphan-#{&1.id}"}>
+          <:col :let={orphan} label="Name" mono>{orphan.name}</:col>
+          <:col :let={orphan} label="Container" mono>{String.slice(orphan.id, 0, 12)}</:col>
+          <:col :let={orphan} label="Space / App">
+            {orphan.tenant || "—"} / {orphan.app || "—"}
+          </:col>
+          <:col :let={orphan} label="Detected">
+            {Calendar.strftime(orphan.detected_at, "%Y-%m-%d %H:%M")}
+          </:col>
+          <:action :let={orphan}>
+            <button
+              type="button"
+              id={"remove-orphan-#{orphan.id}"}
+              phx-click="remove_orphan"
+              phx-value-id={orphan.id}
+              data-confirm={"Permanently remove container #{orphan.name}? This cannot be undone."}
+              class="hl-btn hl-btn-sm hl-btn-danger"
+            >
+              Remove now
+            </button>
+          </:action>
+        </.table_well>
+      </.settings_group>
     </div>
     """
   end
 
   defp render_swarm_cluster(assigns) do
     ~H"""
-    <div>
-      <h2 class="text-lg font-semibold text-base-content mb-2">Swarm cluster</h2>
-      <p class="text-sm text-base-content/50 mb-4">
-        Settings that apply to the whole cluster — every node and every service — rather than to
-        one deployment. They are stored by Swarm itself, not by this app.
-      </p>
-
+    <.settings_group
+      id="infra-swarm"
+      title="Swarm cluster"
+      description="Applies to every node and every service, not to one deployment. Stored by Swarm itself, not by this app."
+    >
       <%= case @swarm_state do %>
         <% {:ok, state} -> %>
-          <div class="space-y-5">
-            <%!-- What the cluster actually is right now --%>
-            <div class="rounded-lg border border-base-content/[0.06] p-4">
-              <h3 class="text-sm font-semibold text-base-content mb-3">Cluster facts</h3>
-              <dl class="grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-3 text-xs">
-                <div>
-                  <dt class="text-base-content/50">Nodes</dt>
-                  <dd class="font-medium text-base-content">{state.facts.nodes || "—"}</dd>
-                </div>
-                <div>
-                  <dt class="text-base-content/50">Managers</dt>
-                  <dd class="font-medium text-base-content">{state.facts.managers || "—"}</dd>
-                </div>
-                <div>
-                  <dt class="text-base-content/50">Workers</dt>
-                  <dd class="font-medium text-base-content">
-                    {worker_count(state.facts)}
-                  </dd>
-                </div>
-                <div>
-                  <dt class="text-base-content/50">This node</dt>
-                  <dd class="font-medium text-base-content">
-                    {if state.facts.is_manager, do: "Manager", else: "Worker"}
-                  </dd>
-                </div>
-                <div>
-                  <dt class="text-base-content/50">Docker version</dt>
-                  <dd class="font-medium text-base-content">
-                    {state.facts.server_version || "—"}
-                  </dd>
-                </div>
-                <div>
-                  <dt class="text-base-content/50">Cluster name</dt>
-                  <dd class="font-medium text-base-content">{state.facts.name || "—"}</dd>
-                </div>
-                <div>
-                  <dt class="text-base-content/50">Created</dt>
-                  <dd class="font-medium text-base-content">
-                    {format_timestamp(state.facts.created_at)}
-                  </dd>
-                </div>
-                <div>
-                  <dt class="text-base-content/50">Last changed</dt>
-                  <dd class="font-medium text-base-content">
-                    {format_timestamp(state.facts.updated_at)}
-                  </dd>
-                </div>
-                <div>
-                  <dt class="text-base-content/50">Spec version</dt>
-                  <dd class="font-medium text-base-content font-mono">
-                    {state.facts.version_index || "—"}
-                  </dd>
-                </div>
-                <div class="col-span-2 sm:col-span-3">
-                  <dt class="text-base-content/50">Swarm ID</dt>
-                  <dd class="font-mono text-base-content/70 break-all">
-                    {state.facts.swarm_id || "—"}
-                  </dd>
-                </div>
-              </dl>
-              <p
-                :if={state.facts.root_rotation_in_progress}
-                class="mt-3 text-xs text-warning"
-              >
-                A root CA rotation is in progress. Wait for it to finish before changing
-                certificate settings.
-              </p>
-            </div>
-
-            <%!-- The safe levers --%>
-            <div class="rounded-lg border border-base-content/[0.06] p-4">
-              <h3 class="text-sm font-semibold text-base-content mb-1">Safe to change</h3>
-              <p class="text-xs text-base-content/50 mb-4">
-                Each of these has a sane default, takes effect without restarting anything, and can
-                be set back if you don't like it.
-              </p>
-              <.form for={%{}} id="swarm-settings-form" phx-submit="save_swarm_settings">
-                <div class="space-y-5">
-                  <div :for={field <- @swarm_fields}>
-                    <label class="block text-sm font-medium text-base-content/80 mb-1">
-                      {field.label}
-                    </label>
-                    <p class="text-xs text-base-content/60 mb-1">{field.what}</p>
-                    <p class="text-xs text-base-content/40 mb-2">{field.tradeoff}</p>
-                    <div class="flex items-center gap-2 max-w-xs">
-                      <input
-                        type="number"
-                        name={"swarm[#{field.param}]"}
-                        value={Map.get(@swarm_values, field.param)}
-                        min={field.min}
-                        max={field.max}
-                        step="1"
-                        class={[
-                          "w-32 rounded-lg bg-base-200 border-0 text-sm text-base-content py-2 px-3 focus:ring-2 focus:ring-primary/50",
-                          Map.has_key?(@swarm_errors, field.key) && "ring-2 ring-error"
-                        ]}
-                      />
-                      <span class="text-xs text-base-content/50">{field.unit}</span>
-                    </div>
-                    <p class="text-xs text-base-content/40 mt-1">
-                      Docker's default: {field.default}
-                    </p>
-                    <p
-                      :if={Map.has_key?(@swarm_errors, field.key)}
-                      class="text-xs text-error mt-1"
-                    >
-                      {Map.get(@swarm_errors, field.key)}
-                    </p>
-                  </div>
-                  <button
-                    type="submit"
-                    class="px-4 py-2 rounded-lg bg-primary text-primary-content text-sm font-semibold hover:bg-primary/90 cursor-pointer"
-                  >
-                    Save cluster settings
-                  </button>
-                </div>
-              </.form>
-            </div>
-
-            <%!-- The levers we refuse to hand over, and why --%>
-            <div class="rounded-lg border border-warning/20 bg-warning/5 p-4">
-              <h3 class="text-sm font-semibold text-base-content mb-1">
-                Not editable here — and why
-              </h3>
-              <p class="text-xs text-base-content/60 mb-4">
-                These exist, and they are shown so you know what they are set to. Getting any of
-                them wrong can take the cluster down in a way a web form cannot help you undo, so
-                they are read-only on purpose.
-              </p>
-              <div class="space-y-3">
-                <div :for={locked <- state.locked} class="text-xs">
-                  <div class="flex items-baseline justify-between gap-3">
-                    <span class="font-semibold text-base-content">{locked.label}</span>
-                    <span class="font-mono text-base-content/70 shrink-0">{locked.value}</span>
-                  </div>
-                  <p class="text-base-content/50 mt-0.5">{locked.why}</p>
-                </div>
-              </div>
-            </div>
+          <.fact id="swarm-nodes" label="Nodes">{state.facts.nodes || "—"}</.fact>
+          <.fact id="swarm-managers" label="Managers">{state.facts.managers || "—"}</.fact>
+          <.fact id="swarm-workers" label="Workers">{worker_count(state.facts)}</.fact>
+          <.fact id="swarm-this-node" label="This node">
+            {if state.facts.is_manager, do: "Manager", else: "Worker"}
+          </.fact>
+          <.fact id="swarm-docker-version" label="Docker version">
+            {state.facts.server_version || "—"}
+          </.fact>
+          <.fact id="swarm-name" label="Cluster name">{state.facts.name || "—"}</.fact>
+          <.fact id="swarm-created" label="Created">
+            {format_timestamp(state.facts.created_at)}
+          </.fact>
+          <.fact id="swarm-updated" label="Last changed">
+            {format_timestamp(state.facts.updated_at)}
+          </.fact>
+          <.fact id="swarm-version-index" label="Spec version" mono>
+            {state.facts.version_index || "—"}
+          </.fact>
+          <.fact id="swarm-id" label="Swarm ID" mono>{state.facts.swarm_id || "—"}</.fact>
+          <div :if={state.facts.root_rotation_in_progress} class="border-t border-line px-6 py-4">
+            <.notice
+              id="swarm-root-rotation"
+              tone="warning"
+              title="A root CA rotation is in progress."
+            >
+              Wait for it to finish before changing certificate settings.
+            </.notice>
           </div>
         <% {:error, :not_in_swarm} -> %>
-          <div class="rounded-lg border border-warning/20 bg-warning/5 p-4 text-sm">
-            <p class="font-medium text-base-content mb-1">This node is not in a swarm.</p>
-            <p class="text-xs text-base-content/60">
-              Docker Swarm is selected as the orchestrator, but the daemon has not joined a swarm,
-              so there are no cluster settings to show. Run <code>docker swarm init</code>
+          <div class="px-6 py-4">
+            <.notice id="swarm-not-in-swarm" tone="warning" title="This node is not in a swarm.">
+              Docker Swarm is selected as the orchestrator, but the daemon has not joined a
+              swarm, so there are no cluster settings to show. Run
+              <code class="hl-mono">docker swarm init</code>
               on this host, or switch the orchestrator below to Docker Engine.
-            </p>
+            </.notice>
           </div>
         <% {:error, :not_a_manager} -> %>
-          <div class="rounded-lg border border-warning/20 bg-warning/5 p-4 text-sm">
-            <p class="font-medium text-base-content mb-1">This node is a worker.</p>
-            <p class="text-xs text-base-content/60">
-              Only manager nodes can read or change cluster settings. Open this page on a manager,
-              or promote this node.
-            </p>
+          <div class="px-6 py-4">
+            <.notice id="swarm-not-a-manager" tone="warning" title="This node is a worker.">
+              Only manager nodes can read or change cluster settings. Open this page on a
+              manager, or promote this node.
+            </.notice>
           </div>
         <% {:error, reason} -> %>
-          <div class="rounded-lg border border-error/20 bg-error/5 p-4 text-sm">
-            <p class="font-medium text-base-content mb-1">Could not read the cluster.</p>
-            <p class="text-xs text-base-content/60">{swarm_error_message(reason)}</p>
+          <div class="px-6 py-4">
+            <.notice id="swarm-error" tone="error" title="Could not read the cluster.">
+              {swarm_error_message(reason)}
+            </.notice>
           </div>
       <% end %>
-    </div>
+    </.settings_group>
+
+    <%= case @swarm_state do %>
+      <% {:ok, state} -> %>
+        <.settings_group
+          id="swarm-settings"
+          title="Cluster settings"
+          description="Each has a sane default, takes effect without restarting anything, and can be set back."
+        >
+          <.setting_row
+            :for={field <- @swarm_fields}
+            id={"swarm-field-#{field.param}"}
+            label={field.label}
+            help={"#{field.what} #{field.tradeoff}"}
+          >
+            <div class="hl-row">
+              <input
+                type="number"
+                id={"swarm-#{field.param}"}
+                name={"swarm[#{field.param}]"}
+                value={Map.get(@swarm_values, field.param)}
+                min={field.min}
+                max={field.max}
+                step="1"
+                aria-label={field.label}
+                aria-invalid={Map.has_key?(@swarm_errors, field.key) && "true"}
+                class="hl-input"
+              />
+              <span class="hl-subtle whitespace-nowrap">{field.unit}</span>
+            </div>
+            <:note>Docker's default: {field.default}</:note>
+            <:note :if={Map.has_key?(@swarm_errors, field.key)}>
+              <span id={"swarm-#{field.param}-error"} class="hl-ink-error">
+                {Map.get(@swarm_errors, field.key)}
+              </span>
+            </:note>
+          </.setting_row>
+        </.settings_group>
+
+        <.settings_group
+          id="swarm-locked"
+          title="Not editable here"
+          description="Shown so you know what they are set to. A wrong value can take the cluster down in a way a web form cannot undo, so they are read only."
+        >
+          <.setting_row
+            :for={{locked, index} <- Enum.with_index(state.locked)}
+            id={"swarm-locked-#{index}"}
+            label={locked.label}
+            help={locked.why}
+          >
+            <span class="hl-mono">{locked.value}</span>
+          </.setting_row>
+        </.settings_group>
+      <% _not_loaded -> %>
+    <% end %>
     """
   end
 
   defp render_engine_daemon(assigns) do
     ~H"""
-    <div>
-      <h2 class="text-lg font-semibold text-base-content mb-2">Docker Engine daemon</h2>
-      <p class="text-sm text-base-content/50 mb-4">
-        Standalone Docker Engine, so there is no cluster to configure. The daemon's own settings
-        are not changeable over the Docker API at all — they live in
-        <code>/etc/docker/daemon.json</code>
-        on the host and only take effect when the daemon restarts. Everything below is read-only
-        for that reason; there is nothing here we could honestly offer you a form for.
-      </p>
-
+    <.settings_group
+      id="infra-daemon"
+      title="Docker Engine daemon"
+      description="Read only. Set in /etc/docker/daemon.json on the host; applied when the daemon restarts."
+    >
       <%= case @daemon_facts do %>
         <% {:ok, facts} -> %>
-          <div class="space-y-5">
-            <div class="rounded-lg border border-base-content/[0.06] p-4">
-              <h3 class="text-sm font-semibold text-base-content mb-3">Daemon facts</h3>
-              <dl class="grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-3 text-xs">
-                <div>
-                  <dt class="text-base-content/50">Version</dt>
-                  <dd class="font-medium text-base-content">{facts.server_version || "—"}</dd>
-                </div>
-                <div>
-                  <dt class="text-base-content/50">Storage driver</dt>
-                  <dd class="font-medium text-base-content font-mono">
-                    {facts.storage_driver || "—"}
-                  </dd>
-                </div>
-                <div>
-                  <dt class="text-base-content/50">Logging driver</dt>
-                  <dd class="font-medium text-base-content font-mono">
-                    {facts.logging_driver || "—"}
-                  </dd>
-                </div>
-                <div>
-                  <dt class="text-base-content/50">Cgroup driver</dt>
-                  <dd class="font-medium text-base-content font-mono">
-                    {facts.cgroup_driver || "—"} (v{facts.cgroup_version || "?"})
-                  </dd>
-                </div>
-                <div>
-                  <dt class="text-base-content/50">CPUs</dt>
-                  <dd class="font-medium text-base-content">{facts.cpus || "—"}</dd>
-                </div>
-                <div>
-                  <dt class="text-base-content/50">Total memory</dt>
-                  <dd class="font-medium text-base-content">
-                    {DaemonFacts.format_memory(facts.memory_bytes)}
-                  </dd>
-                </div>
-                <div>
-                  <dt class="text-base-content/50">Containers</dt>
-                  <dd class="font-medium text-base-content">
-                    {facts.containers_running || 0} running / {facts.containers || 0} total
-                  </dd>
-                </div>
-                <div>
-                  <dt class="text-base-content/50">Images</dt>
-                  <dd class="font-medium text-base-content">{facts.images || 0}</dd>
-                </div>
-                <div>
-                  <dt class="text-base-content/50">Operating system</dt>
-                  <dd class="font-medium text-base-content">{facts.operating_system || "—"}</dd>
-                </div>
-                <div class="col-span-2 sm:col-span-3">
-                  <dt class="text-base-content/50">Docker root directory</dt>
-                  <dd class="font-mono text-base-content/70 break-all">
-                    {facts.docker_root_dir || "—"}
-                  </dd>
-                </div>
-              </dl>
-            </div>
+          <.fact id="daemon-version" label="Version">{facts.server_version || "—"}</.fact>
+          <.fact id="daemon-storage-driver" label="Storage driver" mono>
+            {facts.storage_driver || "—"}
+          </.fact>
+          <.fact id="daemon-logging-driver" label="Logging driver" mono>
+            {facts.logging_driver || "—"}
+          </.fact>
+          <.fact id="daemon-cgroup-driver" label="Cgroup driver" mono>
+            {facts.cgroup_driver || "—"} (v{facts.cgroup_version || "?"})
+          </.fact>
+          <.fact id="daemon-cpus" label="CPUs">{facts.cpus || "—"}</.fact>
+          <.fact id="daemon-memory" label="Total memory">
+            {DaemonFacts.format_memory(facts.memory_bytes)}
+          </.fact>
+          <.fact id="daemon-containers" label="Containers">
+            {facts.containers_running || 0} running / {facts.containers || 0} total
+          </.fact>
+          <.fact id="daemon-images" label="Images">{facts.images || 0}</.fact>
+          <.fact id="daemon-os" label="Operating system">{facts.operating_system || "—"}</.fact>
+          <.fact id="daemon-root-dir" label="Docker root directory" mono>
+            {facts.docker_root_dir || "—"}
+          </.fact>
 
-            <div class={[
-              "rounded-lg border p-4 text-xs",
-              if(facts.live_restore,
-                do: "border-success/20 bg-success/5",
-                else: "border-warning/20 bg-warning/5"
-              )
-            ]}>
-              <p class="text-sm font-semibold text-base-content mb-1">
-                Live restore: {if facts.live_restore, do: "on", else: "off"}
-              </p>
-              <p :if={facts.live_restore} class="text-base-content/60">
-                Containers keep running when the Docker daemon restarts — an upgrade or a daemon
-                crash will not take your services down with it.
-              </p>
-              <p :if={!facts.live_restore} class="text-base-content/60">
-                Every container on this host stops when the Docker daemon restarts, including for a
-                routine <code>apt upgrade</code>
-                of Docker itself. Turn it on by adding <code>{"{\"live-restore\": true}"}</code>
-                to <code>/etc/docker/daemon.json</code>
-                and restarting the daemon once. (Not settable from here — the API has no endpoint
-                for it.)
-              </p>
+          <div id="daemon-live-restore" class="hl-setting">
+            <div>
+              <div class="hl-setting-label">Live restore</div>
+              <div :if={facts.live_restore} class="hl-setting-help">
+                Containers keep running when the Docker daemon restarts, so an upgrade or a
+                daemon crash does not take your services down with it.
+              </div>
+              <div :if={!facts.live_restore} class="hl-setting-help">
+                Every container stops when the Docker daemon restarts, including for an apt
+                upgrade of Docker. Add <span class="hl-mono">{"{\"live-restore\": true}"}</span>
+                to /etc/docker/daemon.json and restart the daemon once. The Docker API cannot
+                set it.
+              </div>
             </div>
+            <div class="hl-setting-control">
+              <.pill
+                id="daemon-live-restore-state"
+                tone={if facts.live_restore, do: "success", else: "warning"}
+              >
+                {if facts.live_restore, do: "On", else: "Off"}
+              </.pill>
+            </div>
+          </div>
 
-            <div
-              :if={facts.warnings != []}
-              class="rounded-lg border border-warning/20 bg-warning/5 p-4"
-            >
-              <h3 class="text-sm font-semibold text-base-content mb-2">Daemon warnings</h3>
-              <p class="text-xs text-base-content/50 mb-2">
-                Reported by Docker itself. Usually about kernel features it wanted and did not find.
-              </p>
-              <ul class="list-disc list-inside space-y-1">
-                <li :for={warning <- facts.warnings} class="text-xs text-base-content/70">
-                  {warning}
-                </li>
+          <div :if={facts.warnings != []} id="daemon-warnings" class="hl-setting">
+            <div>
+              <div class="hl-setting-label">Daemon warnings</div>
+              <div class="hl-setting-help">
+                Reported by Docker itself, usually about kernel features it wanted and did not
+                find.
+              </div>
+              <ul class="mt-2 space-y-1">
+                <li :for={warning <- facts.warnings} class="hl-mono text-ink-muted">{warning}</li>
               </ul>
+            </div>
+            <div class="hl-setting-control">
+              <.pill id="daemon-warnings-count" tone="warning">
+                {length(facts.warnings)} {if length(facts.warnings) == 1,
+                  do: "warning",
+                  else: "warnings"}
+              </.pill>
             </div>
           </div>
         <% {:error, reason} -> %>
-          <div class="rounded-lg border border-error/20 bg-error/5 p-4 text-sm">
-            <p class="font-medium text-base-content mb-1">Could not read the daemon.</p>
-            <p class="text-xs text-base-content/60">{swarm_error_message(reason)}</p>
+          <div class="px-6 py-4">
+            <.notice id="daemon-error" tone="error" title="Could not read the daemon.">
+              {swarm_error_message(reason)}
+            </.notice>
           </div>
       <% end %>
+    </.settings_group>
+    """
+  end
+
+  # A read-only fact in a settings row: the label on the left, the value where a control
+  # would be.
+  attr :id, :string, required: true
+  attr :label, :string, required: true
+  attr :mono, :boolean, default: false
+  slot :inner_block, required: true
+
+  defp fact(assigns) do
+    ~H"""
+    <.setting_row id={@id} label={@label}>
+      <span class={["text-right break-all", @mono && "hl-mono"]}>{render_slot(@inner_block)}</span>
+    </.setting_row>
+    """
+  end
+
+  # One choice of several that saves on click: a row of buttons, the selected one filled.
+  attr :id, :string, required: true
+  attr :label, :string, required: true, doc: "accessible name of the group"
+
+  slot :option,
+    required: true,
+    validate_attrs: false,
+    doc: "one choice; takes `selected` (boolean) and any other button attribute"
+
+  defp choices(assigns) do
+    ~H"""
+    <div id={@id} class="hl-row" role="group" aria-label={@label}>
+      <button
+        :for={option <- @option}
+        type="button"
+        aria-pressed={to_string(option[:selected] == true)}
+        class={["hl-btn hl-btn-sm hl-btn-secondary", option[:selected] && "hl-primary"]}
+        {assigns_to_attributes(option, [:selected])}
+      >
+        {render_slot(option)}
+      </button>
     </div>
     """
+  end
+
+  # Each driver's name and what it does, so the help covers every option the row offers.
+  defp choice_help(drivers),
+    do: Enum.map_join(drivers, " ", &"#{&1.display_name()}: #{&1.description()}.")
+
+  defp docker_version_note(info) do
+    case info["Version"] || info["ApiVersion"] do
+      nil -> "Docker did not report a version"
+      version -> "Docker #{version}"
+    end
   end
 
   defp worker_count(%{nodes: nodes, managers: managers})
@@ -539,7 +488,7 @@ defmodule HomelabWeb.SettingsLive.InfrastructureSection do
 
   @doc """
   A sentence for a failed read or update of the swarm or daemon. Public because
-  `HomelabWeb.SettingsLive` words the flash for a refused `save_swarm_settings` with it.
+  `HomelabWeb.SettingsLive` words the flash for a refused swarm save with it.
   """
   def swarm_error_message({:docker_unavailable, reason}),
     do: "The Docker daemon could not be reached (#{inspect(reason)})."

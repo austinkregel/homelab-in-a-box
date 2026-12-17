@@ -16,129 +16,171 @@ defmodule HomelabWeb.SettingsLive.RegistrySection do
 
   def section(assigns) do
     ~H"""
-    <div class="p-4">
-      <div class="flex items-center justify-between mb-4">
+    <div class="hl-settings">
+      <div id="registry-requirements" class="hl-notice hl-warning" role="note">
+        <.icon name="hero-exclamation-triangle" class="hl-icon size-4" />
         <div>
-          <h2 class="text-lg font-semibold text-base-content">Self-hosted registry</h2>
-          <p class="text-sm text-base-content/50">
-            Push images your Swarm nodes pull locally, plus a Docker Hub pull-through cache.
+          <p>
+            Needs a wildcard TLS certificate for <code class="hl-mono">*.{Homelab.Config.base_domain()}</code>, issued with a DNS-01
+            credential from <.link
+              id="registry-dns-link"
+              navigate={~p"/settings?section=dns"}
+              class="text-primary-text underline"
+            >DNS &amp; Domains</.link>.
           </p>
+          <p>The pull-through mirror caches docker.io only, not GHCR, ECR or quay.</p>
         </div>
-        <span class={[
-          "text-xs font-semibold rounded-full px-3 py-1",
-          if(@registry_enabled?,
-            do: "bg-success/15 text-success",
-            else: "bg-base-content/10 text-base-content/50"
-          )
-        ]}>
-          {if(@registry_enabled?, do: "Running", else: "Disabled")}
-        </span>
       </div>
 
-      <div class="space-y-4">
-        <div class="rounded-lg border border-warning/20 bg-warning/5 p-4 text-xs text-base-content/70 space-y-1">
-          <p>
-            Requires a wildcard <code>*.{Homelab.Config.base_domain()}</code>
-            TLS cert, which needs a DNS-01 credential — see
-            <.link navigate={~p"/settings?section=dns"} class="link link-hover text-primary">
-              DNS &amp; Domains
-            </.link>
-            for the one in effect.
-          </p>
-          <p>The pull-through mirror caches <strong>docker.io only</strong> — not GHCR/ECR/quay.</p>
-        </div>
-
-        <div class="rounded-lg border border-base-content/[0.06] p-4">
-          <h3 class="text-sm font-semibold text-base-content mb-4">Credentials & options</h3>
-          <.form
-            for={%{}}
-            id="self-hosted-registry-form"
-            phx-submit="save_self_hosted_registry"
-            class="space-y-4"
+      <.form for={%{}} id="settings-form" phx-change="settings_change" phx-submit="save_settings">
+        <.settings_group id="registry-self-hosted" title="Self-hosted registry">
+          <.setting_row
+            id="registry-status"
+            label="Registry"
+            help={"Images are pushed to and pulled from #{@registry_host}."}
           >
-            <div>
-              <label class="block text-sm font-medium text-base-content/70 mb-1.5">Username</label>
-              <input
-                type="text"
-                name="registry[username]"
-                value={@registry_username}
-                placeholder="registry user"
-                class="w-full rounded-lg bg-base-200 border-0 text-sm text-base-content py-2.5 px-3 focus:ring-2 focus:ring-primary/50"
-              />
+            <div class="hl-row flex-nowrap justify-end">
+              <.pill :if={@registry_enabled?} id="registry-state" tone="success">Running</.pill>
+              <.pill :if={!@registry_enabled?} id="registry-state" tone="neutral">Disabled</.pill>
+              <button
+                :if={!@registry_enabled?}
+                id="registry-enable"
+                type="button"
+                phx-click="enable_registry"
+                class="hl-btn hl-btn-primary"
+              >
+                Enable &amp; provision
+              </button>
             </div>
-            <div>
-              <label class="block text-sm font-medium text-base-content/70 mb-1.5">Password</label>
-              <input
-                type="password"
-                name="registry[password]"
-                placeholder={if(@registry_password_set?, do: "••••••••", else: "set a password")}
-                class="w-full rounded-lg bg-base-200 border-0 text-sm text-base-content py-2.5 px-3 focus:ring-2 focus:ring-primary/50"
-              />
-            </div>
-            <div>
-              <label class="block text-sm font-medium text-base-content/70 mb-1.5">
-                Host IP (optional — for auto DNS records)
-              </label>
-              <input
-                type="text"
-                name="registry[host_ip]"
-                value={@registry_host_ip}
-                placeholder="203.0.113.10"
-                class="w-full rounded-lg bg-base-200 border-0 text-sm text-base-content py-2.5 px-3 focus:ring-2 focus:ring-primary/50"
-              />
-            </div>
-            <label class="flex items-center gap-2 text-sm text-base-content/70">
-              <input
-                type="checkbox"
-                name="registry[mirror_enabled]"
-                value="true"
-                checked={@registry_mirror_enabled?}
-                class="rounded"
-              /> Also run the docker.io pull-through mirror
-            </label>
-            <.button
-              type="submit"
-              label="Save"
-              class="px-4 py-2 rounded-lg bg-primary text-primary-content text-sm font-medium cursor-pointer"
+          </.setting_row>
+
+          <.setting_row label="Username">
+            <input
+              id="registry-username"
+              type="text"
+              name="registry[username]"
+              value={@registry_username}
+              placeholder="registry user"
+              aria-label="Username"
+              class="hl-input"
             />
-          </.form>
-        </div>
+          </.setting_row>
 
-        <div class="rounded-lg border border-base-content/[0.06] p-4 flex items-center gap-3">
-          <button
-            :if={!@registry_enabled?}
-            type="button"
-            phx-click="enable_registry"
-            class="px-4 py-2 rounded-lg bg-primary text-primary-content text-sm font-medium cursor-pointer"
+          <.setting_row label="Password">
+            <input
+              id="registry-password"
+              type="password"
+              name="registry[password]"
+              phx-update="ignore"
+              placeholder={if(@registry_password_set?, do: "••••••••", else: "set a password")}
+              aria-label="Password"
+              class="hl-input"
+            />
+          </.setting_row>
+
+          <.setting_row
+            label="Host IP"
+            help="Used to create the registry's DNS records. Leave it empty to create the A records yourself."
           >
-            Enable & provision
-          </button>
+            <input
+              id="registry-host-ip"
+              type="text"
+              name="registry[host_ip]"
+              value={@registry_host_ip}
+              placeholder="203.0.113.10"
+              aria-label="Host IP"
+              class="hl-input hl-mono"
+            />
+          </.setting_row>
+
+          <.setting_row
+            label="Run the docker.io pull-through mirror"
+            help={"Also serves #{@registry_mirror_host}. Every node opts in by hand; see Node setup."}
+          >
+            <.form_switch
+              id="registry-mirror-enabled"
+              name="registry[mirror_enabled]"
+              checked={@registry_mirror_enabled?}
+              label="Run the docker.io pull-through mirror"
+            />
+          </.setting_row>
+        </.settings_group>
+      </.form>
+
+      <.settings_group id="registry-node-setup" title="Node setup">
+        <.instruction_row id="registry-push-commands" label="Push from any machine">
+          <div class="hl-mono">docker login {@registry_host}</div>
+          <div class="hl-mono">docker tag myimage {@registry_host}/myimage:latest</div>
+          <div class="hl-mono">docker push {@registry_host}/myimage:latest</div>
+        </.instruction_row>
+        <.instruction_row id="registry-mirror-config" label="Use the mirror">
+          Add this to /etc/docker/daemon.json on each node, then restart Docker.
+          <div class="hl-mono">
+            {"{ \"registry-mirrors\": [\"https://#{@registry_mirror_host}\"] }"}
+          </div>
+        </.instruction_row>
+      </.settings_group>
+
+      <.settings_group :if={@registry_enabled?} id="registry-danger" title="Danger" danger>
+        <.setting_row
+          label="Disable the registry"
+          help="Stops the registry and the mirror. Data volumes are kept."
+        >
           <button
-            :if={@registry_enabled?}
+            id="registry-disable"
             type="button"
             phx-click="disable_registry"
-            class="px-4 py-2 rounded-lg bg-error/90 text-error-content text-sm font-medium cursor-pointer"
+            class="hl-btn hl-btn-danger"
           >
             Disable
           </button>
-        </div>
-
-        <div class="rounded-lg border border-base-content/[0.06] p-4 text-xs space-y-3">
-          <h3 class="text-sm font-semibold text-base-content">Node operator instructions</h3>
-          <div>
-            <p class="text-base-content/50 mb-1">Log in and push from any machine:</p>
-            <pre class="bg-base-300 rounded p-2 overflow-x-auto">{"docker login #{@registry_host}\ndocker tag myimage #{@registry_host}/myimage:latest\ndocker push #{@registry_host}/myimage:latest"}</pre>
-          </div>
-          <div>
-            <p class="text-base-content/50 mb-1">
-              To use the mirror, add to each node's <code>/etc/docker/daemon.json</code>
-              (then <code>systemctl restart docker</code>) — this step is manual per node:
-            </p>
-            <pre class="bg-base-300 rounded p-2 overflow-x-auto">{"{ \"registry-mirrors\": [\"https://#{@registry_mirror_host}\"] }"}</pre>
-          </div>
-        </div>
-      </div>
+        </.setting_row>
+      </.settings_group>
     </div>
+    """
+  end
+
+  # A row whose help is what the operator runs: the commands sit under the label, and the
+  # control column stays empty.
+  attr :id, :string, required: true
+  attr :label, :string, required: true
+  slot :inner_block, required: true
+
+  defp instruction_row(assigns) do
+    ~H"""
+    <div id={@id} class="hl-setting">
+      <div>
+        <div class="hl-setting-label">{@label}</div>
+        <div class="hl-setting-help">{render_slot(@inner_block)}</div>
+      </div>
+      <div class="hl-setting-control"></div>
+    </div>
+    """
+  end
+
+  # A switch that posts with the form, so the mirror choice is an unsaved change saved with
+  # the rest. The checkbox carries the value; the span beside it is what shows. An unchecked
+  # box posts nothing, which the save reads as off.
+  attr :id, :string, required: true
+  attr :name, :string, required: true
+  attr :checked, :boolean, required: true
+  attr :label, :string, required: true
+
+  defp form_switch(assigns) do
+    ~H"""
+    <label class="inline-flex cursor-pointer has-[:focus-visible]:outline-2">
+      <input
+        type="checkbox"
+        id={@id}
+        name={@name}
+        value="true"
+        role="switch"
+        checked={@checked}
+        aria-label={@label}
+        class="sr-only"
+      />
+      <span class="hl-switch" aria-checked={to_string(@checked)} aria-hidden="true"></span>
+    </label>
     """
   end
 end

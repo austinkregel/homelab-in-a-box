@@ -41,13 +41,13 @@ defmodule HomelabWeb.SettingsLiveTest do
 
     test "shows section navigation sidebar", %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/settings")
-      assert has_element?(view, "button", "General")
-      assert has_element?(view, "button", "Authentication")
-      assert has_element?(view, "button", "Infrastructure")
-      assert has_element?(view, "button", "DNS & Domains")
-      assert has_element?(view, "button", "Registries")
-      assert has_element?(view, "button", "Users")
-      assert has_element?(view, "button", "Danger Zone")
+      assert has_element?(view, "#settings-nav a", "General")
+      assert has_element?(view, "#settings-nav a", "Authentication")
+      assert has_element?(view, "#settings-nav a", "Infrastructure")
+      assert has_element?(view, "#settings-nav a", "DNS & Domains")
+      assert has_element?(view, "#settings-nav a", "Registries")
+      assert has_element?(view, "#settings-nav a", "Users")
+      refute has_element?(view, "#settings-nav a", "Danger Zone")
     end
 
     test "general section shows instance name and base domain", %{conn: conn} do
@@ -59,6 +59,15 @@ defmodule HomelabWeb.SettingsLiveTest do
 
   describe "adoption root" do
     alias Homelab.Deployments.AdoptionPolicy
+
+    setup do
+      on_exit(fn ->
+        Homelab.Settings.evict("adoption_root")
+        Application.delete_env(:homelab, :adoption_root)
+      end)
+
+      :ok
+    end
 
     # The adoption root is the ONE thing that decides whether discovery sees anything, and
     # it had no UI -- so a scan that matched nothing looked like "nothing to import" rather
@@ -72,10 +81,10 @@ defmodule HomelabWeb.SettingsLiveTest do
              "the default root should not match a real host path"
 
       {:ok, view, _html} = live(conn, ~p"/settings")
-      render_click(view, "switch_section", %{"section" => "import"})
+      render_click(view, "switch_section", %{"section" => "infrastructure"})
 
       view
-      |> form("#adoption-root-form", adoption: %{"root" => "/home/austin/.homelab"})
+      |> form("#settings-form", storage: %{"adoption_root" => "/home/austin/.homelab"})
       |> render_submit()
 
       assert AdoptionPolicy.adoption_root() == "/home/austin/.homelab"
@@ -84,15 +93,34 @@ defmodule HomelabWeb.SettingsLiveTest do
 
     test "a relative root is refused rather than silently matching nothing", %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/settings")
-      render_click(view, "switch_section", %{"section" => "import"})
+      render_click(view, "switch_section", %{"section" => "infrastructure"})
 
       html =
         view
-        |> form("#adoption-root-form", adoption: %{"root" => "~/.homelab"})
+        |> form("#settings-form", storage: %{"adoption_root" => "~/.homelab"})
         |> render_submit()
 
       assert html =~ "absolute host path"
       assert Homelab.Settings.get_cached("adoption_root") == nil
+    end
+
+    # Infrastructure's storage-roots save used to store any non-blank value, "~/x"
+    # included; both roots now share the absolute-path rule.
+    test "\"~/x\" is refused for both roots in one save", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/settings")
+      render_click(view, "switch_section", %{"section" => "infrastructure"})
+
+      html =
+        view
+        |> form("#settings-form", storage: %{"adoption_root" => "~/x", "managed_root" => "~/x"})
+        |> render_submit()
+
+      assert html =~ "The adoption root must be an absolute host path."
+      assert html =~ "The managed root must be an absolute host path."
+      assert Homelab.Settings.get_cached("adoption_root") == nil
+      assert Homelab.Settings.get_cached("managed_root") == nil
+      assert has_element?(view, "#settings-savebar", "Adoption root")
+      assert has_element?(view, "#settings-savebar", "Managed root")
     end
   end
 
@@ -102,23 +130,23 @@ defmodule HomelabWeb.SettingsLiveTest do
     setup do
       on_exit(fn ->
         Homelab.Settings.evict("managed_root")
+        Application.delete_env(:homelab, :managed_root)
         Application.delete_env(:homelab, :containerized)
       end)
 
       :ok
     end
 
-    # The managed root decides where adopted BYTES land. It had a form only under
-    # Infrastructure, two sections away from the import it governs, so a containerized
-    # install with nothing set had the daemon writing the operator's data to the HOST's
+    # The managed root decides where adopted BYTES land, so a containerized install with
+    # nothing set had the daemon writing the operator's data to the HOST's
     # /root/homelab-managed — a directory nobody chose.
-    test "the root can be set from the Import section, beside the adoption root",
+    test "the root can be set from Infrastructure, beside the adoption root",
          %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/settings")
-      render_click(view, "switch_section", %{"section" => "import"})
+      render_click(view, "switch_section", %{"section" => "infrastructure"})
 
       view
-      |> form("#managed-root-form", managed: %{"root" => "/mnt/tank/homelab-managed"})
+      |> form("#settings-form", storage: %{"managed_root" => "/mnt/tank/homelab-managed"})
       |> render_submit()
 
       assert PermanentHome.fetch_managed_root() == {:ok, "/mnt/tank/homelab-managed"}
@@ -127,15 +155,39 @@ defmodule HomelabWeb.SettingsLiveTest do
     test "a relative root is refused, with the same rule as the adoption root",
          %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/settings")
-      render_click(view, "switch_section", %{"section" => "import"})
+      render_click(view, "switch_section", %{"section" => "infrastructure"})
 
       html =
         view
-        |> form("#managed-root-form", managed: %{"root" => "~/homelab-managed"})
+        |> form("#settings-form", storage: %{"managed_root" => "~/homelab-managed"})
         |> render_submit()
 
       assert html =~ "absolute host path"
       assert Homelab.Settings.get_cached("managed_root") == nil
+    end
+
+    test "a refused root stays in the save bar while a valid one beside it saves",
+         %{conn: conn} do
+      on_exit(fn ->
+        Homelab.Settings.evict("adoption_root")
+        Application.delete_env(:homelab, :adoption_root)
+      end)
+
+      {:ok, view, _html} = live(conn, ~p"/settings")
+      render_click(view, "switch_section", %{"section" => "infrastructure"})
+
+      html =
+        view
+        |> form("#settings-form",
+          storage: %{"adoption_root" => "/srv/appdata", "managed_root" => "~/homelab-managed"}
+        )
+        |> render_submit()
+
+      assert html =~ "The managed root must be an absolute host path."
+      assert Homelab.Settings.get_cached("managed_root") == nil
+      assert Homelab.Settings.get("adoption_root") == "/srv/appdata"
+      assert has_element?(view, "#settings-savebar", "Managed root")
+      refute has_element?(view, "#settings-savebar", "Adoption root")
     end
 
     test "an unset root on a containerized install is called out, not pre-filled with a guess",
@@ -183,7 +235,7 @@ defmodule HomelabWeb.SettingsLiveTest do
       render_click(view, "switch_section", %{"section" => "authentication"})
 
       view
-      |> form("#oidc-form",
+      |> form("#settings-form",
         oidc: %{"issuer" => issuer, "client_id" => "homelab", "client_secret" => "s3cret"}
       )
       |> render_submit()
@@ -208,7 +260,7 @@ defmodule HomelabWeb.SettingsLiveTest do
 
       html =
         view
-        |> form("#oidc-form", oidc: %{"issuer" => issuer, "client_id" => "homelab"})
+        |> form("#settings-form", oidc: %{"issuer" => issuer, "client_id" => "homelab"})
         |> render_submit()
 
       assert html =~ "Could not reach"
@@ -227,7 +279,7 @@ defmodule HomelabWeb.SettingsLiveTest do
       render_click(view, "switch_section", %{"section" => "authentication"})
 
       view
-      |> form("#oidc-form",
+      |> form("#settings-form",
         oidc: %{"issuer" => issuer, "client_id" => "homelab", "client_secret" => ""}
       )
       |> render_submit()
@@ -251,15 +303,15 @@ defmodule HomelabWeb.SettingsLiveTest do
       {:ok, view, _html} = live(conn, ~p"/settings")
       html = render_click(view, "switch_section", %{"section" => "authentication"})
       assert html =~ "Authentication"
-      assert html =~ "OIDC Issuer"
+      assert has_element?(view, "#oidc-settings input[name='oidc[issuer]']")
     end
 
     test "switch to infrastructure section", %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/settings")
-      html = render_click(view, "switch_section", %{"section" => "infrastructure"})
-      assert html =~ "Docker Connection"
-      assert html =~ "Container Orchestrator"
-      assert html =~ "Reverse Proxy"
+      render_click(view, "switch_section", %{"section" => "infrastructure"})
+      assert has_element?(view, "#infra-docker-connection h2", "Docker connection")
+      assert has_element?(view, "#infra-orchestrator", "Container orchestrator")
+      assert has_element?(view, "#infra-gateway", "Reverse proxy")
     end
 
     test "switch to dns section", %{conn: conn} do
@@ -281,11 +333,13 @@ defmodule HomelabWeb.SettingsLiveTest do
       assert html =~ "Users"
     end
 
-    test "switch to danger zone section", %{conn: conn} do
+    test "the retired danger zone section falls to General, which holds Re-run Setup Wizard",
+         %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/settings")
       html = render_click(view, "switch_section", %{"section" => "danger_zone"})
-      assert html =~ "Danger Zone"
-      assert html =~ "Re-run Setup Wizard"
+      refute html =~ "Danger Zone"
+      assert has_element?(view, "#settings-form input[name='general[instance_name]']")
+      assert has_element?(view, "#settings-danger #rerun-setup-button")
     end
   end
 
@@ -295,7 +349,7 @@ defmodule HomelabWeb.SettingsLiveTest do
 
       html =
         view
-        |> form("#general-form", %{
+        |> form("#settings-form", %{
           "general" => %{
             "instance_name" => "Updated Lab",
             "base_domain" => "updated.test.local"
@@ -323,7 +377,7 @@ defmodule HomelabWeb.SettingsLiveTest do
 
       html =
         view
-        |> form("#self-hosted-registry-form", %{
+        |> form("#settings-form", %{
           "registry" => %{
             "username" => "bob",
             "password" => "s3cret",
@@ -363,8 +417,8 @@ defmodule HomelabWeb.SettingsLiveTest do
 
       html =
         view
-        |> form("#registry-ghcr-form", %{
-          "registry" => %{"registry" => "ghcr", "ghcr_token" => "ghp_testtoken"}
+        |> form("#settings-form", %{
+          "registry" => %{"ghcr_token" => "ghp_testtoken"}
         })
         |> render_submit()
 
@@ -377,9 +431,8 @@ defmodule HomelabWeb.SettingsLiveTest do
 
       html =
         view
-        |> form("#registry-ecr-form", %{
+        |> form("#settings-form", %{
           "registry" => %{
-            "registry" => "ecr",
             "ecr_access_key" => "AKIA123",
             "ecr_secret_key" => "secret123",
             "ecr_region" => "us-east-1"
@@ -396,8 +449,8 @@ defmodule HomelabWeb.SettingsLiveTest do
 
       html =
         view
-        |> form("#registry-dockerhub-form", %{
-          "registry" => %{"registry" => "docker_hub", "docker_hub_token" => "dckr_token"}
+        |> form("#settings-form", %{
+          "registry" => %{"docker_hub_token" => "dckr_token"}
         })
         |> render_submit()
 
@@ -430,13 +483,13 @@ defmodule HomelabWeb.SettingsLiveTest do
 
       html =
         view
-        |> form("#dns-settings-form", %{
+        |> form("#settings-form", %{
           "dns" => %{
             "registrar" => "",
             "public_dns_provider" => "",
             "internal_dns_provider" => "",
             "unifi_host" => "",
-            "pihole_url" => ""
+            "pihole_url" => "http://pihole.lan"
           }
         })
         |> render_submit()
@@ -526,7 +579,7 @@ defmodule HomelabWeb.SettingsLiveTest do
     test "an admin with OIDC configured clears setup and redirects to setup page",
          %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/settings")
-      render_click(view, "switch_section", %{"section" => "danger_zone"})
+      render_click(view, "switch_section", %{"section" => "general"})
       render_click(view, "rerun_setup", %{})
 
       assert_redirect(view, ~p"/setup")
@@ -539,7 +592,7 @@ defmodule HomelabWeb.SettingsLiveTest do
       Homelab.Settings.delete("oidc_client_id")
 
       {:ok, view, _html} = live(conn, ~p"/settings")
-      render_click(view, "switch_section", %{"section" => "danger_zone"})
+      render_click(view, "switch_section", %{"section" => "general"})
       render_click(view, "rerun_setup", %{})
 
       assert Homelab.Settings.setup_completed?(),
@@ -569,7 +622,7 @@ defmodule HomelabWeb.SettingsLiveTest do
 
     test "the button says what it actually does before it does it", %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/settings")
-      render_click(view, "switch_section", %{"section" => "danger_zone"})
+      render_click(view, "switch_section", %{"section" => "general"})
 
       assert has_element?(view, "#rerun-setup-button[data-confirm]")
     end
@@ -608,7 +661,7 @@ defmodule HomelabWeb.SettingsLiveTest do
 
     test "renders the sweep-mode control defaulting to sever-only", %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/settings")
-      html = render_click(view, "switch_section", %{"section" => "danger_zone"})
+      html = render_click(view, "switch_section", %{"section" => "infrastructure"})
 
       assert html =~ "Orphan sweep"
       assert html =~ "Sever only"
@@ -618,7 +671,7 @@ defmodule HomelabWeb.SettingsLiveTest do
 
     test "save_sweep_mode persists a valid mode", %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/settings")
-      render_click(view, "switch_section", %{"section" => "danger_zone"})
+      render_click(view, "switch_section", %{"section" => "infrastructure"})
 
       render_click(view, "save_sweep_mode", %{"mode" => "armed"})
       assert Homelab.Settings.get("reconciler_sweep_mode") == "armed"
@@ -626,7 +679,7 @@ defmodule HomelabWeb.SettingsLiveTest do
 
     test "save_sweep_mode rejects an invalid mode", %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/settings")
-      render_click(view, "switch_section", %{"section" => "danger_zone"})
+      render_click(view, "switch_section", %{"section" => "infrastructure"})
 
       html = render_click(view, "save_sweep_mode", %{"mode" => "nonsense"})
       assert html =~ "Unknown sweep mode"
@@ -635,9 +688,9 @@ defmodule HomelabWeb.SettingsLiveTest do
 
     test "renders an empty orphan panel when the reconciler is not running", %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/settings")
-      html = render_click(view, "switch_section", %{"section" => "danger_zone"})
+      render_click(view, "switch_section", %{"section" => "infrastructure"})
       # No orphan rows, no crash — list_orphans/0 returns [] when not running.
-      refute html =~ "Orphaned containers"
+      refute has_element?(view, "#orphans")
     end
   end
 
@@ -666,7 +719,7 @@ defmodule HomelabWeb.SettingsLiveTest do
       render_click(view, "switch_section", %{"section" => "infrastructure"})
 
       view
-      |> form("#storage-roots-form", %{
+      |> form("#settings-form", %{
         "storage" => %{"adoption_root" => "/srv/appdata", "managed_root" => "/mnt/tank/managed"}
       })
       |> render_submit()
@@ -743,7 +796,7 @@ defmodule HomelabWeb.SettingsLiveTest do
 
     test "choosing None actually stops the platform using that provider", %{view: view} do
       view
-      |> form("#dns-settings-form", %{"dns" => %{"public_dns_provider" => ""}})
+      |> form("#settings-form", %{"dns" => %{"public_dns_provider" => ""}})
       |> render_submit()
 
       assert Homelab.Settings.get("public_dns_provider") == nil
@@ -751,13 +804,13 @@ defmodule HomelabWeb.SettingsLiveTest do
 
     test "a provider that IS chosen is still stored, so clearing is not one-way", %{view: view} do
       view
-      |> form("#dns-settings-form", %{"dns" => %{"public_dns_provider" => ""}})
+      |> form("#settings-form", %{"dns" => %{"public_dns_provider" => ""}})
       |> render_submit()
 
       assert Homelab.Settings.get("public_dns_provider") == nil
 
       view
-      |> form("#dns-settings-form", %{"dns" => %{"public_dns_provider" => "cloudflare"}})
+      |> form("#settings-form", %{"dns" => %{"public_dns_provider" => "cloudflare"}})
       |> render_submit()
 
       assert Homelab.Settings.get("public_dns_provider") == "cloudflare"
@@ -766,10 +819,14 @@ defmodule HomelabWeb.SettingsLiveTest do
     test "a blank SECRET means unchanged, because the field never renders its value", %{
       view: view
     } do
-      view
-      |> form("#dns-settings-form", %{"dns" => %{"cloudflare_api_token" => ""}})
-      |> render_submit()
+      html =
+        view
+        |> form("#settings-form", %{
+          "dns" => %{"cloudflare_api_token" => "", "pihole_url" => "http://pihole.lan"}
+        })
+        |> render_submit()
 
+      assert html =~ "DNS settings saved"
       assert Homelab.Settings.get("cloudflare_api_token") == "tok-123"
     end
 
@@ -785,10 +842,12 @@ defmodule HomelabWeb.SettingsLiveTest do
       # namecheap silently took a sandboxed registrar to the production API.
       Homelab.Settings.set("namecheap_use_sandbox", "true")
 
-      view
-      |> form("#dns-settings-form", %{"dns" => %{"registrar" => "cloudflare"}})
-      |> render_submit()
+      html =
+        view
+        |> form("#settings-form", %{"dns" => %{"public_dns_provider" => ""}})
+        |> render_submit()
 
+      assert html =~ "DNS settings saved"
       assert Homelab.Settings.get("namecheap_use_sandbox") == "true"
     end
 
@@ -796,7 +855,7 @@ defmodule HomelabWeb.SettingsLiveTest do
       Homelab.Settings.set("namecheap_use_sandbox", "true")
 
       view
-      |> form("#dns-settings-form", %{"dns" => %{"registrar" => "namecheap"}})
+      |> form("#settings-form", %{"dns" => %{"registrar" => "namecheap"}})
       |> render_submit()
 
       assert Homelab.Settings.get("namecheap_use_sandbox") == "false"
@@ -815,7 +874,7 @@ defmodule HomelabWeb.SettingsLiveTest do
 
       html =
         view
-        |> form("#dns-settings-form", %{"dns" => %{"registrar" => "namecheap"}})
+        |> form("#settings-form", %{"dns" => %{"registrar" => "namecheap"}})
         |> render_change()
 
       assert html =~ "dns[namecheap_api_user]"
@@ -831,7 +890,7 @@ defmodule HomelabWeb.SettingsLiveTest do
 
       html =
         view
-        |> form("#dns-settings-form", %{
+        |> form("#settings-form", %{
           "dns" => %{
             "registrar" => "cloudflare",
             "public_dns_provider" => "cloudflare",
@@ -849,7 +908,7 @@ defmodule HomelabWeb.SettingsLiveTest do
 
       html =
         view
-        |> form("#dns-settings-form", %{
+        |> form("#settings-form", %{
           "dns" => %{
             "registrar" => "",
             "public_dns_provider" => "",
@@ -871,7 +930,7 @@ defmodule HomelabWeb.SettingsLiveTest do
 
       html =
         view
-        |> form("#dns-settings-form", %{
+        |> form("#settings-form", %{
           "dns" => %{
             "registrar" => "",
             "public_dns_provider" => "",
@@ -891,7 +950,7 @@ defmodule HomelabWeb.SettingsLiveTest do
 
       html =
         view
-        |> form("#dns-settings-form", %{
+        |> form("#settings-form", %{
           "dns" => %{
             "registrar" => "namecheap",
             "public_dns_provider" => "",
@@ -906,9 +965,10 @@ defmodule HomelabWeb.SettingsLiveTest do
 
   describe "handle_params with invalid section" do
     test "invalid section defaults to general", %{conn: conn} do
-      {:ok, _view, html} = live(conn, ~p"/settings?section=nonexistent")
+      {:ok, view, html} = live(conn, ~p"/settings?section=nonexistent")
       assert html =~ "General"
-      assert html =~ "Instance Name" or html =~ "Base Domain"
+      assert has_element?(view, "#settings-instance input[name='general[instance_name]']")
+      assert has_element?(view, "#settings-instance input[name='general[base_domain]']")
     end
 
     test "empty section defaults to general", %{conn: conn} do
@@ -924,12 +984,14 @@ defmodule HomelabWeb.SettingsLiveTest do
 
       html =
         view
-        |> form("#registry-ghcr-form", %{
-          "registry" => %{"registry" => "ghcr", "ghcr_token" => ""}
+        |> form("#settings-form", %{
+          "registry" => %{"ghcr_username" => "octocat", "ghcr_token" => ""}
         })
         |> render_submit()
 
       assert html =~ "Registry settings saved"
+      assert Homelab.Settings.get("ghcr_username") == "octocat"
+      assert Homelab.Settings.get("ghcr_token") == nil
     end
 
     test "saves GHCR with a token value", %{conn: conn} do
@@ -938,7 +1000,7 @@ defmodule HomelabWeb.SettingsLiveTest do
 
       html =
         view
-        |> form("#registry-ghcr-form", %{
+        |> form("#settings-form", %{
           "registry" => %{"ghcr_token" => "ghp_test_token_value"}
         })
         |> render_submit()
@@ -952,9 +1014,8 @@ defmodule HomelabWeb.SettingsLiveTest do
 
       html =
         view
-        |> form("#registry-ecr-form", %{
+        |> form("#settings-form", %{
           "registry" => %{
-            "registry" => "ecr",
             "ecr_access_key" => "AKIA_PARTIAL",
             "ecr_secret_key" => "",
             "ecr_region" => "eu-west-1"
@@ -1035,7 +1096,7 @@ defmodule HomelabWeb.SettingsLiveTest do
       assert html =~ "preserve"
 
       html = render_click(view, "preview_plan", %{})
-      assert html =~ "Phase 1"
+      assert has_element?(view, "#import-plan-steps td", "1 · Copy, stack stays up")
       assert html =~ "backup_verify"
       assert html =~ "adopt_container"
     end
@@ -1194,7 +1255,8 @@ defmodule HomelabWeb.SettingsLiveTest do
       assert html =~ "#{deployment.id}"
       assert html =~ "retry"
       # And it is NOT pre-selected: applying a retry must be a decision, not the default.
-      refute html =~ ~s(phx-value-name="homelab-postgres" class="mt-1 rounded" checked)
+      assert has_element?(view, "#import-service-homelab-postgres[aria-checked='false']")
+      refute has_element?(view, "#import-service-homelab-postgres[aria-checked='true']")
     end
 
     test "a service with no deployment stays an ordinary candidate", %{conn: conn} do
@@ -1380,7 +1442,7 @@ defmodule HomelabWeb.SettingsLiveTest do
 
       html =
         view
-        |> form("#swarm-settings-form", %{
+        |> form("#settings-form", %{
           "swarm" => %{
             "task_history_retention_limit" => "25",
             "dispatcher_heartbeat_seconds" => "10",
@@ -1413,7 +1475,7 @@ defmodule HomelabWeb.SettingsLiveTest do
 
       html =
         view
-        |> form("#swarm-settings-form", %{
+        |> form("#settings-form", %{
           "swarm" => %{
             "task_history_retention_limit" => "999999",
             "dispatcher_heartbeat_seconds" => "10",
@@ -1445,7 +1507,7 @@ defmodule HomelabWeb.SettingsLiveTest do
 
       assert html =~ "This node is not in a swarm"
       assert html =~ "docker swarm init"
-      refute has_element?(view, "#swarm-settings-form")
+      refute has_element?(view, "#swarm-settings")
     end
 
     test "says the node is a worker when it cannot read the cluster spec", %{conn: conn} do
@@ -1466,7 +1528,7 @@ defmodule HomelabWeb.SettingsLiveTest do
       html = render_click(view, "switch_section", %{"section" => "infrastructure"})
 
       assert html =~ "This node is a worker"
-      refute has_element?(view, "#swarm-settings-form")
+      refute has_element?(view, "#swarm-settings")
     end
   end
 
@@ -1522,8 +1584,8 @@ defmodule HomelabWeb.SettingsLiveTest do
 
       # Honesty: no fabricated editable settings, and it says where the real ones live.
       assert html =~ "daemon.json"
-      assert html =~ "Live restore: off"
-      refute has_element?(view, "#swarm-settings-form")
+      assert has_element?(view, "#daemon-live-restore-state", "Off")
+      refute has_element?(view, "#swarm-settings")
       refute html =~ "Swarm cluster"
     end
 
@@ -1639,7 +1701,7 @@ defmodule HomelabWeb.SettingsLiveTest do
       render_click(view, "switch_section", %{"section" => "backups"})
 
       view
-      |> form("#backup-target-form", %{
+      |> form("#settings-form", %{
         "target" => %{"root" => "/media/backups", "compression" => "none"}
       })
       |> render_submit()
@@ -1647,7 +1709,7 @@ defmodule HomelabWeb.SettingsLiveTest do
       assert {:ok, LocalDisk, %{root: "/media/backups"}} = TargetConfig.resolve()
       assert TargetConfig.compression() == :none
       assert has_element?(view, "#backup-target-status", "Local disk")
-      assert has_element?(view, "#backup-target-form input[value='/media/backups']")
+      assert has_element?(view, "#settings-form input[value='/media/backups']")
     end
 
     test "saving an S3 destination configures it, secret included", %{conn: conn} do
@@ -1656,7 +1718,7 @@ defmodule HomelabWeb.SettingsLiveTest do
       render_click(view, "select_backup_target_kind", %{"kind" => "s3"})
 
       view
-      |> form("#backup-target-form", %{
+      |> form("#settings-form", %{
         "target" => %{
           "s3_endpoint" => "https://s3.example.test",
           "s3_bucket" => "homelab",

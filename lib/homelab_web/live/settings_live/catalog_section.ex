@@ -1,6 +1,7 @@
 defmodule HomelabWeb.SettingsLive.CatalogSection do
   @moduledoc """
-  The Catalog section of Settings: which catalog sources appear in the Workbench.
+  The Catalog section of Settings: which catalog sources appear in the Workbench. Each
+  switch saves as soon as it is flipped.
   """
   use HomelabWeb, :html
 
@@ -8,31 +9,35 @@ defmodule HomelabWeb.SettingsLive.CatalogSection do
   attr :enabled_catalogs, :list, required: true, doc: "ids of the enabled sources"
 
   def section(assigns) do
+    assigns =
+      assign(
+        assigns,
+        :enabled_count,
+        Enum.count(assigns.all_catalogs, &(&1.id in assigns.enabled_catalogs))
+      )
+
     ~H"""
-    <div class="p-4">
-      <h2 class="text-lg font-semibold text-base-content mb-1">Catalog</h2>
-      <p class="text-xs text-base-content/60 mb-4">
-        Choose which catalog sources appear in the Workbench. Nothing is forced on you —
-        enable only what you want. It's your server.
-      </p>
-      <div class="space-y-3">
-        <label
+    <div class="hl-settings">
+      <.settings_group
+        id="catalog-sources"
+        title="Catalog sources"
+        description={"Enabled sources appear in the Workbench · #{@enabled_count} of #{length(@all_catalogs)} enabled"}
+      >
+        <.setting_row
           :for={catalog <- @all_catalogs}
-          class="flex items-start gap-3 rounded-lg border border-base-content/[0.08] p-3 cursor-pointer"
+          id={"catalog-source-#{catalog.id}"}
+          label={catalog.name}
+          help={catalog.description}
         >
-          <input
-            type="checkbox"
+          <.switch
+            id={"catalog-toggle-#{catalog.id}"}
             checked={catalog.id in @enabled_catalogs}
+            label={catalog.name}
             phx-click="toggle_catalog"
             phx-value-id={catalog.id}
-            class="mt-1"
           />
-          <span class="text-xs">
-            <span class="font-semibold text-base-content">{catalog.name}</span>
-            <span class="block text-base-content/60">{catalog.description}</span>
-          </span>
-        </label>
-      </div>
+        </.setting_row>
+      </.settings_group>
     </div>
     """
   end
