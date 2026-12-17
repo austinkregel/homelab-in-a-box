@@ -705,7 +705,7 @@ defmodule Homelab.Deployments do
 
   ## The pre-flight is the point
 
-  `SpecBuilder.build/1` is run synchronously against the app and every companion
+  `SpecBuilder.build/2` is run synchronously against the app and every companion
   BEFORE anything is created or planned. Without it the saga swallows the single most
   common deploy error: `deploy_now/1` returns `{:error, {:missing_required_env, [...]}}`
   in-request and the wizard flashes it, whereas an unchecked saga would create the row,
@@ -713,8 +713,11 @@ defmodule Homelab.Deployments do
   whole thing back seconds later in the background. A silently-reverted success is
   worse than a loud failure.
 
-  It costs nothing: `SpecBuilder.build/1` is a pure read over rows already loaded, and
-  `DeployContainer` rebuilds the spec anyway.
+  Inside the transaction it is a pure read over rows already loaded, and `DeployContainer`
+  rebuilds the spec anyway. The one outside answer a spec needs, whether ACME is ready
+  (`Infrastructure.acme_ready?/0`, which looks the base domain up in public DNS), is asked
+  once before the transaction opens and passed in as `acme_ready?:`, so no transaction or
+  connection is held open across a DNS lookup.
 
   ## Why the enqueue is outside the transaction
 
@@ -729,6 +732,8 @@ defmodule Homelab.Deployments do
   system converges; it does not lose the deploy.
   """
   def create_and_deploy_release(attrs, companions \\ []) when is_list(companions) do
+    acme_ready? = Homelab.Infrastructure.acme_ready?()
+
     Repo.transaction(fn ->
       with {:ok, deployment} <- insert_deployment(attrs),
            deployment = get_deployment!(deployment.id),
@@ -738,7 +743,7 @@ defmodule Homelab.Deployments do
            # as the donors this release will bring up, which is what lets the netns
            # liveness check be skipped for exactly those.
            all_companions = companion_set(deployment, companions),
-           :ok <- preflight_specs([deployment | all_companions], all_companions),
+           :ok <- preflight_specs([deployment | all_companions], all_companions, acme_ready?),
            {:ok, release} <- plan_deploy_release(deployment, companions, []) do
         %{deployment: deployment, release: release}
       else
@@ -775,11 +780,11 @@ defmodule Homelab.Deployments do
   # And it costs no other coverage — `SpecBuilder.build/1` validates required env BEFORE
   # it resolves the donor, so everything the pre-flight exists for has already run by
   # the time this error can be returned.
-  defp preflight_specs(deployments, companions) do
+  defp preflight_specs(deployments, companions, acme_ready?) do
     deployable = MapSet.new(companions, & &1.id)
 
     Enum.reduce_while(deployments, :ok, fn deployment, :ok ->
-      case SpecBuilder.build(with_associations(deployment)) do
+      case SpecBuilder.build(with_associations(deployment), acme_ready?: acme_ready?) do
         {:ok, _spec} ->
           {:cont, :ok}
 
