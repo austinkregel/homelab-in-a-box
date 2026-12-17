@@ -83,7 +83,7 @@ defmodule Homelab.Deployments.ReleaseSteps.DeployContainer do
         {:error, reason} ->
           mark_failed(deployment, reason)
 
-          case restore_status_if_running(deployment, previous, reason) do
+          case restore_after_failure(deployment, previous, reason) do
             :ok ->
               {:error, {:deploy_failed, deployment.id, reason}}
 
@@ -136,7 +136,7 @@ defmodule Homelab.Deployments.ReleaseSteps.DeployContainer do
   # Only for a deployment with no container. One that has a container keeps naming it:
   # every failure here happens before the orchestrator replaces anything (a spec that
   # will not build, an image that will not pull), or else inside a replace, which brings
-  # the old container back before it returns (see `restore_status_if_running/3`). The
+  # the old container back before it returns (see `restore_status_if_running/2`). The
   # failure itself is on the release, the Activity log and the rollback notification.
   defp mark_failed(%{external_id: nil} = deployment, reason) do
     _ = Deployments.update_status(deployment, :failed, error: inspect(reason))
@@ -154,14 +154,8 @@ defmodule Homelab.Deployments.ReleaseSteps.DeployContainer do
   # otherwise, and the ingress invariant, which follows the row, would keep its route cut.
   #
   # Only once the orchestrator reports the previous container running. One it could not
-  # bring back keeps whatever the listener wrote, which is then true. When the deploy's
-  # own failure already says so, that answer stands: on Swarm, a service whose restart
-  # policy has given up on the previous version has no task left to report, and reads
-  # as running.
-  defp restore_status_if_running(_deployment, _previous, {:previous_not_restored, _, _, _}),
-    do: :ok
-
-  defp restore_status_if_running(deployment, %{"previous_external_id" => id} = previous, _reason)
+  # bring back keeps whatever the listener wrote, which is then true.
+  defp restore_status_if_running(deployment, %{"previous_external_id" => id} = previous)
        when is_binary(id) do
     case orchestrator().get_service(id) do
       {:ok, %{state: :running}} ->
@@ -184,7 +178,16 @@ defmodule Homelab.Deployments.ReleaseSteps.DeployContainer do
     end
   end
 
-  defp restore_status_if_running(_deployment, _previous, _reason), do: :ok
+  defp restore_status_if_running(_deployment, _previous), do: :ok
+
+  # When the deploy's own failure says the previous container did not come back, that
+  # answer stands and nothing is restored. On Swarm, a service whose restart policy has
+  # given up on the previous version has no task left to report, and reads as running.
+  defp restore_after_failure(_deployment, _previous, {:previous_not_restored, _, _, _}),
+    do: :ok
+
+  defp restore_after_failure(deployment, previous, _reason),
+    do: restore_status_if_running(deployment, previous)
 
   @doc """
   Gives the deployment back the container it had before this step ran.
