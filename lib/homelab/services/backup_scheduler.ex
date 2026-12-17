@@ -6,7 +6,8 @@ defmodule Homelab.Services.BackupScheduler do
   The scheduler is what knows a run ended without recording an outcome. A run tells it
   when it has started its job. A run that started its job and exits abnormally is failed
   here with its exit reason, or, when it had already recorded its outcome and crashed
-  announcing it, reported on the activity feed. A run that exits abnormally before
+  announcing it, or its job was deleted (with its deployment), reported on the activity
+  feed. A run that exits abnormally before
   starting its job is reported on the feed and its job left alone. A run that was
   in flight when the scheduler (and with it every run, see
   `Homelab.Services.BackupSupervisor`) went down is failed when the scheduler starts
@@ -84,7 +85,7 @@ defmodule Homelab.Services.BackupScheduler do
     runs =
       Enum.reduce(due_jobs, state.runs, fn job, runs ->
         task = dispatch(job, self())
-        Map.put(runs, task.ref, %{job_id: job.id, pid: task.pid, started?: false})
+        Map.put(runs, task.ref, %{job: job, pid: task.pid, started?: false})
       end)
 
     Process.send_after(self(), :check_schedules, state.interval)
@@ -122,15 +123,15 @@ defmodule Homelab.Services.BackupScheduler do
     {run, runs} = Map.pop(state.runs, ref)
 
     if run.started? do
-      case Backups.fail_abandoned_run(run.job_id, reason) do
+      case Backups.fail_abandoned_run(run.job.id, reason) do
         {:ok, _job} ->
-          Logger.error("Backup job #{run.job_id} stopped before it finished: #{inspect(reason)}")
+          Logger.error("Backup job #{run.job.id} stopped before it finished: #{inspect(reason)}")
 
         {:error, :not_running} ->
-          :ok = Backups.report_run_crash(run.job_id, :after_outcome, reason)
+          :ok = Backups.report_run_crash(run.job, :started, reason)
       end
     else
-      :ok = Backups.report_run_crash(run.job_id, :before_start, reason)
+      :ok = Backups.report_run_crash(run.job, :before_start, reason)
     end
 
     {:noreply, %{state | runs: runs}}
