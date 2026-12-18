@@ -1866,6 +1866,11 @@ defmodule HomelabWeb.SettingsLive do
       "Nothing was redeployed, for the same reason. Retry once Docker has stopped them."
   end
 
+  defp reclaim_error({:redeploy_refused, reason}) do
+    "its re-deploy would be refused (#{inspect(reason)}). Nothing was removed: its Swarm " <>
+      "service is still running it. Reclaim it again once the cause is fixed."
+  end
+
   defp reclaim_error({:redeploy_failed, reason}) do
     "the Swarm service was removed, but its re-deploy could not be planned " <>
       "(#{inspect(reason)}). " <>

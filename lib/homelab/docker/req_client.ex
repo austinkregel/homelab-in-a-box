@@ -55,9 +55,12 @@ defmodule Homelab.Docker.ReqClient do
     request(:post, path, opts)
   end
 
+  # The daemon answers a pull with 200 as soon as it starts, so a pull that fails after
+  # that is reported only as an `"error"` event in the stream. Every stream is decoded
+  # for one, whether or not the caller wants the events.
   @impl true
   def post_stream(path, opts \\ []) do
-    {on_event, opts} = Keyword.pop(opts, :on_event)
+    {on_event, opts} = Keyword.pop(opts, :on_event, fn _event -> :ok end)
 
     with {:ok, url} <- versioned_url(path) do
       req_opts =
@@ -71,9 +74,6 @@ defmodule Homelab.Docker.ReqClient do
 
   defp send_stream(req_opts, on_event) do
     case Req.request(req_opts) do
-      {:ok, %Req.Response{status: status} = resp} when status in 200..299 and on_event == nil ->
-        drain_stream(resp)
-
       {:ok, %Req.Response{status: status} = resp} when status in 200..299 ->
         drain_json_stream(resp, "", on_event, :pull_failed)
 
@@ -87,32 +87,6 @@ defmodule Homelab.Docker.ReqClient do
         {:error, {:connection_error, reason}}
     end
   end
-
-  defp drain_stream(%Req.Response{} = resp) do
-    receive_loop(resp)
-  end
-
-  defp receive_loop(resp) do
-    receive do
-      message ->
-        case Req.parse_message(resp, message) do
-          {:ok, chunks} ->
-            process_chunks(chunks, resp)
-
-          :unknown ->
-            receive_loop(resp)
-        end
-    after
-      600_000 ->
-        {:error, :pull_timeout}
-    end
-  end
-
-  defp process_chunks([], resp), do: receive_loop(resp)
-  defp process_chunks([:done | _rest], _resp), do: :ok
-  defp process_chunks([{:error, reason} | _rest], _resp), do: {:error, reason}
-  defp process_chunks([{:data, _} | rest], resp), do: process_chunks(rest, resp)
-  defp process_chunks([{:trailers, _} | rest], resp), do: process_chunks(rest, resp)
 
   @impl true
   def build(query, context, on_event) when is_binary(context) and is_function(on_event, 1) do

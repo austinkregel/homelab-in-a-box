@@ -825,9 +825,6 @@ defmodule Homelab.Orchestrators.DockerSwarm do
     end
   end
 
-  @impl true
-  def update(service_id, spec), do: post_spec(service_id, spec, registry_auth_opts(spec.image))
-
   defp post_spec(service_id, spec, auth) do
     with :ok <- preflight_entrypoint(spec),
          {:ok, existing} <- read_service(service_id) do
@@ -1278,8 +1275,7 @@ defmodule Homelab.Orchestrators.DockerSwarm do
   # `rollback` is safe only because every update this driver posts waits for Swarm's
   # verdict (`await_update/2`) and fails on `rollback_completed`: a converge, a restart,
   # a publish and an unpublish. Without that wait, the previous version would come back
-  # healthy and the caller would take it for the change it asked for. `update/2` alone
-  # returns once Swarm accepts the update; nothing in the app calls it.
+  # healthy and the caller would take it for the change it asked for.
   #
   # Monitor is left at Swarm's default (5s); see `await_update/2` for what it counts.
   defp build_update_config do

@@ -436,11 +436,23 @@ defmodule Homelab.Bootstrap do
   end
 
   defp create_postgres(password) do
-    Logger.info("Bootstrap: pulling #{@postgres_image}...")
+    with :ok <- pull(@postgres_image, @postgres_image_repo, @postgres_image_tag) do
+      create_postgres_container(password)
+    end
+  end
 
-    _ =
-      Client.post("/images/create?fromImage=#{@postgres_image_repo}&tag=#{@postgres_image_tag}")
+  # The pull is a progress stream that can fail after the daemon has answered 200, so it
+  # goes through `post_stream/2`, which reads the stream for that failure.
+  defp pull(image, repo, tag) do
+    Logger.info("Bootstrap: pulling #{image}...")
 
+    case Client.post_stream("/images/create?fromImage=#{repo}&tag=#{tag}") do
+      :ok -> :ok
+      {:error, reason} -> {:error, {:pull_failed, image, reason}}
+    end
+  end
+
+  defp create_postgres_container(password) do
     Logger.info("Bootstrap: creating Postgres container")
 
     body = %{
@@ -544,16 +556,15 @@ defmodule Homelab.Bootstrap do
     end
   end
 
+  # Pull explicitly: the app DB runs a different image, so this one is not guaranteed to
+  # be present from create_postgres/1.
   defp create_oban_postgres(password) do
-    # Pull explicitly: the app DB now runs a different image, so this one is no
-    # longer guaranteed to be present from create_postgres/1.
-    Logger.info("Bootstrap: pulling #{@oban_postgres_image}...")
+    with :ok <- pull(@oban_postgres_image, @oban_postgres_image_repo, @oban_postgres_image_tag) do
+      create_oban_postgres_container(password)
+    end
+  end
 
-    _ =
-      Client.post(
-        "/images/create?fromImage=#{@oban_postgres_image_repo}&tag=#{@oban_postgres_image_tag}"
-      )
-
+  defp create_oban_postgres_container(password) do
     Logger.info("Bootstrap: creating Oban Postgres container")
 
     body = %{

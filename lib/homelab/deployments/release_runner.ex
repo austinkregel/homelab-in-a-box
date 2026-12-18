@@ -11,7 +11,9 @@ defmodule Homelab.Deployments.ReleaseRunner do
 
   On a step failure it flips the release to `:rolling_back` and walks the completed
   steps in **descending** position, compensating each, then settles at `:rolled_back`
-  (or `:rollback_failed`). A skipped step never enters that walk.
+  (or `:rollback_failed`). A skipped step never enters that walk. A compensation that
+  fails is recorded on its step as `:compensation_failed` and ends the walk there; a
+  rollback resumed with one on record settles `:rollback_failed` with its reason.
 
   Durability / crash-resume:
 
@@ -1143,6 +1145,12 @@ defmodule Homelab.Deployments.ReleaseRunner do
   # `settled?` is asked before each step; once it answers true the walk ends there with
   # `:settled`, leaving the rest as they are.
   #
+  # The walk ends at the first compensation that fails, and so does a walk resumed after
+  # one: a step already `:compensation_failed` is that failure, recorded by an earlier
+  # runner that lost its lease or died before it settled the release. The resumed walk
+  # ends on it as the earlier one did, with the reason recorded on the step, and
+  # compensates nothing below it.
+  #
   # A walk stopped because its lease could not be held is killed inside a compensation,
   # which leaves that step `:compensating` with nothing left to move it on: the release
   # settles and is never resumed, so `reclaim_running_steps/2` never sees it either. It is
@@ -1153,6 +1161,13 @@ defmodule Homelab.Deployments.ReleaseRunner do
   # runner that has lost it compensates no further step and records nothing, and the walk
   # ends `{:lease_lost, holder, moment}`.
   defp compensation_walk(release, owner, ctx, settled?) do
+    case failed_compensation(release) do
+      %{reason_message: reason} -> {:error, reason}
+      nil -> walk_completed_steps(release, owner, ctx, settled?)
+    end
+  end
+
+  defp walk_completed_steps(release, owner, ctx, settled?) do
     walk = fn ->
       compensate_all(Releases.completed_steps_desc(release), ctx, owner, settled?)
     end
@@ -1164,11 +1179,20 @@ defmodule Homelab.Deployments.ReleaseRunner do
     end
   end
 
+  # The highest-positioned, which is the one the walk reached first.
+  defp failed_compensation(release) do
+    release
+    |> Repo.preload(:steps)
+    |> Map.fetch!(:steps)
+    |> Enum.filter(&(&1.status == :compensation_failed))
+    |> Enum.max_by(& &1.position, fn -> nil end)
+  end
+
   defp fail_compensating_steps(release_id, owner, reason, error) do
     Releases.get_release(release_id).steps
     |> Enum.filter(&(&1.status == :compensating))
     |> Enum.reduce_while(error, fn step, error ->
-      case Releases.transition_step(step, :failed, [:compensating],
+      case Releases.transition_step(step, :compensation_failed, [:compensating],
              reason: {"error", format_error(reason)},
              lease: owner
            ) do
@@ -1204,7 +1228,7 @@ defmodule Homelab.Deployments.ReleaseRunner do
           {:error, reason, message} ->
             record_compensation(
               step,
-              :failed,
+              :compensation_failed,
               [reason: {"error", message}],
               owner,
               {:error, reason}

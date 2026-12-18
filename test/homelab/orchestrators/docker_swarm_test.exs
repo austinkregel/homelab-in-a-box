@@ -821,44 +821,6 @@ defmodule Homelab.Orchestrators.DockerSwarmTest do
     end
   end
 
-  describe "update/2 (mocked daemon)" do
-    test "GETs the current version then POSTs /update?version=<index>" do
-      spec = build_spec()
-
-      stub(Homelab.Mocks.DockerClient, :get, fn "/services/svc1", _opts ->
-        {:ok, %{"ID" => "svc1", "Version" => %{"Index" => 42}}}
-      end)
-
-      expect(Homelab.Mocks.DockerClient, :post, fn path, body, _opts ->
-        assert path == "/services/svc1/update?version=42"
-        assert body["Name"] == spec.service_name
-        {:ok, %{}}
-      end)
-
-      assert :ok = DockerSwarm.update("svc1", spec)
-    end
-
-    test "propagates an update POST error" do
-      stub(Homelab.Mocks.DockerClient, :get, fn _path, _opts ->
-        {:ok, %{"ID" => "svc1", "Version" => %{"Index" => 1}}}
-      end)
-
-      expect(Homelab.Mocks.DockerClient, :post, fn _path, _body, _opts ->
-        {:error, {:http_error, 500, %{}}}
-      end)
-
-      assert {:error, {:http_error, 500, %{}}} = DockerSwarm.update("svc1", build_spec())
-    end
-
-    test "propagates the GET error and never POSTs" do
-      expect(Homelab.Mocks.DockerClient, :get, fn _path, _opts ->
-        {:error, {:not_found, %{}}}
-      end)
-
-      assert {:error, {:not_found, %{}}} = DockerSwarm.update("gone", build_spec())
-    end
-  end
-
   describe "restart/1 (mocked daemon)" do
     test "increments ForceUpdate and POSTs the existing Spec at the current version" do
       stub(Homelab.Mocks.DockerClient, :get, fn

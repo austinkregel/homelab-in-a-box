@@ -298,14 +298,14 @@ defmodule Homelab.Deployments.ReleaseLeaseWritesTest do
 
       hand_lease_after_update(
         "release_steps",
-        "NEW.status = 'failed' AND OLD.status = 'compensating'"
+        "NEW.status = 'compensation_failed' AND OLD.status = 'compensating'"
       )
 
       release = plan(insert(:deployment), [:network, :backup_verify])
 
       assert {:cancel, {:lease_lost, @rival}} = ReleaseRunner.run(release.id, owner: @owner)
 
-      assert step_at(release.id, 1).status == :failed
+      assert step_at(release.id, 1).status == :compensation_failed
       assert assert_left_to_rival(release.id, :rolling_back).error_message == ":told_to_fail"
     end
   end
