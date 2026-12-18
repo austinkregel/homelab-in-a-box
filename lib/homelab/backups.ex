@@ -236,8 +236,9 @@ defmodule Homelab.Backups do
   end
 
   @doc """
-  Turns a deployment's daily backup on or off and sets its UTC time of day. The next
-  slot is the first one after now.
+  Turns a deployment's daily backup on or off and sets its UTC time of day. Turning it
+  on, or changing the time, places the next slot at the first one after now; a save that
+  changes neither keeps the slot the schedule is waiting on.
   """
   def put_schedule(deployment_id, attrs) do
     schedule = get_schedule(deployment_id) || %BackupSchedule{deployment_id: deployment_id}

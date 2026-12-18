@@ -21,8 +21,10 @@ defmodule Homelab.Backups.BackupSchedule do
   end
 
   @doc """
-  Sets whether the schedule is on and its UTC time of day. `now` places the next slot:
-  the first `time_of_day` after it while enabled, none while disabled.
+  Sets whether the schedule is on and its UTC time of day. `now` places the next slot
+  when the schedule is turned on or its time of day changes: the first `time_of_day`
+  after it. A schedule that is off has no slot. A save that changes neither keeps the
+  slot it is waiting on, so a slot that has come due is not lost to the save.
   """
   def changeset(schedule, attrs, %DateTime{} = now) do
     schedule
@@ -36,11 +38,16 @@ defmodule Homelab.Backups.BackupSchedule do
   defp put_next_run_at(%Ecto.Changeset{valid?: false} = changeset, _now), do: changeset
 
   defp put_next_run_at(changeset, now) do
-    next =
-      if get_field(changeset, :enabled),
-        do: next_slot(get_field(changeset, :time_of_day), now)
+    cond do
+      not get_field(changeset, :enabled) ->
+        put_change(changeset, :next_run_at, nil)
 
-    put_change(changeset, :next_run_at, next)
+      Map.has_key?(changeset.changes, :enabled) or Map.has_key?(changeset.changes, :time_of_day) ->
+        put_change(changeset, :next_run_at, next_slot(get_field(changeset, :time_of_day), now))
+
+      true ->
+        changeset
+    end
   end
 
   @doc "The first `time_of_day` (UTC) strictly after `now`."
