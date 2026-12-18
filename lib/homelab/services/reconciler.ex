@@ -255,7 +255,7 @@ defmodule Homelab.Services.Reconciler do
   #     that failed or rolled back is a decision the operator should see and re-run
   #     deliberately, and re-planning it here would loop forever on a deploy that cannot
   #     succeed. Once this plans one, the row has a release and is never picked up again.
-  #   * Untouched for `@stranded_grace_ms`. Planners create rows and then plan, so there
+  #   * `:pending` for `@stranded_grace_ms`. Planners create rows and then plan, so there
   #     is always a window in which a perfectly healthy deploy looks exactly like this.
   #   * Not leased, like every other sweep.
   defp adopt_stranded_pending(leased) do
@@ -356,13 +356,13 @@ defmodule Homelab.Services.Reconciler do
     end
   end
 
-  # 2. Deploying timeout
+  # 2. Deploying timeout, measured from when the row entered `:deploying`.
   defp sweep_deploying_timeouts(leased) do
     Deployments.list_desired_states()
     |> Enum.reject(&MapSet.member?(leased, &1.id))
     |> Enum.filter(&(&1.status == :deploying))
     |> Enum.each(fn deployment ->
-      if age_ms(deployment.updated_at) >= deploying_timeout_ms() do
+      if age_ms(deployment.status_changed_at) >= deploying_timeout_ms() do
         transition(deployment, :failed, [:deploying], error: "Deploy timed out")
 
         alert(

@@ -167,11 +167,11 @@ defmodule Homelab.Services.ReconcilerTest do
     # changes it.
     defp backdate!(deployment, seconds) do
       at =
-        NaiveDateTime.utc_now()
-        |> NaiveDateTime.add(seconds, :second)
-        |> NaiveDateTime.truncate(:second)
+        DateTime.utc_now()
+        |> DateTime.add(seconds, :second)
+        |> DateTime.truncate(:second)
 
-      deployment |> Ecto.Changeset.change(updated_at: at) |> Repo.update!()
+      deployment |> Ecto.Changeset.change(status_changed_at: at) |> Repo.update!()
     end
 
     defp no_services do

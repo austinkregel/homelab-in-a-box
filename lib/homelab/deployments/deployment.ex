@@ -26,6 +26,11 @@ defmodule Homelab.Deployments.Deployment do
 
   schema "deployments" do
     field :status, Ecto.Enum, values: @statuses, default: :pending
+    # When the row entered its current `status`: set on insert and by every write that
+    # changes the status, and by nothing else. A write that leaves the status as it was
+    # leaves it alone, and so does the reconciler's `last_reconciled_at` heartbeat, which
+    # moves `updated_at` on every pass: the reconciler's timed sweeps read this instead.
+    field :status_changed_at, :utc_datetime, autogenerate: {__MODULE__, :status_clock, []}
     # Set only with `status: :stopped` and no container, and cleared by every write that
     # gives the deployment a container or another status. A stop the operator made looks
     # the same on `status`/`external_id` as a release that rolled back a first deploy, and
@@ -159,6 +164,7 @@ defmodule Homelab.Deployments.Deployment do
     |> foreign_key_constraint(:network_parent_id)
     |> unique_constraint([:tenant_id, :app_template_id])
     |> clear_stop_reason()
+    |> stamp_status_change()
   end
 
   @doc """
@@ -166,7 +172,18 @@ defmodule Homelab.Deployments.Deployment do
   recorded. See the `:stop_reason` field.
   """
   def stop_changeset(deployment, reason) when reason in @stop_reasons do
-    change(deployment, status: :stopped, external_id: nil, stop_reason: reason)
+    deployment
+    |> change(status: :stopped, external_id: nil, stop_reason: reason)
+    |> stamp_status_change()
+  end
+
+  @doc "The time `status_changed_at` records, at the column's precision."
+  def status_clock, do: DateTime.utc_now(:second)
+
+  defp stamp_status_change(changeset) do
+    if changed?(changeset, :status),
+      do: put_change(changeset, :status_changed_at, status_clock()),
+      else: changeset
   end
 
   @doc "True when the operator stopped this deployment and nothing has started it since."
@@ -758,6 +775,7 @@ defmodule Homelab.Deployments.Deployment do
     |> cast(attrs, [:status, :error_message, :external_id])
     |> validate_inclusion(:status, @statuses)
     |> clear_stop_reason()
+    |> stamp_status_change()
   end
 
   def reconciled_changeset(deployment) do

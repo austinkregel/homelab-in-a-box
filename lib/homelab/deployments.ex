@@ -66,7 +66,7 @@ defmodule Homelab.Deployments do
 
   @doc """
   Deployments that are waiting to be deployed and have no container to converge against:
-  `:pending`, no `external_id`, untouched since `before`.
+  `:pending`, no `external_id`, and `:pending` since before `before`.
 
   The time bound is the caller's, and it is not optional — every planner creates rows
   and then plans, so a healthy deploy passes through exactly this shape for a moment.
@@ -76,7 +76,7 @@ defmodule Homelab.Deployments do
   def list_stranded_pending(%DateTime{} = before) do
     Deployment
     |> where([d], d.status == :pending and is_nil(d.external_id))
-    |> where([d], d.updated_at < ^DateTime.to_naive(before))
+    |> where([d], d.status_changed_at < ^DateTime.truncate(before, :second))
     |> preload([:tenant, :app_template])
     |> Repo.all()
   end
@@ -265,9 +265,27 @@ defmodule Homelab.Deployments do
         do: set,
         else: Keyword.put(set, :stop_reason, nil)
 
+    # `status_changed_at` moves only when the status does: `from_states` may name `to`
+    # (a `:running` row taking another healthy event), and that is not a new entry.
+    # Postgres evaluates every SET expression against the row as it was, so the CASE
+    # reads the old status.
+    changed_at = Deployment.status_clock()
+
     {count, _} =
       Deployment
       |> where([d], d.id == ^id and d.status in ^from_states)
+      |> update([d],
+        set: [
+          status_changed_at:
+            fragment(
+              "CASE WHEN ? = ? THEN ? ELSE ? END",
+              d.status,
+              type(^to, d.status),
+              d.status_changed_at,
+              type(^changed_at, d.status_changed_at)
+            )
+        ]
+      )
       |> Repo.update_all(set: set)
 
     deployment = get_deployment!(id)
