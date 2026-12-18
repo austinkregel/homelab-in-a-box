@@ -32,10 +32,13 @@ defmodule Homelab.Deployments do
   database returned them. That is invisible on a full page and wrong on a
   truncated one — the Dashboard shows the first ten, which were an arbitrary ten
   rather than the ten worth looking at.
+
+  Each carries its netns donor with the donor's template (`network_parent`), so a child
+  stopped by its donor's stop can name the donor.
   """
   def list_deployments do
     Deployment
-    |> preload([:tenant, :app_template])
+    |> preload([:tenant, :app_template, network_parent: :app_template])
     |> Repo.all()
     |> Enum.sort_by(&{attention_rank(&1.status), template_name(&1)})
   end
@@ -53,10 +56,11 @@ defmodule Homelab.Deployments do
 
   defp template_name(_), do: ""
 
+  @doc "A space's deployments, each with its netns donor as `list_deployments/0` loads it."
   def list_deployments_for_tenant(tenant_id) do
     Deployment
     |> where(tenant_id: ^tenant_id)
-    |> preload([:app_template])
+    |> preload([:app_template, network_parent: :app_template])
     |> Repo.all()
   end
 
@@ -583,16 +587,47 @@ defmodule Homelab.Deployments do
   Removes the deployment's container and records that the operator stopped it. A stack
   release leaves a netns child stopped this way out (`netns_stack_steps/1`); starting it
   clears the mark.
+
+  A netns donor's children are stopped first, each recorded as stopped because its
+  donor is (`:donor_stopped`): removing the donor would leave a running child with only
+  its loopback interface (see `Netns`). Starting the donor brings those children back
+  (`start_deployment/1`). A child whose container cannot be removed fails the stop with
+  `{:netns_child_not_stopped, child_id, child_name, reason}` before the donor is touched;
+  children stopped before it stay stopped.
   """
   @spec stop_deployment(Deployment.t()) :: {:ok, Deployment.t()} | {:error, term()}
   def stop_deployment(%Deployment{} = deployment) do
     deployment = Repo.preload(deployment, [:tenant, :app_template])
 
-    # A container the orchestrator could not remove may still be running, so the row
-    # keeps naming it and is not marked stopped.
+    with :ok <- stop_netns_children(deployment) do
+      stop_for(deployment, :operator)
+    end
+  end
+
+  # Every child with a container in the donor's namespace, in order, stopping at the
+  # first that cannot be stopped.
+  defp stop_netns_children(%Deployment{} = donor) do
+    donor
+    |> reload_network_children()
+    |> Netns.children()
+    |> Enum.filter(&is_binary(&1.external_id))
+    |> Enum.reduce_while(:ok, fn child, :ok ->
+      case stop_for(child, :donor_stopped) do
+        {:ok, _child} ->
+          {:cont, :ok}
+
+        {:error, reason} ->
+          {:halt, {:error, {:netns_child_not_stopped, child.id, child.app_template.name, reason}}}
+      end
+    end)
+  end
+
+  # A container the orchestrator could not remove may still be running, so the row keeps
+  # naming it and is not marked stopped.
+  defp stop_for(%Deployment{} = deployment, reason) do
     with :ok <- undeploy_container(deployment) do
       deployment
-      |> Deployment.stop_changeset(:operator)
+      |> Deployment.stop_changeset(reason)
       |> Repo.update()
     end
   end
@@ -609,7 +644,9 @@ defmodule Homelab.Deployments do
 
   A netns donor with containers living in its namespace is not replaced on its own: that
   cuts every one of them off (see `Netns`). Its whole stack goes round in a release
-  instead (`redeploy_netns_stack/2`).
+  instead (`redeploy_netns_stack/2`). So does a donor whose children were stopped by its
+  stop (`stop_deployment/1`), which brings them back with it; a child the operator
+  stopped stays stopped.
 
   A spec that cannot be built is refused here, before anything is planned, with the
   build's reason.
@@ -643,7 +680,8 @@ defmodule Homelab.Deployments do
   Refused with nothing planned, as a Start is: a spec that does not build, judged with
   `external_id` cleared as the container step will read it, or a release already driving
   the deployment that would not hand over. Also refused, with `{:netns_donor_in_use, ids}`,
-  for a deployment that has containers living in its network namespace: its Start takes
+  for a deployment that has containers living in its network namespace, or children
+  stopped by its stop, naming those children: its Start takes
   the whole stack round (`redeploy_netns_stack/2`), which has no step for a Swarm service.
   """
   @spec reclaim_release(Deployment.t()) :: {:ok, Release.t()} | {:error, term()}
@@ -674,7 +712,10 @@ defmodule Homelab.Deployments do
       {:ok, :stack, _anchor_id} ->
         {:error,
          {:netns_donor_in_use,
-          deployment |> Netns.children() |> Enum.filter(& &1.external_id) |> Enum.map(& &1.id)}}
+          deployment
+          |> Netns.children()
+          |> Enum.filter(&starts_with_donor?/1)
+          |> Enum.map(& &1.id)}}
 
       {:error, _reason} = refused ->
         refused
@@ -682,24 +723,21 @@ defmodule Homelab.Deployments do
   end
 
   # How a Start replaces this deployment, and the deployment its release is anchored on.
-  # A donor with containers in its namespace takes its whole stack round, anchored on the
-  # stack's donor. Anything else is replaced on its own, once its spec builds; a spec
-  # that does not build is the Start's refusal.
+  # A donor with containers in its namespace, or with children stopped because it was,
+  # takes its whole stack round, anchored on the stack's donor. Anything else is replaced
+  # on its own, once its spec builds; a spec that does not build is the Start's refusal.
   defp start_route(%Deployment{} = deployment) do
-    if hosts_containers?(deployment) do
+    if Enum.any?(Netns.children(deployment), &starts_with_donor?/1) do
       {:ok, :stack, stack_anchor(deployment).id}
     else
       with {:ok, _spec} <- SpecBuilder.build(deployment), do: {:ok, :replace, deployment.id}
     end
   end
 
-  # True when a container lives in this deployment's network namespace: a child whose
-  # row names one.
-  defp hosts_containers?(%Deployment{} = deployment) do
-    deployment
-    |> Netns.children()
-    |> Enum.any?(&is_binary(&1.external_id))
-  end
+  # A child its donor's Start takes round with it: one whose row names a container in the
+  # donor's namespace, or one stopped by the donor's stop.
+  defp starts_with_donor?(%Deployment{} = child),
+    do: is_binary(child.external_id) or Deployment.donor_stopped?(child)
 
   @doc """
   Restarts a deployment's workload. On Swarm this returns once Swarm has decided the

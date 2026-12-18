@@ -12,8 +12,9 @@ defmodule Homelab.Deployments.Deployment do
 
   @statuses [:pending, :deploying, :running, :failed, :stopped, :removing]
   # Why a stopped deployment is stopped, when something recorded it. `:operator`: the
-  # operator stopped it (`Deployments.stop_deployment/1`).
-  @stop_reasons [:operator]
+  # operator stopped it (`Deployments.stop_deployment/1`). `:donor_stopped`: it is a
+  # netns child and the operator stopped its donor, which stops every child first.
+  @stop_reasons [:operator, :donor_stopped]
   # Same set as AppTemplate.exposure_mode; stored as a string override here so a
   # single deployment can diverge from the (shared) template default.
   @exposure_modes ~w(private sso_protected public service host host_network)
@@ -171,6 +172,10 @@ defmodule Homelab.Deployments.Deployment do
   @doc "True when the operator stopped this deployment and nothing has started it since."
   def operator_stopped?(%__MODULE__{stop_reason: :operator}), do: true
   def operator_stopped?(%__MODULE__{}), do: false
+
+  @doc "True when this netns child was stopped by its donor's stop and nothing has started it since."
+  def donor_stopped?(%__MODULE__{stop_reason: :donor_stopped}), do: true
+  def donor_stopped?(%__MODULE__{}), do: false
 
   # A stop reason describes a deployment that is stopped with no container, so a write
   # that leaves it in another status or names a container ends it.

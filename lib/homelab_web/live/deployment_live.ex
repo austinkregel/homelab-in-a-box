@@ -1096,7 +1096,11 @@ defmodule HomelabWeb.DeploymentLive do
             {@deployment.tenant.name}
           </:crumb>
           <:status>
-            <.pill id="deployment-status" tone={status_tone(@deployment.status)}>
+            <.pill
+              id="deployment-status"
+              tone={status_tone(@deployment.status)}
+              title={DeploymentLifecycle.donor_stop_reason(@deployment, @netns_donor)}
+            >
               {format_status(@deployment.status)}
             </.pill>
           </:status>
@@ -1122,6 +1126,7 @@ defmodule HomelabWeb.DeploymentLive do
           readiness={@readiness}
           resource_stats={@resource_stats}
           lifecycle_pending={@lifecycle_pending}
+          netns_donor={@netns_donor}
         />
 
         <TopologyTab.tab

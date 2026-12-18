@@ -44,7 +44,9 @@ defmodule Homelab.Deployments.Netns do
   Stopping the donor is enough to cut its children off: a running child keeps only its
   loopback interface until it is started again inside the donor's new namespace. So the
   stack is replaced as one unit, and a release that fails part way brings the whole
-  previous stack back, donor first (`ReleaseSteps.SetAsideStack`).
+  previous stack back, donor first (`ReleaseSteps.SetAsideStack`). For the same reason
+  `Deployments.stop_deployment/1` stops a donor's children before the donor, and a Start
+  of the donor brings them back.
 
   ## Depth 1 only
 
