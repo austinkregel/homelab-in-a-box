@@ -146,7 +146,7 @@ defmodule HomelabWeb.SetupLiveTest do
 
     test "select_orchestrator selects an orchestrator", %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/setup?step=3")
-      html = render_click(view, "select_orchestrator", %{"driver" => "docker"})
+      html = render_click(view, "select_orchestrator", %{"driver" => "docker_engine"})
       assert html =~ "Docker"
     end
 
@@ -158,7 +158,7 @@ defmodule HomelabWeb.SetupLiveTest do
 
     test "save_step_3 saves selections and advances", %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/setup?step=3")
-      render_click(view, "select_orchestrator", %{"driver" => "docker"})
+      render_click(view, "select_orchestrator", %{"driver" => "docker_engine"})
       render_click(view, "select_gateway", %{"driver" => "traefik"})
       render_click(view, "save_step_3", %{})
 
@@ -286,7 +286,7 @@ defmodule HomelabWeb.SetupLiveTest do
   describe "step 3 orchestrator selection" do
     test "selecting docker orchestrator highlights it", %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/setup?step=3")
-      html = render_click(view, "select_orchestrator", %{"driver" => "docker"})
+      html = render_click(view, "select_orchestrator", %{"driver" => "docker_engine"})
 
       assert html =~ "Docker"
       assert html =~ "Container orchestrator"
@@ -294,7 +294,7 @@ defmodule HomelabWeb.SetupLiveTest do
 
     test "selecting a different orchestrator updates the selection", %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/setup?step=3")
-      render_click(view, "select_orchestrator", %{"driver" => "docker"})
+      render_click(view, "select_orchestrator", %{"driver" => "docker_engine"})
       html = render_click(view, "select_orchestrator", %{"driver" => "docker_swarm"})
 
       assert html =~ "Container orchestrator"
@@ -302,7 +302,7 @@ defmodule HomelabWeb.SetupLiveTest do
 
     test "orchestrator selection persists after gateway selection", %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/setup?step=3")
-      render_click(view, "select_orchestrator", %{"driver" => "docker"})
+      render_click(view, "select_orchestrator", %{"driver" => "docker_engine"})
       html = render_click(view, "select_gateway", %{"driver" => "traefik"})
 
       assert html =~ "Docker"
@@ -372,7 +372,7 @@ defmodule HomelabWeb.SetupLiveTest do
 
     test "save_step_3 with orchestrator selected advances to step 4", %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/setup?step=3")
-      render_click(view, "select_orchestrator", %{"driver" => "docker"})
+      render_click(view, "select_orchestrator", %{"driver" => "docker_engine"})
       render_click(view, "select_gateway", %{"driver" => "traefik"})
       render_click(view, "save_step_3", %{})
 
@@ -562,7 +562,7 @@ defmodule HomelabWeb.SetupLiveTest do
       })
       |> render_submit()
 
-      render_click(view, "select_orchestrator", %{"driver" => "docker"})
+      render_click(view, "select_orchestrator", %{"driver" => "docker_engine"})
       render_click(view, "select_gateway", %{"driver" => "traefik"})
       render_click(view, "save_step_3", %{})
 

@@ -95,7 +95,9 @@ Before the app starts, it uses the socket to build its own foundation:
 
 Everything is namespaced `homelab-iab-*` so it never collides with a `homelab-postgres` your existing stack may already own. Migrations run automatically on boot. Traefik comes up right after, unconditionally — not lazily on your first deploy.
 
-Once migrations have run, the app records which orchestrator this host runs, unless one is already recorded: `HOMELAB_ORCHESTRATOR` if you set it, otherwise Docker Swarm when the daemon is a Swarm manager and Docker Engine when it is not. If the daemon cannot be asked, nothing is recorded and the boot stops with the reason in `docker logs homelab`. A set `HOMELAB_ORCHESTRATOR` is written again on every boot until setup is finished (see [Seeding first boot](#seeding-first-boot)); apart from that, a recorded orchestrator is never changed at boot. Change it in Settings › Infrastructure.
+Once migrations have run, the app records which orchestrator this host runs, unless one is already recorded: `HOMELAB_ORCHESTRATOR` if you set it, otherwise Docker Swarm when the daemon is a Swarm manager and Docker Engine when it is not. If the daemon cannot be asked, nothing is recorded and the boot stops with the reason in `docker logs homelab`. A set `HOMELAB_ORCHESTRATOR` is written again on every boot until setup is finished (see [Seeding first boot](#seeding-first-boot)). A recorded orchestrator that names no driver (`docker_engine` or `docker_swarm`) stops the boot, saying which one is recorded; a set `HOMELAB_ORCHESTRATOR` that names one replaces it, whether or not setup is finished. Apart from those, a recorded orchestrator is never changed at boot. Change it in Settings › Infrastructure.
+
+The boot also stops, naming the setting and the reason, when the database refuses a value the seed writes, and when `HOMELAB_ORCHESTRATOR` names no driver.
 
 Give it a minute or two. The container's healthcheck allows a 90-second start period for exactly this.
 
@@ -108,6 +110,8 @@ With `HOMELAB_SEED_SETUP=true` (set in the compose file), the values above are w
 3. **Infrastructure** — verifies the Docker socket, picks orchestrator (Engine or Swarm, starting on the one recorded at boot) and gateway
 4. **First space** — name it
 5. **Done**
+
+Until setup is finished, every boot writes each seeding variable you set again, over what you saved in the wizard; a variable you leave unset is never written.
 
 > While setup is incomplete, authentication deliberately fails open. Finish it.
 
@@ -383,7 +387,7 @@ Set in `.env`; compose loads the whole file into the container.
 | Variable | Notes |
 |---|---|
 | `PHX_HOST` | Public hostname. **The app refuses to boot in production without it** — this is what makes generated links and OIDC redirects correct instead of `localhost:4000`. |
-| `HOMELAB_BASE_DOMAIN` | Base domain for deployment hostnames, registry hostnames, and the wildcard certificate, used until one is saved in Settings › General (the setup wizard saves one). A saved base domain wins over this variable. It must be a hostname with at least two labels, such as `homelab.example.com`; a set value that is not one stops the boot. With neither this variable nor a saved base domain, the app does not start and its log says how to set one. |
+| `HOMELAB_BASE_DOMAIN` | Base domain for deployment hostnames, registry hostnames, and the wildcard certificate, used until one is saved in Settings › General (the setup wizard saves one). A saved base domain wins over this variable, except that while setup is unfinished with `HOMELAB_SEED_SETUP=true`, every boot writes this variable over it. It must be a hostname with at least two labels, such as `homelab.example.com`; a set value that is not one stops the boot. With neither this variable nor a saved base domain, the app does not start and its log says how to set one. |
 | `HOMELAB_OIDC_CLIENT_SECRET` | From your IdP. |
 
 ### TLS
@@ -399,11 +403,11 @@ Set in `.env`; compose loads the whole file into the container.
 
 | Variable | Default |
 |---|---|
-| `HOMELAB_SEED_SETUP` | `true` in compose — writes the values below into settings and skips the wizard |
-| `HOMELAB_INSTANCE_NAME` | `Homelab` |
+| `HOMELAB_SEED_SETUP` | `true` in compose — writes the values below into settings on every boot until setup is finished, and skips the wizard once an OIDC issuer and client ID are both set. Unset or blank values are not written. |
+| `HOMELAB_INSTANCE_NAME` | — (the instance name stays blank until you name it in the wizard or Settings) |
 | `HOMELAB_OIDC_ISSUER` | — |
 | `HOMELAB_OIDC_CLIENT_ID` | — |
-| `HOMELAB_ORCHESTRATOR` | Unset: the daemon decides — `docker_swarm` on a Swarm manager, `docker_engine` otherwise. Set to `docker_engine` or `docker_swarm`, it is recorded as your choice whatever the daemon runs. |
+| `HOMELAB_ORCHESTRATOR` | Unset: the daemon decides — `docker_swarm` on a Swarm manager, `docker_engine` otherwise. Set to `docker_engine` or `docker_swarm`, it is recorded as your choice whatever the daemon runs; any other value stops the boot. Set, it also replaces a recorded orchestrator that names no driver, after setup is finished too. |
 | `HOMELAB_GATEWAY` | `traefik` |
 
 ### Runtime

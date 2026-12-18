@@ -81,7 +81,7 @@ defmodule Homelab.Deployments.ReclaimTest do
         "/containers/json?all=true&filters=" <> _rest, _opts -> {:ok, [task_container()]}
       end)
 
-      assert [entry] = Reclaim.stranded()
+      assert {:ok, [entry]} = Reclaim.stranded()
       assert entry.service_id == @service_id
       assert entry.service_name == "homelab_identity_authair-redis"
       assert [container] = entry.containers
@@ -92,7 +92,7 @@ defmodule Homelab.Deployments.ReclaimTest do
       # Nothing is stranded then — the driver that owns these workloads is in charge.
       Application.put_env(:homelab, :orchestrator, Homelab.Orchestrators.DockerSwarm)
 
-      assert Reclaim.stranded() == []
+      assert Reclaim.stranded() == {:ok, []}
     end
 
     test "a plain Engine daemon is not an error" do
@@ -102,12 +102,14 @@ defmodule Homelab.Deployments.ReclaimTest do
         "/services", _opts -> {:error, {:http_error, 503, "not a swarm manager"}}
       end)
 
-      assert Reclaim.stranded() == []
+      assert Reclaim.stranded() == {:ok, []}
     end
 
     test "a deployment whose external_id is a real container is left alone" do
+      # No Swarm task container carries its id either.
       stub(Homelab.Mocks.DockerClient, :get, fn
         "/services", _opts -> {:ok, services_response()}
+        "/containers/json?all=true&filters=" <> _rest, _opts -> {:ok, []}
       end)
 
       {:ok, _} =
@@ -116,7 +118,7 @@ defmodule Homelab.Deployments.ReclaimTest do
           %{external_id: "a-real-container-id"}
         )
 
-      assert Reclaim.stranded() == []
+      assert Reclaim.stranded() == {:ok, []}
     end
   end
 

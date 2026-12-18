@@ -77,8 +77,10 @@ defmodule Homelab.Bootstrap do
   end
 
   @doc """
-  Runs Ecto migrations programmatically. Called after the Repo is started.
+  Runs Ecto migrations programmatically, then the seed. Called after the Repo is
+  started. Returns what `maybe_seed_from_env/0` returns.
   """
+  @spec run_migrations() :: :ok | {:error, term()}
   def run_migrations do
     Logger.info("Bootstrap: running migrations...")
 
@@ -99,82 +101,138 @@ defmodule Homelab.Bootstrap do
     )
 
     maybe_seed_from_env()
-
-    :ok
   end
+
+  # Each variable the seed reads, the setting it writes, and the `Settings.set/3` options.
+  # Only a variable that is set and not blank is written: it is the operator's choice, and
+  # it is written on every boot until setup is finished.
+  @seed_pairs [
+    {"HOMELAB_INSTANCE_NAME", "instance_name", []},
+    {"HOMELAB_BASE_DOMAIN", "base_domain", []},
+    {"HOMELAB_OIDC_ISSUER", "oidc_issuer", []},
+    {"HOMELAB_OIDC_CLIENT_ID", "oidc_client_id", []},
+    {"HOMELAB_OIDC_CLIENT_SECRET", "oidc_client_secret", [encrypt: true]},
+    {"HOMELAB_ORCHESTRATOR", "orchestrator", []},
+    {"HOMELAB_GATEWAY", "gateway", []}
+  ]
 
   @doc """
   Seeds system settings and a default tenant from environment variables.
   Only runs when `HOMELAB_SEED_SETUP=true` is set and setup hasn't been
   completed yet. Used to skip the setup wizard during development.
+
+  Every write either lands or ends the seed with an error naming it:
+  `{:not_seeded, setting_key, env_key, reason}` for a setting (an `HOMELAB_ORCHESTRATOR`
+  that names no driver is `reason` `{:unknown_orchestrator, id, valid_ids}`),
+  `{:default_space_not_created, reason}` and `{:setup_not_marked_complete, reason}`.
   """
+  @spec maybe_seed_from_env() :: :ok | {:error, term()}
   def maybe_seed_from_env do
     if System.get_env("HOMELAB_SEED_SETUP") == "true" and
          not Homelab.Settings.setup_completed?() do
       Logger.info("Bootstrap: seeding setup from environment variables...")
 
-      seed_pairs = [
-        {"HOMELAB_INSTANCE_NAME", "instance_name", []},
-        {"HOMELAB_BASE_DOMAIN", "base_domain", []},
-        {"HOMELAB_OIDC_ISSUER", "oidc_issuer", []},
-        {"HOMELAB_OIDC_CLIENT_ID", "oidc_client_id", []},
-        {"HOMELAB_OIDC_CLIENT_SECRET", "oidc_client_secret", [encrypt: true]},
-        {"HOMELAB_ORCHESTRATOR", "orchestrator", []},
-        {"HOMELAB_GATEWAY", "gateway", []}
-      ]
-
-      Enum.each(seed_pairs, fn {env_key, setting_key, opts} ->
-        case System.get_env(env_key) do
-          nil -> :ok
-          "" -> :ok
-          value -> Homelab.Settings.set(setting_key, value, opts)
-        end
-      end)
-
-      seed_default_tenant()
-
-      # Only mark setup complete if OIDC actually got configured. Marking it
-      # complete without an issuer/client_id turns on auth enforcement with
-      # nowhere to send the user: / -> /auth/oidc -> /setup -> / forever. Leaving
-      # it incomplete lets the setup wizard (or break-glass) resolve it instead.
-      if oidc_configured?() do
-        Homelab.Settings.mark_setup_completed()
-        Logger.info("Bootstrap: setup seeded and marked complete")
-      else
-        Logger.warning(
-          "Bootstrap: OIDC issuer/client_id not provided — leaving setup incomplete so the wizard runs (set HOMELAB_OIDC_ISSUER + HOMELAB_OIDC_CLIENT_ID, or use break-glass)."
-        )
+      with :ok <- seed_settings(),
+           :ok <- seed_default_tenant() do
+        maybe_mark_setup_completed()
       end
+    else
+      :ok
+    end
+  end
+
+  defp seed_settings do
+    Enum.reduce_while(@seed_pairs, :ok, fn {env_key, setting_key, opts}, :ok ->
+      case seed_from(env_key, setting_key, opts) do
+        :ok -> {:cont, :ok}
+        {:error, reason} -> {:halt, {:error, {:not_seeded, setting_key, env_key, reason}}}
+      end
+    end)
+  end
+
+  defp seed_from(env_key, setting_key, opts) do
+    case env_value(env_key) do
+      nil -> :ok
+      value -> seed_setting(setting_key, value, opts)
+    end
+  end
+
+  defp seed_setting("orchestrator", value, _opts) do
+    with {:ok, _module} <- Homelab.Config.put_orchestrator(value), do: :ok
+  end
+
+  defp seed_setting(key, value, opts) do
+    with {:ok, _setting} <- Homelab.Settings.set(key, value, opts), do: :ok
+  end
+
+  # Only mark setup complete if OIDC actually got configured. Marking it
+  # complete without an issuer/client_id turns on auth enforcement with
+  # nowhere to send the user: / -> /auth/oidc -> /setup -> / forever. Leaving
+  # it incomplete lets the setup wizard (or break-glass) resolve it instead.
+  defp maybe_mark_setup_completed do
+    if oidc_configured?() do
+      case Homelab.Settings.mark_setup_completed() do
+        {:ok, _setting} ->
+          Logger.info("Bootstrap: setup seeded and marked complete")
+          :ok
+
+        {:error, reason} ->
+          {:error, {:setup_not_marked_complete, reason}}
+      end
+    else
+      Logger.warning(
+        "Bootstrap: OIDC issuer/client_id not provided — leaving setup incomplete so the wizard runs (set HOMELAB_OIDC_ISSUER + HOMELAB_OIDC_CLIENT_ID, or use break-glass)."
+      )
+
+      :ok
+    end
+  end
+
+  # An environment variable's value, or nil when it is unset or blank.
+  defp env_value(env_key) do
+    case System.get_env(env_key) do
+      value when value in [nil, ""] -> nil
+      value -> value
     end
   end
 
   @doc """
-  Records an explicit orchestrator selection when the database holds none.
+  Makes sure the orchestrator on record names a driver.
 
-  The orchestrator used to be pinned in the application env, which `Config` reads
-  BEFORE Settings — so an instance can have run on Swarm its whole life with nothing
-  written down. Now that the pin is gone (it made the Settings control a no-op, and
-  left no way off Swarm), such an instance would fall back to whatever the default is
-  and quietly disown its running Swarm services.
+  With none recorded, the daemon's answer is recorded. The orchestrator used to be
+  pinned in the application env, which `Config` reads BEFORE Settings — so an instance
+  can have run on Swarm its whole life with nothing written down. Now that the pin is
+  gone (it made the Settings control a no-op, and left no way off Swarm), such an
+  instance would fall back to whatever the default is and quietly disown its running
+  Swarm services. So derive the current reality from the daemon and persist it, once.
+  An existing selection that names a driver — including one the operator just changed —
+  is never touched.
 
-  So derive the current reality from the daemon and persist it, once. Idempotent: an
-  existing selection — including one the operator just changed — is never touched.
+  A recorded id that names no driver is replaced by a set `HOMELAB_ORCHESTRATOR` that
+  names one, whether or not setup is finished, and by nothing else: which one the host
+  should run is the operator's call, and the daemon's answer is not it.
 
-  Returns `{:error, {:daemon_unanswered, reason}}` when the daemon cannot be asked, and
-  records nothing: a guess written here would be read as the operator's choice from then
-  on. Returns `{:error, {:not_recorded, reason}}` when the database refuses the write.
+  Errors, each recording nothing:
+    * `{:daemon_unanswered, reason}` — none recorded and the daemon cannot be asked; a
+      guess written here would be read as the operator's choice from then on.
+    * `{:unknown_recorded, id, valid_ids}` — the recorded id names no driver and
+      `HOMELAB_ORCHESTRATOR` is unset.
+    * `{:unknown_env, recorded_id, env_value, valid_ids}` — neither names a driver.
+    * `{:not_recorded, reason}` — the database refused the write.
   """
-  @spec backfill_orchestrator() ::
-          :ok | {:error, {:daemon_unanswered, term()} | {:not_recorded, term()}}
+  @spec backfill_orchestrator() :: :ok | {:error, term()}
   def backfill_orchestrator do
     case Homelab.Settings.get("orchestrator") do
-      selected when is_binary(selected) and selected != "" ->
-        :ok
-
-      _ ->
+      recorded when recorded in [nil, ""] ->
         case Homelab.Config.orchestrator_on_daemon() do
           {:ok, module} -> record_orchestrator(module.driver_id())
           {:error, reason} -> {:error, {:daemon_unanswered, reason}}
+        end
+
+      recorded ->
+        case Homelab.Config.orchestrator_by_id(recorded) do
+          {:ok, _module} -> :ok
+          {:error, {:unknown_orchestrator, ^recorded, valid}} -> replace_unknown(recorded, valid)
         end
     end
   end
@@ -187,6 +245,30 @@ defmodule Homelab.Bootstrap do
     case Homelab.Settings.set("orchestrator", driver_id) do
       {:ok, _setting} -> :ok
       {:error, reason} -> {:error, {:not_recorded, reason}}
+    end
+  end
+
+  defp replace_unknown(recorded, valid) do
+    case env_value("HOMELAB_ORCHESTRATOR") do
+      nil ->
+        {:error, {:unknown_recorded, recorded, valid}}
+
+      value ->
+        case Homelab.Config.put_orchestrator(value) do
+          {:ok, _module} ->
+            Logger.info(
+              "Bootstrap: the recorded orchestrator #{inspect(recorded)} names no driver; " <>
+                "recorded #{value} from HOMELAB_ORCHESTRATOR"
+            )
+
+            :ok
+
+          {:error, {:unknown_orchestrator, ^value, valid}} ->
+            {:error, {:unknown_env, recorded, value, valid}}
+
+          {:error, reason} ->
+            {:error, {:not_recorded, reason}}
+        end
     end
   end
 
@@ -206,9 +288,10 @@ defmodule Homelab.Bootstrap do
         case Tenants.create_tenant(%{name: "Development", slug: "development"}) do
           {:ok, _} ->
             Logger.info("Bootstrap: created default 'Development' tenant")
+            :ok
 
           {:error, reason} ->
-            Logger.warning("Bootstrap: tenant creation failed: #{inspect(reason)}")
+            {:error, {:default_space_not_created, reason}}
         end
     end
   end

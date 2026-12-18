@@ -7,6 +7,7 @@ defmodule HomelabWeb.DeploymentLive do
   alias Homelab.Deployments.Access
   alias Homelab.Deployments.Netns
   alias Homelab.Deployments.Readiness
+  alias Homelab.Deployments.Reclaim
   alias Homelab.Deployments.SettingsForm
   alias Homelab.Deployments.SpecBuilder
   alias Homelab.Deployments.VolumeSpec
@@ -822,6 +823,22 @@ defmodule HomelabWeb.DeploymentLive do
       {:error, {:release_in_flight, _id}} ->
         {:noreply, put_flash(socket, :error, @release_in_flight_flash)}
 
+      {:error, {:stranded_on_swarm, _id, _service_id} = reason} ->
+        {:noreply,
+         put_flash(
+           socket,
+           :error,
+           "Could not start a new release: " <> Reclaim.refusal_message(reason)
+         )}
+
+      {:error, {:swarm_check_failed, _reason} = reason} ->
+        {:noreply,
+         put_flash(
+           socket,
+           :error,
+           "Could not start a new release: " <> Reclaim.refusal_message(reason)
+         )}
+
       {:error, _reason} ->
         {:noreply, put_flash(socket, :error, "Could not start a new release.")}
     end
@@ -1423,6 +1440,12 @@ defmodule HomelabWeb.DeploymentLive do
          "Saved, but not applied yet: this deployment is being driven by a release that " <>
            "cannot be handed over — an import, a rollback, or a deploy anchored on " <>
            "another deployment in its stack. Re-run the deploy once that one finishes."}
+
+      {:error, {:stranded_on_swarm, _id, _service_id} = reason} ->
+        {:error, "Saved, but not applied: " <> Reclaim.refusal_message(reason)}
+
+      {:error, {:swarm_check_failed, _reason} = reason} ->
+        {:error, "Saved, but not applied: " <> Reclaim.refusal_message(reason)}
 
       {:error, :release_active} ->
         {:error,

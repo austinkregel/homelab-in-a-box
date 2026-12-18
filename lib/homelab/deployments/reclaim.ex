@@ -39,7 +39,9 @@ defmodule Homelab.Deployments.Reclaim do
   container never triggers. Both would mount the same named volumes — two writers on one
   database or media library, which is a worse outcome than the downtime this costs. For
   the same reason a Reclaim release is not handed over to a release planned after it: a
-  config save or a Start while it runs is refused.
+  config save or a Start while it runs is refused. And before any Reclaim, every other
+  release that would deploy a stranded deployment is refused (`stranded_among/1`, which
+  `Deployments` asks before it plans one), so a Reclaim is the only release that moves it.
 
   ## Identity
 
@@ -61,53 +63,107 @@ defmodule Homelab.Deployments.Reclaim do
   alias Homelab.Repo
 
   @doc """
-  Deployments whose `external_id` names a live Swarm service while something other than
-  Swarm is the active orchestrator.
-
-  Returns `[]` when Swarm IS active — nothing is stranded then, the driver that owns these
-  workloads is the one in charge. Also `[]` when the daemon has no services or is not a
-  swarm manager, which is the ordinary case and must not read as an error.
+  Every stranded deployment: `stranded_among/1` over all of them, with the template and
+  tenant Settings names them by.
   """
+  @spec stranded() :: {:ok, [map()]} | {:error, term()}
   def stranded do
-    if swarm_active?() do
-      []
-    else
-      case service_index() do
-        services when map_size(services) > 0 -> stranded_against(services)
-        _ -> []
-      end
-    end
-  end
-
-  defp stranded_against(services) do
     Deployment
     |> Repo.all()
     |> Repo.preload([:tenant, :app_template])
-    |> Enum.filter(&(&1.external_id != nil))
-    |> Enum.flat_map(fn deployment ->
-      case Map.get(services, deployment.external_id) do
-        nil ->
-          []
+    |> stranded_among()
+  end
 
-        service ->
-          [
-            %{
-              deployment: deployment,
-              service_id: deployment.external_id,
-              service_name: service["name"],
-              containers: task_containers(deployment.external_id)
-            }
-          ]
+  @doc """
+  The deployments among `deployments` that are stranded on Swarm: Swarm is not the active
+  orchestrator, and the deployment's `external_id` names a Swarm service that is still
+  live, or one whose task containers are still there.
+
+  The task containers count on their own. A Reclaim whose service was removed but whose
+  tasks did not stop within its wait leaves exactly that, and those containers are still
+  this deployment's workload, running on its volumes. Until they are gone only a Reclaim
+  may deploy it.
+
+  Each entry is `%{deployment:, service_id:, service_name:, containers:}`, with
+  `service_name` nil once the service itself is gone.
+
+  `{:ok, []}` without asking the daemon when Swarm is active (the driver that owns these
+  workloads is the one in charge) or when no deployment names a workload. `{:ok, []}` too
+  when the daemon is not part of a swarm: `GET /services` answers 503 there, and a
+  deployment cannot be stranded on a swarm that does not exist. Any other answer the
+  daemon cannot give is `{:error, reason}`: what it would have said is unknown, so it is
+  not "not stranded".
+  """
+  @spec stranded_among([Deployment.t()]) :: {:ok, [map()]} | {:error, term()}
+  def stranded_among(deployments) do
+    candidates = Enum.filter(deployments, &is_binary(&1.external_id))
+
+    cond do
+      candidates == [] -> {:ok, []}
+      swarm_active?() -> {:ok, []}
+      true -> stranded_against_daemon(candidates)
+    end
+  end
+
+  defp stranded_against_daemon(candidates) do
+    case service_index() do
+      {:ok, services} -> stranded_against(candidates, services)
+      :no_swarm -> {:ok, []}
+      {:error, _reason} = error -> error
+    end
+  end
+
+  defp stranded_against(candidates, services) do
+    Enum.reduce_while(candidates, {:ok, []}, fn deployment, {:ok, entries} ->
+      service = Map.get(services, deployment.external_id)
+
+      case task_containers(deployment.external_id) do
+        {:ok, []} when is_nil(service) ->
+          {:cont, {:ok, entries}}
+
+        {:ok, containers} ->
+          entry = %{
+            deployment: deployment,
+            service_id: deployment.external_id,
+            service_name: service && service["name"],
+            containers: containers
+          }
+
+          {:cont, {:ok, entries ++ [entry]}}
+
+        {:error, _reason} = error ->
+          {:halt, error}
       end
     end)
+  end
+
+  @doc """
+  Says why a release was refused for a stranded deployment, and what to do about it:
+  `{:stranded_on_swarm, deployment_id, service_id}` and `{:swarm_check_failed, reason}`,
+  the refusals `Deployments` plans with. One text for every page that plans a release.
+  """
+  @spec refusal_message(
+          {:stranded_on_swarm, integer(), String.t()}
+          | {:swarm_check_failed, term()}
+        ) ::
+          String.t()
+  def refusal_message({:stranded_on_swarm, _deployment_id, service_id}) do
+    "it is still running as Docker Swarm service #{String.slice(service_id, 0, 12)}, and " <>
+      "a container deployed beside it would share its volumes. Reclaim it under " <>
+      "Settings › Import, which removes the Swarm service before it deploys."
+  end
+
+  def refusal_message({:swarm_check_failed, reason}) do
+    "Docker could not say whether it is still running as a Swarm service " <>
+      "(#{inspect(reason)}), so nothing was planned."
   end
 
   @doc """
   Migrates one stranded deployment onto the active orchestrator.
 
   Plans the release that does it (`Deployments.reclaim_release/1`): pull the image,
-  remove the Swarm service and wait for its tasks to stop
-  (`ReleaseSteps.RemoveSwarmService`), then re-deploy from the deployment row. Returns
+  remove the Swarm service (`ReleaseSteps.RemoveSwarmService`), wait for its tasks to stop
+  (`ReleaseSteps.AwaitSwarmTasks`), then re-deploy from the deployment row. Returns
   `{:ok, release}` with nothing removed yet; the outcome is that release's.
 
   `{:error, {:redeploy_refused, reason}}` when the release would be refused, with nothing
@@ -136,26 +192,35 @@ defmodule Homelab.Deployments.Reclaim do
   Via `com.docker.swarm.service.id`, which the daemon writes itself — the only label on a
   Swarm-era task container that identifies it, since ours never reached the `ContainerSpec`.
   """
+  @spec task_containers(String.t()) :: {:ok, [map()]} | {:error, term()}
   def task_containers(service_id) do
     filters = Jason.encode!(%{"label" => ["com.docker.swarm.service.id=#{service_id}"]})
 
     case Client.get("/containers/json?all=true&filters=#{URI.encode(filters)}") do
-      {:ok, containers} when is_list(containers) -> containers
-      _ -> []
+      {:ok, containers} when is_list(containers) -> {:ok, containers}
+      {:ok, other} -> {:error, {:unexpected_container_list, other}}
+      {:error, _reason} = error -> error
     end
   end
 
-  # `%{service_id => %{"name" => ...}}`, or `%{}` when the daemon is not a manager (a plain
-  # Engine answers 503 "this node is not a swarm manager", which is not an error here).
+  # `{:ok, %{service_id => %{"name" => ...}}}`, or `:no_swarm` when the daemon is not part
+  # of a swarm: Docker documents 503 on `GET /services` as exactly that.
   defp service_index do
     case Client.get("/services") do
       {:ok, services} when is_list(services) ->
-        Map.new(services, fn service ->
-          {service["ID"], %{"name" => get_in(service, ["Spec", "Name"])}}
-        end)
+        {:ok,
+         Map.new(services, fn service ->
+           {service["ID"], %{"name" => get_in(service, ["Spec", "Name"])}}
+         end)}
 
-      _ ->
-        %{}
+      {:ok, other} ->
+        {:error, {:unexpected_service_list, other}}
+
+      {:error, {:http_error, 503, _body}} ->
+        :no_swarm
+
+      {:error, _reason} = error ->
+        error
     end
   end
 

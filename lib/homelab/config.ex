@@ -40,41 +40,98 @@ defmodule Homelab.Config do
   ]
 
   @doc """
-  The active orchestrator: an application-env override (tests), else the operator's
-  choice in Settings, else one inferred from the daemon.
+  The active orchestrator: an application-env override (tests), else the one recorded in
+  Settings, else, with none recorded, the one the daemon runs.
 
   Never `nil` — every deploy path depends on it, so a host with no recorded selection
-  yet (first boot, before `Bootstrap.backfill_orchestrator/0` runs) falls back to what
+  yet (first boot, before `Bootstrap.backfill_orchestrator/0` runs) resolves to what
   the daemon actually is rather than to a constant. Guessing "Docker Engine" on a
   Swarm host would treat its running services as absent.
 
-  Raises when nothing is recorded and the daemon cannot be asked: there is no answer to
-  act on. `fetch_orchestrator/0` returns that as an error instead.
+  Raises when the recorded id names no driver, or when nothing is recorded and the
+  daemon cannot be asked: there is no answer to act on. `fetch_orchestrator/0` returns
+  those as errors instead.
   """
   def orchestrator do
     case fetch_orchestrator() do
       {:ok, module} ->
         module
 
+      {:error, {:unknown_orchestrator, id, valid}} ->
+        raise """
+        The recorded orchestrator #{inspect(id)} names no driver; the orchestrators are \
+        #{Enum.join(valid, ", ")}. Choose one in Settings › Infrastructure.
+        """
+
       {:error, reason} ->
         raise """
-        No orchestrator is recorded, and asking the Docker daemon whether this host is a \
-        Swarm manager failed: #{inspect(reason)}. Check that the daemon is reachable.
+        No orchestrator is recorded, and #{describe_orchestrator_error(reason)}. \
+        Check that the daemon is reachable.
         """
     end
   end
 
   @doc """
-  The orchestrator in effect, as `orchestrator/0` resolves it, or `{:error, reason}` when
-  nothing is recorded and the daemon cannot be asked.
+  The orchestrator in effect, as `orchestrator/0` resolves it. `{:error, {:unknown_orchestrator,
+  id, valid_ids}}` when the recorded id names no driver, and `{:error, reason}` when nothing
+  is recorded and the daemon cannot be asked.
   """
   @spec fetch_orchestrator() :: {:ok, module()} | {:error, term()}
   def fetch_orchestrator do
-    case active_driver(:orchestrator, @orchestrators) do
-      nil -> inferred_orchestrator()
+    case Application.get_env(:homelab, :orchestrator) do
+      nil -> recorded_orchestrator()
       module -> {:ok, module}
     end
   end
+
+  defp recorded_orchestrator do
+    case Homelab.Settings.get("orchestrator") do
+      id when id in [nil, ""] -> inferred_orchestrator()
+      id -> orchestrator_by_id(id)
+    end
+  end
+
+  @doc """
+  The orchestrator driver whose `driver_id/0` is `id`, or
+  `{:error, {:unknown_orchestrator, id, valid_ids}}`, where `valid_ids` are the ids the
+  drivers give themselves.
+  """
+  @spec orchestrator_by_id(term()) ::
+          {:ok, module()} | {:error, {:unknown_orchestrator, term(), [String.t()]}}
+  def orchestrator_by_id(id) do
+    modules = orchestrators()
+
+    case driver_by_id(modules, id) do
+      nil -> {:error, {:unknown_orchestrator, id, Enum.map(modules, & &1.driver_id())}}
+      module -> {:ok, module}
+    end
+  end
+
+  @doc """
+  Records the orchestrator `id` names. An id that names no driver is refused with
+  `orchestrator_by_id/1`'s error and nothing is recorded; a write the database refuses
+  is `{:error, changeset}`.
+  """
+  @spec put_orchestrator(term()) ::
+          {:ok, module()}
+          | {:error, {:unknown_orchestrator, term(), [String.t()]} | Ecto.Changeset.t()}
+  def put_orchestrator(id) do
+    with {:ok, module} <- orchestrator_by_id(id),
+         {:ok, _setting} <- Homelab.Settings.set("orchestrator", module.driver_id()) do
+      {:ok, module}
+    end
+  end
+
+  @doc "What went wrong resolving or recording an orchestrator, as a sentence for the operator."
+  @spec describe_orchestrator_error(term()) :: String.t()
+  def describe_orchestrator_error({:unknown_orchestrator, id, valid}),
+    do: "#{inspect(id)} names no orchestrator; the orchestrators are #{Enum.join(valid, ", ")}."
+
+  def describe_orchestrator_error(%Ecto.Changeset{} = changeset),
+    do: Homelab.ChangesetErrors.to_sentence(changeset)
+
+  def describe_orchestrator_error(reason),
+    do: "asking the Docker daemon whether this host is a Swarm manager failed: #{inspect(reason)}"
 
   def gateway, do: active_driver(:gateway, @gateways)
   def identity_broker, do: active_driver(:identity_broker, @identity_brokers)
@@ -411,23 +468,24 @@ defmodule Homelab.Config do
         setting_key = Atom.to_string(category)
 
         case Homelab.Settings.get(setting_key) do
-          nil ->
-            nil
-
-          selected_id ->
-            # `Code.ensure_loaded?/1` first: in a release, modules load lazily, and
-            # `function_exported?/3` reports FALSE for a module that simply has not been
-            # loaded yet. Without this, a driver the operator selected in Settings can
-            # silently fail to resolve — the selection looks ignored.
-            Enum.find(modules, fn mod ->
-              Code.ensure_loaded?(mod) and function_exported?(mod, :driver_id, 0) and
-                mod.driver_id() == selected_id
-            end)
+          nil -> nil
+          selected_id -> driver_by_id(modules, selected_id)
         end
 
       module ->
         module
     end
+  end
+
+  # `Code.ensure_loaded?/1` first: in a release, modules load lazily, and
+  # `function_exported?/3` reports FALSE for a module that simply has not been loaded
+  # yet. Without this, a driver the operator selected in Settings can fail to resolve —
+  # the selection looks ignored.
+  defp driver_by_id(modules, id) do
+    Enum.find(modules, fn mod ->
+      Code.ensure_loaded?(mod) and function_exported?(mod, :driver_id, 0) and
+        mod.driver_id() == id
+    end)
   end
 
   # `category` is the plural key for a driver catalogue (a list), but `active_driver/2`

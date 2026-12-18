@@ -31,15 +31,16 @@ defmodule Homelab.Deployments.SwarmRollbackRestoresStatusTest do
     Application.put_env(:homelab, :await_health_interval_ms, 1)
     Application.put_env(:homelab, :await_health_timeout_ms, 50)
 
+    # Swarm is the active orchestrator, so the deployment's service is its own and the
+    # release does not ask whether it is stranded on one.
+    Application.put_env(:homelab, :orchestrator, DockerSwarm)
+
     on_exit(fn ->
+      Application.put_env(:homelab, :orchestrator, Homelab.Mocks.Orchestrator)
       Application.delete_env(:homelab, :ingress_proxy_ensurer)
       Application.delete_env(:homelab, :await_health_interval_ms)
       Application.delete_env(:homelab, :await_health_timeout_ms)
     end)
-
-    stub(Homelab.Mocks.Orchestrator, :pull, &DockerSwarm.pull/1)
-    stub(Homelab.Mocks.Orchestrator, :deploy, &DockerSwarm.deploy/1)
-    stub(Homelab.Mocks.Orchestrator, :get_service, &DockerSwarm.get_service/1)
 
     template =
       insert(:app_template,

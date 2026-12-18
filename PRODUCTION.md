@@ -35,7 +35,9 @@ Required:
   `homelab.example.com`). This is what fixes generated URLs/redirects;
   without it the app refuses to boot in prod (no more silent `localhost:4000`).
   `HOMELAB_BASE_DOMAIN` is the base domain only until one is saved in
-  Settings › General (the setup wizard saves one); a saved base domain wins.
+  Settings › General (the setup wizard saves one); a saved base domain wins,
+  except that while setup is unfinished, `HOMELAB_SEED_SETUP=true` writes this
+  variable over it on every boot.
   It must be a hostname with at least two labels: a set value that is not one
   (empty, `lab`, `https://`) stops the boot with an error naming it. With
   neither this variable nor a saved base domain, the app does not start, and
@@ -228,8 +230,11 @@ When you convert the node to a manager and join others:
     plain container API, which the proxy does allow.
   - The orchestrator recorded at first boot does not change when the node
     becomes a manager. Switch it to Docker Swarm in Settings › Infrastructure.
-    `HOMELAB_ORCHESTRATOR` is read only while setup is unfinished, and a first
-    boot with it unset already records Docker Swarm on a manager.
+    `HOMELAB_ORCHESTRATOR` is written only while setup is unfinished, and a first
+    boot with it unset already records Docker Swarm on a manager. The one
+    exception: a recorded orchestrator that names no driver stops the boot, and a
+    set `HOMELAB_ORCHESTRATOR` that names one (`docker_engine`, `docker_swarm`)
+    replaces it at the next boot, whether or not setup is finished.
 
 ## Verification checklist
 
