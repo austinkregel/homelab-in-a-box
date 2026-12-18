@@ -2,9 +2,10 @@ defmodule Homelab.Bootstrap do
   @moduledoc """
   Self-bootstrapping infrastructure provisioner.
 
-  When running inside a Docker container with the host's Docker socket
-  mounted, this module ensures Postgres is running before the Repo starts.
-  In development mode (when Postgres config is already provided), it's a no-op.
+  When the app has no `DATABASE_URL`, it runs its own Postgres through the host's
+  Docker socket, and this module ensures that Postgres is running before the Repo
+  starts. When the database is configured (`DATABASE_URL`, development, test), it's a
+  no-op.
   """
 
   require Logger
@@ -46,11 +47,11 @@ defmodule Homelab.Bootstrap do
   @doc """
   Ensures infrastructure is ready. Called before the Repo starts.
 
-  Returns `:ok` when bootstrap is not needed (dev/test) or when
-  infrastructure has been provisioned successfully.
+  Returns `:ok` when the app uses a database it was given (`DATABASE_URL` set, or
+  dev/test) or when infrastructure has been provisioned successfully.
   """
   def ensure_infrastructure do
-    if bootstrap_enabled?() do
+    if provision_database?() do
       Logger.info("Bootstrap: provisioning infrastructure...")
 
       with :ok <- ensure_network(),
@@ -77,30 +78,38 @@ defmodule Homelab.Bootstrap do
   end
 
   @doc """
-  Runs Ecto migrations programmatically, then the seed. Called after the Repo is
+  Runs Ecto migrations on both repos, then the seed. Called after the Repos are
   started. Returns what `maybe_seed_from_env/0` returns.
+
+  A migration that fails raises a `RuntimeError` naming the repo and the failure, so the
+  boot stops there.
   """
   @spec run_migrations() :: :ok | {:error, term()}
   def run_migrations do
     Logger.info("Bootstrap: running migrations...")
 
-    Ecto.Migrator.run(
-      Homelab.Repo,
-      Ecto.Migrator.migrations_path(Homelab.Repo),
-      :up,
-      all: true,
-      log: :info
-    )
-
-    Ecto.Migrator.run(
-      Homelab.ObanRepo,
-      Ecto.Migrator.migrations_path(Homelab.ObanRepo),
-      :up,
-      all: true,
-      log: :info
-    )
+    migrate!(Homelab.Repo)
+    migrate!(Homelab.ObanRepo)
 
     maybe_seed_from_env()
+  end
+
+  defp migrate!(repo) do
+    Ecto.Migrator.run(repo, Ecto.Migrator.migrations_path(repo), :up, all: true, log: :info)
+  rescue
+    error ->
+      reraise RuntimeError,
+              [
+                message: """
+                Migrating #{inspect(repo)} failed: #{Exception.message(error)}
+
+                The database is not at the schema this version of the app needs, and \
+                running on it would fail in ways that are harder to trace, so the app \
+                stops here. Fix the cause above, or restore the database from a backup, \
+                then start the app again.
+                """
+              ],
+              __STACKTRACE__
   end
 
   # Each variable the seed reads, the setting it writes, and the `Settings.set/3` options.
@@ -296,8 +305,10 @@ defmodule Homelab.Bootstrap do
     end
   end
 
-  defp bootstrap_enabled? do
-    Application.get_env(:homelab, :bootstrap, false)
+  # Set by config/runtime.exs in production when DATABASE_URL is unset: the app then
+  # runs its own Postgres instead of using one the operator manages.
+  defp provision_database? do
+    Application.get_env(:homelab, :provision_database, false)
   end
 
   # Overridable in tests to avoid real sleeps / DNS. Defaults preserve prod behavior.

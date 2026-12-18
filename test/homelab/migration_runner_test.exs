@@ -28,7 +28,12 @@ defmodule Homelab.MigrationRunnerTest do
       Settings.reset_cache()
       hide_tables()
 
-      error = assert_raise RuntimeError, fn -> MigrationRunner.start_link([]) end
+      # Migrating here would build the whole schema in the hidden one; this test is
+      # about the settings load that follows.
+      error =
+        assert_raise RuntimeError, fn ->
+          MigrationRunner.start_link(migrate: &Homelab.Bootstrap.maybe_seed_from_env/0)
+        end
 
       assert error.message =~ "Could not load the saved Settings"
       assert error.message =~ ~s(relation "system_settings" does not exist)

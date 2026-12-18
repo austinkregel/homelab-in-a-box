@@ -1,11 +1,13 @@
 import Config
 
-# Configure your database
+# Configure your database. On the host, `mix phx.server` reaches the compose databases
+# on localhost; the compose `app` service sets DB_HOST/DB_PORT and DB_OBAN_HOST/DB_OBAN_PORT
+# to reach them by service name.
 config :homelab, Homelab.Repo,
   username: "homelab",
   password: "homelab",
-  hostname: "localhost",
-  port: 5433,
+  hostname: System.get_env("DB_HOST", "localhost"),
+  port: String.to_integer(System.get_env("DB_PORT", "5433")),
   database: "homelab_dev",
   stacktrace: true,
   show_sensitive_data_on_connection_error: true,
@@ -15,8 +17,8 @@ config :homelab, Homelab.Repo,
 config :homelab, Homelab.ObanRepo,
   username: "homelab",
   password: "homelab",
-  hostname: "localhost",
-  port: 5434,
+  hostname: System.get_env("DB_OBAN_HOST", System.get_env("DB_HOST", "localhost")),
+  port: String.to_integer(System.get_env("DB_OBAN_PORT", "5434")),
   database: "homelab_oban_dev",
   stacktrace: true,
   show_sensitive_data_on_connection_error: true,

@@ -20,9 +20,6 @@ end
 
 config :homelab, HomelabWeb.Endpoint, http: [port: env_int.("PORT", 4000)]
 
-bootstrap? = env_bool.("BOOTSTRAP")
-config :homelab, bootstrap: bootstrap?
-
 # Storage roots for the adoption/migration flow. `adoption_root` delimits which
 # of your existing bind mounts are in-scope for discovery; `managed_root` is the
 # local disk where plane-managed volumes physically live. Both default to sane
@@ -76,10 +73,11 @@ config :homelab, :breakglass,
     ),
   user: System.get_env("HOMELAB_BREAKGLASS_USER", "breakglass")
 
-# The Docker daemon's socket, whatever BOOTSTRAP is: every Docker call the app makes
-# (`Homelab.Docker.ReqClient`) goes through it, not only self-provisioning. Unset, config/config.exs's
-# /var/run/docker.sock stands. Never in test, where config/test.exs leaves the socket
-# unset so no `mix test` run can reach the host's daemon.
+# The Docker daemon's socket, whether or not the app provisions its own database: every
+# Docker call the app makes (`Homelab.Docker.ReqClient`) goes through it, not only
+# self-provisioning. Unset, config/config.exs's /var/run/docker.sock stands. Never in
+# test, where config/test.exs leaves the socket unset so no `mix test` run can reach the
+# host's daemon.
 if config_env() != :test do
   if docker_socket = System.get_env("DOCKER_SOCKET") do
     if String.trim(docker_socket) == "" do
@@ -94,40 +92,75 @@ if config_env() != :test do
   end
 end
 
-if bootstrap? do
-  config :homelab, HomelabWeb.Endpoint, http: [ip: {0, 0, 0, 0}, port: env_int.("PORT", 4000)]
+# dev.exs binds loopback, which a published container port cannot reach. The compose
+# `app` service sets this to listen on every IPv4 interface; it changes nothing else.
+if config_env() == :dev and env_bool.("HOMELAB_DEV_LISTEN_ALL") do
+  config :homelab, HomelabWeb.Endpoint, http: [ip: {0, 0, 0, 0}]
 end
 
 if config_env() == :prod do
-  if !bootstrap? do
-    database_url =
-      System.get_env("DATABASE_URL") ||
-        raise """
-        environment variable DATABASE_URL is missing.
-        For example: ecto://USER:PASS@HOST/DATABASE
-        """
+  if System.get_env("BOOTSTRAP") do
+    raise """
+    environment variable BOOTSTRAP is set, and it no longer does anything: remove it.
 
-    maybe_ipv6 = if env_bool.("ECTO_IPV6"), do: [:inet6], else: []
+    Which database the app uses is now decided by DATABASE_URL alone. Set DATABASE_URL
+    (and OBAN_DATABASE_URL) to use databases you manage, or leave both unset and the app
+    runs its own Postgres through the Docker socket. Migrations run on every boot.
+    """
+  end
 
-    config :homelab, Homelab.Repo,
-      url: database_url,
-      pool_size: env_int.("POOL_SIZE", 10),
-      socket_options: maybe_ipv6
+  # A variable set to nothing is a mistake to name, not an unset variable.
+  fetch_url = fn name ->
+    case System.get_env(name) do
+      nil ->
+        nil
 
-    # Oban uses its OWN database (separate instance recommended) to keep its job
-    # churn off the main app DB. Supply OBAN_DATABASE_URL when not bootstrapping.
-    oban_database_url =
-      System.get_env("OBAN_DATABASE_URL") ||
+      value ->
+        if String.trim(value) == "" do
+          raise "environment variable #{name} is set but blank. " <>
+                  "Set it to a database URL, e.g. ecto://USER:PASS@HOST/DATABASE, or unset it."
+        end
+
+        value
+    end
+  end
+
+  database_url = fetch_url.("DATABASE_URL")
+  oban_database_url = fetch_url.("OBAN_DATABASE_URL")
+
+  cond do
+    database_url ->
+      maybe_ipv6 = if env_bool.("ECTO_IPV6"), do: [:inet6], else: []
+
+      config :homelab, Homelab.Repo,
+        url: database_url,
+        pool_size: env_int.("POOL_SIZE", 10),
+        socket_options: maybe_ipv6
+
+      # Oban uses its OWN database (separate instance recommended) to keep its job
+      # churn off the main app DB.
+      oban_database_url ||
         raise """
         environment variable OBAN_DATABASE_URL is missing.
-        Oban runs on a dedicated database to isolate its load from the app DB.
+        DATABASE_URL is set, so the app uses the databases you manage, and Oban runs on a
+        dedicated database to isolate its load from the app DB.
         For example: ecto://USER:PASS@HOST/homelab_oban
         """
 
-    config :homelab, Homelab.ObanRepo,
-      url: oban_database_url,
-      pool_size: env_int.("OBAN_POOL_SIZE", 6),
-      socket_options: maybe_ipv6
+      config :homelab, Homelab.ObanRepo,
+        url: oban_database_url,
+        pool_size: env_int.("OBAN_POOL_SIZE", 6),
+        socket_options: maybe_ipv6
+
+    oban_database_url ->
+      raise """
+      environment variable OBAN_DATABASE_URL is set but DATABASE_URL is not.
+      With DATABASE_URL unset the app runs its own Postgres for both databases and would
+      ignore OBAN_DATABASE_URL. Set DATABASE_URL too, or unset OBAN_DATABASE_URL.
+      """
+
+    true ->
+      config :homelab, provision_database: true
   end
 
   # Secrets are persisted to a durable directory (mount the `homelab-iab-secrets`

@@ -5,8 +5,11 @@ Docker host to start, with a path to Docker Swarm later.
 
 ## How it provisions itself
 
-When `BOOTSTRAP=true` (the default in the release image), the app uses the
-mounted Docker socket to create and manage its **own** Postgres:
+When `DATABASE_URL` is unset (the default for the release image), the app uses the
+mounted Docker socket to create and manage its **own** Postgres. Set `DATABASE_URL`
+and `OBAN_DATABASE_URL` to use databases you manage instead; nothing else decides
+it. The old `BOOTSTRAP` variable is gone, and an install that still sets it refuses
+to boot.
 
 | Resource        | Name                       | Notes                                        |
 | --------------- | -------------------------- | -------------------------------------------- |
@@ -17,7 +20,8 @@ mounted Docker socket to create and manage its **own** Postgres:
 
 These are namespaced `homelab-iab-*` specifically so they never collide with a
 shared `homelab-postgres` that may already exist on the host (e.g. your main
-compose stack's database). Migrations run automatically on boot.
+compose stack's database). Migrations run on every boot; a migration that fails
+stops the boot with the failure in `docker logs homelab`.
 
 ## 1. Secrets and config
 
@@ -138,7 +142,7 @@ docker compose -f docker-compose.prod.yml pull
 docker compose -f docker-compose.prod.yml up -d
 ```
 
-Migrations run automatically on boot. The data and secrets volumes persist.
+Migrations run on every boot. The data and secrets volumes persist.
 
 > **`docker compose down -v` used to destroy your encryption key and keep your
 > database.** Only `homelab-iab-secrets` was declared in the compose file; the
@@ -239,7 +243,7 @@ When you convert the node to a manager and join others:
 ## Verification checklist
 
 - [ ] `.env` has a rotated `HOMELAB_OIDC_CLIENT_SECRET` and `PHX_HOST`
-- [ ] `docker logs homelab` shows "Bootstrap: infrastructure ready" and the server booting
+- [ ] `docker logs homelab` shows the server booting, and "Bootstrap: infrastructure ready" before it when `DATABASE_URL` is unset
 - [ ] `curl -fsS http://<host>:4000/api/v1/health` returns 200
 - [ ] OIDC login round-trips (redirect URI registered)
 - [ ] App URL has no `localhost:4000` anywhere

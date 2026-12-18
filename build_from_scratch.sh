@@ -14,13 +14,15 @@ if [ -f "${SCRIPT_DIR}/.env" ]; then
 fi
 
 # --- Seed values (skip setup wizard) ---
-# Non-secret defaults live here; override any of them via .env or the environment.
-HOMELAB_INSTANCE_NAME="${HOMELAB_INSTANCE_NAME:-Homelab}"
-HOMELAB_BASE_DOMAIN="${HOMELAB_BASE_DOMAIN:-homelab.local}"
-# The OIDC issuer and client secret have NO defaults: both name a provider that is
-# specific to the install, so they must come from .env or the environment.
+# The base domain is required: it names this install, and every route and certificate
+# is built under it.
+HOMELAB_BASE_DOMAIN="${HOMELAB_BASE_DOMAIN:?set HOMELAB_BASE_DOMAIN in .env or the environment, e.g. HOMELAB_BASE_DOMAIN=homelab.example.com}"
+# The rest have NO defaults. While setup is unfinished, every one that is set and not
+# blank is written into Settings on each boot, over what the setup wizard saved, so a
+# default here would overwrite the wizard's value. Leave them unset to use the wizard.
+HOMELAB_INSTANCE_NAME="${HOMELAB_INSTANCE_NAME:-}"
 HOMELAB_OIDC_ISSUER="${HOMELAB_OIDC_ISSUER:-}"
-HOMELAB_OIDC_CLIENT_ID="${HOMELAB_OIDC_CLIENT_ID:-17}"
+HOMELAB_OIDC_CLIENT_ID="${HOMELAB_OIDC_CLIENT_ID:-}"
 HOMELAB_OIDC_CLIENT_SECRET="${HOMELAB_OIDC_CLIENT_SECRET:-}"
 # Empty means the orchestrator the daemon runs: Docker Swarm on a Swarm manager,
 # Docker Engine otherwise.
@@ -200,34 +202,20 @@ if [ "$MODE" = "prod" ]; then
 
   echo "==> Started. Follow logs with: docker logs -f homelab"
 else
-  echo "==> Building dev image (deps only)..."
-  docker build -t homelab-in-a-box:dev -f Dockerfile.dev .
+  # The dev stack is docker-compose.yml: the app (Dockerfile.dev, source mounted) and the
+  # two dev databases it uses. The compose `app` service has no disk or adoption mounts,
+  # so asking for them here is refused rather than ignored.
+  if [ "${#DISK_MOUNT_ARGS[@]}" -gt 0 ] || [ "${#ADOPTION_MOUNT_ARGS[@]}" -gt 0 ]; then
+    echo "ERROR: HOMELAB_DISKS, HOMELAB_ADOPTION_ROOT, HOMELAB_MANAGED_ROOT and HOMELAB_BACKUP_ROOT are not wired into the dev stack. Unset them, or use the prod mode." >&2
+    exit 1
+  fi
 
-  echo "==> Starting homelab-in-a-box (dev, source mounted)..."
-  docker run -it --rm \
-    --name homelab \
-    --network "${NETWORK}" \
-    -v /var/run/docker.sock:/var/run/docker.sock \
-    -v "${SCRIPT_DIR}/lib:/app/lib" \
-    -v "${SCRIPT_DIR}/config:/app/config" \
-    -v "${SCRIPT_DIR}/priv:/app/priv" \
-    -v "${SCRIPT_DIR}/assets:/app/assets" \
-    ${DISK_MOUNT_ARGS[@]+"${DISK_MOUNT_ARGS[@]}"} \
-    ${ADOPTION_MOUNT_ARGS[@]+"${ADOPTION_MOUNT_ARGS[@]}"} \
-    ${ADOPTION_ENV_ARGS[@]+"${ADOPTION_ENV_ARGS[@]}"} \
-    -e HOMELAB_SEED_SETUP=true \
-    -e HOMELAB_INSTANCE_NAME="${HOMELAB_INSTANCE_NAME}" \
-    -e HOMELAB_BASE_DOMAIN="${HOMELAB_BASE_DOMAIN}" \
-    -e HOMELAB_OIDC_ISSUER="${HOMELAB_OIDC_ISSUER}" \
-    -e HOMELAB_OIDC_CLIENT_ID="${HOMELAB_OIDC_CLIENT_ID}" \
-    -e HOMELAB_OIDC_CLIENT_SECRET="${HOMELAB_OIDC_CLIENT_SECRET}" \
-    -e HOMELAB_ORCHESTRATOR="${HOMELAB_ORCHESTRATOR}" \
-    -e HOMELAB_BREAKGLASS_USER="${HOMELAB_BREAKGLASS_USER}" \
-    -e PHX_HOST="${HOMELAB_BASE_DOMAIN}" \
-    -e PHX_SCHEME="https" \
-    -e PHX_PORT="443" \
-    -e HOMELAB_GATEWAY="${HOMELAB_GATEWAY}" \
-    -p 4000:4000 \
-    homelab-in-a-box:dev
+  echo "==> Starting homelab-in-a-box (dev, docker compose)..."
+  # The variables compose substitutes are already in this shell's environment, from .env
+  # or the caller.
+  export HOMELAB_BASE_DOMAIN HOMELAB_INSTANCE_NAME HOMELAB_OIDC_ISSUER \
+    HOMELAB_OIDC_CLIENT_ID HOMELAB_OIDC_CLIENT_SECRET HOMELAB_ORCHESTRATOR \
+    HOMELAB_GATEWAY HOMELAB_BREAKGLASS_USER
+  docker compose -f "${SCRIPT_DIR}/docker-compose.yml" up --build
 fi
 

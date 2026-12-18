@@ -41,7 +41,6 @@ RUN apk add --no-cache libstdc++ openssl ncurses-libs curl tar
 ENV LANG=en_US.UTF-8
 ENV MIX_ENV=prod
 ENV PHX_SERVER=true
-ENV BOOTSTRAP=true
 
 WORKDIR /app
 
