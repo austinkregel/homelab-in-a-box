@@ -38,7 +38,7 @@ defmodule Homelab.Docker.Network do
   The `/networks/create` attributes this daemon needs: an attachable overlay when this
   node can drive Swarm, otherwise a bridge.
 
-  Keyed off `swarm_manager?/0`, not `swarm_active?/0`. Creating an overlay is a
+  Keyed off `swarm_manager/0`, not swarm membership. Creating an overlay is a
   control-plane call, so a WORKER — which is "active" in the swarm but has no control
   plane — cannot make one. It must agree with the orchestrator choice, which is keyed
   off the same question: a node that runs plain containers needs plain bridges.
@@ -115,22 +115,10 @@ defmodule Homelab.Docker.Network do
     end
   end
 
-  # `LocalNodeState` is "active" on a node that has joined a swarm, and "inactive"
-  # otherwise. A daemon that cannot be reached is treated as non-swarm: the caller
-  # is about to fail on its own Docker call anyway, and guessing "overlay" would
-  # turn that into a confusing network error instead.
-  @spec swarm_active?() :: boolean()
-  def swarm_active? do
-    case Client.get("/info") do
-      {:ok, %{"Swarm" => %{"LocalNodeState" => "active"}}} -> true
-      _ -> false
-    end
-  end
-
   @doc """
   Whether this daemon can DRIVE Swarm — i.e. it is a manager.
 
-  `swarm_active?/0` is not the same question. `LocalNodeState` is `"active"` on a
+  Membership in a swarm is not the same question. `LocalNodeState` is `"active"` on a
   WORKER too: the node is in the swarm, but the control plane lives on the managers,
   so `/services/create`, `/swarm` and overlay-network creation all come back with
   "This node is not a swarm manager."

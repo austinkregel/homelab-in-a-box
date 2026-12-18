@@ -329,25 +329,28 @@ defmodule HomelabWeb.SetupLive do
 
   # Nothing-selected arrives as nil or as "", and neither may be recorded. nil is what the
   # step starts on when the daemon cannot say which orchestrator the host runs. "" is the
-  # one a truthiness check does not cover, and `select_orchestrator` assigns whatever `driver`
-  # the client sends. Storing either leaves `Config.orchestrator/0` matching no module and
-  # quietly inferring one from the daemon -- a recorded choice that is not the one in effect.
+  # one a truthiness check does not cover. `select_orchestrator` assigns whatever `driver`
+  # the client sends, so a non-blank id is recorded only when it names a driver.
   def handle_event("save_step_3", _params, socket) do
     driver_id = socket.assigns.selected_orchestrator
 
     if blank?(driver_id) do
       {:noreply, put_flash(socket, :error, "Please select an orchestrator.")}
     else
-      Homelab.Settings.set("orchestrator", driver_id)
+      case Homelab.Config.put_orchestrator(driver_id) do
+        {:ok, _module} ->
+          save_gateway(socket.assigns.selected_gateway)
+          step = min(socket.assigns.step + 1, 5)
+          {:noreply, push_patch(socket, to: ~p"/setup?step=#{step}")}
 
-      gw = socket.assigns.selected_gateway
-
-      if not blank?(gw) do
-        Homelab.Settings.set("gateway", gw)
+        {:error, reason} ->
+          {:noreply,
+           put_flash(
+             socket,
+             :error,
+             "Orchestrator not saved: " <> Homelab.Config.describe_orchestrator_error(reason)
+           )}
       end
-
-      step = min(socket.assigns.step + 1, 5)
-      {:noreply, push_patch(socket, to: ~p"/setup?step=#{step}")}
     end
   end
 
@@ -362,6 +365,12 @@ defmodule HomelabWeb.SetupLive do
   end
 
   defp blank?(value), do: value in [nil, ""]
+
+  defp save_gateway(gateway) do
+    if not blank?(gateway) do
+      Homelab.Settings.set("gateway", gateway)
+    end
+  end
 
   defp store_oidc(issuer, client_id, secret) do
     Settings.set("oidc_issuer", issuer)
@@ -741,8 +750,8 @@ defmodule HomelabWeb.SetupLive do
         tone="error"
         title="Could not tell which orchestrator this host runs"
       >
-        The Docker daemon did not say whether this host is a Swarm manager. Choose the orchestrator it runs.
-        <:details>{format_docker_error(@orchestrator_unknown)}</:details>
+        {orchestrator_unknown_text(@orchestrator_unknown)}
+        <:details>{orchestrator_unknown_detail(@orchestrator_unknown)}</:details>
       </.notice>
       <.item_list>
         <.driver_choice
@@ -819,6 +828,18 @@ defmodule HomelabWeb.SetupLive do
 
   defp format_docker_error({:http_error, status, _}), do: "HTTP error: #{status}"
   defp format_docker_error(other), do: inspect(other)
+
+  defp orchestrator_unknown_text({:unknown_orchestrator, _id, _valid}),
+    do: "The recorded orchestrator names no driver. Choose the orchestrator this host runs."
+
+  defp orchestrator_unknown_text(_reason),
+    do:
+      "The Docker daemon did not say whether this host is a Swarm manager. Choose the orchestrator it runs."
+
+  defp orchestrator_unknown_detail({:unknown_orchestrator, _id, _valid} = reason),
+    do: Homelab.Config.describe_orchestrator_error(reason)
+
+  defp orchestrator_unknown_detail(reason), do: format_docker_error(reason)
 
   defp render_step4(assigns) do
     ~H"""

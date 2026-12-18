@@ -30,14 +30,12 @@ defmodule Homelab.Docker.NetworkTest do
     test "a WORKER is in the swarm but cannot drive it" do
       stub_info(%{"LocalNodeState" => "active", "ControlAvailable" => false})
 
-      assert Network.swarm_active?(), "a worker really is an active swarm member"
-      assert Network.swarm_manager() == {:ok, false}, "but it has no control plane"
+      assert Network.swarm_manager() == {:ok, false}, "it has no control plane"
     end
 
-    test "a daemon outside a swarm is neither" do
+    test "a daemon outside a swarm is not a manager" do
       stub_info(%{"LocalNodeState" => "inactive"})
 
-      refute Network.swarm_active?()
       assert Network.swarm_manager() == {:ok, false}
     end
 
