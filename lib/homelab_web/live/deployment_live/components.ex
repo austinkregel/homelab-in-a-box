@@ -149,6 +149,7 @@ defmodule HomelabWeb.DeploymentLive.Components do
   def humanize_step(:provision_credentials), do: "Credentials generated"
   def humanize_step(:pull_image), do: "Image pulled"
   def humanize_step(:remove_swarm_service), do: "Swarm service removed"
+  def humanize_step(:await_swarm_tasks), do: "Swarm tasks stopped"
   def humanize_step(:set_aside_stack), do: "Previous stack set aside"
   def humanize_step(:dependency_container), do: "Dependency container started"
   def humanize_step(:ensure_datastore_grants), do: "Database access granted"

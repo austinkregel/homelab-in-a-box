@@ -65,6 +65,11 @@ defmodule Homelab.Test.NetnsDaemon do
   end
 
   defp get(_daemon, "/info"), do: {:ok, %{"Swarm" => %{"LocalNodeState" => "inactive"}}}
+
+  # Not part of a swarm, as `/info` says: Docker answers 503 there.
+  defp get(_daemon, "/services"),
+    do: {:error, {:http_error, 503, %{"message" => "This node is not a swarm manager."}}}
+
   defp get(_daemon, "/version"), do: {:ok, %{"ApiVersion" => "1.47"}}
   defp get(_daemon, "/networks/" <> _), do: {:ok, %{"Driver" => "bridge", "Containers" => %{}}}
 

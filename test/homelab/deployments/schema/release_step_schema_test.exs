@@ -316,6 +316,7 @@ defmodule Homelab.Deployments.ReleaseStepSchemaTest do
                :ensure_ingress_proxy,
                :pull_image,
                :remove_swarm_service,
+               :await_swarm_tasks,
                :dependency_container,
                :await_health,
                :ensure_datastore_grants,

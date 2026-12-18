@@ -83,10 +83,12 @@ config :homelab,
   public_dns_provider: Homelab.Mocks.DnsProvider,
   internal_dns_provider: Homelab.Mocks.DnsProvider,
   registrar: Homelab.Mocks.RegistrarProvider,
-  # Default to an unreachable-daemon stub so incidental Docker callers behave as
-  # they did with no daemon. Docker-focused tests opt in per process with
+  # Default to a daemon that is not part of a Swarm and answers nothing else, so
+  # incidental Docker callers behave as they did with no daemon while a release planned
+  # for a deployment with a workload learns that it is not stranded on Swarm (see
+  # `Homelab.Docker.PlainEngineClient`). Docker-focused tests opt in per process with
   # `Process.put(:docker_client, Homelab.Mocks.DockerClient)`.
-  docker_client: Homelab.Docker.UnavailableClient,
+  docker_client: Homelab.Docker.PlainEngineClient,
   # No Docker socket: the host's /var/run/docker.sock is a real daemon running real
   # workloads. A test that uses `Homelab.Docker.ReqClient` sets the base URL of the daemon
   # it means (a Bypass server, or the throwaway Swarm manager of `Homelab.SwarmTestDaemon`),
