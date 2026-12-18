@@ -7,7 +7,8 @@ defmodule Homelab.Services.Reconciler do
     1. **Converges** each tracked deployment's status to the actual container
        state, using the readiness model (a template-declared healthcheck, else a
        running-and-stable window). This is what un-sticks `:deploying`.
-    2. **Times out** deployments stuck in `:deploying` and marks them `:failed`.
+    2. **Times out** deploys stuck in `:deploying` that never reached `:running`, and
+       marks them `:failed`.
     3. **Enforces the ingress invariant**: a deployment holding a domain is on
        the ingress network *iff* it is `:running`; a netns donor is on it for as
        long as it carries a routed child. Idempotent, and the only thing that
@@ -255,7 +256,7 @@ defmodule Homelab.Services.Reconciler do
   #     that failed or rolled back is a decision the operator should see and re-run
   #     deliberately, and re-planning it here would loop forever on a deploy that cannot
   #     succeed. Once this plans one, the row has a release and is never picked up again.
-  #   * Untouched for `@stranded_grace_ms`. Planners create rows and then plan, so there
+  #   * `:pending` for `@stranded_grace_ms`. Planners create rows and then plan, so there
   #     is always a window in which a perfectly healthy deploy looks exactly like this.
   #   * Not leased, like every other sweep.
   defp adopt_stranded_pending(leased) do
@@ -356,13 +357,24 @@ defmodule Homelab.Services.Reconciler do
     end
   end
 
-  # 2. Deploying timeout
+  # 2. Deploying timeout, measured from when the row entered `:deploying`.
+  #
+  # Only for a deploy or start that has not reached `:running`. A running workload that
+  # stopped reporting ready is demoted to `:deploying` (`demote_if_running/1`, and the
+  # event listener's unhealthy event) so its route is cut, and it comes back to
+  # `:running` by itself once ready; failing it here would keep it down after it
+  # recovered, since nothing moves a `:failed` row back.
+  #
+  # A row whose `status_changed_from` is nil was not moved into `:deploying` by any write
+  # that recorded where it came from: it was inserted that way, or was `:deploying` when
+  # the column was added and its history was never recorded. Not knowing whether it is a
+  # deploy at all, the timeout leaves it alone.
   defp sweep_deploying_timeouts(leased) do
     Deployments.list_desired_states()
     |> Enum.reject(&MapSet.member?(leased, &1.id))
-    |> Enum.filter(&(&1.status == :deploying))
+    |> Enum.filter(&(&1.status == :deploying and &1.status_changed_from not in [nil, :running]))
     |> Enum.each(fn deployment ->
-      if age_ms(deployment.updated_at) >= deploying_timeout_ms() do
+      if age_ms(deployment.status_changed_at) >= deploying_timeout_ms() do
         transition(deployment, :failed, [:deploying], error: "Deploy timed out")
 
         alert(
