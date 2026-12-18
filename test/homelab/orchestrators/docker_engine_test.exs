@@ -569,7 +569,11 @@ defmodule Homelab.Orchestrators.DockerEngineTest do
       stub(Homelab.Mocks.DockerClient, :get, fn
         "/containers/myapp/json", _opts ->
           {:ok,
-           %{"Id" => "old-cid", "HostConfig" => %{"RestartPolicy" => %{"Name" => "on-failure"}}}}
+           %{
+             "Id" => "old-cid",
+             "State" => %{"Status" => "running", "Running" => true},
+             "HostConfig" => %{"RestartPolicy" => %{"Name" => "on-failure"}}
+           }}
 
         "/containers/cid/json", _opts ->
           {:ok, %{"State" => %{"Running" => true}}}
@@ -1691,6 +1695,7 @@ defmodule Homelab.Orchestrators.DockerEngineTest do
              %{
                "Id" => "old-cid",
                "Name" => "/myapp",
+               "State" => %{"Status" => "running", "Running" => true},
                "HostConfig" => %{"RestartPolicy" => %{"Name" => "unless-stopped"}}
              }}
 
@@ -1826,7 +1831,10 @@ defmodule Homelab.Orchestrators.DockerEngineTest do
     end
 
     test "treats a not_found on remove as :ok" do
-      stub(Homelab.Mocks.DockerClient, :get, fn _path, _opts -> {:ok, %{}} end)
+      stub(Homelab.Mocks.DockerClient, :get, fn "/containers/gone/json", _opts ->
+        {:error, {:not_found, %{}}}
+      end)
+
       stub(Homelab.Mocks.DockerClient, :post, fn _path, _body, _opts -> {:ok, %{}} end)
 
       stub(Homelab.Mocks.DockerClient, :delete, fn _path, _opts ->
@@ -1861,7 +1869,10 @@ defmodule Homelab.Orchestrators.DockerEngineTest do
     end
 
     test "propagates a remove error (other than not_found) and skips pruning" do
-      stub(Homelab.Mocks.DockerClient, :get, fn _path, _opts -> {:ok, %{}} end)
+      stub(Homelab.Mocks.DockerClient, :get, fn "/containers/svc1/json", _opts ->
+        {:ok, %{"NetworkSettings" => %{"Networks" => %{"myapp_net" => %{}}}}}
+      end)
+
       stub(Homelab.Mocks.DockerClient, :post, fn _path, _body, _opts -> {:ok, %{}} end)
 
       stub(Homelab.Mocks.DockerClient, :delete, fn path, _opts ->

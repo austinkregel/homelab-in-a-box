@@ -22,10 +22,11 @@ defmodule Homelab.Docker.ContainerReplace do
   non-zero, when it restarts itself. That would run the previous container next to the
   new one, on the same data.
 
-  The policy it had is recorded in the database (`Homelab.Docker.SetAsideContainer`)
-  before step 1, and the record is deleted once the previous container is removed or
-  brought back. A replace the app never finished is put right from that record by
-  `recover_interrupted/2`: the daemon itself only says `no` by then.
+  The policy it had, and whether it was running, are recorded in the database
+  (`Homelab.Docker.SetAsideContainer`) before step 1, and the record is deleted once the
+  previous container is removed or brought back. A replace the app never finished is put
+  right from that record by `recover_interrupted/2`: by then the daemon only says `no`
+  and stopped.
 
   Docker keeps a container's id across stop, rename and start, so an id held for the
   previous container keeps naming it throughout.
@@ -124,9 +125,14 @@ defmodule Homelab.Docker.ContainerReplace do
 
   defp read_previous(name) do
     case Client.get("/containers/#{name}/json") do
-      {:ok, %{"Id" => id, "HostConfig" => %{"RestartPolicy" => %{} = policy}}}
-      when is_binary(id) ->
-        {:ok, %{id: id, restart_policy: policy}}
+      {:ok,
+       %{
+         "Id" => id,
+         "HostConfig" => %{"RestartPolicy" => %{} = policy},
+         "State" => %{"Running" => running}
+       }}
+      when is_binary(id) and is_boolean(running) ->
+        {:ok, %{id: id, restart_policy: policy, running: running}}
 
       {:ok, other} ->
         {:error, {:unexpected_inspect_body, other}}
@@ -137,21 +143,24 @@ defmodule Homelab.Docker.ContainerReplace do
   end
 
   # Persisted before the container is touched, so a replace the app never finishes
-  # leaves the policy for `recover_interrupted/2` to give back. A row already there for
-  # this container is from a replace of it that never finished, after the policy may
-  # already have been turned off, so that row's policy is the one kept.
+  # leaves the policy and running state for `recover_interrupted/2` to give back. A row
+  # already there for this container is from a replace of it that never finished, after
+  # the container may already have been stopped and its policy turned off, so that row's
+  # values are the ones kept.
   defp record_set_aside(previous, name) do
     Repo.insert!(
       %SetAsideContainer{
         container_id: previous.id,
         name: name,
-        restart_policy: previous.restart_policy
+        restart_policy: previous.restart_policy,
+        running: previous.running
       },
       on_conflict: :nothing,
       conflict_target: :container_id
     )
 
-    %{previous | restart_policy: Repo.get!(SetAsideContainer, previous.id).restart_policy}
+    record = Repo.get!(SetAsideContainer, previous.id)
+    %{previous | restart_policy: record.restart_policy, running: record.running}
   end
 
   defp forget_set_aside(id) do
@@ -359,14 +368,19 @@ defmodule Homelab.Docker.ContainerReplace do
 
   Every container a replace of `name` set aside and that holds the name again, put back
   here or stopped before it was ever renamed, gets back the restart policy recorded for
-  it when it was set aside. Left at `no`, a container the replace then brings back would
-  stay down after the daemon or the host restarts. A container under `previous_name/1`
-  with no recorded policy is not put back: its policy before the replace is not known.
+  it when it was set aside, and is started again if it was running then. Left at `no`, a
+  container the replace then brings back would stay down after the daemon or the host
+  restarts; left stopped, it would stay down whenever the replace that follows does not
+  go ahead. A container under `previous_name/1` with no recorded policy is not put back:
+  its policy before the replace is not known. A record from before the running state was
+  kept does not say whether to start it: if the container is stopped, the recovery fails
+  with `{:running_state_not_recorded, id}` until it is started by hand. A failed start is
+  returned.
   """
   @spec recover_interrupted(String.t(), owner()) :: :ok | {:error, term()}
   def recover_interrupted(name, owner) do
     with :ok <- put_previous_back(name, owner),
-         :ok <- restore_recorded_policies(name) do
+         :ok <- restore_recorded(name) do
       :ok
     else
       {:error, reason} -> {:error, {:interrupted_replace_not_recovered, name, reason}}
@@ -404,11 +418,11 @@ defmodule Homelab.Docker.ContainerReplace do
       else: {:error, {:restart_policy_not_recorded, id}}
   end
 
-  defp restore_recorded_policies(name) do
+  defp restore_recorded(name) do
     from(s in SetAsideContainer, where: s.name == ^name)
     |> Repo.all()
     |> Enum.reduce_while(:ok, fn record, :ok ->
-      case restore_recorded_policy(record, name) do
+      case restore_set_aside(record, name) do
         :ok -> {:cont, :ok}
         {:error, reason} -> {:halt, {:error, reason}}
       end
@@ -418,13 +432,20 @@ defmodule Homelab.Docker.ContainerReplace do
   # A recorded container that is gone has nothing to give back. One still under another
   # name is still set aside, and keeps its record and its `no` policy: the daemon must
   # not start it beside whatever holds the name.
-  defp restore_recorded_policy(%SetAsideContainer{container_id: id} = record, name) do
+  #
+  # One that holds the name again is started if it was running when it was set aside.
+  # The replace that follows sets it aside again if it goes ahead; if it does not (its
+  # create fails, or the deploy fails before it), the previous version is left running
+  # rather than down. The record is kept until it is started, so a failed start is
+  # retried by the next recovery.
+  defp restore_set_aside(%SetAsideContainer{container_id: id} = record, name) do
     case Client.get("/containers/#{id}/json") do
       {:error, {:not_found, _}} ->
         forget_set_aside(id)
 
-      {:ok, %{"Name" => current}} when current in [name, "/" <> name] ->
-        with :ok <- put_restart_policy(id, record.restart_policy) do
+      {:ok, %{"Name" => current} = container} when current in [name, "/" <> name] ->
+        with :ok <- put_restart_policy(id, record.restart_policy),
+             :ok <- restore_running(record, container) do
           forget_set_aside(id)
         end
 
@@ -437,6 +458,24 @@ defmodule Homelab.Docker.ContainerReplace do
       {:error, reason} ->
         {:error, reason}
     end
+  end
+
+  defp restore_running(%SetAsideContainer{running: true, container_id: id}, _container) do
+    case Client.post("/containers/#{id}/start") do
+      {:ok, _} -> :ok
+      {:error, reason} -> {:error, {:previous_not_started, id, reason}}
+    end
+  end
+
+  defp restore_running(%SetAsideContainer{running: false}, _container), do: :ok
+
+  # A record written before the running state was kept. A container running now needs
+  # nothing; one that is stopped may or may not have been running before, so recovery
+  # fails until it is started by hand.
+  defp restore_running(%SetAsideContainer{running: nil, container_id: id}, container) do
+    if get_in(container, ["State", "Running"]) == true,
+      do: :ok,
+      else: {:error, {:running_state_not_recorded, id}}
   end
 
   @doc """

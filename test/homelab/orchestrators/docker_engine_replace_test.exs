@@ -31,7 +31,15 @@ defmodule Homelab.Orchestrators.DockerEngineReplaceTest do
     on_exit(fn -> Application.delete_env(:homelab, :await_health_interval_ms) end)
 
     {:ok, daemon} =
-      Agent.start_link(fn -> %{containers: %{}, next: 1, plans: [], overlap: []} end)
+      Agent.start_link(fn ->
+        %{
+          containers: %{},
+          next: 1,
+          plans: [],
+          overlap: [],
+          network_inspect: {:ok, %{"Driver" => "bridge"}}
+        }
+      end)
 
     stub_daemon(daemon)
     %{daemon: daemon}
@@ -220,6 +228,44 @@ defmodule Homelab.Orchestrators.DockerEngineReplaceTest do
                containers(daemon)
     end
 
+    test "leaves the previous container running when the deploy then fails before it replaces",
+         %{daemon: daemon} do
+      previous = add_set_aside(daemon, @on_failure)
+      fail_network_inspect(daemon)
+
+      assert {:error, {:http_error, 500, _}} = DockerEngine.deploy(spec())
+
+      assert [%{id: ^previous, name: "myapp", state: "running", restart_policy: @on_failure}] =
+               containers(daemon)
+
+      assert Repo.all(Homelab.Docker.SetAsideContainer) == []
+    end
+
+    test "puts back stopped a previous container that was stopped when it was set aside", %{
+      daemon: daemon
+    } do
+      previous = add_set_aside(daemon, @on_failure, false)
+      fail_network_inspect(daemon)
+
+      assert {:error, {:http_error, 500, _}} = DockerEngine.deploy(spec())
+
+      assert [%{id: ^previous, name: "myapp", state: "exited", restart_policy: @on_failure}] =
+               containers(daemon)
+    end
+
+    test "fails naming a stopped previous container whose running state was not recorded", %{
+      daemon: daemon
+    } do
+      previous = add_set_aside(daemon, @on_failure, nil)
+
+      assert {:error,
+              {:interrupted_replace_not_recovered, "myapp",
+               {:running_state_not_recorded, ^previous}}} = DockerEngine.deploy(spec())
+
+      assert [%{id: ^previous, name: "myapp", state: "exited"}] = containers(daemon)
+      assert [%{container_id: ^previous}] = Repo.all(Homelab.Docker.SetAsideContainer)
+    end
+
     test "leaves a container of that name alone when it belongs to another deployment", %{
       daemon: daemon
     } do
@@ -238,14 +284,16 @@ defmodule Homelab.Orchestrators.DockerEngineReplaceTest do
   # --- the in-memory daemon --------------------------------------------------
 
   # What a replace the app stopped part way leaves: the previous container stopped under
-  # `myapp-previous` with its restart policy off, and the policy it had recorded.
-  defp add_set_aside(daemon, restart_policy) do
+  # `myapp-previous` with its restart policy off, and the policy it had and that it was
+  # running recorded.
+  defp add_set_aside(daemon, restart_policy, running \\ true) do
     id = add_container(daemon, "myapp-previous", "exited", restart_policy: %{"Name" => "no"})
 
     Repo.insert!(%Homelab.Docker.SetAsideContainer{
       container_id: id,
       name: "myapp",
-      restart_policy: restart_policy
+      restart_policy: restart_policy,
+      running: running
     })
 
     id
@@ -269,6 +317,13 @@ defmodule Homelab.Orchestrators.DockerEngineReplaceTest do
     end)
   end
 
+  # Every network inspect fails, so a deploy fails at its network, after the recovery of an
+  # interrupted replace and before the create.
+  defp fail_network_inspect(daemon) do
+    error = {:error, {:http_error, 500, %{"message" => "network inspect failed"}}}
+    Agent.update(daemon, &%{&1 | network_inspect: error})
+  end
+
   # How the next container created behaves.
   defp plan_next(daemon, plan), do: Agent.update(daemon, &%{&1 | plans: &1.plans ++ [plan]})
 
@@ -287,7 +342,7 @@ defmodule Homelab.Orchestrators.DockerEngineReplaceTest do
     stub(Homelab.Mocks.DockerClient, :get, fn path, _opts ->
       case path do
         "/info" -> {:ok, %{"Swarm" => %{"LocalNodeState" => "inactive"}}}
-        "/networks/" <> _ -> {:ok, %{"Driver" => "bridge"}}
+        "/networks/" <> _ -> Agent.get(daemon, & &1.network_inspect)
         "/containers/" <> rest -> inspect_container(daemon, String.trim_trailing(rest, "/json"))
       end
     end)
