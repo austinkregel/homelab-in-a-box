@@ -132,6 +132,25 @@ defmodule Homelab.Deployments.StrandedGuardTest do
 
   defp reload(deployment), do: Deployments.get_deployment!(deployment.id)
 
+  defp running_donor(tenant) do
+    insert(:deployment,
+      tenant: tenant,
+      app_template: insert(:app_template, slug: "gluetun", name: "Gluetun"),
+      external_id: "donor-container",
+      status: :running
+    )
+  end
+
+  # A new child whose donor already has a container, so deploying it plans the donor's
+  # whole stack (`plan_stack_with_member/2`).
+  defp joining_child(tenant, donor) do
+    insert(:deployment,
+      tenant: tenant,
+      app_template: insert(:app_template, slug: "web", name: "Web"),
+      network_parent_id: donor.id
+    )
+  end
+
   # Refused with the stranded deployment and its service, nothing planned or deployed,
   # the Swarm service left alone and the row still naming it.
   defp assert_refused(result, deployment) do
@@ -213,6 +232,26 @@ defmodule Homelab.Deployments.StrandedGuardTest do
       assert Releases.get_active_release(donor.id) == nil
     end
 
+    test "a new child joining it as a running netns donor is refused", ctx do
+      child = joining_child(ctx.tenant, ctx.deployment)
+
+      result = plan_and_run(fn -> Deployments.deploy_release(child) end)
+      assert_refused(result, ctx.deployment)
+      assert Releases.get_active_release(child.id) == nil
+    end
+
+    test "joining a running netns donor is refused when the child is the stranded one", ctx do
+      donor = running_donor(ctx.tenant)
+
+      ctx.deployment
+      |> Ecto.Changeset.change(network_parent_id: donor.id)
+      |> Homelab.Repo.update!()
+
+      result = plan_and_run(fn -> Deployments.deploy_release(reload(ctx.deployment)) end)
+      assert_refused(result, ctx.deployment)
+      assert Releases.get_active_release(donor.id) == nil
+    end
+
     test "the Reclaim release itself is planned and moves it", ctx do
       assert {:ok, release} = plan_and_run(fn -> Reclaim.reclaim(reload(ctx.deployment)) end)
 
@@ -244,6 +283,38 @@ defmodule Homelab.Deployments.StrandedGuardTest do
                 {:swarm_check_failed, {:http_error, 500, %{"message" => "daemon on fire"}}}}
 
       assert Releases.get_active_release(ctx.deployment.id) == nil
+    end
+
+    test "a daemon that cannot be asked refuses a child joining a running donor", ctx do
+      donor = running_donor(ctx.tenant)
+      child = joining_child(ctx.tenant, donor)
+
+      stub(Homelab.Mocks.DockerClient, :get, fn "/services", _opts ->
+        {:error, {:http_error, 500, %{"message" => "daemon on fire"}}}
+      end)
+
+      assert Deployments.deploy_release(child) ==
+               {:error,
+                {:swarm_check_failed, {:http_error, 500, %{"message" => "daemon on fire"}}}}
+
+      assert events() == []
+      assert Releases.get_active_release(donor.id) == nil
+      assert Releases.get_active_release(child.id) == nil
+    end
+
+    test "a child joining a running donor in a stack that is not stranded plans the stack",
+         ctx do
+      stub(Homelab.Mocks.DockerClient, :get, fn
+        "/services", _opts -> {:ok, []}
+        "/containers/json?all=true&filters=" <> _rest, _opts -> {:ok, []}
+      end)
+
+      donor = running_donor(ctx.tenant)
+      child = joining_child(ctx.tenant, donor)
+
+      assert {:ok, %Release{} = release} = Deployments.deploy_release(child)
+      assert release.deployment_id == donor.id
+      assert Releases.get_active_release(donor.id).id == release.id
     end
 
     test "a daemon that cannot list task containers refuses the plan, saying why", ctx do
