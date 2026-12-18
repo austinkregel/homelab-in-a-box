@@ -604,13 +604,14 @@ defmodule Homelab.Deployments do
     end
   end
 
-  # Every child with a container in the donor's namespace, in order, stopping at the
-  # first that cannot be stopped.
+  # Every child with a container in the donor's namespace, oldest first, stopping at the
+  # first that cannot be stopped. The preload is unordered, so the order is set here.
   defp stop_netns_children(%Deployment{} = donor) do
     donor
     |> reload_network_children()
     |> Netns.children()
     |> Enum.filter(&is_binary(&1.external_id))
+    |> Enum.sort_by(& &1.id)
     |> Enum.reduce_while(:ok, fn child, :ok ->
       case stop_for(child, :donor_stopped) do
         {:ok, _child} ->
