@@ -361,16 +361,15 @@ defmodule HomelabWeb.SettingsLive do
   def handle_event("reclaim_deployment", %{"id" => id}, socket) do
     deployment = Homelab.Deployments.get_deployment!(String.to_integer(id))
 
-    # The re-deploy runs as a release, so the operator is taken to the deployment's
-    # Releases tab, which shows it live and how it ends.
+    # The pull, the service removal and the re-deploy run as a release, so the operator
+    # is taken to the deployment's Releases tab, which shows it live and how it ends.
     case Reclaim.reclaim(deployment) do
-      {:ok, release} ->
+      {:ok, _release} ->
         {:noreply,
          socket
          |> put_flash(
            :info,
-           "#{deployment.app_template.name}: its Swarm service is removed and release " <>
-             "##{release.id} is planned to re-create it."
+           "#{deployment.app_template.name}: release planned, watch the Releases tab."
          )
          |> push_navigate(to: ~p"/deployments/#{deployment.id}?tab=releases")}
 
@@ -1855,30 +1854,12 @@ defmodule HomelabWeb.SettingsLive do
 
   defp import_error(reason), do: inspect(reason)
 
-  defp reclaim_error({:service_removal_failed, service_id, reason}) do
-    "the Swarm service #{short_id(service_id)} could not be removed (#{inspect(reason)}). " <>
-      "Nothing was redeployed — a second container alongside the running task would have " <>
-      "put two writers on the same volumes."
-  end
-
-  defp reclaim_error({:tasks_still_running, _service_id, ids}) do
-    "the service was removed but #{length(ids)} task container(s) are still running. " <>
-      "Nothing was redeployed, for the same reason. Retry once Docker has stopped them."
-  end
-
   defp reclaim_error({:redeploy_refused, reason}) do
     "its re-deploy would be refused (#{inspect(reason)}). Nothing was removed: its Swarm " <>
       "service is still running it. Reclaim it again once the cause is fixed."
   end
 
-  defp reclaim_error({:redeploy_failed, reason}) do
-    "the Swarm service was removed, but its re-deploy could not be planned " <>
-      "(#{inspect(reason)}). " <>
-      "The deployment is no longer stranded — use Redeploy on its page once the cause is fixed."
-  end
-
   defp reclaim_error(:nothing_to_reclaim), do: "it has no workload recorded."
-  defp reclaim_error(reason), do: inspect(reason)
 
   defp short_id(id) when is_binary(id), do: String.slice(id, 0, 12)
   defp short_id(id), do: inspect(id)

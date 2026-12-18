@@ -274,5 +274,6 @@ defmodule HomelabWeb.DeploymentLive.ReleasesTab do
   defp release_kind(%{plan: %{"kind" => "reconfigure"}}), do: "Config change"
   defp release_kind(%{plan: %{"kind" => "start"}}), do: "Start"
   defp release_kind(%{plan: %{"kind" => "adoption"}}), do: "Adoption"
+  defp release_kind(%{plan: %{"kind" => "reclaim"}}), do: "Reclaim"
   defp release_kind(_release), do: "Deploy"
 end
