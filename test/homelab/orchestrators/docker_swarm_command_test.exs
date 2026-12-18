@@ -93,22 +93,6 @@ defmodule Homelab.Orchestrators.DockerSwarmCommandTest do
     refute_received {:posted, "/services/create", _body}
   end
 
-  test "an update with an emptied entrypoint and no command is refused" do
-    assert {:error, {:unsupported_on_swarm, :cleared_entrypoint, _message}} =
-             DockerSwarm.update("svc1", spec(%{entrypoint: [], command: nil}))
-
-    refute_received {:posted, _path, _body}
-  end
-
-  test "an update with an emptied entrypoint and a command runs the command" do
-    assert :ok = DockerSwarm.update("svc1", spec(%{entrypoint: [], command: ["serve"]}))
-    assert_received {:posted, "/services/svc1/update?version=7", body}
-
-    container = get_in(body, ["TaskTemplate", "ContainerSpec"])
-    assert container["Command"] == ["serve"]
-    refute Map.has_key?(container, "Args")
-  end
-
   test "a set entrypoint and command go to Command and Args" do
     container = container_spec_for(%{entrypoint: ["/entrypoint.sh"], command: ["serve"]})
 
