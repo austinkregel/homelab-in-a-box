@@ -94,6 +94,34 @@ defmodule Homelab.Services.ReconcilerStateAgeTest do
     end
   end
 
+  describe "a running app that stops reporting healthy" do
+    test "is demoted, never failed by the deploy timeout, and running again once healthy" do
+      template = insert(:app_template, health_check: %{"path" => "/health"})
+
+      dep =
+        insert(:deployment, app_template: template, status: :running, external_id: "c1")
+
+      {:ok, health} = Agent.start_link(fn -> :unhealthy end)
+
+      stub(Homelab.Mocks.Orchestrator, :list_services, fn ->
+        {:ok, [svc("c1", %{state: :running, health: Agent.get(health, & &1)})]}
+      end)
+
+      start_supervised!({Reconciler, interval: :manual})
+      :ok = Reconciler.sync_now()
+      assert Deployments.get_deployment!(dep.id).status == :deploying
+
+      # Ten minutes unhealthy.
+      for _ <- 1..30, do: tick!(dep.id)
+      assert Deployments.get_deployment!(dep.id).status == :deploying
+
+      Agent.update(health, fn _ -> :healthy end)
+      tick!(dep.id)
+
+      assert Deployments.get_deployment!(dep.id).status == :running
+    end
+  end
+
   test "a pass records the reconcile without moving when the row entered its status" do
     template = insert(:app_template, health_check: %{"path" => "/health"})
 

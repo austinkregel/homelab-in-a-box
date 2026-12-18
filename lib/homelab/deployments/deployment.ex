@@ -31,6 +31,10 @@ defmodule Homelab.Deployments.Deployment do
     # leaves it alone, and so does the reconciler's `last_reconciled_at` heartbeat, which
     # moves `updated_at` on every pass: the reconciler's timed sweeps read this instead.
     field :status_changed_at, :utc_datetime, autogenerate: {__MODULE__, :status_clock, []}
+    # The status the row left at `status_changed_at`, written with it; nil for a row still
+    # in the status it was inserted with. `:deploying` entered from `:running` is a
+    # running workload that stopped reporting ready, not a deploy still coming up.
+    field :status_changed_from, Ecto.Enum, values: @statuses
     # Set only with `status: :stopped` and no container, and cleared by every write that
     # gives the deployment a container or another status. A stop the operator made looks
     # the same on `status`/`external_id` as a release that rolled back a first deploy, and
@@ -181,9 +185,18 @@ defmodule Homelab.Deployments.Deployment do
   def status_clock, do: DateTime.utc_now(:second)
 
   defp stamp_status_change(changeset) do
-    if changed?(changeset, :status),
-      do: put_change(changeset, :status_changed_at, status_clock()),
-      else: changeset
+    cond do
+      not changed?(changeset, :status) ->
+        changeset
+
+      changeset.data.__meta__.state == :built ->
+        put_change(changeset, :status_changed_at, status_clock())
+
+      true ->
+        changeset
+        |> put_change(:status_changed_at, status_clock())
+        |> put_change(:status_changed_from, changeset.data.status)
+    end
   end
 
   @doc "True when the operator stopped this deployment and nothing has started it since."

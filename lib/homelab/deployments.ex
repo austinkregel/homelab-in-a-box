@@ -265,10 +265,10 @@ defmodule Homelab.Deployments do
         do: set,
         else: Keyword.put(set, :stop_reason, nil)
 
-    # `status_changed_at` moves only when the status does: `from_states` may name `to`
-    # (a `:running` row taking another healthy event), and that is not a new entry.
-    # Postgres evaluates every SET expression against the row as it was, so the CASE
-    # reads the old status.
+    # `status_changed_at` and `status_changed_from` move only when the status does:
+    # `from_states` may name `to` (a `:running` row taking another healthy event), and
+    # that is not a new entry. Postgres evaluates every SET expression against the row as
+    # it was, so each CASE reads the old status.
     changed_at = Deployment.status_clock()
 
     {count, _} =
@@ -283,6 +283,14 @@ defmodule Homelab.Deployments do
               type(^to, d.status),
               d.status_changed_at,
               type(^changed_at, d.status_changed_at)
+            ),
+          status_changed_from:
+            fragment(
+              "CASE WHEN ? = ? THEN ? ELSE ? END",
+              d.status,
+              type(^to, d.status),
+              d.status_changed_from,
+              d.status
             )
         ]
       )

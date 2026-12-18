@@ -120,6 +120,35 @@ defmodule Homelab.Deployments.StatusChangedAtTest do
     assert_now(reload(dep).status_changed_at)
   end
 
+  describe "status_changed_from" do
+    test "is nil on a row still in the status it was inserted with" do
+      assert is_nil(insert(:deployment, status: :pending).status_changed_from)
+    end
+
+    test "records the status a transition left, and only when the status changed" do
+      dep = aged(status: :running, external_id: "c1")
+
+      {:ok, _} = Deployments.transition_status(dep, :deploying, [:running])
+      assert reload(dep).status_changed_from == :running
+
+      {:ok, _} = Deployments.transition_status(dep, :deploying, [:deploying])
+      assert reload(dep).status_changed_from == :running
+
+      {:ok, _} = Deployments.transition_status(dep, :failed, [:deploying])
+      assert reload(dep).status_changed_from == :deploying
+    end
+
+    test "records the status a changeset write left" do
+      dep = aged(status: :pending)
+
+      {:ok, _} = Deployments.update_status(dep, :failed, error: "boom")
+      assert reload(dep).status_changed_from == :pending
+
+      {:ok, _} = Deployments.update_status(reload(dep), :failed, error: "boom again")
+      assert reload(dep).status_changed_from == :pending
+    end
+  end
+
   test "the reconciler's heartbeat leaves it" do
     dep = aged(status: :deploying, external_id: "c1")
 

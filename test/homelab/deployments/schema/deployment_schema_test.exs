@@ -192,7 +192,12 @@ defmodule Homelab.Deployments.DeploymentSchemaTest do
                "a #{inspect(stored)} domain blocked an unrelated update: " <>
                  inspect(changeset.errors)
 
-        assert changeset.changes == %{status: :running}
+        # A status change also records when and from what (`status_changed_at`,
+        # `status_changed_from`); nothing else may change, the domain least of all.
+        assert Map.drop(changeset.changes, [:status_changed_at, :status_changed_from]) ==
+                 %{status: :running}
+
+        assert changeset.changes.status_changed_from == :pending
       end
     end
 
