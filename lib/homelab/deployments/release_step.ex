@@ -27,6 +27,10 @@ defmodule Homelab.Deployments.ReleaseStep do
     # the image its pull step pulled, so an image that cannot be pulled fails the release
     # while every previous container is still the one running.
     :pull_image,
+    # A Reclaim's: removes the Swarm service a stranded deployment still runs under, once
+    # its image is pulled and before its container is deployed. See
+    # `ReleaseSteps.RemoveSwarmService`.
+    :remove_swarm_service,
     :dependency_container,
     :await_health,
     # Applies the credentials the app was configured with to the datastore that has to

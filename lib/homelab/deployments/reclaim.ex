@@ -23,18 +23,23 @@ defmodule Homelab.Deployments.Reclaim do
 
   ## Ordering, which is the whole safety argument
 
-  Check the re-deploy, remove the service, WAIT for its task containers to actually go,
-  and only then deploy.
+  Plan the re-deploy, pull its image, remove the service, WAIT for its task containers to
+  actually go, and only then deploy. All of it after the plan is one release
+  (`Deployments.reclaim_release/1`), whose runner holds the deployment's lease from the
+  pull through the deploy.
 
-  Removing the service is the outage, so everything that would refuse the re-deploy is
-  asked first (`Deployments.check_start/1`: the spec build, and a release already driving
-  the deployment that would not hand over). A refusal leaves the service running.
+  Removing the service is the outage, so everything that would refuse the re-deploy
+  refuses the plan (the spec build, and a release already driving the deployment that
+  would not hand over), and the image is pulled before the removal. Either refusal leaves
+  the service running.
 
   Deploying first would leave two containers alive at once: the Engine driver names its
   container `homelab_<tenant>_<app>` while a Swarm task is
   `homelab_<tenant>_<app>.1.<task-id>`, so the name-conflict path that normally replaces a
   container never triggers. Both would mount the same named volumes — two writers on one
-  database or media library, which is a worse outcome than the downtime this costs.
+  database or media library, which is a worse outcome than the downtime this costs. For
+  the same reason a Reclaim release is not handed over to a release planned after it: a
+  config save or a Start while it runs is refused.
 
   ## Identity
 
@@ -100,96 +105,28 @@ defmodule Homelab.Deployments.Reclaim do
   @doc """
   Migrates one stranded deployment onto the active orchestrator.
 
-  Checks that the re-deploy would be planned, removes the Swarm service, waits for its
-  tasks to stop, then plans the release that re-deploys it from the deployment row
-  (`Deployments.recreate_deployment/1`). Returns `{:ok, release}`; the deploy's outcome is
-  that release's.
+  Plans the release that does it (`Deployments.reclaim_release/1`): pull the image,
+  remove the Swarm service and wait for its tasks to stop
+  (`ReleaseSteps.RemoveSwarmService`), then re-deploy from the deployment row. Returns
+  `{:ok, release}` with nothing removed yet; the outcome is that release's.
 
-  `{:error, {:redeploy_refused, reason}}` when the re-deploy would be refused, with the
-  service left running. Or `{:error, reason}` with the service left alone — a failure to
-  remove must NOT fall through to a deploy, or the result is the two-writer state this
-  whole module exists to avoid.
+  `{:error, {:redeploy_refused, reason}}` when the release would be refused, with nothing
+  planned and the service left running.
   """
   def reclaim(%Deployment{external_id: nil}), do: {:error, :nothing_to_reclaim}
 
   def reclaim(%Deployment{} = deployment) do
-    service_id = deployment.external_id
+    case Deployments.reclaim_release(deployment) do
+      {:ok, release} ->
+        Logger.info(
+          "[reclaim] #{deployment.id}: release #{release.id} moves it off swarm service " <>
+            deployment.external_id
+        )
 
-    with :ok <- check_redeploy(deployment),
-         :ok <- remove_service(service_id),
-         :ok <- await_tasks_gone(service_id) do
-      # Cleared FIRST, so a deploy that fails cannot leave the row pointing at a service
-      # that no longer exists — which is the state that looks identical to being stranded
-      # and would offer the operator a reclaim that can never work.
-      {:ok, deployment} = Deployments.update_deployment(deployment, %{external_id: nil})
+        {:ok, release}
 
-      case Deployments.recreate_deployment(deployment) do
-        {:ok, release} ->
-          Logger.info(
-            "[reclaim] #{deployment.id} removed from swarm service #{service_id}; " <>
-              "release #{release.id} re-creates it"
-          )
-
-          {:ok, release}
-
-        # The service is gone and nothing will re-create it, so the row says so. The check
-        # before the removal passed, so the rows it read changed during the wait (an edit,
-        # another release planned for this deployment) or the release could not be stored.
-        {:error, reason} ->
-          {:ok, _} =
-            Deployments.update_status(deployment, :failed,
-              error:
-                "Its Swarm service was removed, but its re-deploy could not be planned: " <>
-                  inspect(reason)
-            )
-
-          {:error, {:redeploy_failed, reason}}
-      end
-    end
-  end
-
-  # Against the row as `recreate_deployment/1` will read it: with `external_id` cleared,
-  # as `reclaim/1` writes it once the service is gone.
-  defp check_redeploy(%Deployment{} = deployment) do
-    case Deployments.check_start(%{deployment | external_id: nil}) do
-      :ok -> :ok
-      {:error, reason} -> {:error, {:redeploy_refused, reason}}
-    end
-  end
-
-  # `DELETE /services/<id>` directly rather than through the orchestrator behaviour: the
-  # active driver is Engine by definition here, and its `undeploy/1` would issue
-  # `DELETE /containers/<service-id>` and 404. The Swarm service is unreachable through the
-  # selected driver, which is exactly why a deployment gets stranded.
-  defp remove_service(service_id) do
-    case Client.delete("/services/#{service_id}") do
-      {:ok, _} -> :ok
-      # Already gone. The goal is "this service is not running", and it is not.
-      {:error, {:not_found, _}} -> :ok
-      {:error, {:http_error, 404, _}} -> :ok
-      {:error, reason} -> {:error, {:service_removal_failed, service_id, reason}}
-    end
-  end
-
-  # Swarm removes tasks asynchronously, so the service disappearing does not mean the
-  # container has. Deploying into that window is the two-writer case.
-  defp await_tasks_gone(service_id) do
-    deadline = System.monotonic_time(:millisecond) + task_timeout_ms()
-    poll_tasks(service_id, deadline)
-  end
-
-  defp poll_tasks(service_id, deadline) do
-    case task_containers(service_id) do
-      [] ->
-        :ok
-
-      containers ->
-        if System.monotonic_time(:millisecond) >= deadline do
-          {:error, {:tasks_still_running, service_id, Enum.map(containers, & &1["Id"])}}
-        else
-          Process.sleep(task_interval_ms())
-          poll_tasks(service_id, deadline)
-        end
+      {:error, reason} ->
+        {:error, {:redeploy_refused, reason}}
     end
   end
 
@@ -224,7 +161,4 @@ defmodule Homelab.Deployments.Reclaim do
 
   defp swarm_active?,
     do: Homelab.Config.orchestrator() == Homelab.Orchestrators.DockerSwarm
-
-  defp task_timeout_ms, do: Application.get_env(:homelab, :reclaim_task_timeout_ms, 60_000)
-  defp task_interval_ms, do: Application.get_env(:homelab, :reclaim_task_interval_ms, 1_000)
 end

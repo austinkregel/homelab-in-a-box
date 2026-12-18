@@ -121,37 +121,27 @@ defmodule Homelab.Deployments.ReclaimTest do
   end
 
   describe "reclaim/1" do
-    test "removes the service, waits for the task, then plans the release that redeploys" do
-      test_pid = self()
+    # The removal is the release's, between its pull and its container step; see
+    # `ReclaimReleaseTest` for the release run end to end.
+    test "plans the release that pulls, removes the service and redeploys, removing nothing",
+         ctx do
+      refuse_service_removal()
 
-      stub(Homelab.Mocks.DockerClient, :delete, fn "/services/" <> id, _opts ->
-        send(test_pid, {:service_removed, id})
-        {:ok, %{}}
-      end)
-
-      # First poll still sees the task, second does not — the window this exists to close.
-      {:ok, counter} = Agent.start_link(fn -> 0 end)
-
-      stub(Homelab.Mocks.DockerClient, :get, fn
-        "/containers/json?all=true&filters=" <> _rest, _opts ->
-          n = Agent.get_and_update(counter, &{&1, &1 + 1})
-          if n == 0, do: {:ok, [task_container()]}, else: {:ok, []}
-
-        _path, _opts ->
-          {:ok, %{}}
-      end)
-
-      deployment =
-        Deployments.get_deployment!(hd(Homelab.Repo.all(Homelab.Deployments.Deployment)).id)
-
-      # Mox is strict and nothing stubs the orchestrator's deploy: the re-deploy is the
+      # Mox is strict and nothing stubs the orchestrator's pull or deploy: both are the
       # release's, which runs after this returns.
-      assert {:ok, %Release{plan: %{"kind" => "start"}} = release} = Reclaim.reclaim(deployment)
+      assert {:ok, %Release{plan: %{"kind" => "reclaim"}} = release} =
+               Reclaim.reclaim(Deployments.get_deployment!(ctx.deployment.id))
 
-      assert_received {:service_removed, @service_id}
-      assert release.deployment_id == deployment.id
-      assert Releases.driving_release(deployment.id).id == release.id
-      assert Deployments.get_deployment!(deployment.id).external_id == nil
+      types = Enum.map(release.steps, & &1.type)
+      pull = Enum.find_index(types, &(&1 == :pull_image))
+      removal = Enum.find_index(types, &(&1 == :remove_swarm_service))
+      deploy = Enum.find_index(types, &(&1 == :app_container))
+      assert pull < removal and removal < deploy
+
+      assert Enum.at(release.steps, removal).resource_handle == %{"service_id" => @service_id}
+      assert release.deployment_id == ctx.deployment.id
+      assert Releases.driving_release(ctx.deployment.id).id == release.id
+      assert Deployments.get_deployment!(ctx.deployment.id).external_id == @service_id
     end
 
     # Removing the service is the outage. A re-deploy that start_deployment/1 would refuse
@@ -238,65 +228,20 @@ defmodule Homelab.Deployments.ReclaimTest do
       assert_untouched(ctx.deployment, release.id)
     end
 
-    # The check passed, then something changed while the task was going: here an adoption
-    # planned for the deployment during the wait. The service is gone by then, so the
-    # row says the re-deploy was not planned rather than still naming the service.
-    test "a re-deploy refused after the service is gone marks the deployment failed", ctx do
-      stub(Homelab.Mocks.DockerClient, :delete, fn "/services/" <> _id, _opts -> {:ok, %{}} end)
+    # A reclaim in flight holds the deployment: nothing else can be planned for it until
+    # it settles. The adoption planner asks the same question `plan_release/3` enforces.
+    test "an adoption cannot be planned while a reclaim is in flight", ctx do
+      refuse_service_removal()
 
-      stub(Homelab.Mocks.DockerClient, :get, fn
-        "/containers/json?all=true&filters=" <> _rest, _opts ->
-          {:ok, _} =
-            Releases.plan_release(ctx.deployment, [%{type: :adopt_container}],
-              plan: %{"kind" => "adoption"}
-            )
+      assert {:ok, reclaim} = Reclaim.reclaim(Deployments.get_deployment!(ctx.deployment.id))
+      assert Releases.get_active_release(ctx.deployment.id).id == reclaim.id
 
-          {:ok, []}
-      end)
+      assert {:error, %Ecto.Changeset{errors: [deployment_id: {_, constraint}]}} =
+               Releases.plan_release(ctx.deployment, [%{type: :adopt_container}],
+                 plan: %{"kind" => "adoption"}
+               )
 
-      assert {:error, {:redeploy_failed, {:release_in_flight, _}}} =
-               Reclaim.reclaim(Deployments.get_deployment!(ctx.deployment.id))
-
-      row = Deployments.get_deployment!(ctx.deployment.id)
-      assert {row.status, row.external_id} == {:failed, nil}
-      assert row.error_message =~ "Its Swarm service was removed"
-    end
-
-    test "a service that cannot be removed does NOT fall through to a deploy" do
-      # The two-writer case: the swarm task keeps running and a second container mounts the
-      # same named volumes. Refusing to deploy is the only safe answer.
-      stub(Homelab.Mocks.DockerClient, :delete, fn "/services/" <> _id, _opts ->
-        {:error, {:http_error, 500, "daemon on fire"}}
-      end)
-
-      Homelab.Mocks.Orchestrator
-      |> stub(:deploy, fn _spec -> flunk("must not deploy while the swarm service is up") end)
-
-      deployment =
-        Deployments.get_deployment!(hd(Homelab.Repo.all(Homelab.Deployments.Deployment)).id)
-
-      assert {:error, {:service_removal_failed, @service_id, _reason}} =
-               Reclaim.reclaim(deployment)
-
-      # Still pointing at the service, so it is still reported as stranded rather than lost.
-      assert Deployments.get_deployment!(deployment.id).external_id == @service_id
-    end
-
-    test "a task that never stops is refused rather than raced" do
-      stub(Homelab.Mocks.DockerClient, :delete, fn "/services/" <> _id, _opts -> {:ok, %{}} end)
-
-      stub(Homelab.Mocks.DockerClient, :get, fn
-        "/containers/json?all=true&filters=" <> _rest, _opts -> {:ok, [task_container()]}
-        _path, _opts -> {:ok, %{}}
-      end)
-
-      Homelab.Mocks.Orchestrator
-      |> stub(:deploy, fn _spec -> flunk("must not deploy while a task container is alive") end)
-
-      deployment =
-        Deployments.get_deployment!(hd(Homelab.Repo.all(Homelab.Deployments.Deployment)).id)
-
-      assert {:error, {:tasks_still_running, @service_id, _ids}} = Reclaim.reclaim(deployment)
+      assert constraint[:constraint_name] == "releases_one_active_per_deployment"
     end
 
     test "a deployment with no external_id has nothing to reclaim" do
