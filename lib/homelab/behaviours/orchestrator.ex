@@ -55,7 +55,14 @@ defmodule Homelab.Behaviours.Orchestrator do
           :replicas => non_neg_integer(),
           :image => String.t(),
           :labels => map(),
-          optional(:health) => :healthy | :unhealthy | :starting | :none
+          optional(:health) => :healthy | :unhealthy | :starting | :none,
+          # When the latest of its current runs started; nil when none runs, or when the
+          # driver cannot tell. `AwaitHealth.up?/3` counts the time from it.
+          optional(:started_at) => DateTime.t() | nil,
+          # One term per run going now (a container's start, a Swarm task), the same term
+          # for as long as that run lasts and never again for another: a restart ends a
+          # run and begins a new one.
+          optional(:runs) => [term()]
         }
 
   @callback driver_id() :: String.t()
