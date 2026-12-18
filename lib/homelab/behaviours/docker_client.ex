@@ -19,9 +19,10 @@ defmodule Homelab.Behaviours.DockerClient do
 
   @doc """
   POSTs to an endpoint that answers with a progress stream (an image pull) and returns
-  once the stream ends. With `on_event: fun` in `opts`, each decoded progress event is
-  handed to `fun`, and an event carrying `"error"` fails the call with
-  `{:error, {:pull_failed, message}}`.
+  once the stream ends. An event carrying `"error"` fails the call with
+  `{:error, {:pull_failed, message}}`: the daemon has already answered 200 by then, so
+  that event is the only report of the failure. With `on_event: fun` in `opts`, each
+  decoded progress event, the error one included, is handed to `fun`.
   """
   @callback post_stream(path, opts) :: :ok | {:error, term()}
   @callback stream_events(filters :: map(), opts) :: {:ok, term()} | {:error, term()}

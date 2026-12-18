@@ -176,7 +176,7 @@ defmodule Homelab.Deployments.ReleaseLeaseRollbackTest do
       assert {:lease_renewal_failed, _} = reason
 
       stopped = step_at(release.id, 1)
-      assert stopped.status == :failed
+      assert stopped.status == :compensation_failed
       assert stopped.reason_message =~ "lease_renewal_failed"
       assert stopped.reason_message =~ "lease renewal refused"
 
@@ -208,7 +208,7 @@ defmodule Homelab.Deployments.ReleaseLeaseRollbackTest do
       assert :ok = Task.await(task, 5_000)
 
       stopped = step_at(release.id, 2)
-      assert stopped.status == :failed
+      assert stopped.status == :compensation_failed
       assert stopped.reason_message =~ "lease_renewal_failed"
 
       assert step_at(release.id, 1).status == :completed

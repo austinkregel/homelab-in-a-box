@@ -403,7 +403,8 @@ defmodule HomelabWeb.SharedComponentsNoDaisyTest do
       compensating: "hl-warning",
       failed: "hl-error",
       removing: "hl-error",
-      rollback_failed: "hl-error"
+      rollback_failed: "hl-error",
+      compensation_failed: "hl-error"
     }
 
     test "status_pill is the design system's pill in each status's tone" do

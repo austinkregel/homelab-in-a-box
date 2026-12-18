@@ -123,7 +123,6 @@ defmodule Homelab.Behaviours.Orchestrator do
   public route must not cut it off from its own datastores.
   """
   @callback unpublish(service_id(), network :: String.t()) :: :ok | {:error, term()}
-  @callback update(service_id(), service_spec()) :: :ok | {:error, term()}
   @callback restart(service_id()) :: :ok | {:error, term()}
   @callback list_services() :: {:ok, [service_status()]} | {:error, term()}
   @callback get_service(service_id()) :: {:ok, service_status()} | {:error, term()}

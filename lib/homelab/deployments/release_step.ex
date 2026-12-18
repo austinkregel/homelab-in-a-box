@@ -91,7 +91,19 @@ defmodule Homelab.Deployments.ReleaseStep do
     :verify_integrity
   ]
 
-  @statuses [:pending, :running, :completed, :compensating, :compensated, :failed, :skipped]
+  # `:failed` is a step that failed when it ran; `:compensation_failed` is a step that
+  # completed and could not be undone. A rollback with a `:compensation_failed` step has
+  # failed, whichever runner recorded it.
+  @statuses [
+    :pending,
+    :running,
+    :completed,
+    :compensating,
+    :compensated,
+    :compensation_failed,
+    :failed,
+    :skipped
+  ]
 
   # The lifecycle backbone, in execution order. `:dependencies` and `:namespace` are as
   # wide as the deployment is, and so is `:prepare` (one `:pull_image` per container the
