@@ -15,6 +15,7 @@ defmodule HomelabWeb.DeploymentLive do
   alias Homelab.Infrastructure.GpuFacts
   alias Homelab.Orchestrators.DockerSwarm
   alias Homelab.Backups
+  alias Homelab.Backups.Retention
   alias Homelab.Services.BackupScheduler
   alias Homelab.Services.MetricsCollector
   alias Homelab.Storage
@@ -218,12 +219,42 @@ defmodule HomelabWeb.DeploymentLive do
   defp apply_tab(socket, _tab), do: apply_tab(socket, "overview")
 
   defp assign_backup_jobs(socket) do
-    assign(
-      socket,
-      :backup_jobs,
-      Backups.list_backup_jobs_for_deployment(socket.assigns.deployment.id)
-    )
+    socket
+    |> assign(:backup_jobs, Backups.list_backup_jobs_for_deployment(socket.assigns.deployment.id))
+    |> assign_backup_schedule()
   end
+
+  # The schedule as saved, and the form showing it. The form's time is the schedule's
+  # UTC time of day; the page shows and edits it in the viewer's own zone.
+  defp assign_backup_schedule(socket) do
+    schedule = Backups.get_schedule(socket.assigns.deployment.id)
+
+    params =
+      case schedule do
+        nil ->
+          %{"enabled" => "false", "time_utc" => ""}
+
+        schedule ->
+          %{
+            "enabled" => to_string(schedule.enabled),
+            "time_utc" => Calendar.strftime(schedule.time_of_day, "%H:%M")
+          }
+      end
+
+    socket
+    |> assign(:backup_schedule, schedule)
+    |> assign(:backup_schedule_form, to_form(params, as: :schedule))
+    |> assign(:backup_keep, Retention.keep_counts())
+  end
+
+  defp parse_schedule_time(value) when is_binary(value) do
+    case Time.from_iso8601(value <> ":00") do
+      {:ok, time} -> {:ok, time}
+      {:error, _} -> {:error, "Choose the time of day the backup runs."}
+    end
+  end
+
+  defp parse_schedule_time(_value), do: {:error, "Choose the time of day the backup runs."}
 
   # Loads the release history where this deployment is the app, plus the single
   # "driving" release that governs its lifecycle (the app's release even when
@@ -301,6 +332,14 @@ defmodule HomelabWeb.DeploymentLive do
       do: {:noreply, assign_backup_jobs(socket)}
 
   def handle_info({:backup_job_changed, _deployment_id}, socket), do: {:noreply, socket}
+
+  def handle_info(
+        {:backup_schedule_changed, _deployment_id},
+        %{assigns: %{active_tab: "backups"}} = socket
+      ),
+      do: {:noreply, assign_backup_schedule(socket)}
+
+  def handle_info({:backup_schedule_changed, _deployment_id}, socket), do: {:noreply, socket}
 
   def handle_info(:poll_logs, socket) do
     socket =
@@ -800,6 +839,35 @@ defmodule HomelabWeb.DeploymentLive do
     end
   end
 
+  # The time arrives as UTC `HH:MM`: the page's time input converts the viewer's local
+  # pick before the form submits it.
+  def handle_event("save_backup_schedule", %{"schedule" => params}, socket) do
+    with {:ok, time} <- parse_schedule_time(params["time_utc"]),
+         {:ok, _schedule} <-
+           Backups.put_schedule(socket.assigns.deployment.id, %{
+             enabled: params["enabled"] == "true",
+             time_of_day: time
+           }) do
+      message =
+        if params["enabled"] == "true",
+          do: "Daily backups are on.",
+          else: "Daily backups are off."
+
+      {:noreply, socket |> assign_backup_schedule() |> put_flash(:info, message)}
+    else
+      {:error, %Ecto.Changeset{} = changeset} ->
+        {:noreply,
+         put_flash(
+           socket,
+           :error,
+           "The schedule was not saved: #{Homelab.ChangesetErrors.to_sentence(changeset)}"
+         )}
+
+      {:error, message} ->
+        {:noreply, put_flash(socket, :error, message)}
+    end
+  end
+
   def handle_event("stop", _params, socket),
     do: {:noreply, DeploymentLifecycle.run(socket, socket.assigns.deployment, :stop)}
 
@@ -1188,7 +1256,14 @@ defmodule HomelabWeb.DeploymentLive do
           known_volumes_error={@known_volumes_error}
         />
 
-        <BackupsTab.tab :if={@active_tab == "backups"} admin?={@admin?} jobs={@backup_jobs} />
+        <BackupsTab.tab
+          :if={@active_tab == "backups"}
+          admin?={@admin?}
+          jobs={@backup_jobs}
+          schedule={@backup_schedule}
+          schedule_form={@backup_schedule_form}
+          keep={@backup_keep}
+        />
 
         <ReleasesTab.tab
           :if={@active_tab == "releases"}
