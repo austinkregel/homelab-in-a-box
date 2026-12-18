@@ -26,9 +26,15 @@ defmodule HomelabWeb.DeploymentLive.OverviewTab do
     default: %{},
     doc: "the Start/Stop/Restart running per deployment id (`HomelabWeb.DeploymentLifecycle`)"
 
+  attr :netns_donor, :any,
+    default: nil,
+    doc: "the deployment whose network this one routes through, with its template, or nil"
+
   def tab(assigns) do
     assigns =
       assign(assigns,
+        donor_stop_reason:
+          DeploymentLifecycle.donor_stop_reason(assigns.deployment, assigns.netns_donor),
         gaps: Enum.reject(assigns.readiness, &(&1.status == :pass)),
         failed_step: failed_step(assigns.driving_release),
         last_deploy_failed: last_deploy_failed?(assigns.driving_release, assigns.deployment),
@@ -148,6 +154,16 @@ defmodule HomelabWeb.DeploymentLive.OverviewTab do
       >
         The Logs tab has the container's last output; Start runs it again.
         <:details>{@deployment.error_message}</:details>
+      </.notice>
+
+      <%!-- A donor that is not stopped offers no Start; this child's own Start runs it in
+            the donor's network as it is now. --%>
+      <.notice :if={@donor_stop_reason} id="donor-stopped" tone="info" title={@donor_stop_reason}>
+        <%= if @netns_donor.status == :stopped do %>
+          Starting <.donor_link donor={@netns_donor} /> starts it again.
+        <% else %>
+          Start routes it through <.donor_link donor={@netns_donor} /> again.
+        <% end %>
       </.notice>
 
       <.notice
@@ -304,6 +320,20 @@ defmodule HomelabWeb.DeploymentLive.OverviewTab do
         </.kv_card>
       </div>
     </div>
+    """
+  end
+
+  attr :donor, :map, required: true
+
+  defp donor_link(assigns) do
+    ~H"""
+    <.link
+      id="donor-stopped-donor"
+      navigate={~p"/deployments/#{@donor.id}"}
+      class="font-medium text-[color:var(--primary-text)]"
+    >
+      {@donor.app_template.name}
+    </.link>
     """
   end
 

@@ -90,6 +90,23 @@ defmodule HomelabWeb.DeploymentLifecycle do
     end
   end
 
+  @doc """
+  Why a netns child stopped by its donor's stop is stopped, naming `donor`, the deployment
+  whose network it routes through; nil for any other deployment. While the donor is not
+  stopped (its own stop failed after this child's, or it has been started since and is
+  coming up) the words say what stopped the child rather than that the donor is stopped.
+  """
+  def donor_stop_reason(%Deployment{stop_reason: :donor_stopped}, %Deployment{} = donor) do
+    name = donor.app_template.name
+
+    if donor.status == :stopped,
+      do: "Stopped because #{name} is stopped",
+      else: "Stopped by stopping #{name}"
+  end
+
+  def donor_stop_reason(%Deployment{}, donor) when is_nil(donor) or is_struct(donor, Deployment),
+    do: nil
+
   defp call(:start, deployment), do: Deployments.start_deployment(deployment)
   defp call(:stop, deployment), do: Deployments.stop_deployment(deployment)
   defp call(:restart, deployment), do: Deployments.restart_deployment(deployment)
@@ -108,6 +125,9 @@ defmodule HomelabWeb.DeploymentLifecycle do
 
   defp describe(_action, {:swarm_check_failed, _reason} = reason),
     do: Reclaim.refusal_message(reason)
+
+  defp describe(:stop, {:netns_child_not_stopped, _id, child_name, reason}),
+    do: "#{child_name}, which routes through it, could not be stopped: #{describe(:stop, reason)}"
 
   defp describe(_action, %Ecto.Changeset{} = changeset), do: inspect(changeset.errors)
   defp describe(_action, reason) when is_binary(reason), do: reason
