@@ -151,6 +151,9 @@ defmodule Homelab.Infrastructure.TraefikNetworkAttachTest do
       refusal = {:not_found, %{"message" => "network #{@net} not found"}}
 
       stub(Homelab.Mocks.DockerClient, :get, fn
+        "/info", _opts ->
+          {:ok, %{"Swarm" => %{"LocalNodeState" => "inactive"}}}
+
         "/containers/homelab-traefik/json", _opts ->
           if Agent.get(created, & &1),
             do: traefik_on([Infrastructure.internal_network()]),
