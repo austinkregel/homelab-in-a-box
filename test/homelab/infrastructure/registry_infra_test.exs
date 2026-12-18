@@ -224,7 +224,7 @@ defmodule Homelab.Infrastructure.RegistryInfraTest do
 
     test "adds the redirect once TLS enforcement is latched on" do
       System.put_env("TRAEFIK_DNS_API_TOKEN", "cf-token-xyz")
-      :ok = Infrastructure.enforce_tls!()
+      :ok = Infrastructure.enforce_tls()
 
       cmd = created_traefik_cmd()
 

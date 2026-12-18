@@ -157,11 +157,13 @@ defmodule Homelab.Backups.Keys do
   @spec escrowed?() :: boolean()
   def escrowed?, do: Settings.get(@escrow_setting) == "true"
 
-  @doc "Records the operator's confirmation that the key is stored off this machine."
-  @spec mark_escrowed() :: :ok
+  @doc """
+  Records the operator's confirmation that the key is stored off this machine.
+  `{:error, changeset}` when the write is refused.
+  """
+  @spec mark_escrowed() :: :ok | {:error, Ecto.Changeset.t()}
   def mark_escrowed do
-    Settings.set(@escrow_setting, "true", category: "backups")
-    :ok
+    with {:ok, _setting} <- Settings.set(@escrow_setting, "true", category: "backups"), do: :ok
   end
 
   @doc "Where the key is persisted. Honours HOMELAB_SECRETS_DIR like `runtime.exs`."

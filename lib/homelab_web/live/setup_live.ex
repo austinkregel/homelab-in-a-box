@@ -37,6 +37,7 @@ defmodule HomelabWeb.SetupLive do
       |> assign(:space_form, to_form(Tenants.change_tenant(%Tenant{})))
       |> maybe_check_docker()
       |> assign(:created_space, nil)
+      |> assign(:setup_refusal, nil)
 
     {:ok, socket}
   end
@@ -154,8 +155,13 @@ defmodule HomelabWeb.SetupLive do
   # actually missing rather than on a page that claims success.
   defp mark_setup_completed(socket) do
     if oidc_configured?() do
-      Settings.mark_setup_completed()
-      socket
+      case Settings.mark_setup_completed() do
+        {:ok, _setting} ->
+          assign(socket, :setup_refusal, nil)
+
+        {:error, changeset} ->
+          assign(socket, :setup_refusal, Settings.describe_refusal(changeset))
+      end
     else
       socket
       |> put_flash(
@@ -182,14 +188,18 @@ defmodule HomelabWeb.SetupLive do
       ) do
     if Hostname.valid?(domain) do
       domain = Hostname.normalize(domain)
-      Settings.set("instance_name", name)
-      Settings.set("base_domain", domain)
 
-      {:noreply,
-       socket
-       |> assign(:instance_name, name)
-       |> assign(:base_domain, domain)
-       |> push_patch(to: ~p"/setup?step=2")}
+      case Settings.put_all([{"instance_name", name}, {"base_domain", domain}]) do
+        :ok ->
+          {:noreply,
+           socket
+           |> assign(:instance_name, name)
+           |> assign(:base_domain, domain)
+           |> push_patch(to: ~p"/setup?step=2")}
+
+        {:error, changeset} ->
+          {:noreply, put_refusal(socket, changeset)}
+      end
     else
       # String-keyed, as the template reads the field: `@step1_form["base_domain"]`.
       errors = [
@@ -265,10 +275,12 @@ defmodule HomelabWeb.SetupLive do
     if issuer == "" or client_id == "" do
       {:noreply, put_flash(socket, :error, "Issuer URL and Client ID are required.")}
     else
-      case OidcDiscovery.verify_code_flow(issuer) do
-        :ok ->
-          store_oidc(issuer, client_id, secret)
-          {:noreply, push_patch(socket, to: ~p"/setup?step=3")}
+      with :ok <- OidcDiscovery.verify_code_flow(issuer),
+           :ok <- store_oidc(issuer, client_id, secret) do
+        {:noreply, push_patch(socket, to: ~p"/setup?step=3")}
+      else
+        {:error, %Ecto.Changeset{} = changeset} ->
+          {:noreply, put_refusal(socket, changeset)}
 
         {:error, message} ->
           # String-keyed, as the template reads the field: `@oidc_form["oidc_issuer"]`.
@@ -337,11 +349,14 @@ defmodule HomelabWeb.SetupLive do
     if blank?(driver_id) do
       {:noreply, put_flash(socket, :error, "Please select an orchestrator.")}
     else
-      case Homelab.Config.put_orchestrator(driver_id) do
-        {:ok, _module} ->
-          save_gateway(socket.assigns.selected_gateway)
-          step = min(socket.assigns.step + 1, 5)
-          {:noreply, push_patch(socket, to: ~p"/setup?step=#{step}")}
+      with {:ok, _module} <- Homelab.Config.put_orchestrator(driver_id),
+           :ok <- save_gateway(socket.assigns.selected_gateway) do
+        step = min(socket.assigns.step + 1, 5)
+        {:noreply, push_patch(socket, to: ~p"/setup?step=#{step}")}
+      else
+        # The orchestrator is recorded by then; only the gateway is not.
+        {:error, {:gateway, changeset}} ->
+          {:noreply, put_flash(socket, :error, Settings.describe_refusal(changeset))}
 
         {:error, reason} ->
           {:noreply,
@@ -367,19 +382,25 @@ defmodule HomelabWeb.SetupLive do
   defp blank?(value), do: value in [nil, ""]
 
   defp save_gateway(gateway) do
-    if not blank?(gateway) do
-      Homelab.Settings.set("gateway", gateway)
+    if blank?(gateway) do
+      :ok
+    else
+      case Settings.set("gateway", gateway) do
+        {:ok, _setting} -> :ok
+        {:error, changeset} -> {:error, {:gateway, changeset}}
+      end
     end
   end
 
+  # A blank secret is not written: the field is never rendered back, so blank means the
+  # stored one stays.
   defp store_oidc(issuer, client_id, secret) do
-    Settings.set("oidc_issuer", issuer)
-    Settings.set("oidc_client_id", client_id)
-
-    if secret != "" do
-      Settings.set("oidc_client_secret", secret, encrypt: true)
-    end
+    secret = if secret == "", do: [], else: [{"oidc_client_secret", secret, encrypt: true}]
+    Settings.put_all([{"oidc_issuer", issuer}, {"oidc_client_id", client_id} | secret])
   end
+
+  defp put_refusal(socket, changeset),
+    do: put_flash(socket, :error, "Nothing was saved. " <> Settings.describe_refusal(changeset))
 
   defp get_oidc_issuer_from_form(socket) do
     form = socket.assigns.oidc_form
@@ -417,12 +438,15 @@ defmodule HomelabWeb.SetupLive do
 
     ~H"""
     <Layouts.setup flash={@flash} page_title={@page_title} steps={@steps} current={@step}>
-      <:title>{step_title(@step)}</:title>
+      <:title>{step_title(@step, @setup_refusal)}</:title>
       {step_content(assigns)}
       <:actions>{step_actions(assigns)}</:actions>
     </Layouts.setup>
     """
   end
+
+  defp step_title(5, refusal) when is_binary(refusal), do: "Setup is not finished"
+  defp step_title(step, _refusal), do: step_title(step)
 
   defp step_title(1), do: "Configure your Homelab instance"
   defp step_title(2), do: "Connect your authentication provider"
@@ -498,6 +522,14 @@ defmodule HomelabWeb.SetupLive do
       label="Create space"
       class="hl-btn hl-btn-primary hl-btn-lifted"
     />
+    """
+  end
+
+  defp step_actions(%{step: 5, setup_refusal: refusal} = assigns) when is_binary(refusal) do
+    ~H"""
+    <.link id="setup-retry-complete" patch={~p"/setup?step=5"} class="hl-btn hl-btn-primary">
+      Try again
+    </.link>
     """
   end
 
@@ -935,6 +967,14 @@ defmodule HomelabWeb.SetupLive do
     host = if base_domain != "" and base_domain != nil, do: base_domain, else: "localhost:4000"
     scheme = if host =~ "localhost", do: "http", else: "https"
     "#{scheme}://#{host}"
+  end
+
+  defp render_step5(%{setup_refusal: refusal} = assigns) when is_binary(refusal) do
+    ~H"""
+    <.notice id="setup-not-completed" tone="error" title="Setup could not be marked complete">
+      Sign-in is not switched on yet. {@setup_refusal}
+    </.notice>
+    """
   end
 
   defp render_step5(assigns) do
