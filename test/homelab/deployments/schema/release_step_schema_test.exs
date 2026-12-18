@@ -340,7 +340,16 @@ defmodule Homelab.Deployments.ReleaseStepSchemaTest do
 
     test "statuses/0 lists all step statuses" do
       assert ReleaseStep.statuses() ==
-               [:pending, :running, :completed, :compensating, :compensated, :failed, :skipped]
+               [
+                 :pending,
+                 :running,
+                 :completed,
+                 :compensating,
+                 :compensated,
+                 :compensation_failed,
+                 :failed,
+                 :skipped
+               ]
     end
 
     # The order here is the order the Releases page reads in.
