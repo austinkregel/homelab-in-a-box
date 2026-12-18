@@ -256,7 +256,8 @@ defmodule Homelab.Infrastructure.RegistryInfraTest do
       # the container create must not choke on.
       stub(Homelab.Mocks.DockerClient, :post, fn _path, _body, _opts -> {:ok, %{}} end)
 
-      assert {:error, {:create_failed, {:ok, %{}}}} = Infrastructure.ensure_traefik()
+      assert {:error, {:create_failed, {:unexpected_create_body, %{}}}} =
+               Infrastructure.ensure_traefik()
     end
 
     test "force-recreates a running Traefik whose command lacks the DNS-01 flags" do
@@ -268,12 +269,16 @@ defmodule Homelab.Infrastructure.RegistryInfraTest do
           # Running, but with the OLD HTTP-01 command (drift).
           {:ok,
            %{
+             "Id" => "old-traefik",
              "State" => %{"Running" => true},
              "Config" => %{
                "Cmd" => ["--certificatesresolvers.letsencrypt.acme.httpchallenge=true"],
                "Env" => []
              }
            }}
+
+        "/containers/traefik-id/json", _opts ->
+          {:ok, %{"State" => %{"Running" => true}}}
 
         _path, _opts ->
           {:error, {:not_found, %{}}}
@@ -291,11 +296,21 @@ defmodule Homelab.Infrastructure.RegistryInfraTest do
         {:ok, %{}}
       end)
 
+      # The running Traefik holds the name until it is renamed aside.
+      Process.put(:traefik_name_held, true)
+
       stub(Homelab.Mocks.DockerClient, :post, fn path, _body, _opts ->
         cond do
+          path == "/containers/create?name=homelab-traefik" and Process.get(:traefik_name_held) ->
+            {:error, {:conflict, %{"message" => "name in use"}}}
+
           path == "/containers/create?name=homelab-traefik" ->
             send(test_pid, :recreated)
             {:ok, %{"Id" => "traefik-id"}}
+
+          path == "/containers/old-traefik/rename?name=homelab-traefik-previous" ->
+            Process.delete(:traefik_name_held)
+            {:ok, %{}}
 
           true ->
             {:ok, %{}}
@@ -304,7 +319,7 @@ defmodule Homelab.Infrastructure.RegistryInfraTest do
 
       Infrastructure.ensure_traefik()
 
-      assert_received {:deleted, "/containers/homelab-traefik?force=true"}
+      assert_received {:deleted, "/containers/old-traefik?force=true"}
       assert_received :recreated
     end
   end
@@ -356,6 +371,10 @@ defmodule Homelab.Infrastructure.RegistryInfraTest do
         stub(Homelab.Mocks.DockerClient, :get, fn
           "/networks/" <> _, _opts ->
             {:ok, %{}}
+
+          # No replace was left unfinished.
+          "/containers/homelab-registry-previous/json", _opts ->
+            {:error, {:not_found, %{}}}
 
           "/containers/homelab-traefik/json", _opts ->
             {:ok,
@@ -421,6 +440,10 @@ defmodule Homelab.Infrastructure.RegistryInfraTest do
                "Id" => "tid",
                "NetworkSettings" => %{"Networks" => %{"homelab-iab-internal" => %{}}}
              }}
+
+          # No replace was left unfinished.
+          "/containers/homelab-registry-proxy-previous/json", _opts ->
+            {:error, {:not_found, %{}}}
 
           _path, _opts ->
             {:ok, %{}}

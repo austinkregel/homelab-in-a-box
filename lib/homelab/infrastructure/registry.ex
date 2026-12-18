@@ -17,6 +17,7 @@ defmodule Homelab.Infrastructure.Registry do
 
   alias Homelab.Config
   alias Homelab.Docker.Client
+  alias Homelab.Docker.ContainerReplace
   alias Homelab.Infrastructure
   alias Homelab.Infrastructure.CertResolver
   alias Homelab.Infrastructure.Htpasswd
@@ -56,23 +57,23 @@ defmodule Homelab.Infrastructure.Registry do
     end
   end
 
-  @doc "Provisions (or re-provisions) the pull-through Docker Hub mirror."
+  @doc """
+  Provisions (or re-provisions) the pull-through Docker Hub mirror. A running mirror is
+  replaced only once the image is pulled, and keeps running until the new one does.
+  """
   def ensure_registry_proxy do
     with :ok <- Infrastructure.ensure_internal_network(),
          {:ok, _} <- pull_registry_image(),
-         {:ok, %{"Id" => id}} <-
-           Client.post("/containers/create?name=#{@proxy_name}", proxy_payload()),
-         {:ok, _} <- Client.post("/containers/#{id}/start") do
+         {:ok, _id} <-
+           ContainerReplace.put(
+             @proxy_name,
+             {"homelab.system.role", "registry-mirror"},
+             create_fun(@proxy_name, proxy_payload()),
+             &start/1
+           ) do
       Infrastructure.connect_traefik_to_network(Infrastructure.internal_network())
       ensure_dns_record("proxy-registry.#{Config.base_domain()}")
       {:ok, :started}
-    else
-      {:error, {:conflict, _}} ->
-        _ = Client.delete("/containers/#{@proxy_name}?force=true")
-        ensure_registry_proxy()
-
-      {:error, reason} ->
-        {:error, reason}
     end
   end
 
@@ -129,20 +130,37 @@ defmodule Homelab.Infrastructure.Registry do
     end
   end
 
-  # Recreate the RW registry: create (not started) → upload htpasswd → start.
+  # Recreate the RW registry: pull → create (not started) → upload htpasswd → start. A
+  # running registry is replaced only once the image is pulled, and keeps running until
+  # the new one does.
+  #
+  # The auth file lands in the `homelab-registry-auth` volume, which the previous
+  # registry mounts too: one that is put back because its replacement failed reads the
+  # new credentials.
   defp recreate_registry(htpasswd) do
-    _ = Client.delete("/containers/#{@registry_name}?force=true")
+    tar = htpasswd_tar(htpasswd)
+
+    upload_then_start = fn id ->
+      with :ok <- Client.upload_archive(id, @auth_path, tar) do
+        start(id)
+      end
+    end
 
     with {:ok, _} <- pull_registry_image(),
-         {:ok, %{"Id" => id}} <-
-           Client.post("/containers/create?name=#{@registry_name}", registry_payload()),
-         :ok <- Client.upload_archive(id, @auth_path, htpasswd_tar(htpasswd)),
-         {:ok, _} <- Client.post("/containers/#{id}/start") do
+         {:ok, _id} <-
+           ContainerReplace.put(
+             @registry_name,
+             {"homelab.system.role", "registry"},
+             create_fun(@registry_name, registry_payload()),
+             upload_then_start
+           ) do
       :ok
-    else
-      {:error, reason} -> {:error, reason}
     end
   end
+
+  defp create_fun(name, payload), do: fn -> ContainerReplace.create_named(name, payload) end
+
+  defp start(id), do: Client.post("/containers/#{id}/start")
 
   defp pull_registry_image do
     case Client.post_stream("/images/create?fromImage=registry:2") do
