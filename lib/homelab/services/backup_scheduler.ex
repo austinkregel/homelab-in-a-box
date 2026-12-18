@@ -1,7 +1,8 @@
 defmodule Homelab.Services.BackupScheduler do
   @moduledoc """
-  Periodically checks for due backup jobs and runs each one as a task under
-  `Homelab.Backups.RunSupervisor`, watching it until it ends.
+  Periodically queues a run for each backup schedule whose daily slot has come (see
+  `Homelab.Backups.take_due_schedules/1`), then checks for due backup jobs and runs each
+  one as a task under `Homelab.Backups.RunSupervisor`, watching it until it ends.
 
   The scheduler is what knows a run ended without recording an outcome. A run tells it
   when it has started its job. A run that started its job and exits abnormally is failed
@@ -80,7 +81,9 @@ defmodule Homelab.Services.BackupScheduler do
   @impl true
   def handle_info(:check_schedules, state) do
     now = DateTime.utc_now()
-    due_jobs = Homelab.Backups.list_due_backups(now)
+    # Queues the scheduled runs whose slot has come, so this same check dispatches them.
+    _taken = Backups.take_due_schedules(now)
+    due_jobs = Backups.list_due_backups(now)
 
     runs =
       Enum.reduce(due_jobs, state.runs, fn job, runs ->

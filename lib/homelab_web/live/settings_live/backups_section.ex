@@ -1,7 +1,7 @@
 defmodule HomelabWeb.SettingsLive.BackupsSection do
   @moduledoc """
-  The Backups section of Settings: where archives are written, and the recovery key
-  every backup is encrypted under.
+  The Backups section of Settings: where archives are written, how many scheduled
+  backups retention keeps, and the recovery key every backup is encrypted under.
   """
   use HomelabWeb, :html
 
@@ -11,6 +11,8 @@ defmodule HomelabWeb.SettingsLive.BackupsSection do
   attr :recovery_key_fingerprint, :string, required: true
   attr :recovery_key_escrowed?, :boolean, required: true
   attr :revealed_recovery_key, :string, required: true
+  attr :keep_daily, :string, required: true, doc: "the daily count as the form shows it"
+  attr :keep_weekly, :string, required: true, doc: "the weekly count as the form shows it"
 
   def section(assigns) do
     ~H"""
@@ -140,6 +142,45 @@ defmodule HomelabWeb.SettingsLive.BackupsSection do
                 @backup_target_form[:compression].value
               )}
             </select>
+          </.setting_row>
+        </.settings_group>
+
+        <.settings_group
+          id="backups-retention"
+          title="Retention"
+          description="After each scheduled backup, an app with its schedule on keeps these and deletes its older scheduled backups. Backups made with Back up now are kept until deleted."
+        >
+          <.setting_row
+            id="backup-keep-daily-row"
+            label="Daily backups kept"
+            help="Keeps the newest scheduled backup from each of the latest this many days (UTC) that have one."
+          >
+            <input
+              type="number"
+              min="1"
+              step="1"
+              id="retention-keep-daily"
+              name="retention[keep_daily]"
+              value={@keep_daily}
+              aria-label="Daily backups kept"
+              class="hl-input hl-mono"
+            />
+          </.setting_row>
+          <.setting_row
+            id="backup-keep-weekly-row"
+            label="Weekly backups kept"
+            help="Keeps the newest scheduled backup from each of the latest this many weeks (Monday to Sunday, UTC) that have one. 0 keeps none beyond the daily ones."
+          >
+            <input
+              type="number"
+              min="0"
+              step="1"
+              id="retention-keep-weekly"
+              name="retention[keep_weekly]"
+              value={@keep_weekly}
+              aria-label="Weekly backups kept"
+              class="hl-input hl-mono"
+            />
           </.setting_row>
         </.settings_group>
       </.form>
