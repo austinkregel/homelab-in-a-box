@@ -612,18 +612,47 @@ defmodule Homelab.Deployments do
   instead (`redeploy_netns_stack/2`).
 
   A spec that cannot be built is refused here, before anything is planned, with the
-  build's reason.
+  build's reason. `check_start/1` answers whether this would be refused without planning
+  anything.
   """
   @spec start_deployment(Deployment.t()) :: {:ok, Release.t()} | {:error, term()}
   def start_deployment(%Deployment{} = deployment) do
-    deployment = Repo.preload(deployment, [:tenant, :app_template])
+    deployment = with_associations(deployment)
 
+    case start_route(deployment) do
+      {:ok, :stack, _anchor_id} -> redeploy_netns_stack(deployment)
+      {:ok, :replace, _anchor_id} -> plan_replace_release(deployment, "start")
+      {:error, _reason} = refused -> refused
+    end
+  end
+
+  @doc """
+  `:ok` when `start_deployment/1` would plan a release for `deployment` as it stands, or
+  the `{:error, reason}` it would refuse with, found without planning, superseding or
+  writing anything.
+
+  For a caller that does something irreversible before it starts a deployment:
+  `Reclaim.reclaim/1` removes the Swarm service that is running it, and a start refused
+  after that leaves nothing running. The checks are `start_deployment/1`'s own, in its
+  order: the spec build, then whether a release already driving the deployment would
+  refuse to be handed over (`supersede_or_refuse/1`'s refusals).
+  """
+  @spec check_start(Deployment.t()) :: :ok | {:error, term()}
+  def check_start(%Deployment{} = deployment) do
+    with {:ok, _route, anchor_id} <- start_route(with_associations(deployment)) do
+      refuse_handover(anchor_id)
+    end
+  end
+
+  # How a Start replaces this deployment, and the deployment its release is anchored on.
+  # A donor with containers in its namespace takes its whole stack round, anchored on the
+  # stack's donor. Anything else is replaced on its own, once its spec builds; a spec
+  # that does not build is the Start's refusal.
+  defp start_route(%Deployment{} = deployment) do
     if hosts_containers?(deployment) do
-      redeploy_netns_stack(deployment)
+      {:ok, :stack, stack_anchor(deployment).id}
     else
-      with {:ok, _spec} <- SpecBuilder.build(deployment) do
-        plan_replace_release(deployment, "start")
-      end
+      with {:ok, _spec} <- SpecBuilder.build(deployment), do: {:ok, :replace, deployment.id}
     end
   end
 
@@ -1198,11 +1227,7 @@ defmodule Homelab.Deployments do
   list cannot tell a config save apart from the reconciler re-creating a stale child.
   """
   def redeploy_netns_stack(%Deployment{} = deployment, opts \\ []) do
-    donor =
-      case Netns.donor(deployment) do
-        nil -> stack_donor(deployment)
-        parent -> stack_donor(parent)
-      end
+    donor = deployment |> stack_anchor() |> stack_donor()
 
     steps = netns_stack_steps(donor)
 
@@ -1221,6 +1246,9 @@ defmodule Homelab.Deployments do
       {:ok, release}
     end
   end
+
+  # The donor a stack release is anchored on, from any member of the stack.
+  defp stack_anchor(%Deployment{} = deployment), do: Netns.donor(deployment) || deployment
 
   # Children carry their templates: `carries_child_routes?/1` reads each child's
   # effective exposure, and a shallow preload would make that one query per child.
@@ -1425,38 +1453,53 @@ defmodule Homelab.Deployments do
   #     fresh container would then be pointed at. `abandon_release/2` makes the same
   #     argument about not acting on a plan you have stopped believing.
   #
-  # `:rolling_back` needs no case of its own: `supersede_release/1` only transitions from
-  # `:planning` or `:provisioning`, so a rollback in progress falls out as a `{:noop, _}`
-  # that is still active, and is refused below.
+  # A release that is `:rolling_back` refuses too: it has to be left alone to finish
+  # undoing itself, and `supersede_release/1` does not move it (`Releases.supersedable?/1`).
   defp supersede_or_refuse(anchor_id) do
     case Releases.active_release_driving(anchor_id) do
-      nil -> :ok
-      release -> hand_over(release, anchor_id)
+      nil ->
+        :ok
+
+      release ->
+        with :ok <- handover_refusal(release, anchor_id), do: hand_over(release, anchor_id)
     end
   end
 
-  # Same anchor: this plan replaces that one, so hand the deployment over.
-  defp hand_over(%{deployment_id: anchor_id} = release, anchor_id) do
-    if adoption?(release) do
-      {:error, {:release_in_flight, anchor_id}}
-    else
-      case Releases.supersede_release(release) do
-        {:ok, _superseded} ->
-          :ok
-
-        # It settled on its own between the read and the write. Terminal means the way is
-        # clear anyway; still-active means it moved to `:rolling_back`, which has to be
-        # left alone to finish undoing itself.
-        {:noop, %{status: status}} ->
-          if status in Release.active_statuses(),
-            do: {:error, {:release_in_flight, anchor_id}},
-            else: :ok
-      end
+  # `supersede_or_refuse/1`'s refusals, without superseding anything: what `check_start/1`
+  # asks.
+  defp refuse_handover(anchor_id) do
+    case Releases.active_release_driving(anchor_id) do
+      nil -> :ok
+      release -> handover_refusal(release, anchor_id)
     end
+  end
+
+  # Same anchor: refused for an adoption, or for a release that can no longer be
+  # superseded.
+  defp handover_refusal(%{deployment_id: anchor_id} = release, anchor_id) do
+    if adoption?(release) or not Releases.supersedable?(release),
+      do: {:error, {:release_in_flight, anchor_id}},
+      else: :ok
   end
 
   # A different anchor — this deployment is a COMPANION in somebody else's release.
-  defp hand_over(_other, anchor_id), do: {:error, {:release_in_flight, anchor_id}}
+  defp handover_refusal(_other, anchor_id), do: {:error, {:release_in_flight, anchor_id}}
+
+  # This plan replaces that one, so hand the deployment over.
+  defp hand_over(release, anchor_id) do
+    case Releases.supersede_release(release) do
+      {:ok, _superseded} ->
+        :ok
+
+      # It settled on its own between the read and the write. Terminal means the way is
+      # clear anyway; still-active means it moved to `:rolling_back`, which has to be
+      # left alone to finish undoing itself.
+      {:noop, %{status: status}} ->
+        if status in Release.active_statuses(),
+          do: {:error, {:release_in_flight, anchor_id}},
+          else: :ok
+    end
+  end
 
   defp adoption?(%{plan: plan}) when is_map(plan), do: Map.get(plan, "kind") == "adoption"
   defp adoption?(_release), do: false
