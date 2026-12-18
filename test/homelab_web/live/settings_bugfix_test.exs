@@ -261,9 +261,13 @@ defmodule HomelabWeb.SettingsBugfixTest do
       Settings.set("registry_enabled", "true")
       test_pid = self()
 
-      stub(Homelab.Mocks.DockerClient, :get, fn path, _opts ->
-        send(test_pid, {:docker, :get, path})
-        {:error, {:not_found, %{}}}
+      stub(Homelab.Mocks.DockerClient, :get, fn
+        "/info", _opts ->
+          {:ok, %{"Swarm" => %{"LocalNodeState" => "inactive"}}}
+
+        path, _opts ->
+          send(test_pid, {:docker, :get, path})
+          {:error, {:not_found, %{}}}
       end)
 
       stub(Homelab.Mocks.DockerClient, :post_stream, fn _path, _opts -> :ok end)

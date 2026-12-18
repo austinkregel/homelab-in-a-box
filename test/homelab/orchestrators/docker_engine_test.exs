@@ -311,7 +311,10 @@ defmodule Homelab.Orchestrators.DockerEngineTest do
       # -> container create.
       test_pid = self()
 
-      stub(Homelab.Mocks.DockerClient, :get, fn _path, _opts -> {:error, {:not_found, %{}}} end)
+      stub(Homelab.Mocks.DockerClient, :get, fn
+        "/info", _opts -> {:ok, %{"Swarm" => %{"LocalNodeState" => "inactive"}}}
+        _path, _opts -> {:error, {:not_found, %{}}}
+      end)
 
       stub(Homelab.Mocks.DockerClient, :post_stream, fn _path, _opts ->
         send(test_pid, {:seq, :pull})
@@ -1656,7 +1659,11 @@ defmodule Homelab.Orchestrators.DockerEngineTest do
     test "fails when ensure_network create fails" do
       # pull runs first now, so it must succeed for the flow to reach ensure_network
       stub(Homelab.Mocks.DockerClient, :post_stream, fn _path, _opts -> :ok end)
-      stub(Homelab.Mocks.DockerClient, :get, fn _path, _opts -> {:error, {:not_found, %{}}} end)
+
+      stub(Homelab.Mocks.DockerClient, :get, fn
+        "/info", _opts -> {:ok, %{"Swarm" => %{"LocalNodeState" => "inactive"}}}
+        _path, _opts -> {:error, {:not_found, %{}}}
+      end)
 
       expect(Homelab.Mocks.DockerClient, :post, fn "/networks/create", _body, _opts ->
         {:error, :boom}
@@ -2258,7 +2265,11 @@ defmodule Homelab.Orchestrators.DockerEngineTest do
     test "ensure_network creates the network on a 404 (not_found)" do
       test_pid = self()
 
-      stub(Homelab.Mocks.DockerClient, :get, fn _path, _opts -> {:error, {:not_found, %{}}} end)
+      stub(Homelab.Mocks.DockerClient, :get, fn
+        "/info", _opts -> {:ok, %{"Swarm" => %{"LocalNodeState" => "inactive"}}}
+        _path, _opts -> {:error, {:not_found, %{}}}
+      end)
+
       stub(Homelab.Mocks.DockerClient, :post_stream, fn _path, _opts -> :ok end)
 
       stub(Homelab.Mocks.DockerClient, :post, fn path, body, _opts ->

@@ -11,6 +11,8 @@ defmodule Homelab.Config do
   Application env overrides take precedence (useful for tests via Mox).
   """
 
+  alias Homelab.Docker.Network
+
   # -- Single-choice drivers (one active at a time) --
 
   @orchestrators [
@@ -45,8 +47,34 @@ defmodule Homelab.Config do
   yet (first boot, before `Bootstrap.backfill_orchestrator/0` runs) falls back to what
   the daemon actually is rather than to a constant. Guessing "Docker Engine" on a
   Swarm host would treat its running services as absent.
+
+  Raises when nothing is recorded and the daemon cannot be asked: there is no answer to
+  act on. `fetch_orchestrator/0` returns that as an error instead.
   """
-  def orchestrator, do: active_driver(:orchestrator, @orchestrators) || inferred_orchestrator()
+  def orchestrator do
+    case fetch_orchestrator() do
+      {:ok, module} ->
+        module
+
+      {:error, reason} ->
+        raise """
+        No orchestrator is recorded, and asking the Docker daemon whether this host is a \
+        Swarm manager failed: #{inspect(reason)}. Check that the daemon is reachable.
+        """
+    end
+  end
+
+  @doc """
+  The orchestrator in effect, as `orchestrator/0` resolves it, or `{:error, reason}` when
+  nothing is recorded and the daemon cannot be asked.
+  """
+  @spec fetch_orchestrator() :: {:ok, module()} | {:error, term()}
+  def fetch_orchestrator do
+    case active_driver(:orchestrator, @orchestrators) do
+      nil -> inferred_orchestrator()
+      module -> {:ok, module}
+    end
+  end
 
   def gateway, do: active_driver(:gateway, @gateways)
   def identity_broker, do: active_driver(:identity_broker, @identity_brokers)
@@ -422,23 +450,35 @@ defmodule Homelab.Config do
   # Memoized: this is a boot-time gap (no selection recorded yet), and `orchestrator/0`
   # is called per-deployment on hot paths — it must not hit the daemon every time. Once
   # a selection exists in Settings it wins outright, so leaving Swarm never needs this
-  # cache invalidated.
+  # cache invalidated. Only an answer is memoized: a daemon that could not be asked is
+  # asked again next time.
   defp inferred_orchestrator do
     case :persistent_term.get({__MODULE__, :inferred_orchestrator}, nil) do
       nil ->
-        # Manager, not merely "in a swarm": a WORKER reports LocalNodeState "active"
-        # but has no control plane, so choosing DockerSwarm there would fail every
-        # deploy with "This node is not a swarm manager".
-        module =
-          if Homelab.Docker.Network.swarm_manager?(),
-            do: Homelab.Orchestrators.DockerSwarm,
-            else: Homelab.Orchestrators.DockerEngine
-
-        :persistent_term.put({__MODULE__, :inferred_orchestrator}, module)
-        module
+        with {:ok, module} <- orchestrator_on_daemon() do
+          :persistent_term.put({__MODULE__, :inferred_orchestrator}, module)
+          {:ok, module}
+        end
 
       module ->
-        module
+        {:ok, module}
+    end
+  end
+
+  @doc """
+  The orchestrator the daemon runs: Docker Swarm on a Swarm manager, Docker Engine on any
+  other daemon that answers, `{:error, reason}` when it cannot be asked.
+
+  Manager, not merely "in a swarm": a WORKER reports LocalNodeState "active" but has no
+  control plane, so choosing DockerSwarm there would fail every deploy with "This node is
+  not a swarm manager".
+  """
+  @spec orchestrator_on_daemon() :: {:ok, module()} | {:error, term()}
+  def orchestrator_on_daemon do
+    case Network.swarm_manager() do
+      {:ok, true} -> {:ok, Homelab.Orchestrators.DockerSwarm}
+      {:ok, false} -> {:ok, Homelab.Orchestrators.DockerEngine}
+      {:error, reason} -> {:error, reason}
     end
   end
 

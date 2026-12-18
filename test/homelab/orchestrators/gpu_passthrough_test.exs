@@ -48,6 +48,7 @@ defmodule Homelab.Orchestrators.NetworkAliasTest do
     stub(Homelab.Mocks.DockerClient, :delete, fn _path, _opts -> {:ok, %{}} end)
 
     stub(Homelab.Mocks.DockerClient, :get, fn
+      "/info", _opts -> {:ok, %{"Swarm" => daemon_swarm(create_path)}}
       "/nodes", _opts -> {:ok, []}
       "/networks/" <> _rest, _opts -> {:error, {:not_found, "nope"}}
       _path, _opts -> {:ok, %{}}
@@ -64,6 +65,12 @@ defmodule Homelab.Orchestrators.NetworkAliasTest do
 
     :ok
   end
+
+  # Swarm services are created on a manager, containers on a daemon outside a swarm.
+  defp daemon_swarm("/services/create"),
+    do: %{"LocalNodeState" => "active", "ControlAvailable" => true}
+
+  defp daemon_swarm(_create_path), do: %{"LocalNodeState" => "inactive"}
 
   test "DockerEngine gives the container the names its siblings call it by" do
     capture_create("/containers/create?name=homelab_dev_adopted-marketplace-mysql-1")
@@ -199,6 +206,9 @@ defmodule Homelab.Orchestrators.GpuPassthroughTest do
     stub(Homelab.Mocks.DockerClient, :delete, fn _path, _opts -> {:ok, %{}} end)
 
     stub(Homelab.Mocks.DockerClient, :get, fn
+      "/info", _opts ->
+        {:ok, %{"Swarm" => daemon_swarm(create_path)}}
+
       "/nodes", _opts ->
         {:ok, [gpu_node("NVIDIA-GPU")]}
 
@@ -222,6 +232,12 @@ defmodule Homelab.Orchestrators.GpuPassthroughTest do
 
     :ok
   end
+
+  # Swarm services are created on a manager, containers on a daemon outside a swarm.
+  defp daemon_swarm("/services/create"),
+    do: %{"LocalNodeState" => "active", "ControlAvailable" => true}
+
+  defp daemon_swarm(_create_path), do: %{"LocalNodeState" => "inactive"}
 
   defp gpu_node(kind) do
     %{

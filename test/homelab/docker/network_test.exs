@@ -16,10 +16,10 @@ defmodule Homelab.Docker.NetworkTest do
     stub(Homelab.Mocks.DockerClient, :get, fn "/info", _opts -> {:ok, %{"Swarm" => swarm}} end)
   end
 
-  describe "swarm_manager?/0" do
+  describe "swarm_manager/0" do
     test "a manager can drive swarm" do
       stub_info(%{"LocalNodeState" => "active", "ControlAvailable" => true})
-      assert Network.swarm_manager?()
+      assert Network.swarm_manager() == {:ok, true}
     end
 
     # THE distinction. A worker reports LocalNodeState "active" -- it IS in the swarm --
@@ -31,29 +31,30 @@ defmodule Homelab.Docker.NetworkTest do
       stub_info(%{"LocalNodeState" => "active", "ControlAvailable" => false})
 
       assert Network.swarm_active?(), "a worker really is an active swarm member"
-      refute Network.swarm_manager?(), "but it has no control plane"
+      assert Network.swarm_manager() == {:ok, false}, "but it has no control plane"
     end
 
     test "a daemon outside a swarm is neither" do
       stub_info(%{"LocalNodeState" => "inactive"})
 
       refute Network.swarm_active?()
-      refute Network.swarm_manager?()
+      assert Network.swarm_manager() == {:ok, false}
     end
 
-    test "an unreachable daemon is not a manager" do
+    # "Not a manager" is an answer; a daemon that did not answer has not given one.
+    test "an unreachable daemon is an error, not a non-manager" do
       stub(Homelab.Mocks.DockerClient, :get, fn "/info", _opts ->
         {:error, {:connection_error, :closed}}
       end)
 
-      refute Network.swarm_manager?()
+      assert Network.swarm_manager() == {:error, {:connection_error, :closed}}
     end
   end
 
   describe "attrs/0" do
     test "a manager gets an attachable overlay" do
       stub_info(%{"LocalNodeState" => "active", "ControlAvailable" => true})
-      assert %{"Driver" => "overlay", "Attachable" => true} = Network.attrs()
+      assert {:ok, %{"Driver" => "overlay", "Attachable" => true}} = Network.attrs()
     end
 
     # Creating an overlay is a control-plane call, so a worker cannot make one. The
@@ -61,12 +62,12 @@ defmodule Homelab.Docker.NetworkTest do
     # containers needs plain bridges.
     test "a worker gets a bridge, because it cannot create an overlay" do
       stub_info(%{"LocalNodeState" => "active", "ControlAvailable" => false})
-      assert %{"Driver" => "bridge"} = Network.attrs()
+      assert {:ok, %{"Driver" => "bridge"}} = Network.attrs()
     end
 
     test "a non-swarm daemon gets a bridge" do
       stub_info(%{"LocalNodeState" => "inactive"})
-      assert %{"Driver" => "bridge"} = Network.attrs()
+      assert {:ok, %{"Driver" => "bridge"}} = Network.attrs()
     end
   end
 

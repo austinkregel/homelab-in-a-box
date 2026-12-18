@@ -8,6 +8,7 @@ defmodule Homelab.Infrastructure do
   alias Homelab.Deployments.SpecBuilder
   alias Homelab.Docker.Client
   alias Homelab.Docker.ContainerReplace
+  alias Homelab.Docker.Network
   alias Homelab.Infrastructure.CertResolver
   alias Homelab.Networking.DnsReadiness
   alias Homelab.Networking.Hostname
@@ -1086,7 +1087,8 @@ defmodule Homelab.Infrastructure do
         # holds a Let's Encrypt account keeps its resolver instead of being held back.
         # An account that cannot be read stops the build here, leaving the running proxy
         # as it is.
-        with :ok <- adopt_registered_acme_email() do
+        with :ok <- adopt_registered_acme_email(),
+             {:ok, swarm_cmd} <- swarm_provider_cmd() do
           # Both of these are additive, and that is load-bearing.
           # `traefik_config_drifted?/2` is `desired ⊄ actual`, so a template that GAINS
           # flags forces the recreate that applies them, while one that loses them is
@@ -1100,7 +1102,7 @@ defmodule Homelab.Infrastructure do
             |> Map.fetch!("traefik")
             |> Map.update!(
               :command,
-              &(&1 ++ acme_cmd ++ redirect_cmd() ++ swarm_provider_cmd())
+              &(&1 ++ acme_cmd ++ redirect_cmd() ++ swarm_cmd)
             )
             |> Map.put(:env, ["CF_DNS_API_TOKEN=#{token}"])
 
@@ -1134,18 +1136,27 @@ defmodule Homelab.Infrastructure do
   # route by container label.
   # Manager-ness: Traefik's swarm provider polls the Swarm control plane for services,
   # which a worker node cannot answer.
+  #
+  # A daemon that cannot be asked stops the build: a Traefik created without the
+  # provider on a manager would never discover a Swarm deployment's routers.
   defp swarm_provider_cmd do
-    if Homelab.Docker.Network.swarm_manager?() do
-      [
-        "--providers.swarm=true",
-        "--providers.swarm.exposedbydefault=false",
-        # Same fallback as the docker provider, for the same reason: a task whose
-        # `traefik.swarm.network` label misses resolves to its first attached
-        # network rather than the one Traefik is on.
-        "--providers.swarm.network=#{@network}"
-      ]
-    else
-      []
+    case Network.swarm_manager() do
+      {:ok, true} ->
+        {:ok,
+         [
+           "--providers.swarm=true",
+           "--providers.swarm.exposedbydefault=false",
+           # Same fallback as the docker provider, for the same reason: a task whose
+           # `traefik.swarm.network` label misses resolves to its first attached
+           # network rather than the one Traefik is on.
+           "--providers.swarm.network=#{@network}"
+         ]}
+
+      {:ok, false} ->
+        {:ok, []}
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
