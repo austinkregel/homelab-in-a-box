@@ -60,6 +60,8 @@ config :homelab, :release_step_handlers, %{
   ensure_ingress_proxy: Homelab.Deployments.ReleaseSteps.EnsureIngressProxy,
   # A netns stack's images, pulled before the donor or any child is replaced.
   pull_image: Homelab.Deployments.ReleaseSteps.PullImage,
+  # A Reclaim's Swarm service, removed once its image is pulled.
+  remove_swarm_service: Homelab.Deployments.ReleaseSteps.RemoveSwarmService,
   # A netns stack's previous containers, set aside before any member is replaced and
   # removed once every new member is proven.
   set_aside_stack: Homelab.Deployments.ReleaseSteps.SetAsideStack,

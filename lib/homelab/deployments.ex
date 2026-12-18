@@ -612,8 +612,7 @@ defmodule Homelab.Deployments do
   instead (`redeploy_netns_stack/2`).
 
   A spec that cannot be built is refused here, before anything is planned, with the
-  build's reason. `check_start/1` answers whether this would be refused without planning
-  anything.
+  build's reason.
   """
   @spec start_deployment(Deployment.t()) :: {:ok, Release.t()} | {:error, term()}
   def start_deployment(%Deployment{} = deployment) do
@@ -627,20 +626,50 @@ defmodule Homelab.Deployments do
   end
 
   @doc """
-  `:ok` when `start_deployment/1` would plan a release for `deployment` as it stands, or
-  the `{:error, reason}` it would refuse with, found without planning, superseding or
-  writing anything.
+  Plans the release that moves a deployment stranded on a Swarm service
+  (`deployment.external_id`) onto the active orchestrator, and enqueues it. Returns
+  `{:ok, release}`, recorded as kind `"reclaim"`. See `Reclaim`.
 
-  For a caller that does something irreversible before it starts a deployment:
-  `Reclaim.reclaim/1` removes the Swarm service that is running it, and a start refused
-  after that leaves nothing running. The checks are `start_deployment/1`'s own, in its
-  order: the spec build, then whether a release already driving the deployment would
-  refuse to be handed over (`supersede_or_refuse/1`'s refusals).
+  A Start's steps, with `ReleaseSteps.RemoveSwarmService` between the image pull and the
+  container: the image is on the host before the service is removed, and the container
+  is deployed only once the service's task containers are gone. The release's runner holds
+  the deployment's lease through all of it, and `supersede_or_refuse/1` refuses to hand a
+  Reclaim release over, so no other release is planned or run for the deployment while
+  its Swarm task may still be alive.
+
+  Refused with nothing planned, as a Start is: a spec that does not build, judged with
+  `external_id` cleared as the container step will read it, or a release already driving
+  the deployment that would not hand over. Also refused, with `{:netns_donor_in_use, ids}`,
+  for a deployment that has containers living in its network namespace: its Start takes
+  the whole stack round (`redeploy_netns_stack/2`), which has no step for a Swarm service.
   """
-  @spec check_start(Deployment.t()) :: :ok | {:error, term()}
-  def check_start(%Deployment{} = deployment) do
-    with {:ok, _route, anchor_id} <- start_route(with_associations(deployment)) do
-      refuse_handover(anchor_id)
+  @spec reclaim_release(Deployment.t()) :: {:ok, Release.t()} | {:error, term()}
+  def reclaim_release(%Deployment{external_id: service_id} = deployment)
+      when is_binary(service_id) do
+    deployment = with_associations(deployment)
+
+    case start_route(%{deployment | external_id: nil}) do
+      {:ok, :replace, _anchor_id} ->
+        steps =
+          prepare_steps() ++
+            [
+              pull_image_step(deployment),
+              %{
+                stage: :prepare,
+                type: :remove_swarm_service,
+                resource_handle: %{"service_id" => service_id}
+              }
+            ] ++ workload_steps() ++ ingress_steps()
+
+        plan_and_enqueue(deployment, steps, "reclaim")
+
+      {:ok, :stack, _anchor_id} ->
+        {:error,
+         {:netns_donor_in_use,
+          deployment |> Netns.children() |> Enum.filter(& &1.external_id) |> Enum.map(& &1.id)}}
+
+      {:error, _reason} = refused ->
+        refused
     end
   end
 
@@ -718,8 +747,8 @@ defmodule Homelab.Deployments do
     do: Homelab.Config.orchestrator().undeploy(external_id)
 
   @doc """
-  Re-creates a deployment's workload from its row: `start_deployment/1`, under the name
-  `Reclaim.reclaim/1` uses for it. Returns the planned release.
+  Re-creates a deployment's workload from its row: `start_deployment/1` under another
+  name. Returns the planned release.
 
   The release CONVERGES rather than undeploying first, and the difference is downtime:
   the image is pulled before anything is replaced, so the old workload keeps serving
@@ -1420,16 +1449,22 @@ defmodule Homelab.Deployments do
     steps =
       prepare_steps() ++ [pull_image_step(deployment)] ++ workload_steps() ++ ingress_steps()
 
-    # The row is not reset. Until `DeployContainer` replaces the container, the old one
-    # is still the one running, and a release that fails before that point (a pull that
-    # fails, a spec that will not build) leaves it running. The row has to keep naming
-    # it, or the deployment reads as failed with no container while it serves.
+    plan_and_enqueue(deployment, steps, kind)
+  end
+
+  # The row is not reset. Until `DeployContainer` replaces the container, the old one
+  # is still the one running, and a release that fails before that point (a pull that
+  # fails, a spec that will not build) leaves it running. The row has to keep naming
+  # it, or the deployment reads as failed with no container while it serves.
+  defp plan_and_enqueue(%Deployment{} = deployment, steps, kind) do
     with :ok <- supersede_or_refuse(deployment.id),
          {:ok, release} <- Releases.plan_release(deployment, steps, plan: %{"kind" => kind}) do
       ReleaseRunner.enqueue_or_log(release)
       {:ok, release}
     end
   end
+
+  @kinds_never_handed_over ["adoption", "reclaim"]
 
   # Clears the way for a release anchored on `anchor_id`: the newest plan wins, so an
   # in-flight release for the same anchor is handed over rather than blocking the save.
@@ -1440,7 +1475,7 @@ defmodule Homelab.Deployments do
   # afterwards either: the row and the running container simply disagreed until someone
   # pressed the button again.
   #
-  # Two cases still refuse, and neither is a config save racing itself:
+  # Three cases still refuse, and none is a config save racing itself:
   #
   #   * A release anchored on a DIFFERENT deployment that names this one as a companion
   #     — the "app + its datastore" shape. Superseding it would abandon the app's deploy
@@ -1452,6 +1487,11 @@ defmodule Homelab.Deployments do
   #     `backup_verify`), and standing one down mid-walk leaves a copy half-made that a
   #     fresh container would then be pointed at. `abandon_release/2` makes the same
   #     argument about not acting on a plan you have stopped believing.
+  #
+  #   * A RECLAIM (`reclaim_release/1`). Until its `:remove_swarm_service` step has run,
+  #     the deployment's Swarm task is alive, and a release that took over would deploy a
+  #     second container onto the same named volumes beside it, or never remove the
+  #     service at all.
   #
   # A release that is `:rolling_back` refuses too: it has to be left alone to finish
   # undoing itself, and `supersede_release/1` does not move it (`Releases.supersedable?/1`).
@@ -1465,19 +1505,10 @@ defmodule Homelab.Deployments do
     end
   end
 
-  # `supersede_or_refuse/1`'s refusals, without superseding anything: what `check_start/1`
-  # asks.
-  defp refuse_handover(anchor_id) do
-    case Releases.active_release_driving(anchor_id) do
-      nil -> :ok
-      release -> handover_refusal(release, anchor_id)
-    end
-  end
-
-  # Same anchor: refused for an adoption, or for a release that can no longer be
-  # superseded.
+  # Same anchor: refused for an adoption or a reclaim, or for a release that can no
+  # longer be superseded.
   defp handover_refusal(%{deployment_id: anchor_id} = release, anchor_id) do
-    if adoption?(release) or not Releases.supersedable?(release),
+    if kind(release) in @kinds_never_handed_over or not Releases.supersedable?(release),
       do: {:error, {:release_in_flight, anchor_id}},
       else: :ok
   end
@@ -1501,8 +1532,8 @@ defmodule Homelab.Deployments do
     end
   end
 
-  defp adoption?(%{plan: plan}) when is_map(plan), do: Map.get(plan, "kind") == "adoption"
-  defp adoption?(_release), do: false
+  defp kind(%{plan: plan}) when is_map(plan), do: Map.get(plan, "kind")
+  defp kind(_release), do: nil
 
   defp do_deploy(deployment) do
     ensure_traefik_if_needed(deployment)
