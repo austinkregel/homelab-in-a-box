@@ -291,7 +291,7 @@ defmodule Homelab.Deployments.ReclaimReleaseTest do
     assert Releases.get_release(release.id).status == :rollback_failed
 
     removal = step(release, :remove_swarm_service)
-    assert removal.status == :failed
+    assert removal.status == :compensation_failed
     assert removal.reason_message =~ "swarm_service_not_restored"
     assert removal.reason_message =~ @service_id
 

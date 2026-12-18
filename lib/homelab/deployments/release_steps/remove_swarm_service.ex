@@ -22,9 +22,9 @@ defmodule Homelab.Deployments.ReleaseSteps.RemoveSwarmService do
   ## No compensation
 
   Nothing re-creates the Swarm service. A release that fails after this step cannot
-  give the deployment back what was running before it, so `compensate/2` fails the step
-  with `{:swarm_service_not_restored, service_id}` and the release settles
-  `:rollback_failed`.
+  give the deployment back what was running before it, so `compensate/2` fails with
+  `{:swarm_service_not_restored, service_id}`: the step is recorded
+  `:compensation_failed` with that reason, and the release settles `:rollback_failed`.
   """
 
   @behaviour Homelab.Deployments.ReleaseStep.Handler
