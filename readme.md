@@ -531,6 +531,20 @@ mix test              # or: mix test --failed
 mix precommit         # warnings-as-errors, unused deps, format, tests
 ```
 
+`mix test` leaves out the tests tagged `:integration`. Most of them drive a real Docker daemon: they create and remove containers, networks and Swarm services on it. Run them against a throwaway `docker:27-dind` made a Swarm manager, never against the host's `/var/run/docker.sock`. `DnsReadinessTest` and `TlsProbeTest` reach the internet (example.com, github.com, badssl.com).
+
+```bash
+docker run -d --privileged --name hiab-test-dind -p 127.0.0.1:2375:2375 -e DOCKER_TLS_CERTDIR= docker:27-dind
+timeout 60 sh -c 'until docker -H tcp://127.0.0.1:2375 info > /dev/null 2>&1; do sleep 1; done'
+docker -H tcp://127.0.0.1:2375 swarm init
+
+HOMELAB_TEST_DOCKER_URL=http://127.0.0.1:2375 mix test --only integration
+
+docker rm -f hiab-test-dind
+```
+
+CI runs them the same way, in the "Integration (Docker)" job of [.github/workflows/ci.yml](.github/workflows/ci.yml).
+
 Agent and contributor playbooks live in [docs/agent/](docs/agent/) and [AGENTS.md](AGENTS.md).
 
 ---
