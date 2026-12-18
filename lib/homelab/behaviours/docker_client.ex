@@ -23,6 +23,11 @@ defmodule Homelab.Behaviours.DockerClient do
   `{:error, {:pull_failed, message}}`: the daemon has already answered 200 by then, so
   that event is the only report of the failure. With `on_event: fun` in `opts`, each
   decoded progress event, the error one included, is handed to `fun`.
+
+  A line of the stream that is not JSON fails the call with
+  `{:error, {:undecodable_stream_line, line}}`, and a connection that ends before the
+  stream does with `{:error, {:connection_error, reason}}`. Both hold for `build/3` and
+  `push/2` too.
   """
   @callback post_stream(path, opts) :: :ok | {:error, term()}
   @callback stream_events(filters :: map(), opts) :: {:ok, term()} | {:error, term()}
