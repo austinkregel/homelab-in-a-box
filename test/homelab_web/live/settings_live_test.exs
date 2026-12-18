@@ -475,7 +475,7 @@ defmodule HomelabWeb.SettingsLiveTest do
     test "saves orchestrator selection", %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/settings")
       render_click(view, "switch_section", %{"section" => "infrastructure"})
-      html = render_click(view, "save_orchestrator", %{"driver" => "docker"})
+      html = render_click(view, "save_orchestrator", %{"driver" => "docker_engine"})
       assert html =~ "Orchestrator updated"
     end
   end

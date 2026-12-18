@@ -379,12 +379,22 @@ defmodule HomelabWeb.SettingsLive do
   end
 
   def handle_event("save_orchestrator", %{"driver" => driver_id}, socket) do
-    Settings.set("orchestrator", driver_id)
+    case Homelab.Config.put_orchestrator(driver_id) do
+      {:ok, module} ->
+        {:noreply,
+         socket
+         |> assign(:selected_orchestrator, module.driver_id())
+         |> assign(:orchestrator_error, nil)
+         |> put_flash(:info, "Orchestrator updated!")}
 
-    {:noreply,
-     socket
-     |> assign(:selected_orchestrator, driver_id)
-     |> put_flash(:info, "Orchestrator updated!")}
+      {:error, reason} ->
+        {:noreply,
+         put_flash(
+           socket,
+           :error,
+           "Orchestrator not saved: " <> Homelab.Config.describe_orchestrator_error(reason)
+         )}
+    end
   end
 
   def handle_event("save_gateway", %{"driver" => driver_id}, socket) do
@@ -1212,7 +1222,14 @@ defmodule HomelabWeb.SettingsLive do
         {:error, reason} -> {:error, reason}
       end
 
-    current_id = driver_id(Homelab.Config.orchestrator())
+    # An orchestrator that cannot be resolved is shown beside the choices with no choice
+    # pressed, so picking one records it.
+    {current_id, orchestrator_error} =
+      case Homelab.Config.fetch_orchestrator() do
+        {:ok, module} -> {driver_id(module), nil}
+        {:error, reason} -> {nil, reason}
+      end
+
     current_gateway_id = driver_id(Homelab.Config.gateway())
 
     # The cluster panel follows the *selected* orchestrator, not the daemon: if the
@@ -1225,6 +1242,7 @@ defmodule HomelabWeb.SettingsLive do
       |> assign(:docker_version_info, version_info)
       |> assign(:orchestrators, Homelab.Config.orchestrators())
       |> assign(:selected_orchestrator, current_id)
+      |> assign(:orchestrator_error, orchestrator_error)
       |> assign(:gateways, Homelab.Config.gateways())
       |> assign(:selected_gateway, current_gateway_id)
       |> assign(:adoption_root, resolved_root(AdoptionPolicy.fetch_adoption_root()))
@@ -1516,6 +1534,7 @@ defmodule HomelabWeb.SettingsLive do
       docker_version_info={@docker_version_info}
       orchestrators={@orchestrators}
       selected_orchestrator={@selected_orchestrator}
+      orchestrator_error={@orchestrator_error}
       gateways={@gateways}
       selected_gateway={@selected_gateway}
       adoption_root={shown(@settings_params, "storage", "adoption_root", @adoption_root)}
@@ -1538,6 +1557,7 @@ defmodule HomelabWeb.SettingsLive do
       docker_version_info={@docker_version_info}
       orchestrators={@orchestrators}
       selected_orchestrator={@selected_orchestrator}
+      orchestrator_error={@orchestrator_error}
       gateways={@gateways}
       selected_gateway={@selected_gateway}
       adoption_root={shown(@settings_params, "storage", "adoption_root", @adoption_root)}
