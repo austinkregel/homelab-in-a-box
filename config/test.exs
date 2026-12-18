@@ -123,6 +123,10 @@ config :homelab,
   # path, and must not spend the production 90s doing it.
   verify_url_timeout_ms: 50,
   verify_url_interval_ms: 10,
+  # How long a container without a healthcheck must run before it counts as up
+  # (`AwaitHealth.stable_ms/0`). At 0 one running counts at once, as most tests'
+  # daemons report no start time; tests of the window set it.
+  await_health_stable_ms: 0,
   start_services: false,
   # No registry driver by default, for the same reason: catalog search calls out to
   # hub.docker.com the moment a driver is configured. Tests that exercise a driver

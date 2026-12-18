@@ -31,6 +31,10 @@ defmodule Homelab.Docker.ContainerReplaceRecoveryDaemonTest do
     Application.put_env(:homelab, ReqClient, base_url: url)
     Process.put(:docker_client, ReqClient)
     Application.put_env(:homelab, :await_health_interval_ms, 200)
+    # The production window: a replacement without a healthcheck is up once it has run
+    # 10 seconds with no restart.
+    stable_ms = Application.fetch_env(:homelab, :await_health_stable_ms)
+    Application.put_env(:homelab, :await_health_stable_ms, 10_000)
 
     on_exit(fn ->
       for name <- [@name, ContainerReplace.previous_name(@name)] do
@@ -42,6 +46,12 @@ defmodule Homelab.Docker.ContainerReplaceRecoveryDaemonTest do
 
       Application.delete_env(:homelab, ReqClient)
       Application.delete_env(:homelab, :await_health_interval_ms)
+
+      case stable_ms do
+        {:ok, ms} -> Application.put_env(:homelab, :await_health_stable_ms, ms)
+        :error -> Application.delete_env(:homelab, :await_health_stable_ms)
+      end
+
       ReqClient.reset_api_version_cache()
     end)
 
@@ -69,10 +79,38 @@ defmodule Homelab.Docker.ContainerReplaceRecoveryDaemonTest do
     assert {:ok, %{"HostConfig" => %{"RestartPolicy" => %{"Name" => "no"}}}} =
              Client.get("/containers/#{ContainerReplace.previous_name(@name)}/json")
 
-    # The next replace: its container exits at once, so it is not proven. Its own policy
-    # is `no`, or the daemon would restart it and it would count as running.
+    # The next replace: its container is running when it is first inspected and exits 2
+    # seconds after it started, inside the window, so it is not proven. Its own policy
+    # is `no`, so the daemon leaves it exited.
     assert {:error, {:replacement_not_proven, _new, {:exited, "exited", 1}}} =
-             ContainerReplace.put(@name, @owner, create(["false"], %{"Name" => "no"}), &start/1)
+             ContainerReplace.put(
+               @name,
+               @owner,
+               create(["sh", "-c", "sleep 2; exit 1"], %{"Name" => "no"}),
+               &start/1
+             )
+
+    assert {:ok,
+            %{
+              "Id" => ^old,
+              "State" => %{"Running" => true},
+              "HostConfig" => %{"RestartPolicy" => @always}
+            }} = Client.get("/containers/#{@name}/json")
+  end
+
+  test "a replacement the daemon restarts inside the window is not proven, and the " <>
+         "previous container runs again" do
+    assert {:ok, old} = create(["sleep", "3600"]).()
+    assert {:ok, _} = Client.post("/containers/#{old}/start")
+
+    # It exits 2 seconds after it started, and its policy has the daemon start it again.
+    assert {:error, {:replacement_not_proven, _new, {:restarted, _restarts}}} =
+             ContainerReplace.put(
+               @name,
+               @owner,
+               create(["sh", "-c", "sleep 2; exit 1"], %{"Name" => "on-failure"}),
+               &start/1
+             )
 
     assert {:ok,
             %{

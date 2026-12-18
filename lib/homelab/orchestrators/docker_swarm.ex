@@ -1321,7 +1321,10 @@ defmodule Homelab.Orchestrators.DockerSwarm do
     container_spec = get_in(spec, ["TaskTemplate", "ContainerSpec"]) || %{}
     replicas = replicas(spec)
 
-    with {:ok, {state, health}} <- observed(service, replicas, tasks) do
+    running = running_tasks(tasks)
+
+    with {:ok, {state, health}} <- observed(service, replicas, tasks),
+         {:ok, started_at} <- run_started_at(running) do
       {:ok,
        %{
          id: service["ID"],
@@ -1330,10 +1333,46 @@ defmodule Homelab.Orchestrators.DockerSwarm do
          health: health,
          replicas: replicas,
          image: unpinned(container_spec["Image"] || ""),
-         labels: spec["Labels"] || %{}
+         labels: spec["Labels"] || %{},
+         started_at: started_at,
+         # Swarm starts a task once: a container that exits is replaced by a new task.
+         runs: Enum.map(running, & &1["ID"])
        }}
     end
   end
+
+  defp running_tasks(tasks) do
+    Enum.filter(
+      tasks,
+      &(&1["DesiredState"] in @active_desired_states and task_state(&1) == "running")
+    )
+  end
+
+  # When the latest of the running tasks started: the time of its last status change,
+  # which the agent writes only when the status changes (swarmkit agent/exec/controller.go,
+  # `Do`), so for a running task the moment it began running. None when no task runs, or
+  # when a running task carries no time.
+  defp run_started_at([]), do: {:ok, nil}
+
+  defp run_started_at(running) do
+    stamps = Enum.map(running, &get_in(&1, ["Status", "Timestamp"]))
+
+    if Enum.all?(stamps, &is_binary/1),
+      do: latest_time(stamps),
+      else: {:ok, nil}
+  end
+
+  defp latest_time(stamps) do
+    Enum.reduce_while(stamps, {:ok, nil}, fn stamp, {:ok, latest} ->
+      case parse_time(stamp) do
+        {:ok, time} -> {:cont, {:ok, later(latest, time)}}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+  end
+
+  defp later(nil, time), do: time
+  defp later(latest, time), do: Enum.max([latest, time], DateTime)
 
   defp replicas(%{"Mode" => %{"Replicated" => %{"Replicas" => n}}}), do: n
   defp replicas(_spec), do: 1
