@@ -335,6 +335,10 @@ defmodule HomelabWeb.SettingsRegistryAuthTest do
            "NetworkSettings" => %{"Networks" => %{"homelab-iab-internal" => %{}}}
          }}
 
+      # No replace was left unfinished.
+      "/containers/homelab-registry-previous/json", _opts ->
+        {:error, {:not_found, %{}}}
+
       path, _opts ->
         if path =~ "/logs?stdout=true", do: {:ok, framed}, else: {:ok, %{}}
     end)

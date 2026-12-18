@@ -126,7 +126,7 @@ defmodule Homelab.Infrastructure.AcmeEmailTest do
 
       Infrastructure.ensure_traefik()
 
-      assert_received {:deleted, "/containers/homelab-traefik?force=true"}
+      assert_received {:deleted, "/containers/old-traefik?force=true"}
       assert_received {:create, body}
       assert "--certificatesresolvers.letsencrypt.acme.email=ops@example.com" in body["Cmd"]
     end
@@ -185,7 +185,7 @@ defmodule Homelab.Infrastructure.AcmeEmailTest do
 
       refute_received :acme_json_read
       assert Infrastructure.acme_email() == "ops@example.com"
-      assert_received {:deleted, "/containers/homelab-traefik?force=true"}
+      assert_received {:deleted, "/containers/old-traefik?force=true"}
       assert_received {:create, body}
       assert "--certificatesresolvers.letsencrypt.acme.email=ops@example.com" in body["Cmd"]
     end
@@ -349,13 +349,27 @@ defmodule Homelab.Infrastructure.AcmeEmailTest do
     stub_create(test_pid)
   end
 
-  # A running Traefik with `cmd`, whose `acme.json` read answers `archive_reply`.
+  # A running Traefik with `cmd`, whose `acme.json` read answers `archive_reply`. It is
+  # `old-traefik`, and holds the name `homelab-traefik` until it is renamed aside; the one
+  # created in its place, `traefik-id`, runs.
   defp stub_running_traefik(cmd, env, archive_reply \\ {:error, {:not_found, %{}}}) do
     test_pid = self()
+    Process.put(:traefik_name_held, true)
 
     stub(Homelab.Mocks.DockerClient, :get, fn
+      "/info", _opts ->
+        {:ok, %{"Swarm" => %{"LocalNodeState" => "inactive"}}}
+
       "/containers/homelab-traefik/json", _opts ->
-        {:ok, %{"State" => %{"Running" => true}, "Config" => %{"Cmd" => cmd, "Env" => env}}}
+        {:ok,
+         %{
+           "Id" => "old-traefik",
+           "State" => %{"Running" => true},
+           "Config" => %{"Cmd" => cmd, "Env" => env}
+         }}
+
+      "/containers/traefik-id/json", _opts ->
+        {:ok, %{"State" => %{"Running" => true}}}
 
       @acme_archive, _opts ->
         send(test_pid, :acme_json_read)
@@ -371,11 +385,20 @@ defmodule Homelab.Infrastructure.AcmeEmailTest do
 
   defp stub_create(test_pid) do
     stub(Homelab.Mocks.DockerClient, :post, fn path, body, _opts ->
-      if path == "/containers/create?name=homelab-traefik" do
-        send(test_pid, {:create, body})
-        {:ok, %{"Id" => "traefik-id"}}
-      else
-        {:ok, %{}}
+      cond do
+        path == "/containers/create?name=homelab-traefik" and Process.get(:traefik_name_held) ->
+          {:error, {:conflict, %{"message" => "name in use"}}}
+
+        path == "/containers/create?name=homelab-traefik" ->
+          send(test_pid, {:create, body})
+          {:ok, %{"Id" => "traefik-id"}}
+
+        path == "/containers/old-traefik/rename?name=homelab-traefik-previous" ->
+          Process.delete(:traefik_name_held)
+          {:ok, %{}}
+
+        true ->
+          {:ok, %{}}
       end
     end)
   end
@@ -385,7 +408,11 @@ defmodule Homelab.Infrastructure.AcmeEmailTest do
   defp created_traefik_cmd do
     test_pid = self()
 
-    stub(Homelab.Mocks.DockerClient, :get, fn _path, _opts -> {:error, {:not_found, %{}}} end)
+    stub(Homelab.Mocks.DockerClient, :get, fn
+      "/info", _opts -> {:ok, %{"Swarm" => %{"LocalNodeState" => "inactive"}}}
+      _path, _opts -> {:error, {:not_found, %{}}}
+    end)
+
     stub(Homelab.Mocks.DockerClient, :post_stream, fn _path, _opts -> :ok end)
     stub(Homelab.Mocks.DockerClient, :upload_archive, fn _name, _path, _tar -> :ok end)
     stub_create(test_pid)

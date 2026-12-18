@@ -58,6 +58,11 @@ defmodule Homelab.Infrastructure.RegistryCertResolverTest do
       "/networks/" <> _, _opts ->
         {:ok, %{}}
 
+      # No replace was left unfinished.
+      "/containers/" <> rest, _opts
+      when rest in ["homelab-registry-previous/json", "homelab-registry-proxy-previous/json"] ->
+        {:error, {:not_found, %{}}}
+
       "/containers/homelab-traefik/json", _opts ->
         {:ok,
          %{"Id" => "tid", "NetworkSettings" => %{"Networks" => %{"homelab-iab-internal" => %{}}}}}

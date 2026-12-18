@@ -42,9 +42,16 @@ defmodule Homelab.Docker.Network do
   control-plane call, so a WORKER — which is "active" in the swarm but has no control
   plane — cannot make one. It must agree with the orchestrator choice, which is keyed
   off the same question: a node that runs plain containers needs plain bridges.
+
+  A daemon that cannot be asked is an error, not a bridge: on a manager a bridge is the
+  wrong driver, and `ensure_for_workload/1` would tear down an overlay to make one.
   """
-  @spec attrs() :: map()
-  def attrs, do: if(swarm_manager?(), do: @overlay, else: @bridge)
+  @spec attrs() :: {:ok, map()} | {:error, term()}
+  def attrs do
+    with {:ok, manager?} <- swarm_manager() do
+      {:ok, if(manager?, do: @overlay, else: @bridge)}
+    end
+  end
 
   @doc """
   Ensures a system network exists (the backbone, Bootstrap's). An existing network
@@ -90,17 +97,18 @@ defmodule Homelab.Docker.Network do
       :not_found ->
         create(name)
 
-      {:ok, network} ->
-        wanted = attrs()["Driver"]
+      # Recreating destroys a network, so only ever do it on a driver we positively
+      # read back as wrong. A response without a `Driver` tells us nothing, and
+      # "nothing" is not grounds for a teardown.
+      {:ok, %{"Driver" => driver}} when driver in [nil, ""] ->
+        :ok
 
-        case network["Driver"] do
-          ^wanted -> :ok
-          # Recreating destroys a network, so only ever do it on a driver we
-          # positively read back as wrong. A response without a `Driver` tells us
-          # nothing, and "nothing" is not grounds for a teardown.
-          driver when driver in [nil, ""] -> :ok
-          actual -> recreate(name, network, actual, wanted)
-        end
+      {:ok, %{"Driver" => actual} = network} ->
+        with {:ok, %{"Driver" => wanted}} <- attrs(),
+             do: keep_or_recreate(name, network, actual, wanted)
+
+      {:ok, _network} ->
+        :ok
 
       {:error, reason} ->
         {:error, reason}
@@ -131,23 +139,47 @@ defmodule Homelab.Docker.Network do
   overlay) has to key off manager-ness, not membership — otherwise homelab running on
   a worker would confidently choose the Swarm orchestrator and then fail every single
   deploy. `ControlAvailable` is the daemon's own word for "I am a manager".
+
+  Only two node states answer the question: `"active"` (a manager or a worker, as
+  `ControlAvailable` says) and `"inactive"` (not in a swarm). A daemon that cannot be
+  reached is `{:error, reason}`, and so is a node that is `"locked"`, `"pending"` or in
+  `"error"` (`{:error, {:swarm_state, state}}`): none of them has said whether it is a
+  manager, and reading that as "no" is how a Swarm host gets treated as Docker Engine.
   """
-  @spec swarm_manager?() :: boolean()
-  def swarm_manager? do
+  @spec swarm_manager() :: {:ok, boolean()} | {:error, term()}
+  def swarm_manager do
     case Client.get("/info") do
-      {:ok, %{"Swarm" => %{"LocalNodeState" => "active", "ControlAvailable" => true}}} -> true
-      _ -> false
+      {:ok, %{"Swarm" => %{"LocalNodeState" => "active", "ControlAvailable" => manager?}}}
+      when is_boolean(manager?) ->
+        {:ok, manager?}
+
+      {:ok, %{"Swarm" => %{"LocalNodeState" => "inactive"}}} ->
+        {:ok, false}
+
+      {:ok, %{"Swarm" => %{"LocalNodeState" => state}}} ->
+        {:error, {:swarm_state, state}}
+
+      {:ok, _info} ->
+        {:error, :swarm_state_missing}
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
   defp create(name) do
-    body = Map.put(attrs(), "Name", name)
-
-    case Client.post("/networks/create", body) do
-      {:ok, _} -> :ok
-      {:error, reason} -> {:error, {:network_create_failed, reason}}
+    with {:ok, attrs} <- attrs() do
+      case Client.post("/networks/create", Map.put(attrs, "Name", name)) do
+        {:ok, _} -> :ok
+        {:error, reason} -> {:error, {:network_create_failed, reason}}
+      end
     end
   end
+
+  defp keep_or_recreate(_name, _network, driver, driver), do: :ok
+
+  defp keep_or_recreate(name, network, actual, wanted),
+    do: recreate(name, network, actual, wanted)
 
   defp recreate(name, network, actual, wanted) do
     case attached_containers(network) do

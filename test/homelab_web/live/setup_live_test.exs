@@ -327,11 +327,22 @@ defmodule HomelabWeb.SetupLiveTest do
   end
 
   describe "step 3 save without selections" do
+    # The step starts on the orchestrator in effect, so nothing pins one, as in production.
+    setup do
+      original = Application.get_env(:homelab, :orchestrator)
+      Application.put_env(:homelab, :orchestrator, nil)
+      Homelab.Config.reset_inferred_orchestrator()
+
+      on_exit(fn ->
+        Application.put_env(:homelab, :orchestrator, original)
+        Homelab.Config.reset_inferred_orchestrator()
+      end)
+    end
+
     # Clearing the setting lands a row whose value is NULL -- `to_string(nil)` is "", which
-    # `SystemSetting.changeset/2` drops as an empty value -- and `Settings.get/2` hands that
-    # nil back as a cache HIT, so the `"docker_engine"` default in `mount/3` never covers for
-    # it. Step 3 then renders with no orchestrator highlighted, and Next has to say so rather
-    # than record a driver the operator never chose.
+    # `SystemSetting.changeset/2` drops as an empty value. With nothing recorded and a daemon
+    # that cannot be asked, step 3 renders with no orchestrator highlighted, and Next has to
+    # say so rather than record a driver the operator never chose.
     test "save_step_3 with no orchestrator recorded shows the error flash", %{conn: conn} do
       Homelab.Settings.set("orchestrator", nil)
 

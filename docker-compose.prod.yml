@@ -41,7 +41,9 @@ services:
       HOMELAB_OIDC_ISSUER: ${HOMELAB_OIDC_ISSUER}
       HOMELAB_OIDC_CLIENT_ID: ${HOMELAB_OIDC_CLIENT_ID}
       HOMELAB_OIDC_CLIENT_SECRET: ${HOMELAB_OIDC_CLIENT_SECRET:?set HOMELAB_OIDC_CLIENT_SECRET in .env}
-      HOMELAB_ORCHESTRATOR: ${HOMELAB_ORCHESTRATOR:-docker_engine}
+      # Unset, the orchestrator is the one the daemon runs: Docker Swarm on a Swarm
+      # manager, Docker Engine otherwise. Set, it is recorded as your choice.
+      HOMELAB_ORCHESTRATOR: ${HOMELAB_ORCHESTRATOR:-}
       HOMELAB_GATEWAY: ${HOMELAB_GATEWAY:-traefik}
       # Public URL used to build absolute links/redirects (fixes localhost:4000).
       PHX_HOST: ${PHX_HOST:?set PHX_HOST in .env, e.g. homelab.example.com}

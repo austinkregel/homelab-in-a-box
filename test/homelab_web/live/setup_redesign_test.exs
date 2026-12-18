@@ -313,6 +313,18 @@ defmodule HomelabWeb.SetupRedesignTest do
   end
 
   describe "step 3, Infrastructure" do
+    # The step starts on the orchestrator in effect, so nothing pins one, as in production.
+    setup do
+      original = Application.get_env(:homelab, :orchestrator)
+      Application.put_env(:homelab, :orchestrator, nil)
+      Homelab.Config.reset_inferred_orchestrator()
+
+      on_exit(fn ->
+        Application.put_env(:homelab, :orchestrator, original)
+        Homelab.Config.reset_inferred_orchestrator()
+      end)
+    end
+
     test "before the live connection the Docker check is in progress", %{conn: conn} do
       html = conn |> get(~p"/setup?step=3") |> html_response(200)
 
