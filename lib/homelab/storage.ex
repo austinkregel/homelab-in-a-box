@@ -37,6 +37,7 @@ defmodule Homelab.Storage do
     AdoptionPolicy,
     Netns,
     PermanentHome,
+    Reclaim,
     SpecBuilder,
     VolumeSpec
   }
@@ -602,6 +603,12 @@ defmodule Homelab.Storage do
         {:error,
          "Mount saved, but not applied yet: a release that cannot be handed over is " <>
            "driving this deployment. Re-run the deploy once it finishes."}
+
+      {:error, {:stranded_on_swarm, _id, _service_id} = reason} ->
+        {:error, "Mount saved, but not applied: " <> Reclaim.refusal_message(reason)}
+
+      {:error, {:swarm_check_failed, _reason} = reason} ->
+        {:error, "Mount saved, but not applied: " <> Reclaim.refusal_message(reason)}
 
       {:error, reason} ->
         {:error, "Mount saved, but the release could not be planned: #{inspect(reason)}"}

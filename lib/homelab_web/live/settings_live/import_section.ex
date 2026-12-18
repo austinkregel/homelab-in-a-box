@@ -9,6 +9,11 @@ defmodule HomelabWeb.SettingsLive.ImportSection do
   alias Homelab.Deployments.Releases
 
   attr :stranded, :list, required: true
+
+  attr :stranded_error, :string,
+    required: true,
+    doc: "why the daemon could not be asked; nil when it answered"
+
   attr :incomplete_imports, :list, required: true
   attr :adoption_root, :string, required: true
   attr :managed_root, :string, required: true
@@ -30,6 +35,22 @@ defmodule HomelabWeb.SettingsLive.ImportSection do
             switched. Shown here rather than on each deployment page because the operator
             arrives looking for "why does the UI say my running container is missing", and
             this is the answer to all of them at once. --%>
+      <.settings_group
+        :if={@stranded_error}
+        id="import-stranded-error"
+        title="Deployments still running under Docker Swarm"
+      >
+        <div class="px-6 py-4">
+          <.notice
+            id="import-stranded-error-notice"
+            tone="error"
+            title="Docker could not say which deployments still run under Swarm"
+          >
+            Asking for its Swarm services and their task containers failed: <span class="hl-mono">{@stranded_error}</span>. Until it answers, a deployment still running as a Swarm service cannot be listed here or reclaimed.
+          </.notice>
+        </div>
+      </.settings_group>
+
       <.settings_group
         :if={@stranded != []}
         id="import-stranded"
@@ -53,7 +74,8 @@ defmodule HomelabWeb.SettingsLive.ImportSection do
           label={entry.deployment.app_template.name}
         >
           <:help>
-            <span class="hl-mono">{entry.service_name}</span>
+            <span :if={entry.service_name} class="hl-mono">{entry.service_name}</span>
+            <span :if={is_nil(entry.service_name)}>Swarm service removed</span>
             · service <span class="hl-mono">{String.slice(entry.service_id, 0, 12)}</span>
             · {length(entry.containers)} task container(s)
           </:help>

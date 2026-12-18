@@ -62,6 +62,8 @@ config :homelab, :release_step_handlers, %{
   pull_image: Homelab.Deployments.ReleaseSteps.PullImage,
   # A Reclaim's Swarm service, removed once its image is pulled.
   remove_swarm_service: Homelab.Deployments.ReleaseSteps.RemoveSwarmService,
+  # ...and its task containers, awaited gone before the container step deploys.
+  await_swarm_tasks: Homelab.Deployments.ReleaseSteps.AwaitSwarmTasks,
   # A netns stack's previous containers, set aside before any member is replaced and
   # removed once every new member is proven.
   set_aside_stack: Homelab.Deployments.ReleaseSteps.SetAsideStack,

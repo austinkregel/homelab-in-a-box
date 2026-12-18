@@ -23,7 +23,7 @@ defmodule HomelabWeb.DeploymentLifecycle do
   import Phoenix.LiveView, only: [put_flash: 3, start_async: 3]
 
   alias Homelab.Deployments
-  alias Homelab.Deployments.{Deployment, Release}
+  alias Homelab.Deployments.{Deployment, Reclaim, Release}
 
   @type action :: :start | :stop | :restart
 
@@ -102,6 +102,13 @@ defmodule HomelabWeb.DeploymentLifecycle do
   defp done(:restart, name), do: "#{name} restarted."
 
   defp describe(:restart, :not_deployed), do: "it has no container to restart"
+
+  defp describe(_action, {:stranded_on_swarm, _id, _service_id} = reason),
+    do: Reclaim.refusal_message(reason)
+
+  defp describe(_action, {:swarm_check_failed, _reason} = reason),
+    do: Reclaim.refusal_message(reason)
+
   defp describe(_action, %Ecto.Changeset{} = changeset), do: inspect(changeset.errors)
   defp describe(_action, reason) when is_binary(reason), do: reason
   defp describe(_action, reason), do: inspect(reason)
