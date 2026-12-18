@@ -83,7 +83,7 @@ The secrets volume is declared `external` on purpose, so `docker compose down -v
 
 ### 3. What first boot does
 
-Before the app starts, it uses the socket to build its own foundation:
+With `DATABASE_URL` unset, the app uses the socket to build its own foundation before it starts (set `DATABASE_URL` and it uses your databases instead — see [Your own databases](#your-own-databases)):
 
 | Resource | Name |
 |---|---|
@@ -93,7 +93,7 @@ Before the app starts, it uses the socket to build its own foundation:
 | Secrets volume | `homelab-iab-secrets` |
 | Network | `homelab-iab-internal` |
 
-Everything is namespaced `homelab-iab-*` so it never collides with a `homelab-postgres` your existing stack may already own. Migrations run automatically on boot. Traefik comes up right after, unconditionally — not lazily on your first deploy.
+Everything is namespaced `homelab-iab-*` so it never collides with a `homelab-postgres` your existing stack may already own. Migrations run on every boot; one that fails stops the boot, with the failure in `docker logs homelab`. Traefik comes up right after, unconditionally — not lazily on your first deploy.
 
 Once migrations have run, the app records which orchestrator this host runs, unless one is already recorded: `HOMELAB_ORCHESTRATOR` if you set it, otherwise Docker Swarm when the daemon is a Swarm manager and Docker Engine when it is not. If the daemon cannot be asked, nothing is recorded and the boot stops with the reason in `docker logs homelab`. A set `HOMELAB_ORCHESTRATOR` is written again on every boot until setup is finished (see [Seeding first boot](#seeding-first-boot)). A recorded orchestrator that names no driver (`docker_engine` or `docker_swarm`) stops the boot, saying which one is recorded; a set `HOMELAB_ORCHESTRATOR` that names one replaces it, whether or not setup is finished. Apart from those, a recorded orchestrator is never changed at boot. Change it in Settings › Infrastructure.
 
@@ -414,11 +414,11 @@ Set in `.env`; compose loads the whole file into the container.
 
 | Variable | Default |
 |---|---|
-| `BOOTSTRAP` | `true` in the image — self-provision Postgres through the socket |
+| `DATABASE_URL` / `OBAN_DATABASE_URL` | Unset: the app runs its own Postgres through the socket. Set: the app uses those databases — see [Your own databases](#your-own-databases). |
 | `PHX_SERVER` | `true` in the image |
 | `PHX_SCHEME` / `PHX_PORT` | `https` / `443` |
 | `PORT` | `4000` |
-| `DOCKER_SOCKET` | `/var/run/docker.sock` — the Docker daemon's Unix socket inside the container, used with or without `BOOTSTRAP`. A blank value stops the boot. |
+| `DOCKER_SOCKET` | `/var/run/docker.sock` — the Docker daemon's Unix socket inside the container, used whichever database the app uses. A blank value stops the boot. |
 | `SECRET_KEY_BASE` | Generated once and persisted to the secrets volume. Set it explicitly only to manage it as a Docker/Swarm secret — **it must never change**, because it also encrypts every credential in the database. |
 | `HOMELAB_SECRETS_DIR` | `/run/secrets` |
 | `HOMELAB_IMAGE_TAG` | `latest`. Pin a release for reproducible deploys. |
@@ -442,9 +442,16 @@ Set in `.env`; compose loads the whole file into the container.
 
 The token itself is never an environment variable.
 
-### Without bootstrap
+### Your own databases
 
-Running against databases you manage (`BOOTSTRAP=false`) requires both `DATABASE_URL` and `OBAN_DATABASE_URL`; the app raises on either being missing. Optional: `POOL_SIZE`, `OBAN_POOL_SIZE`, `ECTO_IPV6`.
+Which database the app uses is decided by `DATABASE_URL` alone:
+
+- **Unset** (and `OBAN_DATABASE_URL` unset): the app runs its own Postgres through the Docker socket.
+- **Set**: the app uses the databases you manage. `OBAN_DATABASE_URL` is required too, and the app stops with a message if it is missing. Optional: `POOL_SIZE`, `OBAN_POOL_SIZE`, `ECTO_IPV6`.
+
+Setting `OBAN_DATABASE_URL` without `DATABASE_URL`, or either one blank, stops the boot. Migrations run on every boot in both cases.
+
+The `BOOTSTRAP` variable is gone. An install that still sets it, to any value, refuses to boot with a message saying so: remove it, and set `DATABASE_URL` if you were running with `BOOTSTRAP=false`.
 
 ---
 
@@ -481,7 +488,7 @@ docker compose -f docker-compose.prod.yml pull
 docker compose -f docker-compose.prod.yml up -d
 ```
 
-Migrations run on boot. Pin `HOMELAB_IMAGE_TAG` to a release tag if you'd rather choose when that happens. Images are published to `ghcr.io/austinkregel/homelab-in-a-box` on each GitHub release.
+Migrations run on every boot. Pin `HOMELAB_IMAGE_TAG` to a release tag if you'd rather choose when that happens. Images are published to `ghcr.io/austinkregel/homelab-in-a-box` on each GitHub release.
 
 ### Starting over
 
@@ -510,6 +517,14 @@ mix phx.server
 ```
 
 `http://localhost:4000`. The Docker socket is used directly from the host in dev.
+
+To run the whole app in Docker instead, with the source mounted and the two dev databases beside it:
+
+```bash
+HOMELAB_BASE_DOMAIN=homelab.example.com docker compose up --build
+```
+
+`HOMELAB_BASE_DOMAIN` is required (set it in `.env` or the environment). The `app` service uses the compose databases by service name (`DB_HOST`, `DB_PORT`, `DB_OBAN_HOST`, `DB_OBAN_PORT`, which `config/dev.exs` reads, defaulting to `localhost:5433`/`5434` for `mix phx.server` on the host), listens on `0.0.0.0` through `HOMELAB_DEV_LISTEN_ALL=true` so the published port 4000 reaches it, and mounts the host's `/var/run/docker.sock`. It never creates a Postgres of its own: only production does. `./build_from_scratch.sh dev` runs the same stack.
 
 ```bash
 mix test              # or: mix test --failed

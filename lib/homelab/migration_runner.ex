@@ -9,15 +9,12 @@ defmodule Homelab.MigrationRunner do
 
   require Logger
 
-  def start_link(_opts) do
-    seeded =
-      if Application.get_env(:homelab, :bootstrap, false) do
-        Homelab.Bootstrap.run_migrations()
-      else
-        Homelab.Bootstrap.maybe_seed_from_env()
-      end
+  # `:migrate` is the function that migrates and seeds, returning what the seed returns.
+  # The supervisor passes no options, so a boot always migrates.
+  def start_link(opts) do
+    migrate = Keyword.get(opts, :migrate, &Homelab.Bootstrap.run_migrations/0)
 
-    :ok = ensure_seeded(seeded)
+    :ok = ensure_seeded(migrate.())
 
     # Tables now exist — record which orchestrator this host is actually running if
     # nothing is stored yet, and make sure what is stored names a driver, BEFORE any

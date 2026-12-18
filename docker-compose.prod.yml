@@ -2,7 +2,7 @@
 #
 # The app self-provisions its OWN Postgres (container `homelab-iab-postgres`,
 # isolated from any shared `homelab-postgres` on the host) via the mounted
-# Docker socket when BOOTSTRAP=true — so this file only runs the app itself.
+# Docker socket while DATABASE_URL is unset — so this file only runs the app itself.
 #
 # Single node:   docker compose -f docker-compose.prod.yml up -d   (pulls from GHCR)
 # Update:        docker compose -f docker-compose.prod.yml pull && ... up -d
@@ -32,9 +32,8 @@ services:
     env_file:
       - .env
     environment:
-      # The release already sets PHX_SERVER/BOOTSTRAP, but be explicit here.
+      # The release already sets PHX_SERVER, but be explicit here.
       PHX_SERVER: "true"
-      BOOTSTRAP: "true"
       HOMELAB_SEED_SETUP: "true"
       # Every set HOMELAB_* below is written into Settings on each boot until setup is
       # finished, over what the setup wizard saved. Unset, it is not written.

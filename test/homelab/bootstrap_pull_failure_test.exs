@@ -32,7 +32,7 @@ defmodule Homelab.BootstrapPullFailureTest do
       Path.join(System.tmp_dir!(), "hiab-bootstrap-pull-#{System.unique_integer([:positive])}")
 
     System.put_env("HOMELAB_SECRETS_DIR", secrets_dir)
-    Application.put_env(:homelab, :bootstrap, true)
+    Application.put_env(:homelab, :provision_database, true)
     Application.put_env(:homelab, :bootstrap_wait, attempts: 1, interval_ms: 0)
     Application.put_env(:homelab, :bootstrap_tcp_target, {~c"localhost", port})
 
@@ -40,7 +40,7 @@ defmodule Homelab.BootstrapPullFailureTest do
       Application.put_env(:homelab, Homelab.Repo, original_repo)
       Application.put_env(:homelab, Homelab.ObanRepo, original_oban)
       if original_hostname, do: System.put_env("HOSTNAME", original_hostname)
-      Application.delete_env(:homelab, :bootstrap)
+      Application.delete_env(:homelab, :provision_database)
       Application.delete_env(:homelab, :bootstrap_wait)
       Application.delete_env(:homelab, :bootstrap_tcp_target)
 
