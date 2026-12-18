@@ -1454,8 +1454,7 @@ defmodule Homelab.Deployments do
   #     argument about not acting on a plan you have stopped believing.
   #
   # A release that is `:rolling_back` refuses too: it has to be left alone to finish
-  # undoing itself, and `supersede_release/1` only moves a release that
-  # `Releases.supersedable?/1`.
+  # undoing itself, and `supersede_release/1` does not move it (`Releases.supersedable?/1`).
   defp supersede_or_refuse(anchor_id) do
     case Releases.active_release_driving(anchor_id) do
       nil ->
