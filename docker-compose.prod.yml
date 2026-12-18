@@ -36,7 +36,9 @@ services:
       PHX_SERVER: "true"
       BOOTSTRAP: "true"
       HOMELAB_SEED_SETUP: "true"
-      HOMELAB_INSTANCE_NAME: ${HOMELAB_INSTANCE_NAME:-Homelab}
+      # Every set HOMELAB_* below is written into Settings on each boot until setup is
+      # finished, over what the setup wizard saved. Unset, it is not written.
+      HOMELAB_INSTANCE_NAME: ${HOMELAB_INSTANCE_NAME:-}
       HOMELAB_BASE_DOMAIN: ${HOMELAB_BASE_DOMAIN:?set HOMELAB_BASE_DOMAIN in .env}
       HOMELAB_OIDC_ISSUER: ${HOMELAB_OIDC_ISSUER}
       HOMELAB_OIDC_CLIENT_ID: ${HOMELAB_OIDC_CLIENT_ID}

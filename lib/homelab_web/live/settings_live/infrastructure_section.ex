@@ -15,7 +15,15 @@ defmodule HomelabWeb.SettingsLive.InfrastructureSection do
   attr :docker_socket_path, :string, required: true
   attr :docker_version_info, :any, required: true, doc: "`{:ok, body}` or `{:error, reason}`"
   attr :orchestrators, :list, required: true
-  attr :selected_orchestrator, :string, required: true
+
+  attr :selected_orchestrator, :string,
+    required: true,
+    doc: "nil when `orchestrator_error` is set"
+
+  attr :orchestrator_error, :any,
+    required: true,
+    doc: "`Config.fetch_orchestrator/0`'s error reason, or nil"
+
   attr :gateways, :list, required: true
   attr :selected_gateway, :string, required: true
   attr :adoption_root, :string, required: true
@@ -72,6 +80,7 @@ defmodule HomelabWeb.SettingsLive.InfrastructureSection do
         {if @swarm_mode?, do: render_swarm_cluster(assigns), else: render_engine_daemon(assigns)}
 
         <.settings_group id="infra-orchestration" title="Orchestration">
+          {render_orchestrator_error(assigns)}
           <.setting_row
             id="infra-orchestrator"
             label="Container orchestrator"
@@ -208,6 +217,38 @@ defmodule HomelabWeb.SettingsLive.InfrastructureSection do
         </.table_well>
       </.settings_group>
     </div>
+    """
+  end
+
+  defp render_orchestrator_error(%{orchestrator_error: nil} = assigns), do: ~H""
+
+  defp render_orchestrator_error(
+         %{orchestrator_error: {:unknown_orchestrator, _id, _valid} = reason} = assigns
+       ) do
+    assigns = assign(assigns, :detail, Homelab.Config.describe_orchestrator_error(reason))
+
+    ~H"""
+    <.notice
+      id="infra-orchestrator-error"
+      tone="error"
+      title="The recorded orchestrator names no driver."
+    >
+      Choose the orchestrator this host runs.
+      <:details>{@detail}</:details>
+    </.notice>
+    """
+  end
+
+  defp render_orchestrator_error(assigns) do
+    ~H"""
+    <.notice
+      id="infra-orchestrator-error"
+      tone="error"
+      title="Could not tell which orchestrator this host runs."
+    >
+      No orchestrator is recorded, and the Docker daemon did not say whether this host is a Swarm manager. Choose the orchestrator it runs.
+      <:details>{inspect(@orchestrator_error)}</:details>
+    </.notice>
     """
   end
 
