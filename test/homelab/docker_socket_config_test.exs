@@ -1,16 +1,16 @@
 defmodule Homelab.DockerSocketConfigTest do
   # The Docker socket the app talks to, as config/config.exs and config/runtime.exs
-  # resolve it at boot: DOCKER_SOCKET whenever it is set, whatever BOOTSTRAP says, and
-  # /var/run/docker.sock otherwise. The test environment has no socket at all.
+  # resolve it at boot: DOCKER_SOCKET whenever it is set, whichever database the app
+  # uses, and /var/run/docker.sock otherwise. The test environment has no socket at all.
   #
   # Reads both files with `Config.Reader` the way a boot does, for each environment.
-  # BOOTSTRAP, DOCKER_SOCKET and the variables prod's runtime config requires are set
-  # here and restored after, so the suite runs serially.
+  # DOCKER_SOCKET and the variables prod's runtime config requires are set here and
+  # restored after, so the suite runs serially.
   use ExUnit.Case, async: false
 
   @config_dir Path.expand("../../config", __DIR__)
 
-  @vars ~w(BOOTSTRAP DOCKER_SOCKET PHX_HOST SECRET_KEY_BASE HOMELAB_SECRETS_DIR
+  @vars ~w(DOCKER_SOCKET PHX_HOST SECRET_KEY_BASE HOMELAB_SECRETS_DIR
            DATABASE_URL OBAN_DATABASE_URL)
 
   @alt_socket "/run/alt/docker.sock"
@@ -38,10 +38,11 @@ defmodule Homelab.DockerSocketConfigTest do
     :ok
   end
 
-  for env <- [:prod, :dev], bootstrap <- [nil, "false", "true"] do
-    describe "#{env} with BOOTSTRAP #{inspect(bootstrap)}" do
+  for env <- [:prod, :dev], database_url <- [nil, "ecto://homelab:homelab@localhost/homelab"] do
+    describe "#{env} with DATABASE_URL #{inspect(database_url)}" do
       setup do
-        put_or_delete("BOOTSTRAP", unquote(bootstrap))
+        put_or_delete("DATABASE_URL", unquote(database_url))
+        put_or_delete("OBAN_DATABASE_URL", unquote(database_url && database_url <> "_oban"))
         :ok
       end
 
@@ -68,9 +69,8 @@ defmodule Homelab.DockerSocketConfigTest do
     end
   end
 
-  for bootstrap <- [nil, "false", "true"], socket <- [nil, @alt_socket, ""] do
-    test "test with BOOTSTRAP #{inspect(bootstrap)} and DOCKER_SOCKET #{inspect(socket)} has no socket" do
-      put_or_delete("BOOTSTRAP", unquote(bootstrap))
+  for socket <- [nil, @alt_socket, ""] do
+    test "test with DOCKER_SOCKET #{inspect(socket)} has no socket" do
       put_or_delete("DOCKER_SOCKET", unquote(socket))
 
       assert docker_socket(:test) == nil

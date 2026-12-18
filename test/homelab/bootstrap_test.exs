@@ -15,16 +15,16 @@ defmodule Homelab.BootstrapTest do
   end
 
   describe "ensure_infrastructure/0" do
-    test "is a no-op when bootstrap is disabled" do
-      Application.put_env(:homelab, :bootstrap, false)
-      on_exit(fn -> Application.delete_env(:homelab, :bootstrap) end)
+    test "is a no-op when the app does not provision its database" do
+      Application.put_env(:homelab, :provision_database, false)
+      on_exit(fn -> Application.delete_env(:homelab, :provision_database) end)
 
       assert :ok = Bootstrap.ensure_infrastructure()
     end
 
-    test "does not touch the Docker client when bootstrap is disabled (mocked daemon)" do
-      Application.put_env(:homelab, :bootstrap, false)
-      on_exit(fn -> Application.delete_env(:homelab, :bootstrap) end)
+    test "does not touch the Docker client when the app does not provision its database (mocked daemon)" do
+      Application.put_env(:homelab, :provision_database, false)
+      on_exit(fn -> Application.delete_env(:homelab, :provision_database) end)
 
       # No `expect`/`stub` on the mock: verify_on_exit! confirms the gate
       # short-circuits before any Docker provisioning request is issued.
@@ -51,7 +51,7 @@ defmodule Homelab.BootstrapTest do
       original_secrets_dir = System.get_env("HOMELAB_SECRETS_DIR")
       System.put_env("HOMELAB_SECRETS_DIR", secrets_dir)
 
-      Application.put_env(:homelab, :bootstrap, true)
+      Application.put_env(:homelab, :provision_database, true)
       Application.put_env(:homelab, :bootstrap_wait, attempts: 30, interval_ms: 0)
       Application.put_env(:homelab, :bootstrap_tcp_target, {~c"localhost", port})
 
@@ -59,7 +59,7 @@ defmodule Homelab.BootstrapTest do
         Application.put_env(:homelab, Homelab.Repo, original_repo)
         Application.put_env(:homelab, Homelab.ObanRepo, original_oban)
         if original_hostname, do: System.put_env("HOSTNAME", original_hostname)
-        Application.delete_env(:homelab, :bootstrap)
+        Application.delete_env(:homelab, :provision_database)
         Application.delete_env(:homelab, :bootstrap_wait)
         Application.delete_env(:homelab, :bootstrap_tcp_target)
 

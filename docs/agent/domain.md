@@ -4,7 +4,7 @@
 
 - **Runtime**: Elixir/OTP supervisors, GenServers, Phoenix PubSub
 - **Web**: Phoenix LiveView (`HomelabWeb.*`), Bandit
-- **Data**: PostgreSQL + Ecto (auto-migrate on boot in container)
+- **Data**: PostgreSQL + Ecto (migrations run on every boot)
 - **Orchestration**: Docker Engine (primary); Docker Swarm behaviour exists
 - **Gateway**: Traefik (not Nginx Proxy Manager — that is the separate homelab repo)
 - **HTTP client**: Req only — never HTTPoison/Tesla/httpc
@@ -45,8 +45,10 @@ The BEAM container talks to ZFS only via `HOMELAB_ZFS_AGENT_SOCKET` on the host 
 ## Local dev
 
 ```bash
-docker compose up -d    # Postgres on 5433
+docker compose up -d postgres oban-postgres    # Postgres on 5433, Oban on 5434
 mix setup && mix phx.server
 ```
 
-Full stack rebuild: `./build_from_scratch.sh` (requires `.env` from `.env.example`).
+Whole app in Docker: `HOMELAB_BASE_DOMAIN=... docker compose up --build` (the `app` service, from `Dockerfile.dev`; `HOMELAB_DEV_LISTEN_ALL=true` makes it listen on 0.0.0.0). `./build_from_scratch.sh dev` runs it. Only production creates its own Postgres.
+
+Full prod rebuild: `./build_from_scratch.sh prod` (requires `.env` from `.env.example`).

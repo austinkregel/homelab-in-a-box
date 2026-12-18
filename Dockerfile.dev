@@ -10,7 +10,6 @@ WORKDIR /app
 
 ENV MIX_ENV=dev
 ENV PHX_SERVER=true
-ENV BOOTSTRAP=true
 
 RUN mix local.hex --force && mix local.rebar --force
 
