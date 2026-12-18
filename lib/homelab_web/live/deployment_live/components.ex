@@ -19,7 +19,11 @@ defmodule HomelabWeb.DeploymentLive.Components do
   defp pill_tone(status) when status in [:running, :completed], do: "success"
   defp pill_tone(status) when status in [:deploying, :planning, :provisioning], do: "info"
   defp pill_tone(status) when status in [:pending, :rolling_back, :compensating], do: "warning"
-  defp pill_tone(status) when status in [:failed, :removing, :rollback_failed], do: "error"
+
+  defp pill_tone(status)
+       when status in [:failed, :removing, :rollback_failed, :compensation_failed],
+       do: "error"
+
   defp pill_tone(_status), do: "neutral"
 
   def format_status(:running), do: "Running"
@@ -37,6 +41,7 @@ defmodule HomelabWeb.DeploymentLive.Components do
   def format_status(:superseded), do: "Superseded"
   def format_status(:compensating), do: "Compensating"
   def format_status(:compensated), do: "Compensated"
+  def format_status(:compensation_failed), do: "Compensation failed"
   def format_status(:skipped), do: "Skipped"
   def format_status(status), do: to_string(status)
 
@@ -143,6 +148,7 @@ defmodule HomelabWeb.DeploymentLive.Components do
   def humanize_step(:ensure_ingress_proxy), do: "Reverse proxy running"
   def humanize_step(:provision_credentials), do: "Credentials generated"
   def humanize_step(:pull_image), do: "Image pulled"
+  def humanize_step(:remove_swarm_service), do: "Swarm service removed"
   def humanize_step(:set_aside_stack), do: "Previous stack set aside"
   def humanize_step(:dependency_container), do: "Dependency container started"
   def humanize_step(:ensure_datastore_grants), do: "Database access granted"

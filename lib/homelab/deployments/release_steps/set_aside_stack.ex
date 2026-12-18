@@ -52,8 +52,9 @@ defmodule Homelab.Deployments.ReleaseSteps.SetAsideStack do
   # `RemovePreviousStack` has run, so the new stack is final. Its step has no
   # compensation, so a rollback walking past it marks it `:compensated`, and it is
   # advisory, so one that could not remove every previous container is `:failed` while
-  # the release goes on with the new stack.
-  @final [:completed, :compensated, :failed]
+  # the release goes on with the new stack. One whose compensation was stopped is
+  # `:compensation_failed`, and had run all the same.
+  @final [:completed, :compensated, :compensation_failed, :failed]
 
   @impl true
   def run(step, ctx) do

@@ -468,7 +468,7 @@ defmodule HomelabWeb.SettingsDataTest do
       assert_clean(view)
     end
 
-    test "Reclaim plans the re-deploy and takes the operator to its release", %{conn: conn} do
+    test "Reclaim plans the release and takes the operator to it", %{conn: conn} do
       deployment =
         insert(:deployment,
           tenant: insert(:tenant),
@@ -476,30 +476,29 @@ defmodule HomelabWeb.SettingsDataTest do
           external_id: "svc0123456789abcdef"
         )
 
-      {:ok, tasks} = Agent.start_link(fn -> [%{"Id" => "task1"}] end)
-
       stub(Homelab.Mocks.DockerClient, :get, fn
         "/services", _opts ->
           {:ok, [%{"ID" => "svc0123456789abcdef", "Spec" => %{"Name" => "homelab_plex"}}]}
 
         "/containers/json?all=true&filters=" <> _, _opts ->
-          {:ok, Agent.get(tasks, & &1)}
+          {:ok, [%{"Id" => "task1"}]}
       end)
 
-      stub(Homelab.Mocks.DockerClient, :delete, fn "/services/svc0123456789abcdef", _opts ->
-        Agent.update(tasks, fn _ -> [] end)
-        {:ok, %{}}
+      # The release removes the service once it has pulled the image.
+      stub(Homelab.Mocks.DockerClient, :delete, fn "/services/" <> _id, _opts ->
+        flunk("Reclaim removes nothing before its release runs")
       end)
 
       view = open(conn, "import")
       view |> element("#import-reclaim-#{deployment.id}") |> render_click()
 
       release = Releases.driving_release(deployment.id)
-      assert release.plan["kind"] == "start"
+      assert release.plan["kind"] == "reclaim"
 
       path = "/deployments/#{deployment.id}?tab=releases"
-      assert {^path, %{"info" => info}} = assert_redirect(view)
-      assert info =~ "release ##{release.id} is planned"
+
+      assert {^path, %{"info" => "Plex: release planned, watch the Releases tab."}} =
+               assert_redirect(view)
     end
   end
 end

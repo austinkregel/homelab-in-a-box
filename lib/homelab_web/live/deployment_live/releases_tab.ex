@@ -216,13 +216,15 @@ defmodule HomelabWeb.DeploymentLive.ReleasesTab do
   defp step_icon(:failed), do: "hero-exclamation-circle"
   defp step_icon(:compensating), do: "hero-arrow-uturn-left"
   defp step_icon(:compensated), do: "hero-arrow-uturn-left"
+  defp step_icon(:compensation_failed), do: "hero-arrow-uturn-left"
   defp step_icon(:skipped), do: "hero-minus-circle"
   defp step_icon(_pending), do: "hero-clock"
 
-  # Done, failed, skipped and pending are coloured by their `hl-step-*` class; the two
+  # Done, failed, skipped and pending are coloured by their `hl-step-*` class; the
   # compensation states have none, so their icon carries the tone.
   defp step_icon_tone(:compensating), do: "hl-ink-warning"
   defp step_icon_tone(:compensated), do: "hl-ink-subtle"
+  defp step_icon_tone(:compensation_failed), do: "hl-ink-error"
   defp step_icon_tone(_status), do: nil
 
   # A step's message is styled by what KIND of message it is: a failure, a condition
@@ -272,5 +274,6 @@ defmodule HomelabWeb.DeploymentLive.ReleasesTab do
   defp release_kind(%{plan: %{"kind" => "reconfigure"}}), do: "Config change"
   defp release_kind(%{plan: %{"kind" => "start"}}), do: "Start"
   defp release_kind(%{plan: %{"kind" => "adoption"}}), do: "Adoption"
+  defp release_kind(%{plan: %{"kind" => "reclaim"}}), do: "Reclaim"
   defp release_kind(_release), do: "Deploy"
 end

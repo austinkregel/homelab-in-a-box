@@ -315,6 +315,7 @@ defmodule Homelab.Deployments.ReleaseStepSchemaTest do
                # implemented — which is why the routed steps are asserted here too.
                :ensure_ingress_proxy,
                :pull_image,
+               :remove_swarm_service,
                :dependency_container,
                :await_health,
                :ensure_datastore_grants,
@@ -340,7 +341,16 @@ defmodule Homelab.Deployments.ReleaseStepSchemaTest do
 
     test "statuses/0 lists all step statuses" do
       assert ReleaseStep.statuses() ==
-               [:pending, :running, :completed, :compensating, :compensated, :failed, :skipped]
+               [
+                 :pending,
+                 :running,
+                 :completed,
+                 :compensating,
+                 :compensated,
+                 :compensation_failed,
+                 :failed,
+                 :skipped
+               ]
     end
 
     # The order here is the order the Releases page reads in.

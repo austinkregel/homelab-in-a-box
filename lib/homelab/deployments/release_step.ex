@@ -27,6 +27,10 @@ defmodule Homelab.Deployments.ReleaseStep do
     # the image its pull step pulled, so an image that cannot be pulled fails the release
     # while every previous container is still the one running.
     :pull_image,
+    # A Reclaim's: removes the Swarm service a stranded deployment still runs under, once
+    # its image is pulled and before its container is deployed. See
+    # `ReleaseSteps.RemoveSwarmService`.
+    :remove_swarm_service,
     :dependency_container,
     :await_health,
     # Applies the credentials the app was configured with to the datastore that has to
@@ -87,7 +91,19 @@ defmodule Homelab.Deployments.ReleaseStep do
     :verify_integrity
   ]
 
-  @statuses [:pending, :running, :completed, :compensating, :compensated, :failed, :skipped]
+  # `:failed` is a step that failed when it ran; `:compensation_failed` is a step that
+  # completed and could not be undone. A rollback with a `:compensation_failed` step has
+  # failed, whichever runner recorded it.
+  @statuses [
+    :pending,
+    :running,
+    :completed,
+    :compensating,
+    :compensated,
+    :compensation_failed,
+    :failed,
+    :skipped
+  ]
 
   # The lifecycle backbone, in execution order. `:dependencies` and `:namespace` are as
   # wide as the deployment is, and so is `:prepare` (one `:pull_image` per container the
