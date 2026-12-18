@@ -322,11 +322,15 @@ defmodule HomelabWeb.AppsLive do
   defp app_count(1), do: "1 app"
   defp app_count(n), do: "#{n} apps"
 
-  # A failed row says why; any other row names where it is served, when it is.
+  # A failed row says why, and so does a child stopped by its donor's stop; any other row
+  # names where it is served, when it is.
   defp row_sub(%{status: :failed, error_message: message}) when is_binary(message),
     do: message
 
-  defp row_sub(%{domain: domain}), do: domain
+  defp row_sub(deployment),
+    do:
+      DeploymentLifecycle.donor_stop_reason(deployment, deployment.network_parent) ||
+        deployment.domain
 
   defp state_tone(:running), do: "success"
   defp state_tone(:stopped), do: "subtle"

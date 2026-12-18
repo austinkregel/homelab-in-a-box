@@ -188,6 +188,7 @@ defmodule HomelabWeb.DeploymentOverviewTabTest do
     test "Stop in the menu stops the deployment", %{conn: conn, deployment: dep} do
       view = open(conn, dep)
       view |> element("#stop-deployment") |> render_click()
+      render_async(view)
 
       assert Deployments.get_deployment!(dep.id).status == :stopped
       assert has_element?(view, "#start-deployment")
