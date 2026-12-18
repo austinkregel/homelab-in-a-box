@@ -83,6 +83,11 @@ defmodule Homelab.Deployments.ReleaseSteps.AwaitHealth do
   end
 
   defp orchestrator, do: Homelab.Config.orchestrator()
-  defp timeout_ms, do: Application.get_env(:homelab, :await_health_timeout_ms, 120_000)
+
+  @doc """
+  How long a container is given to become ready, unless the step sets its own
+  `timeout_ms`. `ContainerReplace.await_proven/1` gives a replacement the same.
+  """
+  def timeout_ms, do: Application.get_env(:homelab, :await_health_timeout_ms, 120_000)
   defp interval_ms, do: Application.get_env(:homelab, :await_health_interval_ms, 3_000)
 end

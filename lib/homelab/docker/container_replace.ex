@@ -38,6 +38,7 @@ defmodule Homelab.Docker.ContainerReplace do
 
   import Ecto.Query, only: [from: 2]
 
+  alias Homelab.Deployments.ReleaseSteps.AwaitHealth
   alias Homelab.Docker.{Client, SetAsideContainer}
   alias Homelab.Repo
 
@@ -214,26 +215,31 @@ defmodule Homelab.Docker.ContainerReplace do
   Waits until a new container is proven.
 
   With a healthcheck (the image's or the spec's; Docker reports `State.Health` for
-  either): when Docker reports it `healthy`. It has failed when Docker reports it
-  `unhealthy`, or when the container has exited or died. No timer of ours is needed:
-  Docker reports `unhealthy` after `retries` consecutive failed checks once the start
-  period is over, so the healthcheck's own start period, interval, timeout and retries
-  bound the wait. The Dockerfile reference gives their defaults as 0s, 30s, 30s and 3.
+  either): when Docker reports it `healthy`. An `unhealthy` report is not the end of it:
+  a container can report unhealthy before it first reports healthy (a VPN client while
+  its tunnel comes up), so the wait goes on until it is healthy or the deadline passes.
+  The deadline is the one a first deploy waits for its container to be ready
+  (`AwaitHealth.timeout_ms/0`), so a first deploy and a replace give a container the
+  same time. At the deadline the replace has failed, with the last health report.
 
-  Without one: when it is running, the same thing `DockerEngine.health_check/1` and the
-  release's AwaitHealth step count as ready.
+  It has failed at once when the container has exited or died.
+
+  Without a healthcheck: when it is running, the same thing `DockerEngine.health_check/1`
+  and the release's AwaitHealth step count as ready.
   """
   @spec await_proven(String.t()) :: :ok | {:error, term()}
-  def await_proven(id) do
+  def await_proven(id),
+    do: await_proven(id, System.monotonic_time(:millisecond) + AwaitHealth.timeout_ms())
+
+  defp await_proven(id, deadline) do
     case Client.get("/containers/#{id}/json") do
       {:ok, %{"State" => state}} when is_map(state) ->
         case proven(state) do
           :proven ->
             :ok
 
-          :waiting ->
-            Process.sleep(proof_interval_ms())
-            await_proven(id)
+          {:waiting, last} ->
+            wait_again(id, deadline, last)
 
           {:failed, why} ->
             {:error, {:replacement_not_proven, id, why}}
@@ -247,15 +253,25 @@ defmodule Homelab.Docker.ContainerReplace do
     end
   end
 
+  # Past the deadline the replace has failed with `last`, the last health report.
+  defp wait_again(id, deadline, last) do
+    if System.monotonic_time(:millisecond) >= deadline do
+      {:error, {:replacement_not_proven, id, last}}
+    else
+      Process.sleep(proof_interval_ms())
+      await_proven(id, deadline)
+    end
+  end
+
   defp proven(%{"Status" => status} = state) when status in ["exited", "dead"],
     do: {:failed, {:exited, status, state["ExitCode"]}}
 
   defp proven(%{"Health" => %{"Status" => "healthy"}}), do: :proven
 
   defp proven(%{"Health" => %{"Status" => "unhealthy"} = health}),
-    do: {:failed, {:unhealthy, last_health_output(health)}}
+    do: {:waiting, {:unhealthy, last_health_output(health)}}
 
-  defp proven(%{"Health" => %{"Status" => _starting}}), do: :waiting
+  defp proven(%{"Health" => %{"Status" => starting}}), do: {:waiting, {:health, starting}}
 
   defp proven(%{"Running" => true}), do: :proven
 
