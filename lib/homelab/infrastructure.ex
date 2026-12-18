@@ -7,6 +7,7 @@ defmodule Homelab.Infrastructure do
   require Logger
   alias Homelab.Deployments.SpecBuilder
   alias Homelab.Docker.Client
+  alias Homelab.Docker.ContainerReplace
   alias Homelab.Infrastructure.CertResolver
   alias Homelab.Networking.DnsReadiness
   alias Homelab.Networking.Hostname
@@ -761,12 +762,15 @@ defmodule Homelab.Infrastructure do
   that has LOST a flag is still a subset of what is running, so the proxy is left
   alone. Removing the HTTP->HTTPS redirect is exactly that case, and it is the only
   caller: everything else here only ever grows the command.
+
+  The new image is pulled first, and the running proxy keeps running until the new one
+  does: every route on the host goes through it. A failed pull, or a new proxy that does
+  not start, leaves the running one as it was and returns the error.
   """
   @spec recreate_gateway() :: {:ok, term()} | {:error, term()}
   def recreate_gateway do
     with {:ok, template} <- build_traefik_template() do
-      Client.delete("/containers/homelab-traefik?force=true")
-      result = create_system_container("homelab-traefik", template)
+      result = put_system_container("homelab-traefik", template)
       _ = ensure_self_ingress()
       result
     end
@@ -1155,18 +1159,16 @@ defmodule Homelab.Infrastructure do
       {:ok, %{"State" => %{"Running" => true}, "Config" => config}} ->
         if traefik_config_drifted?(config, template) do
           Logger.info("Infrastructure: Traefik ACME config drift detected, recreating")
-          Client.delete("/containers/#{container}?force=true")
-          create_system_container(container, template)
+          put_system_container(container, template)
         else
           {:ok, :already_running}
         end
 
       {:ok, _} ->
-        Client.delete("/containers/#{container}?force=true")
-        create_system_container(container, template)
+        put_system_container(container, template)
 
       {:error, {:not_found, _}} ->
-        create_system_container(container, template)
+        put_system_container(container, template)
 
       {:error, reason} ->
         {:error, reason}
@@ -1232,24 +1234,35 @@ defmodule Homelab.Infrastructure do
 
           {:error, _reason} ->
             Logger.warning("Infrastructure: stale container #{container_name}, recreating")
-            Client.delete("/containers/#{container_name}?force=true")
-            create_system_container(container_name, template)
+            put_system_container(container_name, template)
         end
 
       {:error, {:not_found, _}} ->
-        create_system_container(container_name, template)
+        put_system_container(container_name, template)
 
       {:error, reason} ->
         {:error, reason}
     end
   end
 
-  defp create_system_container(name, template) do
+  # Creates and starts the system container `name`, replacing the one holding the name if
+  # there is one. The image is pulled first, so a failed pull changes nothing; a container
+  # being replaced keeps running until its replacement does (`ContainerReplace`).
+  defp put_system_container(name, template) do
     Logger.info("Infrastructure: pulling image #{template.image}...")
 
     case Client.post_stream("/images/create?fromImage=#{URI.encode(template.image)}") do
       :ok ->
-        create_and_start(name, template)
+        start = fn id -> Client.post("/containers/#{id}/start") end
+
+        case ContainerReplace.put(name, system_owner(template), create_fun(name, template), start) do
+          {:ok, _id} ->
+            Logger.info("Infrastructure: #{template.name} started")
+            {:ok, :started}
+
+          {:error, reason} ->
+            {:error, {:create_failed, reason}}
+        end
 
       {:error, reason} ->
         Logger.error("Infrastructure: failed to pull #{template.image}: #{inspect(reason)}")
@@ -1257,7 +1270,15 @@ defmodule Homelab.Infrastructure do
     end
   end
 
-  defp create_and_start(name, template) do
+  defp system_owner(template),
+    do: {"homelab.system.role", Map.fetch!(template.labels, "homelab.system.role")}
+
+  defp create_fun(name, template) do
+    body = container_body(template)
+    fn -> ContainerReplace.create_named(name, body) end
+  end
+
+  defp container_body(template) do
     # Keyed by port AND protocol, so a service needing both transports on one port
     # (Pi-hole's 53) contributes two distinct bindings instead of one silently
     # overwriting the other.
@@ -1273,7 +1294,7 @@ defmodule Homelab.Infrastructure do
         %{"Type" => v["type"], "Source" => v["source"], "Target" => v["target"]}
       end)
 
-    body = %{
+    %{
       "Image" => template.image,
       "Env" => Map.get(template, :env, []),
       "Labels" => template.labels,
@@ -1285,24 +1306,6 @@ defmodule Homelab.Infrastructure do
         "RestartPolicy" => %{"Name" => "unless-stopped"}
       }
     }
-
-    with {:ok, %{"Id" => _id}} <- Client.post("/containers/create?name=#{name}", body),
-         {:ok, _} <- Client.post("/containers/#{name}/start") do
-      Logger.info("Infrastructure: #{template.name} started")
-      {:ok, :started}
-    else
-      {:error, reason} ->
-        {:error, {:create_failed, reason}}
-
-      # The `{:error, reason}` above is not exhaustive: the first clause also needs an
-      # `Id` in the body, so a 2xx create whose payload lacks one reaches this `else` as
-      # `{:ok, %{}}`. With only the clause above that raises `WithClauseError`, and
-      # `ensure_traefik/0` passes an exception straight through to `do_deploy/1`, which
-      # has no rescue — so a malformed daemon reply would leave the caller instead of
-      # failing this one call.
-      other ->
-        {:error, {:create_failed, other}}
-    end
   end
 
   @doc """

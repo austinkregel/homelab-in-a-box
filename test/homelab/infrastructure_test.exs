@@ -317,6 +317,7 @@ defmodule Homelab.InfrastructureTest do
         case path do
           "/networks/homelab-iab-internal" -> {:ok, %{}}
           "/containers/homelab-pihole/json" -> {:error, {:not_found, %{}}}
+          "/containers/homelab-pihole-previous/json" -> {:error, {:not_found, %{}}}
         end
       end)
 
@@ -333,7 +334,7 @@ defmodule Homelab.InfrastructureTest do
             assert body["HostConfig"]["RestartPolicy"] == %{"Name" => "unless-stopped"}
             {:ok, %{"Id" => "newid"}}
 
-          "/containers/homelab-pihole/start" ->
+          "/containers/newid/start" ->
             {:ok, %{}}
         end
       end)
@@ -358,33 +359,61 @@ defmodule Homelab.InfrastructureTest do
       assert {:ok, :started} = Infrastructure.provision_service("pihole")
     end
 
-    test "start failure on a stale container -> force-delete then recreate" do
+    # The stale container `stale` holds the name until it is renamed aside. Every start
+    # fails, so its replacement is removed again and the stale one is put back under its
+    # name; it does not start either, and both reasons are returned.
+    test "start failure on a stale container -> pull, then replace it, keeping it on failure" do
+      Process.put(:pihole_name_held, true)
+
       stub(Homelab.Mocks.DockerClient, :get, fn path, _opts ->
         case path do
-          "/networks/homelab-iab-internal" -> {:ok, %{}}
-          "/containers/homelab-pihole/json" -> {:ok, %{"State" => %{"Running" => false}}}
-        end
-      end)
+          "/networks/homelab-iab-internal" ->
+            {:ok, %{}}
 
-      expect(Homelab.Mocks.DockerClient, :delete, fn "/containers/homelab-pihole?force=true",
-                                                     _opts ->
-        {:ok, %{}}
+          "/containers/homelab-pihole/json" ->
+            {:ok, %{"Id" => "stale", "State" => %{"Running" => false}}}
+
+          "/containers/homelab-pihole-previous/json" ->
+            {:error, {:not_found, %{}}}
+
+          "/containers/stale/json" ->
+            {:ok, %{"Name" => "/homelab-pihole-previous"}}
+        end
       end)
 
       expect(Homelab.Mocks.DockerClient, :post_stream, fn _path, _opts -> :ok end)
 
+      expect(Homelab.Mocks.DockerClient, :delete, fn "/containers/recreated?force=true", _opts ->
+        {:ok, %{}}
+      end)
+
       stub(Homelab.Mocks.DockerClient, :post, fn path, _body, _opts ->
         case path do
-          # First start attempt fails -> triggers recreate path.
-          "/containers/homelab-pihole/start" -> {:error, :start_failed}
-          "/containers/create?name=homelab-pihole" -> {:ok, %{"Id" => "recreated"}}
+          "/containers/homelab-pihole/start" ->
+            {:error, :start_failed}
+
+          "/containers/create?name=homelab-pihole" ->
+            if Process.get(:pihole_name_held),
+              do: {:error, {:conflict, %{"message" => "name in use"}}},
+              else: {:ok, %{"Id" => "recreated"}}
+
+          "/containers/stale/rename?name=homelab-pihole-previous" ->
+            Process.delete(:pihole_name_held)
+            {:ok, %{}}
+
+          "/containers/recreated/start" ->
+            {:error, :start_failed}
+
+          "/containers/stale/start" ->
+            {:error, :start_failed}
+
+          _stop_update_or_rename_back ->
+            {:ok, %{}}
         end
       end)
 
-      # After delete+recreate, create_system_container issues its own start; but the
-      # routed stub above returns {:error, :start_failed} for every start, so the
-      # recreate's start fails and the create path returns {:create_failed, ...}.
-      assert {:error, {:create_failed, :start_failed}} =
+      assert {:error,
+              {:create_failed, {:previous_not_restored, "stale", :start_failed, :start_failed}}} =
                Infrastructure.provision_service("pihole")
     end
   end
@@ -402,6 +431,7 @@ defmodule Homelab.InfrastructureTest do
         case path do
           "/networks/homelab-iab-internal" -> {:ok, %{}}
           "/containers/homelab-traefik/json" -> {:error, {:not_found, %{}}}
+          "/containers/homelab-traefik-previous/json" -> {:error, {:not_found, %{}}}
         end
       end)
 
@@ -416,7 +446,7 @@ defmodule Homelab.InfrastructureTest do
 
             {:ok, %{"Id" => "traefik-id"}}
 
-          "/containers/homelab-traefik/start" ->
+          "/containers/traefik-id/start" ->
             {:ok, %{}}
         end
       end)
