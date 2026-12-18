@@ -23,7 +23,12 @@ defmodule Homelab.Deployments.Reclaim do
 
   ## Ordering, which is the whole safety argument
 
-  Remove the service, WAIT for its task containers to actually go, and only then deploy.
+  Check the re-deploy, remove the service, WAIT for its task containers to actually go,
+  and only then deploy.
+
+  Removing the service is the outage, so everything that would refuse the re-deploy is
+  asked first (`Deployments.check_start/1`: the spec build, and a release already driving
+  the deployment that would not hand over). A refusal leaves the service running.
 
   Deploying first would leave two containers alive at once: the Engine driver names its
   container `homelab_<tenant>_<app>` while a Swarm task is
@@ -95,18 +100,23 @@ defmodule Homelab.Deployments.Reclaim do
   @doc """
   Migrates one stranded deployment onto the active orchestrator.
 
-  Removes the Swarm service, waits for its tasks to stop, then plans the release that
-  re-deploys it from the deployment row (`Deployments.recreate_deployment/1`). Returns
-  `{:ok, release}`; the deploy's outcome is that release's. Or `{:error, reason}` with the
-  service left alone — a failure to remove must NOT fall through to a deploy, or the
-  result is the two-writer state this whole module exists to avoid.
+  Checks that the re-deploy would be planned, removes the Swarm service, waits for its
+  tasks to stop, then plans the release that re-deploys it from the deployment row
+  (`Deployments.recreate_deployment/1`). Returns `{:ok, release}`; the deploy's outcome is
+  that release's.
+
+  `{:error, {:redeploy_refused, reason}}` when the re-deploy would be refused, with the
+  service left running. Or `{:error, reason}` with the service left alone — a failure to
+  remove must NOT fall through to a deploy, or the result is the two-writer state this
+  whole module exists to avoid.
   """
   def reclaim(%Deployment{external_id: nil}), do: {:error, :nothing_to_reclaim}
 
   def reclaim(%Deployment{} = deployment) do
     service_id = deployment.external_id
 
-    with :ok <- remove_service(service_id),
+    with :ok <- check_redeploy(deployment),
+         :ok <- remove_service(service_id),
          :ok <- await_tasks_gone(service_id) do
       # Cleared FIRST, so a deploy that fails cannot leave the row pointing at a service
       # that no longer exists — which is the state that looks identical to being stranded
@@ -122,7 +132,9 @@ defmodule Homelab.Deployments.Reclaim do
 
           {:ok, release}
 
-        # The service is gone and nothing will re-create it, so the row says so.
+        # The service is gone and nothing will re-create it, so the row says so. The check
+        # before the removal passed, so the rows it read changed during the wait (an edit,
+        # another release planned for this deployment) or the release could not be stored.
         {:error, reason} ->
           {:ok, _} =
             Deployments.update_status(deployment, :failed,
@@ -133,6 +145,15 @@ defmodule Homelab.Deployments.Reclaim do
 
           {:error, {:redeploy_failed, reason}}
       end
+    end
+  end
+
+  # Against the row as `recreate_deployment/1` will read it: with `external_id` cleared,
+  # as `reclaim/1` writes it once the service is gone.
+  defp check_redeploy(%Deployment{} = deployment) do
+    case Deployments.check_start(%{deployment | external_id: nil}) do
+      :ok -> :ok
+      {:error, reason} -> {:error, {:redeploy_refused, reason}}
     end
   end
 

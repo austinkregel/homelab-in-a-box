@@ -391,9 +391,14 @@ defmodule Homelab.Deployments.Releases do
                     "removed or deleted: the release that replaced it re-plans the same steps " <>
                     "against the configuration as it now stands."
 
+  @supersedable_statuses [:planning, :provisioning]
+
   def supersede_release(%Release{} = release) do
-    transition_release(release, :superseded, [:planning, :provisioning], error: @supersede_note)
+    transition_release(release, :superseded, @supersedable_statuses, error: @supersede_note)
   end
+
+  @doc "Whether `supersede_release/1` would move `release` from the status it has."
+  def supersedable?(%Release{status: status}), do: status in @supersedable_statuses
 
   @doc "The wording a superseded release records."
   def supersede_note, do: @supersede_note
