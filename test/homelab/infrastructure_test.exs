@@ -494,12 +494,13 @@ defmodule Homelab.InfrastructureTest do
       assert :ok = Infrastructure.connect_traefik_to_network("app-net")
     end
 
-    test "returns :ok (swallows) on an arbitrary inspect error" do
+    test "returns an inspect error, Traefik's networks being unknown" do
       expect(Homelab.Mocks.DockerClient, :get, fn _path, _opts ->
         {:error, :boom}
       end)
 
-      assert :ok = Infrastructure.connect_traefik_to_network("app-net")
+      assert {:error, {:traefik_unreadable, :boom}} =
+               Infrastructure.connect_traefik_to_network("app-net")
     end
   end
 

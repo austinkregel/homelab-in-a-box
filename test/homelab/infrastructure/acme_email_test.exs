@@ -365,7 +365,8 @@ defmodule Homelab.Infrastructure.AcmeEmailTest do
          %{
            "Id" => "old-traefik",
            "State" => %{"Running" => true},
-           "Config" => %{"Cmd" => cmd, "Env" => env}
+           "Config" => %{"Cmd" => cmd, "Env" => env},
+           "NetworkSettings" => %{"Networks" => %{"homelab-iab-internal" => %{}}}
          }}
 
       "/containers/traefik-id/json", _opts ->
