@@ -386,12 +386,12 @@ defmodule Homelab.DeploymentsTest do
 
   defp minutes_ago(n), do: DateTime.add(DateTime.utc_now(), -n * 60, :second)
 
-  # `updated_at` is the bound, and the factory stamps it as now.
+  # `status_changed_at` is the bound, and an insert stamps it as now.
   defp backdate(deployment, seconds) do
-    at = NaiveDateTime.add(NaiveDateTime.utc_now(), seconds, :second)
+    at = DateTime.add(DateTime.utc_now(), seconds, :second)
 
     deployment
-    |> Ecto.Changeset.change(updated_at: NaiveDateTime.truncate(at, :second))
+    |> Ecto.Changeset.change(status_changed_at: DateTime.truncate(at, :second))
     |> Homelab.Repo.update!()
   end
 

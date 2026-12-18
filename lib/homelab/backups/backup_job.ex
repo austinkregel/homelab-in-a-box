@@ -19,6 +19,15 @@ defmodule Homelab.Backups.BackupJob do
     field :target_kind, :string
     field :archive_key, :string
 
+    # What started the run. Retention prunes only `:scheduled` runs; a run started by
+    # hand stays until someone deletes it. Set by the code that creates the job, never
+    # cast from a caller's params.
+    field :trigger, Ecto.Enum, values: [:manual, :scheduled], default: :manual
+
+    # Why retention could not delete this run's archive and will not try again, when the
+    # configured destination does not hold it.
+    field :prune_blocked, :string
+
     belongs_to :deployment, Homelab.Deployments.Deployment
 
     timestamps()

@@ -14,6 +14,7 @@ defmodule HomelabWeb.SettingsLive do
   alias Homelab.Services.Reconciler
   alias Homelab.Backups
   alias Homelab.Backups.Keys, as: BackupKeys
+  alias Homelab.Backups.Retention
   alias Homelab.Backups.TargetConfig
 
   alias HomelabWeb.SettingsLive.{
@@ -814,6 +815,10 @@ defmodule HomelabWeb.SettingsLive do
         PendingChanges.write_only("s3_secret_access_key", "Secret key"),
         PendingChanges.value("s3_storage_class", "Storage class", saved["s3_storage_class"]),
         PendingChanges.value("compression", "Compression", saved["compression"])
+      ]),
+      PendingChanges.group(:backup_retention, "retention", [
+        PendingChanges.required("keep_daily", "Daily backups kept", a.backup_keep.daily),
+        PendingChanges.required("keep_weekly", "Weekly backups kept", a.backup_keep.weekly)
       ])
     ]
   end
@@ -1097,6 +1102,40 @@ defmodule HomelabWeb.SettingsLive do
       backup_target_saved(socket)
     end
   end
+
+  # Both counts are written together or not at all; a value retention can't use is
+  # refused with what it must be.
+  defp save_group(%{id: :backup_retention}, params, socket) do
+    keys = Retention.settings_keys()
+
+    with {:ok, daily} <- parse_keep(:daily, "Daily backups kept", params["keep_daily"]),
+         {:ok, weekly} <- parse_keep(:weekly, "Weekly backups kept", params["keep_weekly"]),
+         :ok <-
+           put_group(
+             [
+               {keys.daily, Integer.to_string(daily), category: "backups"},
+               {keys.weekly, Integer.to_string(weekly), category: "backups"}
+             ],
+             socket
+           ) do
+      {:ok,
+       socket
+       |> assign(:backup_keep, Retention.keep_counts())
+       |> put_flash(:info, "Retention keeps #{daily} daily and #{weekly} weekly backups.")}
+    else
+      {:error, %Phoenix.LiveView.Socket{} = socket} -> {:error, socket}
+      {:error, message} -> {:error, put_flash(socket, :error, "Nothing was saved. " <> message)}
+    end
+  end
+
+  defp parse_keep(kind, label, value) when is_binary(value) do
+    case Retention.parse_count(kind, value) do
+      {:ok, count} -> {:ok, count}
+      {:error, reason} -> {:error, "#{label} #{reason}."}
+    end
+  end
+
+  defp parse_keep(_kind, label, _value), do: {:error, "#{label} is missing."}
 
   defp backup_target_saved(socket) do
     :ok = Backups.announce_destination_change()
@@ -1493,6 +1532,7 @@ defmodule HomelabWeb.SettingsLive do
     |> assign(:recovery_key_fingerprint, recovery_key_fingerprint())
     |> assign(:recovery_key_escrowed?, BackupKeys.escrowed?())
     |> assign(:revealed_recovery_key, nil)
+    |> assign(:backup_keep, Retention.keep_counts())
     |> assign_backup_target()
   end
 
@@ -1722,6 +1762,10 @@ defmodule HomelabWeb.SettingsLive do
       recovery_key_fingerprint={@recovery_key_fingerprint}
       recovery_key_escrowed?={@recovery_key_escrowed?}
       revealed_recovery_key={@revealed_recovery_key}
+      keep_daily={shown(@settings_params, "retention", "keep_daily", to_string(@backup_keep.daily))}
+      keep_weekly={
+        shown(@settings_params, "retention", "keep_weekly", to_string(@backup_keep.weekly))
+      }
     />
     """
   end

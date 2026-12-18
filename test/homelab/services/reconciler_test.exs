@@ -167,11 +167,11 @@ defmodule Homelab.Services.ReconcilerTest do
     # changes it.
     defp backdate!(deployment, seconds) do
       at =
-        NaiveDateTime.utc_now()
-        |> NaiveDateTime.add(seconds, :second)
-        |> NaiveDateTime.truncate(:second)
+        DateTime.utc_now()
+        |> DateTime.add(seconds, :second)
+        |> DateTime.truncate(:second)
 
-      deployment |> Ecto.Changeset.change(updated_at: at) |> Repo.update!()
+      deployment |> Ecto.Changeset.change(status_changed_at: at) |> Repo.update!()
     end
 
     defp no_services do
@@ -241,8 +241,9 @@ defmodule Homelab.Services.ReconcilerTest do
       record_orchestrator_io(self())
       template = insert(:app_template, health_check: %{"path" => "/health"})
 
-      dep =
-        insert(:deployment, app_template: template, status: :deploying, external_id: "c1")
+      # Into :deploying the way a deploy puts it there, so the row records where it came from.
+      dep = insert(:deployment, app_template: template, status: :pending, external_id: "c1")
+      {:ok, _} = Deployments.transition_status(dep, :deploying, [:pending])
 
       # Present but not ready, so convergence leaves it :deploying for the sweep.
       Homelab.Mocks.Orchestrator
@@ -275,8 +276,9 @@ defmodule Homelab.Services.ReconcilerTest do
       record_orchestrator_io(self())
       template = insert(:app_template, health_check: %{"path" => "/health"})
 
-      dep =
-        insert(:deployment, app_template: template, status: :deploying, external_id: "c1")
+      # Into :deploying the way a deploy puts it there, so only the lease keeps it alive.
+      dep = insert(:deployment, app_template: template, status: :pending, external_id: "c1")
+      {:ok, _} = Deployments.transition_status(dep, :deploying, [:pending])
 
       {:ok, release} = Releases.plan_release(dep, [%{type: :app_container}])
       {:ok, _} = Releases.acquire_lease(release, "release-owner", 120)
