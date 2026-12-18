@@ -21,15 +21,14 @@ defmodule Homelab.Infrastructure.Htpasswd do
   Returns `{:ok, "user:$2y$..."}` — a single bcrypt htpasswd line — or `{:error, reason}`.
   """
   def generate(user, pass) when is_binary(user) and is_binary(pass) do
-    _ = Client.post_stream("/images/create?fromImage=#{URI.encode(@image)}")
-
     body = %{
       "Image" => @image,
       "Cmd" => ["htpasswd", "-Bbn", user, pass],
       "HostConfig" => %{"NetworkMode" => "none", "AutoRemove" => false}
     }
 
-    with {:ok, %{"Id" => id}} <- Client.post("/containers/create", body),
+    with :ok <- pull_image(),
+         {:ok, %{"Id" => id}} <- Client.post("/containers/create", body),
          {:ok, _} <- Client.post("/containers/#{id}/start"),
          {:ok, _} <- Client.post("/containers/#{id}/wait"),
          {:ok, logs} <- Client.get("/containers/#{id}/logs?stdout=true&stderr=false") do
@@ -43,6 +42,13 @@ defmodule Homelab.Infrastructure.Htpasswd do
       end
     else
       {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp pull_image do
+    case Client.post_stream("/images/create?fromImage=#{URI.encode(@image)}") do
+      :ok -> :ok
+      {:error, reason} -> {:error, {:pull_failed, @image, reason}}
     end
   end
 

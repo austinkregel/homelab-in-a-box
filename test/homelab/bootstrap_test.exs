@@ -159,6 +159,11 @@ defmodule Homelab.BootstrapTest do
         end
       end)
 
+      stub(Homelab.Mocks.DockerClient, :post_stream, fn path, _opts ->
+        send(test_pid, {:post_stream, path})
+        :ok
+      end)
+
       # Container GET keeps returning not_found, so wait_for_postgres times out;
       # we only care that the create requests were shaped correctly.
       log =
@@ -170,6 +175,9 @@ defmodule Homelab.BootstrapTest do
 
       assert_received {:post, "/networks/create", %{"Name" => "homelab-iab-internal"}}
       assert_received {:post, "/volumes/create", %{"Name" => "homelab-iab-postgres-data"}}
+
+      assert_received {:post_stream,
+                       "/images/create?fromImage=timescale/timescaledb&tag=2.17.2-pg17"}
 
       assert_received {:post, "/containers/create?name=homelab-iab-postgres", create_body}
       assert "POSTGRES_DB=homelab_prod" in create_body["Env"]
