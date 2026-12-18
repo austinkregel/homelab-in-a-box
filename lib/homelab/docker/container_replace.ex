@@ -22,6 +22,11 @@ defmodule Homelab.Docker.ContainerReplace do
   non-zero, when it restarts itself. That would run the previous container next to the
   new one, on the same data.
 
+  The policy it had is recorded in the database (`Homelab.Docker.SetAsideContainer`)
+  before step 1, and the record is deleted once the previous container is removed or
+  brought back. A replace the app never finished is put right from that record by
+  `recover_interrupted/2`: the daemon itself only says `no` by then.
+
   Docker keeps a container's id across stop, rename and start, so an id held for the
   previous container keeps naming it throughout.
 
@@ -30,7 +35,10 @@ defmodule Homelab.Docker.ContainerReplace do
   removed or renamed here.
   """
 
-  alias Homelab.Docker.Client
+  import Ecto.Query, only: [from: 2]
+
+  alias Homelab.Docker.{Client, SetAsideContainer}
+  alias Homelab.Repo
 
   @type owner :: {String.t(), String.t()}
   @type create_fun :: (-> {:ok, String.t()} | {:error, term()})
@@ -90,6 +98,8 @@ defmodule Homelab.Docker.ContainerReplace do
   def replace(name, create, start) do
     case read_previous(name) do
       {:ok, previous} ->
+        previous = record_set_aside(previous, name)
+
         result =
           with :ok <- set_aside(previous, name) do
             bring_up_replacement(create, start, previous)
@@ -97,6 +107,7 @@ defmodule Homelab.Docker.ContainerReplace do
 
         case result do
           {:ok, new_id} ->
+            forget_set_aside(previous.id)
             {:ok, new_id}
 
           {:error, reason} ->
@@ -113,8 +124,9 @@ defmodule Homelab.Docker.ContainerReplace do
 
   defp read_previous(name) do
     case Client.get("/containers/#{name}/json") do
-      {:ok, %{"Id" => id} = container} when is_binary(id) ->
-        {:ok, %{id: id, restart_policy: get_in(container, ["HostConfig", "RestartPolicy"])}}
+      {:ok, %{"Id" => id, "HostConfig" => %{"RestartPolicy" => %{} = policy}}}
+      when is_binary(id) ->
+        {:ok, %{id: id, restart_policy: policy}}
 
       {:ok, other} ->
         {:error, {:unexpected_inspect_body, other}}
@@ -122,6 +134,29 @@ defmodule Homelab.Docker.ContainerReplace do
       {:error, reason} ->
         {:error, reason}
     end
+  end
+
+  # Persisted before the container is touched, so a replace the app never finishes
+  # leaves the policy for `recover_interrupted/2` to give back. A row already there for
+  # this container is from a replace of it that never finished, after the policy may
+  # already have been turned off, so that row's policy is the one kept.
+  defp record_set_aside(previous, name) do
+    Repo.insert!(
+      %SetAsideContainer{
+        container_id: previous.id,
+        name: name,
+        restart_policy: previous.restart_policy
+      },
+      on_conflict: :nothing,
+      conflict_target: :container_id
+    )
+
+    %{previous | restart_policy: Repo.get!(SetAsideContainer, previous.id).restart_policy}
+  end
+
+  defp forget_set_aside(id) do
+    Repo.delete_all(from s in SetAsideContainer, where: s.container_id == ^id)
+    :ok
   end
 
   # Stop before turning the policy off: the daemon rejects `/update` on a container
@@ -236,13 +271,16 @@ defmodule Homelab.Docker.ContainerReplace do
   #
   # The previous container is never started while the new one may still exist: they
   # share data.
+  #
+  # The record of the previous container is kept when it could not be brought back: it is
+  # still set aside, or part way back, and `recover_interrupted/2` gives it its policy.
   defp reinstate_after_failed_replace(previous, name, new_id, reason) do
     result =
       with :ok <- remove_new(new_id),
            :ok <- ensure_named(previous.id, name),
-           :ok <- put_restart_policy(previous.id, previous.restart_policy || %{"Name" => "no"}),
+           :ok <- put_restart_policy(previous.id, previous.restart_policy),
            {:ok, _} <- Client.post("/containers/#{previous.id}/start") do
-        :ok
+        forget_set_aside(previous.id)
       end
 
     case result do
@@ -318,32 +356,86 @@ defmodule Homelab.Docker.ContainerReplace do
   So it is put back first: whatever holds the name was never proven and is removed, and
   the previous container gets its name back. The caller then replaces it as usual. A
   container under that name that `owner` does not own is left alone.
+
+  Every container a replace of `name` set aside and that holds the name again, put back
+  here or stopped before it was ever renamed, gets back the restart policy recorded for
+  it when it was set aside. Left at `no`, a container the replace then brings back would
+  stay down after the daemon or the host restarts. A container under `previous_name/1`
+  with no recorded policy is not put back: its policy before the replace is not known.
   """
   @spec recover_interrupted(String.t(), owner()) :: :ok | {:error, term()}
   def recover_interrupted(name, owner) do
+    with :ok <- put_previous_back(name, owner),
+         :ok <- restore_recorded_policies(name) do
+      :ok
+    else
+      {:error, reason} -> {:error, {:interrupted_replace_not_recovered, name, reason}}
+    end
+  end
+
+  defp put_previous_back(name, owner) do
     case Client.get("/containers/#{previous_name(name)}/json") do
       {:error, {:not_found, _}} ->
         :ok
 
       {:ok, %{"Id" => previous_id} = previous} ->
         if owned_by?(previous, owner),
-          do: put_previous_back(name, previous_id, owner),
+          do: rename_back(previous_id, name, owner),
           else: :ok
 
       {:ok, other} ->
-        {:error, {:interrupted_replace_not_recovered, name, {:unexpected_inspect_body, other}}}
+        {:error, {:unexpected_inspect_body, other}}
 
       {:error, reason} ->
-        {:error, {:interrupted_replace_not_recovered, name, reason}}
+        {:error, reason}
     end
   end
 
-  defp put_previous_back(name, previous_id, owner) do
-    with :ok <- remove_unproven(name, owner),
-         :ok <- ensure_named(previous_id, name) do
-      :ok
-    else
-      {:error, reason} -> {:error, {:interrupted_replace_not_recovered, name, reason}}
+  defp rename_back(previous_id, name, owner) do
+    with :ok <- recorded?(previous_id),
+         :ok <- remove_unproven(name, owner) do
+      ensure_named(previous_id, name)
+    end
+  end
+
+  defp recorded?(id) do
+    if Repo.get(SetAsideContainer, id),
+      do: :ok,
+      else: {:error, {:restart_policy_not_recorded, id}}
+  end
+
+  defp restore_recorded_policies(name) do
+    from(s in SetAsideContainer, where: s.name == ^name)
+    |> Repo.all()
+    |> Enum.reduce_while(:ok, fn record, :ok ->
+      case restore_recorded_policy(record, name) do
+        :ok -> {:cont, :ok}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+  end
+
+  # A recorded container that is gone has nothing to give back. One still under another
+  # name is still set aside, and keeps its record and its `no` policy: the daemon must
+  # not start it beside whatever holds the name.
+  defp restore_recorded_policy(%SetAsideContainer{container_id: id} = record, name) do
+    case Client.get("/containers/#{id}/json") do
+      {:error, {:not_found, _}} ->
+        forget_set_aside(id)
+
+      {:ok, %{"Name" => current}} when current in [name, "/" <> name] ->
+        with :ok <- put_restart_policy(id, record.restart_policy) do
+          forget_set_aside(id)
+        end
+
+      {:ok, %{"Name" => _}} ->
+        :ok
+
+      {:ok, other} ->
+        {:error, {:unexpected_inspect_body, other}}
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 

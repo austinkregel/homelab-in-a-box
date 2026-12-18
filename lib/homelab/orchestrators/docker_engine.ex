@@ -130,13 +130,19 @@ defmodule Homelab.Orchestrators.DockerEngine do
   @impl true
   def set_aside_record(id) do
     case Client.get("/containers/#{id}/json") do
-      {:ok, %{"Id" => full_id, "Name" => name} = container} when is_binary(full_id) ->
+      {:ok,
+       %{
+         "Id" => full_id,
+         "Name" => name,
+         "HostConfig" => %{"RestartPolicy" => %{} = restart_policy}
+       } = container}
+      when is_binary(full_id) ->
         {:ok,
          %{
            "id" => full_id,
            "name" => String.trim_leading(name, "/"),
            "deployment_label" => container_deployment(container),
-           "restart_policy" => get_in(container, ["HostConfig", "RestartPolicy"]),
+           "restart_policy" => restart_policy,
            "running" => get_in(container, ["State", "Running"]) == true
          }}
 
@@ -167,17 +173,18 @@ defmodule Homelab.Orchestrators.DockerEngine do
   # before the previous container gets its name back, and the previous container is
   # started only if it was running when it was set aside.
   @impl true
-  def reinstate(%{"id" => id, "name" => name} = record) do
+  def reinstate(%{"id" => id, "name" => name, "restart_policy" => %{} = restart_policy} = record) do
     with :ok <- remove_unproven_holder(name, record),
          :ok <- ContainerReplace.ensure_named(id, name),
-         :ok <-
-           ContainerReplace.put_restart_policy(id, record["restart_policy"] || %{"Name" => "no"}),
+         :ok <- ContainerReplace.put_restart_policy(id, restart_policy),
          :ok <- start_if_was_running(id, record["running"]) do
       :ok
     else
       {:error, reason} -> {:error, {:not_reinstated, id, reason}}
     end
   end
+
+  def reinstate(%{"id" => id}), do: {:error, {:not_reinstated, id, :restart_policy_not_recorded}}
 
   @impl true
   def remove_set_aside(%{"id" => id}) do

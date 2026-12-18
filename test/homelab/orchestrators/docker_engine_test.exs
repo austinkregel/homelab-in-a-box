@@ -13,7 +13,7 @@ defmodule Homelab.Orchestrators.DockerEngineTest do
   health-string parsing, etc.) are exercised through the public boundary.
   """
 
-  use ExUnit.Case, async: true
+  use Homelab.DataCase, async: true
 
   import Mox
 
@@ -567,10 +567,18 @@ defmodule Homelab.Orchestrators.DockerEngineTest do
       {:ok, seen} = Agent.start_link(fn -> false end)
 
       stub(Homelab.Mocks.DockerClient, :get, fn
-        "/containers/myapp/json", _opts -> {:ok, %{"Id" => "old-cid", "HostConfig" => %{}}}
-        "/containers/cid/json", _opts -> {:ok, %{"State" => %{"Running" => true}}}
-        "/containers/" <> _, _opts -> {:error, {:not_found, %{}}}
-        _path, _opts -> {:ok, %{}}
+        "/containers/myapp/json", _opts ->
+          {:ok,
+           %{"Id" => "old-cid", "HostConfig" => %{"RestartPolicy" => %{"Name" => "on-failure"}}}}
+
+        "/containers/cid/json", _opts ->
+          {:ok, %{"State" => %{"Running" => true}}}
+
+        "/containers/" <> _, _opts ->
+          {:error, {:not_found, %{}}}
+
+        _path, _opts ->
+          {:ok, %{}}
       end)
 
       stub(Homelab.Mocks.DockerClient, :post_stream, fn _path, _opts -> :ok end)

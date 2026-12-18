@@ -123,7 +123,13 @@ defmodule Homelab.Infrastructure.SystemContainerReplaceTest do
     # A replace the app never finished: the previous Traefik is still set aside under
     # `homelab-traefik-previous`, stopped, and nothing holds the name.
     test "first puts back a Traefik an interrupted replace left set aside", %{daemon: daemon} do
-      add_traefik(daemon, name: "homelab-traefik-previous", state: "exited")
+      previous = add_traefik(daemon, name: "homelab-traefik-previous", state: "exited")
+
+      Repo.insert!(%Homelab.Docker.SetAsideContainer{
+        container_id: previous,
+        name: "homelab-traefik",
+        restart_policy: %{"Name" => "unless-stopped"}
+      })
 
       assert {:ok, :started} = Infrastructure.ensure_traefik()
 

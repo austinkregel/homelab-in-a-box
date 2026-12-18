@@ -1,5 +1,5 @@
 defmodule Homelab.InfrastructureTest do
-  use ExUnit.Case, async: true
+  use Homelab.DataCase, async: true
 
   import Mox
 
@@ -371,7 +371,12 @@ defmodule Homelab.InfrastructureTest do
             {:ok, %{}}
 
           "/containers/homelab-pihole/json" ->
-            {:ok, %{"Id" => "stale", "State" => %{"Running" => false}}}
+            {:ok,
+             %{
+               "Id" => "stale",
+               "State" => %{"Running" => false},
+               "HostConfig" => %{"RestartPolicy" => %{"Name" => "unless-stopped"}}
+             }}
 
           "/containers/homelab-pihole-previous/json" ->
             {:error, {:not_found, %{}}}
