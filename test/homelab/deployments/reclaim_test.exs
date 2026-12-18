@@ -54,6 +54,23 @@ defmodule Homelab.Deployments.ReclaimTest do
     }
   end
 
+  defp refuse_service_removal do
+    stub(Homelab.Mocks.DockerClient, :delete, fn "/services/" <> _id, _opts ->
+      flunk("the swarm service must not be removed when the re-deploy would be refused")
+    end)
+  end
+
+  # The row still names the service, as it did before, so Settings still lists it as
+  # stranded; and nothing was planned for it.
+  defp assert_untouched(deployment, driving_release_id \\ nil) do
+    row = Deployments.get_deployment!(deployment.id)
+
+    assert {row.status, row.external_id, row.error_message} ==
+             {deployment.status, @service_id, deployment.error_message}
+
+    assert (Releases.driving_release(row.id) || %{id: nil}).id == driving_release_id
+  end
+
   defp services_response,
     do: [%{"ID" => @service_id, "Spec" => %{"Name" => "homelab_identity_authair-redis"}}]
 
@@ -137,24 +154,112 @@ defmodule Homelab.Deployments.ReclaimTest do
       assert Deployments.get_deployment!(deployment.id).external_id == nil
     end
 
-    test "a re-deploy that cannot be planned marks the deployment failed and says why", ctx do
+    # Removing the service is the outage. A re-deploy that start_deployment/1 would refuse
+    # is refused before it, so the Swarm task keeps serving and the row keeps naming it.
+    test "a spec that cannot be built is refused before the service is removed", ctx do
       ctx.deployment.app_template
       |> Ecto.Changeset.change(required_env: ["API_KEY"])
       |> Homelab.Repo.update!()
 
+      refuse_service_removal()
+
+      assert {:error, {:redeploy_refused, {:missing_required_env, ["API_KEY"]}}} =
+               Reclaim.reclaim(Deployments.get_deployment!(ctx.deployment.id))
+
+      assert_untouched(ctx.deployment)
+    end
+
+    test "a netns donor that is gone is refused before the service is removed", ctx do
+      donor = insert(:deployment, external_id: nil)
+
+      ctx.deployment
+      |> Ecto.Changeset.change(network_parent_id: donor.id)
+      |> Homelab.Repo.update!()
+
+      refuse_service_removal()
+
+      assert {:error, {:redeploy_refused, {:netns_donor_not_running, donor_id}}} =
+               Reclaim.reclaim(Deployments.get_deployment!(ctx.deployment.id))
+
+      assert donor_id == donor.id
+      assert_untouched(ctx.deployment)
+    end
+
+    test "an adoption in flight on the deployment is refused before the service is removed",
+         ctx do
+      {:ok, adoption} =
+        Releases.plan_release(ctx.deployment, [%{type: :adopt_container}],
+          plan: %{"kind" => "adoption"}
+        )
+
+      refuse_service_removal()
+
+      assert {:error, {:redeploy_refused, {:release_in_flight, id}}} =
+               Reclaim.reclaim(Deployments.get_deployment!(ctx.deployment.id))
+
+      assert id == ctx.deployment.id
+      assert Releases.get_release(adoption.id).status == :planning
+      assert_untouched(ctx.deployment, adoption.id)
+    end
+
+    test "a release rolling back on the deployment is refused before the service is removed",
+         ctx do
+      {:ok, release} = Releases.plan_release(ctx.deployment, [%{type: :app_container}])
+      {:ok, _} = Releases.transition_release(release, :rolling_back, [:planning])
+
+      refuse_service_removal()
+
+      assert {:error, {:redeploy_refused, {:release_in_flight, _}}} =
+               Reclaim.reclaim(Deployments.get_deployment!(ctx.deployment.id))
+
+      assert Releases.get_release(release.id).status == :rolling_back
+      assert_untouched(ctx.deployment, release.id)
+    end
+
+    test "a deployment that is a companion in another release is refused before removal",
+         ctx do
+      app = insert(:deployment, external_id: "app-container")
+
+      {:ok, release} =
+        Releases.plan_release(app, [
+          %{
+            type: :dependency_container,
+            resource_handle: %{"deployment_id" => ctx.deployment.id}
+          },
+          %{type: :app_container}
+        ])
+
+      refuse_service_removal()
+
+      assert {:error, {:redeploy_refused, {:release_in_flight, _}}} =
+               Reclaim.reclaim(Deployments.get_deployment!(ctx.deployment.id))
+
+      assert Releases.get_release(release.id).status == :planning
+      assert_untouched(ctx.deployment, release.id)
+    end
+
+    # The check passed, then something changed while the task was going: here an adoption
+    # planned for the deployment during the wait. The service is gone by then, so the
+    # row says the re-deploy was not planned rather than still naming the service.
+    test "a re-deploy refused after the service is gone marks the deployment failed", ctx do
       stub(Homelab.Mocks.DockerClient, :delete, fn "/services/" <> _id, _opts -> {:ok, %{}} end)
 
       stub(Homelab.Mocks.DockerClient, :get, fn
-        "/containers/json?all=true&filters=" <> _rest, _opts -> {:ok, []}
+        "/containers/json?all=true&filters=" <> _rest, _opts ->
+          {:ok, _} =
+            Releases.plan_release(ctx.deployment, [%{type: :adopt_container}],
+              plan: %{"kind" => "adoption"}
+            )
+
+          {:ok, []}
       end)
 
-      assert {:error, {:redeploy_failed, {:missing_required_env, ["API_KEY"]}}} =
+      assert {:error, {:redeploy_failed, {:release_in_flight, _}}} =
                Reclaim.reclaim(Deployments.get_deployment!(ctx.deployment.id))
 
       row = Deployments.get_deployment!(ctx.deployment.id)
       assert {row.status, row.external_id} == {:failed, nil}
       assert row.error_message =~ "Its Swarm service was removed"
-      assert Releases.driving_release(row.id) == nil
     end
 
     test "a service that cannot be removed does NOT fall through to a deploy" do
