@@ -182,7 +182,7 @@ defmodule Homelab.Deployments.Releases do
   Gluetun stack never got past its donor's health gate.
   """
   def leased_deployment_ids(now \\ utc_now()) do
-    live = dynamic([r], r.status in ^Release.active_statuses() and r.lease_expires_at > ^now)
+    live = dynamic([r], r.status in ^Release.active_statuses() and ^lease_live(now))
 
     anchors =
       Release
@@ -224,7 +224,7 @@ defmodule Homelab.Deployments.Releases do
   def list_resumable_releases(now \\ utc_now()) do
     Release
     |> where([r], r.status in ^Release.active_statuses())
-    |> where([r], is_nil(r.lease_expires_at) or r.lease_expires_at < ^now)
+    |> where(^lease_run_out(now))
     |> Repo.all()
     |> Enum.map(&preload_steps/1)
   end
@@ -317,10 +317,11 @@ defmodule Homelab.Deployments.Releases do
 
   ## The lease
 
-  A lease that has run out belongs to a runner that is gone, and is cleared. A live
-  one is left alone: its runner is inside a step that cannot be interrupted, and
-  clearing the lease under it is what would let the deployment's next release
-  (`deployment_leased_elsewhere?/2`) or a resumed runner start on top of that step.
+  A lease that has run out belongs to a runner that is gone, and is cleared; "run out"
+  is judged at `opts[:now]` when given, and otherwise now. A live one is left alone:
+  its runner is inside a step that cannot be interrupted, and clearing the lease under it
+  is what would let the deployment's next release (`deployment_leased_elsewhere?/2`) or a
+  resumed runner start on top of that step.
   That runner finishes the step it is in, starts no other, and hands the lease back
   (`ReleaseRunner`'s stand-down). Either way the reconciler does not resume the
   release, since `:failed` is terminal.
@@ -337,18 +338,16 @@ defmodule Homelab.Deployments.Releases do
       end
 
     case transition_release(release, :failed, Release.active_statuses(), error: note) do
-      {:ok, abandoned} -> {:ok, clear_expired_lease(abandoned)}
+      {:ok, abandoned} -> {:ok, clear_expired_lease(abandoned, opts[:now] || utc_now())}
       {:noop, _} = noop -> noop
     end
   end
 
-  defp clear_expired_lease(%Release{id: id} = release) do
-    now = utc_now()
-
+  defp clear_expired_lease(%Release{id: id} = release, now) do
     {count, _} =
       Release
       |> where([r], r.id == ^id)
-      |> where([r], is_nil(r.lease_expires_at) or r.lease_expires_at <= ^now)
+      |> where(^lease_run_out(now))
       |> Repo.update_all(set: [lease_owner: nil, lease_expires_at: nil, updated_at: naive_now()])
 
     if count == 1, do: get_release!(id), else: release
@@ -417,7 +416,8 @@ defmodule Homelab.Deployments.Releases do
 
     Release
     |> where([r], r.deployment_id == ^deployment_id and r.id != ^id)
-    |> where([r], not is_nil(r.lease_owner) and r.lease_expires_at > ^now)
+    |> where([r], not is_nil(r.lease_owner))
+    |> where(^lease_live(now))
     |> Repo.exists?()
   end
 
@@ -703,7 +703,20 @@ defmodule Homelab.Deployments.Releases do
   end
 
   def lease_active?(%Release{lease_expires_at: nil}, _now), do: false
-  def lease_active?(%Release{lease_expires_at: exp}, now), do: DateTime.compare(exp, now) == :gt
+
+  def lease_active?(%Release{lease_expires_at: exp}, now),
+    do: DateTime.compare(exp, DateTime.truncate(now, :second)) != :lt
+
+  # When a lease has run out. Expiries are written truncated to the second, so a lease
+  # renewed at 12:00:00.9 with a one-second TTL reads 12:00:01. `acquire_lease/3` grants
+  # a lease to another runner only once `lease_expires_at < now`: that one is live through
+  # 12:00:01 and has run out from 12:00:02. Every other reading of a lease uses the same
+  # boundary. One that called it gone a second sooner (`<= now`) cleared, or stepped past,
+  # a lease nobody else could take yet, while its runner was still renewing it.
+  defp lease_live(now), do: dynamic([r], r.lease_expires_at >= ^now)
+
+  defp lease_run_out(now),
+    do: dynamic([r], is_nil(r.lease_expires_at) or r.lease_expires_at < ^now)
 
   # --- Secrets --------------------------------------------------------------
 
