@@ -170,13 +170,17 @@ defmodule HomelabWeb.SettingsLive do
   end
 
   def handle_event("confirm_recovery_key_escrow", _params, socket) do
-    :ok = BackupKeys.mark_escrowed()
+    case BackupKeys.mark_escrowed() do
+      :ok ->
+        {:noreply,
+         socket
+         |> assign(:recovery_key_escrowed?, true)
+         |> assign(:revealed_recovery_key, nil)
+         |> put_flash(:info, "Recovery key marked as stored.")}
 
-    {:noreply,
-     socket
-     |> assign(:recovery_key_escrowed?, true)
-     |> assign(:revealed_recovery_key, nil)
-     |> put_flash(:info, "Recovery key marked as stored.")}
+      {:error, changeset} ->
+        {:noreply, put_flash(socket, :error, Settings.describe_refusal(changeset))}
+    end
   end
 
   # The issuer on screen, typed or saved: the check is how an operator finds out whether
@@ -191,24 +195,17 @@ defmodule HomelabWeb.SettingsLive do
   end
 
   def handle_event("enable_registry", _params, socket) do
-    Settings.set("registry_enabled", "true")
-
     socket =
-      case Homelab.Infrastructure.Registry.ensure_registry() do
-        {:ok, _} ->
-          if Settings.get("registry_mirror_enabled") == "true" do
-            _ = Homelab.Infrastructure.Registry.ensure_registry_proxy()
-          end
+      case Settings.set("registry_enabled", "true") do
+        {:ok, _setting} ->
+          provision_registry(socket)
 
-          put_flash(socket, :info, "Registry provisioned. It may take a moment for TLS to issue.")
-
-        {:error, :missing_credentials} ->
-          Settings.set("registry_enabled", "false")
-          put_flash(socket, :error, "Set a username and password before enabling the registry.")
-
-        {:error, reason} ->
-          Settings.set("registry_enabled", "false")
-          put_flash(socket, :error, "Failed to provision registry: #{inspect(reason)}")
+        {:error, changeset} ->
+          put_flash(
+            socket,
+            :error,
+            "The registry was not enabled. " <> Settings.describe_refusal(changeset)
+          )
       end
 
     {:noreply, load_section_data(socket, "registry")}
@@ -220,8 +217,18 @@ defmodule HomelabWeb.SettingsLive do
     socket =
       case Homelab.Infrastructure.Registry.teardown() do
         :ok ->
-          Settings.set("registry_enabled", "false")
-          put_flash(socket, :info, "Registry stopped. Data volumes were kept.")
+          case Settings.set("registry_enabled", "false") do
+            {:ok, _setting} ->
+              put_flash(socket, :info, "Registry stopped. Data volumes were kept.")
+
+            {:error, changeset} ->
+              put_flash(
+                socket,
+                :error,
+                "The registry was stopped, but it is still recorded as enabled. " <>
+                  Settings.describe_refusal(changeset)
+              )
+          end
 
         {:error, {container, reason}} ->
           put_flash(
@@ -398,12 +405,16 @@ defmodule HomelabWeb.SettingsLive do
   end
 
   def handle_event("save_gateway", %{"driver" => driver_id}, socket) do
-    Settings.set("gateway", driver_id)
+    case Settings.set("gateway", driver_id) do
+      {:ok, _setting} ->
+        {:noreply,
+         socket
+         |> assign(:selected_gateway, driver_id)
+         |> put_flash(:info, "Gateway updated!")}
 
-    {:noreply,
-     socket
-     |> assign(:selected_gateway, driver_id)
-     |> put_flash(:info, "Gateway updated!")}
+      {:error, changeset} ->
+        {:noreply, put_flash(socket, :error, Settings.describe_refusal(changeset))}
+    end
   end
 
   # Deleting `setup_completed` is not a navigation aid. `RequireAuth` deliberately lets
@@ -468,12 +479,16 @@ defmodule HomelabWeb.SettingsLive do
 
   def handle_event("save_sweep_mode", %{"mode" => mode}, socket)
       when mode in ~w(sever_only armed paused) do
-    {:ok, _} = Settings.set("reconciler_sweep_mode", mode, category: "reconciler")
+    case Settings.set("reconciler_sweep_mode", mode, category: "reconciler") do
+      {:ok, _setting} ->
+        {:noreply,
+         socket
+         |> put_flash(:info, "Orphan sweep mode set to #{sweep_mode_label(mode)}.")
+         |> load_section_data("infrastructure")}
 
-    {:noreply,
-     socket
-     |> put_flash(:info, "Orphan sweep mode set to #{sweep_mode_label(mode)}.")
-     |> load_section_data("infrastructure")}
+      {:error, changeset} ->
+        {:noreply, put_flash(socket, :error, Settings.describe_refusal(changeset))}
+    end
   end
 
   def handle_event("save_sweep_mode", _params, socket) do
@@ -483,12 +498,17 @@ defmodule HomelabWeb.SettingsLive do
   def handle_event("toggle_catalog", %{"id" => id}, socket) do
     enabled = enabled_catalog_ids()
     updated = if id in enabled, do: List.delete(enabled, id), else: [id | enabled]
-    {:ok, _} = Settings.set("enabled_catalogs", Jason.encode!(updated))
 
-    {:noreply,
-     socket
-     |> put_flash(:info, "Catalog sources updated.")
-     |> load_section_data("catalog")}
+    case Settings.set("enabled_catalogs", Jason.encode!(updated)) do
+      {:ok, _setting} ->
+        {:noreply,
+         socket
+         |> put_flash(:info, "Catalog sources updated.")
+         |> load_section_data("catalog")}
+
+      {:error, changeset} ->
+        {:noreply, put_flash(socket, :error, Settings.describe_refusal(changeset))}
+    end
   end
 
   def handle_event("remove_orphan", %{"id" => id}, socket) do
@@ -814,17 +834,22 @@ defmodule HomelabWeb.SettingsLive do
     # refused rather than saved.
     if Hostname.valid?(domain) do
       domain = Hostname.normalize(domain)
-      Settings.set("instance_name", name)
-      Settings.set("base_domain", domain)
-      Settings.set("wildcard_domains", wildcard)
 
-      {:ok,
-       socket
-       |> assign(:instance_name, name)
-       |> assign(:base_domain, domain)
-       |> assign(:wildcard_domains, wildcard)
-       |> assign(:base_domain_error, nil)
-       |> put_flash(:info, "General settings saved!")}
+      changes = [
+        {"instance_name", name},
+        {"base_domain", domain},
+        {"wildcard_domains", wildcard}
+      ]
+
+      with :ok <- put_group(changes, socket) do
+        {:ok,
+         socket
+         |> assign(:instance_name, name)
+         |> assign(:base_domain, domain)
+         |> assign(:wildcard_domains, wildcard)
+         |> assign(:base_domain_error, nil)
+         |> put_flash(:info, "General settings saved!")}
+      end
     else
       {:error,
        socket
@@ -854,19 +879,28 @@ defmodule HomelabWeb.SettingsLive do
          |> put_flash(:error, "Not saved — the provider could not be verified.")}
 
       :ok ->
-        Settings.set("oidc_issuer", issuer, category: "auth")
-        Settings.set("oidc_client_id", client_id, category: "auth")
-
         # Blank means "keep the existing one" -- the form never renders the stored secret
         # back, so an empty field is the normal state of an edit that isn't rotating it.
-        if secret != "",
-          do: Settings.set("oidc_client_secret", secret, category: "auth", encrypt: true)
+        secret =
+          if secret == "",
+            do: [],
+            else: [{"oidc_client_secret", secret, category: "auth", encrypt: true}]
 
-        {:ok,
-         socket
-         |> load_section_data("authentication")
-         |> assign(:oidc_check, %{ok?: true, message: "Discovery succeeded. OIDC is configured."})
-         |> put_flash(:info, "OIDC settings saved.")}
+        changes = [
+          {"oidc_issuer", issuer, category: "auth"},
+          {"oidc_client_id", client_id, category: "auth"} | secret
+        ]
+
+        with :ok <- put_group(changes, socket) do
+          {:ok,
+           socket
+           |> load_section_data("authentication")
+           |> assign(:oidc_check, %{
+             ok?: true,
+             message: "Discovery succeeded. OIDC is configured."
+           })
+           |> put_flash(:info, "OIDC settings saved.")}
+        end
     end
   end
 
@@ -875,12 +909,12 @@ defmodule HomelabWeb.SettingsLive do
   # issuer. Bundling them would make an unreachable OIDC provider block a change to the
   # proxy address — including the change that fixes it.
   defp save_group(%{id: :forward_auth}, params, socket) do
-    put_setting(params, "forward_auth_address")
-
-    {:ok,
-     socket
-     |> load_section_data("authentication")
-     |> put_flash(:info, "Forward-auth endpoint saved.")}
+    with :ok <- put_group(setting_change(params, "forward_auth_address"), socket) do
+      {:ok,
+       socket
+       |> load_section_data("authentication")
+       |> put_flash(:info, "Forward-auth endpoint saved.")}
+    end
   end
 
   defp save_group(%{id: :swarm}, params, socket) do
@@ -926,35 +960,46 @@ defmodule HomelabWeb.SettingsLive do
     # Secrets: the field renders a `••••••••` placeholder and never the value, so a blank
     # submission cannot be told apart from "leave it alone" — it means unchanged. The
     # "Clear" affordance next to each one is how you actually remove a credential.
-    put_secret(params, "cloudflare_api_token")
-    put_secret(params, "acme_dns_api_token")
-    put_secret(params, "unifi_api_key")
-    put_secret(params, "pihole_api_key")
-    put_secret(params, "namecheap_api_key")
+    secrets =
+      Enum.flat_map(
+        ~w(cloudflare_api_token acme_dns_api_token unifi_api_key pihole_api_key namecheap_api_key),
+        &secret_change(params, &1)
+      )
 
     # Everything else renders its current value back into the form, so a blank IS a
     # deliberate clear. Every one of these used to be `if value != "", do: set` — which
     # made the "None" option on all three provider selects do nothing at all, with a
     # "DNS settings saved!" flash and the old provider back in the box on re-render.
     # There was no other way to stop the platform writing records at Cloudflare.
-    put_setting(params, "registrar")
-    put_setting(params, "public_dns_provider")
-    put_setting(params, "internal_dns_provider")
-    put_setting(params, "unifi_host")
-    put_setting(params, "unifi_site")
-    put_setting(params, "unifi_api_version")
-    put_setting(params, "pihole_url")
-    put_setting(params, Homelab.Networking.publish_address_setting())
-    put_setting(params, "namecheap_api_user")
-    put_setting(params, "namecheap_client_ip")
+    values =
+      Enum.flat_map(
+        [
+          "registrar",
+          "public_dns_provider",
+          "internal_dns_provider",
+          "unifi_host",
+          "unifi_site",
+          "unifi_api_version",
+          "pihole_url",
+          Homelab.Networking.publish_address_setting(),
+          "namecheap_api_user",
+          "namecheap_client_ip"
+        ],
+        &setting_change(params, &1)
+      )
 
-    put_checkbox(params, "unifi_skip_tls_verify")
-    put_checkbox(params, "namecheap_use_sandbox")
+    checkboxes =
+      Enum.flat_map(
+        ["unifi_skip_tls_verify", "namecheap_use_sandbox"],
+        &checkbox_change(params, &1)
+      )
 
-    {:ok,
-     socket
-     |> load_section_data("dns")
-     |> put_flash(:info, "DNS settings saved!")}
+    with :ok <- put_group(secrets ++ values ++ checkboxes, socket) do
+      {:ok,
+       socket
+       |> load_section_data("dns")
+       |> put_flash(:info, "DNS settings saved!")}
+    end
   end
 
   # Takes effect on the gateway's next ensure: the address is a new Traefik flag, so the
@@ -988,7 +1033,7 @@ defmodule HomelabWeb.SettingsLive do
   # A blank host IP is a choice: the operator creates the registry's A records themselves.
   defp save_group(%{id: :self_hosted_registry}, params, socket) do
     with :ok <- save_registry_credentials(params),
-         put_setting(params, "host_ip", "registry_host_ip"),
+         :ok <- save_registry_host_ip(params),
          :ok <- save_registry_mirror(params["mirror_enabled"]) do
       {:ok,
        socket
@@ -1006,30 +1051,27 @@ defmodule HomelabWeb.SettingsLive do
   # A blank GitHub username is a choice: pulls then authenticate as "token", which GHCR
   # accepts with a PAT (`Registries.GHCR.pull_auth_config/0`).
   defp save_group(%{id: :ghcr}, registry_params, socket) do
-    token = registry_params["ghcr_token"] || ""
-    if token != "", do: Settings.set("ghcr_token", token, encrypt: true)
+    changes =
+      secret_change(registry_params, "ghcr_token") ++
+        setting_change(registry_params, "ghcr_username")
 
-    put_setting(registry_params, "ghcr_username")
-
-    registry_saved(socket)
+    with :ok <- put_group(changes, socket), do: registry_saved(socket)
   end
 
   defp save_group(%{id: :ecr}, registry_params, socket) do
-    key = registry_params["ecr_access_key"] || ""
-    secret = registry_params["ecr_secret_key"] || ""
     region = registry_params["ecr_region"] || ""
-    if key != "", do: Settings.set("ecr_access_key", key, encrypt: true)
-    if secret != "", do: Settings.set("ecr_secret_key", secret, encrypt: true)
-    if region != "", do: Settings.set("ecr_region", region)
 
-    registry_saved(socket)
+    changes =
+      secret_change(registry_params, "ecr_access_key") ++
+        secret_change(registry_params, "ecr_secret_key") ++
+        if(region != "", do: [{"ecr_region", region}], else: [])
+
+    with :ok <- put_group(changes, socket), do: registry_saved(socket)
   end
 
   defp save_group(%{id: :docker_hub}, registry_params, socket) do
-    token = registry_params["docker_hub_token"] || ""
-    if token != "", do: Settings.set("docker_hub_token", token, encrypt: true)
-
-    registry_saved(socket)
+    with :ok <- put_group(secret_change(registry_params, "docker_hub_token"), socket),
+         do: registry_saved(socket)
   end
 
   # An unusable destination is still written; the flash says what it is missing.
@@ -1037,17 +1079,26 @@ defmodule HomelabWeb.SettingsLive do
     keys = TargetConfig.settings_keys()
     kind = params["kind"]
 
-    Settings.set(keys.kind, kind, category: "backups")
-    Settings.set(keys.compression, params["compression"] || "gzip", category: "backups")
+    destination =
+      case kind do
+        "local_disk" ->
+          [{keys.root, String.trim(params["root"] || ""), category: "backups"}]
 
-    case kind do
-      "local_disk" ->
-        Settings.set(keys.root, String.trim(params["root"] || ""), category: "backups")
+        "s3" ->
+          s3_changes(keys.s3, params)
+      end
 
-      "s3" ->
-        save_s3_settings(keys.s3, params)
+    changes = [
+      {keys.kind, kind, category: "backups"},
+      {keys.compression, params["compression"] || "gzip", category: "backups"} | destination
+    ]
+
+    with :ok <- put_group(changes, socket) do
+      backup_target_saved(socket)
     end
+  end
 
+  defp backup_target_saved(socket) do
     :ok = Backups.announce_destination_change()
     socket = assign_backup_target(socket)
 
@@ -1072,19 +1123,74 @@ defmodule HomelabWeb.SettingsLive do
       non_blank(params["password"] || "", elem(saved, 1))
     }
 
-    result =
-      if wanted != saved and Settings.get("registry_enabled") == "true",
-        do: reprovision_registry(wanted),
-        else: :ok
+    reprovision? = wanted != saved and Settings.get("registry_enabled") == "true"
+    result = if reprovision?, do: reprovision_registry(wanted), else: :ok
 
     with :ok <- result do
       {username, password} = wanted
-      if username != elem(saved, 0), do: Settings.set("registry_username", username)
 
-      if password != elem(saved, 1),
-        do: Settings.set("registry_password", password, encrypt: true)
+      changes =
+        if(username != elem(saved, 0), do: [{"registry_username", username}], else: []) ++
+          if password != elem(saved, 1),
+            do: [{"registry_password", password, encrypt: true}],
+            else: []
 
-      :ok
+      case Settings.put_all(changes) do
+        :ok -> :ok
+        {:error, changeset} -> {:error, credentials_refused(reprovision?, changeset)}
+      end
+    end
+  end
+
+  defp provision_registry(socket) do
+    case Homelab.Infrastructure.Registry.ensure_registry() do
+      {:ok, _} ->
+        if Settings.get("registry_mirror_enabled") == "true" do
+          _ = Homelab.Infrastructure.Registry.ensure_registry_proxy()
+        end
+
+        put_flash(socket, :info, "Registry provisioned. It may take a moment for TLS to issue.")
+
+      {:error, :missing_credentials} ->
+        registry_not_enabled(socket, "Set a username and password before enabling the registry.")
+
+      {:error, reason} ->
+        registry_not_enabled(socket, "Failed to provision registry: #{inspect(reason)}")
+    end
+  end
+
+  # Puts back the "false" `enable_registry` overwrote, and says so when that is refused.
+  defp registry_not_enabled(socket, message) do
+    case Settings.set("registry_enabled", "false") do
+      {:ok, _setting} ->
+        put_flash(socket, :error, message)
+
+      {:error, changeset} ->
+        put_flash(
+          socket,
+          :error,
+          message <>
+            " The registry is still recorded as enabled. " <>
+            Settings.describe_refusal(changeset)
+        )
+    end
+  end
+
+  defp credentials_refused(true = _reprovisioned?, changeset) do
+    "The registry was re-provisioned with the new credentials, but they were not saved, " <>
+      "so the saved ones no longer work against it. " <> Settings.describe_refusal(changeset)
+  end
+
+  defp credentials_refused(false, changeset),
+    do: "The credentials were not saved. " <> Settings.describe_refusal(changeset)
+
+  defp save_registry_host_ip(params) do
+    case Settings.put_all(setting_change(params, "host_ip", "registry_host_ip")) do
+      :ok ->
+        :ok
+
+      {:error, changeset} ->
+        {:error, "The host IP was not saved. " <> Settings.describe_refusal(changeset)}
     end
   end
 
@@ -1113,16 +1219,32 @@ defmodule HomelabWeb.SettingsLive do
     running? = Settings.get("registry_enabled") == "true"
     changed? = wanted != Settings.get("registry_mirror_enabled", "false")
 
+    switched? = running? and changed?
+
     result =
       cond do
-        not running? or not changed? -> :ok
+        not switched? -> :ok
         wanted == "true" -> start_registry_mirror()
         true -> remove_registry_mirror()
       end
 
-    if result == :ok, do: Settings.set("registry_mirror_enabled", wanted)
-    result
+    with :ok <- result do
+      case Settings.set("registry_mirror_enabled", wanted) do
+        {:ok, _setting} -> :ok
+        {:error, changeset} -> {:error, mirror_refused(switched?, wanted, changeset)}
+      end
+    end
   end
+
+  defp mirror_refused(true = _switched?, wanted, changeset) do
+    done = if wanted == "true", do: "started", else: "removed"
+
+    "The mirror was #{done}, but the setting still says otherwise. " <>
+      Settings.describe_refusal(changeset)
+  end
+
+  defp mirror_refused(false, _wanted, changeset),
+    do: "The mirror setting was not saved. " <> Settings.describe_refusal(changeset)
 
   defp start_registry_mirror do
     case Homelab.Infrastructure.Registry.ensure_registry_proxy() do
@@ -1162,8 +1284,8 @@ defmodule HomelabWeb.SettingsLive do
         {:ok, storage_roots_saved(socket)}
 
       String.starts_with?(root, "/") ->
-        Settings.set(key, root, category: "infrastructure")
-        {:ok, storage_roots_saved(socket)}
+        with :ok <- put_group([{key, root, category: "infrastructure"}], socket),
+             do: {:ok, storage_roots_saved(socket)}
 
       true ->
         {:error, put_flash(socket, :error, "The #{name} must be an absolute host path.")}
@@ -1418,22 +1540,23 @@ defmodule HomelabWeb.SettingsLive do
 
   defp setting_or(key, default), do: Settings.get(key) || default
 
-  defp save_s3_settings(keys, params) do
-    for {key, param} <- [
-          {keys.endpoint, "s3_endpoint"},
-          {keys.bucket, "s3_bucket"},
-          {keys.region, "s3_region"},
-          {keys.prefix, "s3_prefix"},
-          {keys.access_key_id, "s3_access_key_id"},
-          {keys.storage_class, "s3_storage_class"}
-        ] do
-      Settings.set(key, String.trim(params[param] || ""), category: "backups")
-    end
+  defp s3_changes(keys, params) do
+    values =
+      for {key, param} <- [
+            {keys.endpoint, "s3_endpoint"},
+            {keys.bucket, "s3_bucket"},
+            {keys.region, "s3_region"},
+            {keys.prefix, "s3_prefix"},
+            {keys.access_key_id, "s3_access_key_id"},
+            {keys.storage_class, "s3_storage_class"}
+          ] do
+        {key, String.trim(params[param] || ""), category: "backups"}
+      end
 
     # Blank means "leave it alone", since the form never renders the stored secret back.
     case String.trim(params["s3_secret_access_key"] || "") do
-      "" -> :ok
-      secret -> Settings.set(keys.secret_access_key, secret, category: "backups", encrypt: true)
+      "" -> values
+      secret -> values ++ [{keys.secret_access_key, secret, category: "backups", encrypt: true}]
     end
   end
 
@@ -1902,23 +2025,36 @@ defmodule HomelabWeb.SettingsLive do
   # credential impossible to remove — a token you believe you revoked was still in
   # `system_settings`.
 
+  # Saves a group's `Settings.put_all/1` changes, all or none. `{:error, socket}`, with
+  # the refused setting and why in the flash, when one is refused.
+  defp put_group(changes, socket) do
+    case Settings.put_all(changes) do
+      :ok ->
+        :ok
+
+      {:error, changeset} ->
+        {:error,
+         put_flash(socket, :error, "Nothing was saved. " <> Settings.describe_refusal(changeset))}
+    end
+  end
+
   # Absent from params → the field was not rendered; leave the stored value alone.
   # Present and blank → the operator cleared it; delete it. `key` is the setting the
   # param `param` is stored under.
-  defp put_setting(params, param, key \\ nil) do
+  defp setting_change(params, param, key \\ nil) do
     key = key || param
 
     case Map.get(params, param, :absent) do
       :absent ->
-        :ok
+        []
 
       value when is_binary(value) ->
         if String.trim(value) == "",
-          do: Settings.delete(key),
-          else: Settings.set(key, String.trim(value))
+          do: [{:delete, key}],
+          else: [{key, String.trim(value)}]
 
       _ ->
-        :ok
+        []
     end
   end
 
@@ -1933,10 +2069,10 @@ defmodule HomelabWeb.SettingsLive do
     end
   end
 
-  defp put_secret(params, key) do
+  defp secret_change(params, key) do
     case Map.get(params, key) do
-      value when is_binary(value) and value != "" -> Settings.set(key, value, encrypt: true)
-      _ -> :ok
+      value when is_binary(value) and value != "" -> [{key, value, encrypt: true}]
+      _ -> []
     end
   end
 
@@ -1944,10 +2080,10 @@ defmodule HomelabWeb.SettingsLive do
   # carrying "false". A box that posts nothing was not on screen — inside an `:if`-hidden
   # section — and is left alone, or an unrelated save silently flips it (this is what
   # pointed a sandboxed Namecheap registrar at production).
-  defp put_checkbox(params, key) do
+  defp checkbox_change(params, key) do
     case Map.fetch(params, key) do
-      {:ok, value} when value in ["true", "false"] -> Settings.set(key, value)
-      :error -> :ok
+      {:ok, value} when value in ["true", "false"] -> [{key, value}]
+      :error -> []
     end
   end
 end

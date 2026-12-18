@@ -87,37 +87,52 @@ defmodule Homelab.Settings do
     end
   end
 
+  @doc """
+  Writes one setting. `{:error, changeset}` when the write is refused; the changeset
+  names the key (`describe_refusal/1`).
+  """
+  @spec set(String.t(), term(), keyword()) ::
+          {:ok, Ecto.Schema.t()} | {:error, Ecto.Changeset.t()}
   def set(key, value, opts \\ []) do
-    category = Keyword.get(opts, :category, "general")
-    encrypt? = Keyword.get(opts, :encrypt, false)
-
-    stored_value = if encrypt?, do: encrypt(to_string(value)), else: to_string(value)
-
-    attrs = %{key: key, value: stored_value, encrypted: encrypt?, category: category}
-
-    result =
-      case Repo.get_by(SystemSetting, key: key) do
-        nil ->
-          %SystemSetting{}
-          |> SystemSetting.changeset(attrs)
-          |> Repo.insert()
-
-        existing ->
-          existing
-          |> SystemSetting.changeset(attrs)
-          |> Repo.update()
-      end
-
-    case result do
-      {:ok, setting} ->
-        init_cache()
-        :ets.insert(@cache_table, {key, decode_value(setting)})
-        broadcast_invalidation(key)
-        {:ok, setting}
-
-      error ->
-        error
+    with {:ok, setting} <- write(key, value, opts) do
+      publish({:written, setting})
+      {:ok, setting}
     end
+  end
+
+  @typedoc """
+  One write for `put_all/1`: `{key, value}` or `{key, value, opts}` sets it, with `set/3`'s
+  options, and `{:delete, key}` deletes it.
+  """
+  @type change ::
+          {String.t(), term()} | {String.t(), term(), keyword()} | {:delete, String.t()}
+
+  @doc """
+  Makes every change in `changes`, or none of them: they run in one transaction, and the
+  first write that is refused rolls all of them back and is returned as
+  `{:error, changeset}`. The cache and the other nodes learn of the changes only once
+  they are committed.
+  """
+  @spec put_all([change()]) :: :ok | {:error, Ecto.Changeset.t()}
+  def put_all(changes) do
+    case Repo.transaction(fn -> Enum.map(changes, &apply_or_rollback/1) end) do
+      {:ok, done} ->
+        Enum.each(done, &publish/1)
+        :ok
+
+      {:error, changeset} ->
+        {:error, changeset}
+    end
+  end
+
+  @doc """
+  Which setting a refused write was for and why, as a sentence for the operator, from the
+  changeset `set/3` or `put_all/1` returned.
+  """
+  @spec describe_refusal(Ecto.Changeset.t()) :: String.t()
+  def describe_refusal(%Ecto.Changeset{} = changeset) do
+    key = Ecto.Changeset.get_field(changeset, :key)
+    "#{key} was refused: #{Homelab.ChangesetErrors.to_sentence(changeset)}."
   end
 
   def delete(key) do
@@ -182,6 +197,59 @@ defmodule Homelab.Settings do
 
   defp list_all do
     Repo.all(SystemSetting)
+  end
+
+  defp write(key, value, opts) do
+    category = Keyword.get(opts, :category, "general")
+    encrypt? = Keyword.get(opts, :encrypt, false)
+
+    stored_value = if encrypt?, do: encrypt(to_string(value)), else: to_string(value)
+
+    attrs = %{key: key, value: stored_value, encrypted: encrypt?, category: category}
+
+    case Repo.get_by(SystemSetting, key: key) do
+      nil ->
+        %SystemSetting{}
+        |> SystemSetting.changeset(attrs)
+        |> Repo.insert()
+
+      existing ->
+        existing
+        |> SystemSetting.changeset(attrs)
+        |> Repo.update()
+    end
+  end
+
+  defp apply_or_rollback(change) do
+    case apply_change(change) do
+      {:ok, done} -> done
+      {:error, changeset} -> Repo.rollback(changeset)
+    end
+  end
+
+  defp apply_change({:delete, key}) do
+    case Repo.get_by(SystemSetting, key: key) do
+      nil -> {:ok, {:deleted, key}}
+      setting -> with {:ok, _deleted} <- Repo.delete(setting), do: {:ok, {:deleted, key}}
+    end
+  end
+
+  defp apply_change({key, value}), do: apply_change({key, value, []})
+
+  defp apply_change({key, value, opts}) do
+    with {:ok, setting} <- write(key, value, opts), do: {:ok, {:written, setting}}
+  end
+
+  defp publish({:written, setting}) do
+    init_cache()
+    :ets.insert(@cache_table, {setting.key, decode_value(setting)})
+    broadcast_invalidation(setting.key)
+  end
+
+  defp publish({:deleted, key}) do
+    init_cache()
+    :ets.delete(@cache_table, key)
+    broadcast_invalidation(key)
   end
 
   defp fetch_and_cache(key, default) do

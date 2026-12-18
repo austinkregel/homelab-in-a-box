@@ -130,7 +130,7 @@ defmodule Homelab.Services.CertManager do
           # accepts it, so it is every bit as good a reason to start enforcing as
           # `:valid`. Renewal is Traefik's job, not this latch's.
           {:ok, %{status: status}} when status in [:valid, :expiring] ->
-            Homelab.Infrastructure.enforce_tls!()
+            report_enforce_refusal(base, Homelab.Infrastructure.enforce_tls())
 
           {:ok, %{status: status}} ->
             Logger.debug(
@@ -148,6 +148,22 @@ defmodule Homelab.Services.CertManager do
             :ok
         end
     end
+  end
+
+  # Nobody is watching a pass, so a latch that could not be recorded goes on the Activity
+  # feed. The next pass tries again.
+  defp report_enforce_refusal(_base, :ok), do: :ok
+
+  defp report_enforce_refusal(base, {:error, changeset}) do
+    ActivityLog.error(
+      "tls",
+      "#{base} serves a trusted certificate, but HTTPS enforcement could not be switched " <>
+        "on, so plain HTTP is still served without a redirect. " <>
+        Homelab.Settings.describe_refusal(changeset),
+      %{fqdn: base}
+    )
+
+    :ok
   end
 
   # The same seam `VerifyPublicUrl` and the deployment page read, so a test that merely

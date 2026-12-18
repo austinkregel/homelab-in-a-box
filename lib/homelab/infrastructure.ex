@@ -788,15 +788,19 @@ defmodule Homelab.Infrastructure do
 
   @doc """
   Records that a real certificate has been seen, switching the redirect on from the
-  next `ensure_traefik/0` onwards. Idempotent.
+  next `ensure_traefik/0` onwards. Idempotent. `{:error, changeset}` when the write is
+  refused, and the redirect stays off.
   """
-  def enforce_tls! do
+  @spec enforce_tls() :: :ok | {:error, Ecto.Changeset.t()}
+  def enforce_tls do
     if tls_enforced?() do
       :ok
     else
-      Logger.info("Infrastructure: certificate confirmed — enabling the HTTP->HTTPS redirect")
-      Homelab.Settings.set(@tls_enforced_setting, "true", category: "tls")
-      :ok
+      with {:ok, _setting} <-
+             Homelab.Settings.set(@tls_enforced_setting, "true", category: "tls") do
+        Logger.info("Infrastructure: certificate confirmed — enabled the HTTP->HTTPS redirect")
+        :ok
+      end
     end
   end
 

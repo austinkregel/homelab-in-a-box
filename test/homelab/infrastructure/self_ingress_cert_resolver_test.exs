@@ -43,7 +43,7 @@ defmodule Homelab.Infrastructure.SelfIngressCertResolverTest do
 
   describe "with HTTPS enforced" do
     setup do
-      :ok = Infrastructure.enforce_tls!()
+      :ok = Infrastructure.enforce_tls()
       :ok
     end
 
