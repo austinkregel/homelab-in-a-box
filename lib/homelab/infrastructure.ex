@@ -1246,8 +1246,18 @@ defmodule Homelab.Infrastructure do
 
   defp create_system_container(name, template) do
     Logger.info("Infrastructure: pulling image #{template.image}...")
-    _ = Client.post_stream("/images/create?fromImage=#{URI.encode(template.image)}")
 
+    case Client.post_stream("/images/create?fromImage=#{URI.encode(template.image)}") do
+      :ok ->
+        create_and_start(name, template)
+
+      {:error, reason} ->
+        Logger.error("Infrastructure: failed to pull #{template.image}: #{inspect(reason)}")
+        {:error, {:pull_failed, template.image, reason}}
+    end
+  end
+
+  defp create_and_start(name, template) do
     # Keyed by port AND protocol, so a service needing both transports on one port
     # (Pi-hole's 53) contributes two distinct bindings instead of one silently
     # overwriting the other.

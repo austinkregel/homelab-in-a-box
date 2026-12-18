@@ -570,14 +570,6 @@ defmodule Homelab.Orchestrators.DockerEngine do
   end
 
   @impl true
-  def update(service_id, spec) do
-    with :ok <- undeploy(service_id),
-         {:ok, _new_id} <- deploy(spec) do
-      :ok
-    end
-  end
-
-  @impl true
   def restart(service_id) do
     case Client.post("/containers/#{service_id}/restart") do
       {:ok, _} -> :ok
