@@ -292,20 +292,20 @@ defmodule Homelab.Orchestrators.DockerEngine do
     end
   end
 
+  # The container's networks are read before it is removed: once it is gone, nothing
+  # says which networks were its. A container that cannot be read is not removed, so the
+  # undeploy can be retried with nothing lost.
   @impl true
   def undeploy(service_id) do
-    networks = container_networks(service_id)
-    _ = Client.post("/containers/#{service_id}/stop")
+    with {:ok, networks} <- container_networks(service_id) do
+      _ = Client.post("/containers/#{service_id}/stop")
 
-    result =
       case Client.delete("/containers/#{service_id}?force=true") do
-        {:ok, _} -> :ok
-        {:error, {:not_found, _}} -> :ok
+        {:ok, _} -> prune_deployment_networks(networks)
+        {:error, {:not_found, _}} -> prune_deployment_networks(networks)
         {:error, reason} -> {:error, reason}
       end
-
-    if result == :ok, do: prune_deployment_networks(networks)
-    result
+    end
   end
 
   @impl true
@@ -1028,30 +1028,70 @@ defmodule Homelab.Orchestrators.DockerEngine do
 
   defp ensure_network(network_name), do: Network.ensure_for_workload(network_name)
 
+  # A container already gone has no networks left to read.
   defp container_networks(service_id) do
     case Client.get("/containers/#{service_id}/json") do
-      {:ok, %{"NetworkSettings" => %{"Networks" => networks}}} ->
-        Map.keys(networks)
+      {:ok, %{"NetworkSettings" => %{"Networks" => %{} = networks}}} ->
+        {:ok, Map.keys(networks)}
 
-      _ ->
-        []
+      {:ok, other} ->
+        {:error, {:container_networks_unreadable, service_id, {:unexpected_inspect_body, other}}}
+
+      {:error, {:not_found, _}} ->
+        {:ok, []}
+
+      {:error, reason} ->
+        {:error, {:container_networks_unreadable, service_id, reason}}
     end
   end
 
+  # Only networks named `*_net` are pruned: the per-deployment `homelab_<tenant>_<app>_net`
+  # network was a container's primary network before the tenant network
+  # (`SpecBuilder.tenant_network/1`) replaced it, so a container deployed then is still on
+  # one. A network another container is on is kept. Every network is tried, and every one
+  # that could not be removed is returned.
   defp prune_deployment_networks(network_names) do
     network_names
     |> Enum.filter(&String.ends_with?(&1, "_net"))
-    |> Enum.each(fn name ->
-      case Client.get("/networks/#{name}") do
-        {:ok, %{"Containers" => containers}} when map_size(containers) == 0 ->
-          require Logger
-          Logger.info("[DockerEngine] Removing empty deployment network #{name}")
-          Client.delete("/networks/#{name}")
-
-        _ ->
-          :ok
+    |> Enum.flat_map(fn name ->
+      case prune_if_empty(name) do
+        :ok -> []
+        {:error, reason} -> [{name, reason}]
       end
     end)
+    |> case do
+      [] -> :ok
+      failed -> {:error, {:networks_not_pruned, failed}}
+    end
+  end
+
+  defp prune_if_empty(name) do
+    case Client.get("/networks/#{name}") do
+      {:ok, %{"Containers" => containers}} when map_size(containers) == 0 ->
+        require Logger
+        Logger.info("[DockerEngine] Removing empty deployment network #{name}")
+        remove_network(name)
+
+      {:ok, %{"Containers" => %{}}} ->
+        :ok
+
+      {:ok, other} ->
+        {:error, {:unexpected_network_body, other}}
+
+      {:error, {:not_found, _}} ->
+        :ok
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp remove_network(name) do
+    case Client.delete("/networks/#{name}") do
+      {:ok, _} -> :ok
+      {:error, {:not_found, _}} -> :ok
+      {:error, reason} -> {:error, reason}
+    end
   end
 
   # --- Response Parsers ---

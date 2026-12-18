@@ -128,7 +128,8 @@ defmodule Homelab.Infrastructure.SystemContainerReplaceTest do
       Repo.insert!(%Homelab.Docker.SetAsideContainer{
         container_id: previous,
         name: "homelab-traefik",
-        restart_policy: %{"Name" => "unless-stopped"}
+        restart_policy: %{"Name" => "unless-stopped"},
+        running: true
       })
 
       assert {:ok, :started} = Infrastructure.ensure_traefik()
