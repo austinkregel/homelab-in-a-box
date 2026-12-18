@@ -128,7 +128,11 @@ defmodule Homelab.Infrastructure.RegistryInfraTest do
       test_pid = self()
 
       # No existing Traefik container and no existing network (both 404).
-      stub(Homelab.Mocks.DockerClient, :get, fn _path, _opts -> {:error, {:not_found, %{}}} end)
+      stub(Homelab.Mocks.DockerClient, :get, fn
+        "/info", _opts -> {:ok, %{"Swarm" => %{"LocalNodeState" => "inactive"}}}
+        _path, _opts -> {:error, {:not_found, %{}}}
+      end)
+
       stub(Homelab.Mocks.DockerClient, :post_stream, fn _path, _opts -> :ok end)
 
       # `ensure_traefik/0` drops the internal-TLS serversTransport into the proxy's
@@ -248,7 +252,11 @@ defmodule Homelab.Infrastructure.RegistryInfraTest do
       System.put_env("TRAEFIK_DNS_API_TOKEN", "cf-token-xyz")
 
       # Nothing exists yet, so the ensure takes the create path.
-      stub(Homelab.Mocks.DockerClient, :get, fn _path, _opts -> {:error, {:not_found, %{}}} end)
+      stub(Homelab.Mocks.DockerClient, :get, fn
+        "/info", _opts -> {:ok, %{"Swarm" => %{"LocalNodeState" => "inactive"}}}
+        _path, _opts -> {:error, {:not_found, %{}}}
+      end)
+
       stub(Homelab.Mocks.DockerClient, :post_stream, fn _path, _opts -> :ok end)
       stub(Homelab.Mocks.DockerClient, :upload_archive, fn _name, _path, _tar -> :ok end)
 
@@ -264,6 +272,9 @@ defmodule Homelab.Infrastructure.RegistryInfraTest do
       test_pid = self()
 
       stub(Homelab.Mocks.DockerClient, :get, fn
+        "/info", _opts ->
+          {:ok, %{"Swarm" => %{"LocalNodeState" => "inactive"}}}
+
         "/containers/homelab-traefik/json", _opts ->
           # Running, but with the OLD HTTP-01 command (drift).
           {:ok,
@@ -477,7 +488,11 @@ defmodule Homelab.Infrastructure.RegistryInfraTest do
   defp created_traefik_body do
     test_pid = self()
 
-    stub(Homelab.Mocks.DockerClient, :get, fn _path, _opts -> {:error, {:not_found, %{}}} end)
+    stub(Homelab.Mocks.DockerClient, :get, fn
+      "/info", _opts -> {:ok, %{"Swarm" => %{"LocalNodeState" => "inactive"}}}
+      _path, _opts -> {:error, {:not_found, %{}}}
+    end)
+
     stub(Homelab.Mocks.DockerClient, :post_stream, fn _path, _opts -> :ok end)
     stub(Homelab.Mocks.DockerClient, :upload_archive, fn _name, _path, _tar -> :ok end)
 

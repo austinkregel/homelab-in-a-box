@@ -26,7 +26,7 @@ Elixir, Phoenix LiveView, and the Docker Engine API. No agent to install, no com
 
 | What | Why |
 |---|---|
-| **A Docker host** | Linux, with a `/var/run/docker.sock` you can mount. The app runs as root and manages the daemon — the socket mount *is* the security boundary, same as Portainer. Docker Engine is the default orchestrator; Swarm works if the daemon is a manager. |
+| **A Docker host** | Linux, with a `/var/run/docker.sock` you can mount. The app runs as root and manages the daemon — the socket mount *is* the security boundary, same as Portainer. The app runs Docker Swarm when the daemon is a Swarm manager and Docker Engine otherwise. |
 | **A domain you control** | The box answers at a hostname you pick, and deployed apps get names beneath it. |
 | **A Cloudflare API token** | Certificates are issued by Let's Encrypt over the **DNS-01 challenge, Cloudflare only** — a token with `Zone:Read` and `Zone:DNS:Edit`. Without one the app will not provision Traefik at all, and nothing, including the UI, becomes reachable by name. You can supply it during install or later in the UI. |
 | **An OIDC provider** | Authentik, Keycloak, Pocket ID, Zitadel — anything with `.well-known` discovery. There is no local password login. |
@@ -95,6 +95,8 @@ Before the app starts, it uses the socket to build its own foundation:
 
 Everything is namespaced `homelab-iab-*` so it never collides with a `homelab-postgres` your existing stack may already own. Migrations run automatically on boot. Traefik comes up right after, unconditionally — not lazily on your first deploy.
 
+Once migrations have run, the app records which orchestrator this host runs, unless one is already recorded: `HOMELAB_ORCHESTRATOR` if you set it, otherwise Docker Swarm when the daemon is a Swarm manager and Docker Engine when it is not. If the daemon cannot be asked, nothing is recorded and the boot stops with the reason in `docker logs homelab`. A set `HOMELAB_ORCHESTRATOR` is written again on every boot until setup is finished (see [Seeding first boot](#seeding-first-boot)); apart from that, a recorded orchestrator is never changed at boot. Change it in Settings › Infrastructure.
+
 Give it a minute or two. The container's healthcheck allows a 90-second start period for exactly this.
 
 ### 4. Finish setup
@@ -103,7 +105,7 @@ With `HOMELAB_SEED_SETUP=true` (set in the compose file), the values above are w
 
 1. **Instance** — display name and base domain
 2. **Authentication** — OIDC issuer, discovery, and a live connection test
-3. **Infrastructure** — verifies the Docker socket, picks orchestrator (Engine or Swarm) and gateway
+3. **Infrastructure** — verifies the Docker socket, picks orchestrator (Engine or Swarm, starting on the one recorded at boot) and gateway
 4. **First space** — name it
 5. **Done**
 
@@ -401,7 +403,7 @@ Set in `.env`; compose loads the whole file into the container.
 | `HOMELAB_INSTANCE_NAME` | `Homelab` |
 | `HOMELAB_OIDC_ISSUER` | — |
 | `HOMELAB_OIDC_CLIENT_ID` | — |
-| `HOMELAB_ORCHESTRATOR` | `docker_engine` (or `docker_swarm`) |
+| `HOMELAB_ORCHESTRATOR` | Unset: the daemon decides — `docker_swarm` on a Swarm manager, `docker_engine` otherwise. Set to `docker_engine` or `docker_swarm`, it is recorded as your choice whatever the daemon runs. |
 | `HOMELAB_GATEWAY` | `traefik` |
 
 ### Runtime

@@ -226,8 +226,10 @@ When you convert the node to a manager and join others:
   - Your existing `socket-proxy` is configured with `SWARM=0`; swarm-level
     management through it is blocked. The app's container provisioning uses the
     plain container API, which the proxy does allow.
-  - Consider switching `HOMELAB_ORCHESTRATOR` to `docker_swarm` once running on
-    a swarm.
+  - The orchestrator recorded at first boot does not change when the node
+    becomes a manager. Switch it to Docker Swarm in Settings › Infrastructure.
+    `HOMELAB_ORCHESTRATOR` is read only while setup is unfinished, and a first
+    boot with it unset already records Docker Swarm on a manager.
 
 ## Verification checklist
 

@@ -22,7 +22,9 @@ HOMELAB_BASE_DOMAIN="${HOMELAB_BASE_DOMAIN:-homelab.local}"
 HOMELAB_OIDC_ISSUER="${HOMELAB_OIDC_ISSUER:-}"
 HOMELAB_OIDC_CLIENT_ID="${HOMELAB_OIDC_CLIENT_ID:-17}"
 HOMELAB_OIDC_CLIENT_SECRET="${HOMELAB_OIDC_CLIENT_SECRET:-}"
-HOMELAB_ORCHESTRATOR="${HOMELAB_ORCHESTRATOR:-docker_engine}"
+# Empty means the orchestrator the daemon runs: Docker Swarm on a Swarm manager,
+# Docker Engine otherwise.
+HOMELAB_ORCHESTRATOR="${HOMELAB_ORCHESTRATOR:-}"
 HOMELAB_GATEWAY="${HOMELAB_GATEWAY:-traefik}"
 
 # Emergency, non-OIDC admin login. Since the OIDC provider is itself hosted here,

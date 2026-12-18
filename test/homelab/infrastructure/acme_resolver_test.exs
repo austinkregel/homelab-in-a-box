@@ -145,6 +145,9 @@ defmodule Homelab.Infrastructure.AcmeResolverTest do
 
   defp stub_running_traefik(cmd) do
     stub(Homelab.Mocks.DockerClient, :get, fn
+      "/info", _opts ->
+        {:ok, %{"Swarm" => %{"LocalNodeState" => "inactive"}}}
+
       "/containers/homelab-traefik/json", _opts ->
         {:ok, %{"State" => %{"Running" => true}, "Config" => %{"Cmd" => cmd, "Env" => @env}}}
 
@@ -181,7 +184,11 @@ defmodule Homelab.Infrastructure.AcmeResolverTest do
   defp created_traefik_cmd do
     test_pid = self()
 
-    stub(Homelab.Mocks.DockerClient, :get, fn _path, _opts -> {:error, {:not_found, %{}}} end)
+    stub(Homelab.Mocks.DockerClient, :get, fn
+      "/info", _opts -> {:ok, %{"Swarm" => %{"LocalNodeState" => "inactive"}}}
+      _path, _opts -> {:error, {:not_found, %{}}}
+    end)
+
     stub(Homelab.Mocks.DockerClient, :post_stream, fn _path, _opts -> :ok end)
     stub(Homelab.Mocks.DockerClient, :upload_archive, fn _name, _path, _tar -> :ok end)
     stub_create(test_pid)

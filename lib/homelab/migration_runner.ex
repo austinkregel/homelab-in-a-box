@@ -34,25 +34,49 @@ defmodule Homelab.MigrationRunner do
   # start, and a raise there stops the application with the message below.
   defp ensure_orchestrator_recorded do
     if is_nil(Application.get_env(:homelab, :orchestrator)) do
-      Homelab.Bootstrap.backfill_orchestrator()
+      case backfill_orchestrator() do
+        :ok -> :ok
+        {:error, {:daemon_unanswered, reason}} -> raise daemon_unanswered_message(reason)
+        {:error, {:not_recorded, reason}} -> raise not_recorded_message(describe(reason))
+      end
     end
 
     :ok
+  end
+
+  defp backfill_orchestrator do
+    Homelab.Bootstrap.backfill_orchestrator()
   rescue
     error ->
       reraise RuntimeError,
-              [
-                message: """
-                Could not record which orchestrator this host runs: #{Exception.message(error)}
-
-                With none recorded, the setup wizard offers Docker Engine even on a Swarm \
-                manager, and saving it would disown the Swarm services this host runs, so the \
-                app stops here. Check that the database is reachable and migrated, then start \
-                the app again.
-                """
-              ],
+              [message: not_recorded_message(Exception.message(error))],
               __STACKTRACE__
   end
+
+  defp daemon_unanswered_message(reason) do
+    """
+    Could not tell which orchestrator this host runs: asking the Docker daemon whether \
+    it is a Swarm manager failed: #{inspect(reason)}
+
+    No orchestrator is recorded yet, and recording Docker Engine without the daemon's \
+    answer would disown the Swarm services on a Swarm manager, so the app stops here. \
+    Check that the Docker daemon is reachable at DOCKER_SOCKET, then start the app again.
+    """
+  end
+
+  defp not_recorded_message(reason) do
+    """
+    Could not record which orchestrator this host runs: #{reason}
+
+    Without a record, the orchestrator in effect would follow the daemon's swarm state \
+    from one start to the next, and a change there would disown the workloads the other \
+    orchestrator runs, so the app stops here. Check that the database is reachable and \
+    migrated, then start the app again.
+    """
+  end
+
+  defp describe(%Ecto.Changeset{} = changeset), do: Homelab.ChangesetErrors.to_sentence(changeset)
+  defp describe(reason), do: inspect(reason)
 
   defp warm_settings_cache do
     Homelab.Settings.warm_cache()

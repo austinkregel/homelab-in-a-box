@@ -159,28 +159,34 @@ defmodule Homelab.Bootstrap do
 
   So derive the current reality from the daemon and persist it, once. Idempotent: an
   existing selection — including one the operator just changed — is never touched.
+
+  Returns `{:error, {:daemon_unanswered, reason}}` when the daemon cannot be asked, and
+  records nothing: a guess written here would be read as the operator's choice from then
+  on. Returns `{:error, {:not_recorded, reason}}` when the database refuses the write.
   """
+  @spec backfill_orchestrator() ::
+          :ok | {:error, {:daemon_unanswered, term()} | {:not_recorded, term()}}
   def backfill_orchestrator do
     case Homelab.Settings.get("orchestrator") do
       selected when is_binary(selected) and selected != "" ->
         :ok
 
       _ ->
-        # Manager-ness, not swarm membership — a worker can join a swarm but cannot
-        # drive it, and recording DockerSwarm there would brick every deploy.
-        module =
-          if Homelab.Docker.Network.swarm_manager?(),
-            do: Homelab.Orchestrators.DockerSwarm,
-            else: Homelab.Orchestrators.DockerEngine
+        case Homelab.Config.orchestrator_on_daemon() do
+          {:ok, module} -> record_orchestrator(module.driver_id())
+          {:error, reason} -> {:error, {:daemon_unanswered, reason}}
+        end
+    end
+  end
 
-        driver_id = module.driver_id()
+  defp record_orchestrator(driver_id) do
+    Logger.info(
+      "Bootstrap: no orchestrator recorded; adopting #{driver_id} from the daemon's swarm state"
+    )
 
-        Logger.info(
-          "Bootstrap: no orchestrator recorded; adopting #{driver_id} from the daemon's swarm state"
-        )
-
-        Homelab.Settings.set("orchestrator", driver_id)
-        :ok
+    case Homelab.Settings.set("orchestrator", driver_id) do
+      {:ok, _setting} -> :ok
+      {:error, reason} -> {:error, {:not_recorded, reason}}
     end
   end
 
