@@ -189,6 +189,11 @@ defmodule Homelab.Docker.ReqClient do
           {:ok, chunks} ->
             process_stream_chunks(chunks, resp, buffer, on_event, error_tag, foreign)
 
+          # The connection ended before the stream did, e.g. the daemon closed it.
+          {:error, reason} ->
+            requeue(foreign)
+            {:error, {:connection_error, reason}}
+
           :unknown ->
             drain_json_stream(resp, buffer, on_event, error_tag, [message | foreign])
         end
@@ -245,6 +250,11 @@ defmodule Homelab.Docker.ReqClient do
   # it to `on_event`. A daemon `"error"` event aborts the stream. When `final?`,
   # any trailing (unterminated) line is decoded too. Otherwise the trailing
   # partial line is returned to be completed by the next chunk.
+  #
+  # The daemon writes every line of a build, push or pull as one JSON object, so a
+  # line that does not decode is not the daemon's stream: something in between
+  # answered, or the stream was cut part way through a line. Either may be the
+  # error event itself, so it fails the stream rather than being passed over.
   defp emit_json_events(buffer, on_event, error_tag, final?) do
     {lines, rest} =
       case String.split(buffer, "\n") do
@@ -273,7 +283,7 @@ defmodule Homelab.Docker.ReqClient do
                 {:cont, :ok}
 
               {:error, _} ->
-                {:cont, :ok}
+                {:halt, {:error, {:undecodable_stream_line, line}}}
             end
         end
       end)

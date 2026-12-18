@@ -46,8 +46,8 @@ defmodule Homelab.Infrastructure.Registry do
       when is_binary(username) and username != "" and is_binary(password) and password != "" ->
         with :ok <- Infrastructure.ensure_internal_network(),
              {:ok, htpasswd} <- Htpasswd.generate(username, password),
-             :ok <- recreate_registry(htpasswd) do
-          Infrastructure.connect_traefik_to_network(Infrastructure.internal_network())
+             :ok <- recreate_registry(htpasswd),
+             :ok <- Infrastructure.connect_traefik_to_network(Infrastructure.internal_network()) do
           ensure_dns_record("registry.#{Config.base_domain()}")
           {:ok, :started}
         end
@@ -70,8 +70,8 @@ defmodule Homelab.Infrastructure.Registry do
              {"homelab.system.role", "registry-mirror"},
              create_fun(@proxy_name, proxy_payload()),
              &start/1
-           ) do
-      Infrastructure.connect_traefik_to_network(Infrastructure.internal_network())
+           ),
+         :ok <- Infrastructure.connect_traefik_to_network(Infrastructure.internal_network()) do
       ensure_dns_record("proxy-registry.#{Config.base_domain()}")
       {:ok, :started}
     end

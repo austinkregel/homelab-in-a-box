@@ -202,6 +202,10 @@ defmodule Homelab.Infrastructure do
   @doc """
   Idempotently ensures Traefik is running. Returns `{:ok, :already_running}`
   or `{:ok, :started}` on success.
+
+  A running Traefik that could not be moved onto or off a tenant network returns
+  `sync_traefik_networks/0`'s error instead: the proxy is up, but the TCP routes on those
+  networks are not served as configured.
   """
   def ensure_traefik do
     with {:ok, template} <- build_traefik_template(),
@@ -226,7 +230,7 @@ defmodule Homelab.Infrastructure do
          _ <- ensure_postgres_tls_options(),
          result when result in [{:ok, :already_running}, {:ok, :started}] <-
            ensure_traefik_current(template) do
-      sync_traefik_networks()
+      synced = sync_traefik_networks()
       # Register the plane's OWN route + wildcard cert with the proxy it just
       # ensured. Best-effort: a failure here shouldn't fail the whole ensure.
       _ = ensure_self_ingress()
@@ -234,7 +238,11 @@ defmodule Homelab.Infrastructure do
       _ = ensure_hold_ingress()
       _ = ensure_internal_tls_transport()
       _ = ensure_postgres_tls_options()
-      result
+
+      case synced do
+        :ok -> result
+        {:error, _} = error -> error
+      end
     end
   end
 
@@ -1311,50 +1319,92 @@ defmodule Homelab.Infrastructure do
   @doc """
   Connects Traefik to a specific network so it can route traffic to containers on that network.
   Safe to call multiple times — skips if already connected.
+
+  Returns `:ok` once Traefik is on the network, or when there is no Traefik container to
+  connect. Otherwise `{:error, {:traefik_unreadable, reason}}` when Traefik cannot be
+  inspected, or `{:error, {:traefik_not_connected, network, refusal}}` when the daemon
+  refused the connect and Traefik is still not on the network.
   """
   def connect_traefik_to_network(network_name) do
-    case Client.get("/containers/homelab-traefik/json") do
-      {:ok, %{"Id" => traefik_id, "NetworkSettings" => %{"Networks" => networks}}} ->
-        if !Map.has_key?(networks, network_name) do
-          Logger.info("Infrastructure: connecting Traefik to network #{network_name}")
-          Client.post("/networks/#{network_name}/connect", %{"Container" => traefik_id})
-        end
-
+    case traefik_attachments() do
+      {:ok, _id, networks} when is_map_key(networks, network_name) ->
         :ok
 
-      {:error, {:not_found, _}} ->
+      {:ok, traefik_id, _networks} ->
+        Logger.info("Infrastructure: connecting Traefik to network #{network_name}")
+
+        "/networks/#{network_name}/connect"
+        |> Client.post(%{"Container" => traefik_id})
+        |> settle_attachment(network_name, true, :traefik_not_connected)
+
+      :absent ->
         :ok
 
       {:error, reason} ->
-        Logger.warning("Infrastructure: failed to inspect Traefik: #{inspect(reason)}")
-        :ok
+        {:error, {:traefik_unreadable, reason}}
     end
   end
 
   @doc """
   Disconnects Traefik from a network, severing the external route to whatever is on it.
   Safe to call multiple times — skips if not connected. Never touches workload containers.
+
+  Returns `:ok` once Traefik is off the network, or when there is no Traefik container.
+  Otherwise `{:error, {:traefik_unreadable, reason}}` when Traefik cannot be inspected, or
+  `{:error, {:traefik_not_disconnected, network, refusal}}` when the daemon refused the
+  disconnect and Traefik is still on the network.
   """
   def disconnect_traefik_from_network(network_name) do
-    case Client.get("/containers/homelab-traefik/json") do
-      {:ok, %{"Id" => traefik_id, "NetworkSettings" => %{"Networks" => networks}}} ->
-        if Map.has_key?(networks, network_name) do
-          Logger.info("Infrastructure: disconnecting Traefik from network #{network_name}")
+    case traefik_attachments() do
+      {:ok, traefik_id, networks} when is_map_key(networks, network_name) ->
+        Logger.info("Infrastructure: disconnecting Traefik from network #{network_name}")
 
-          Client.post("/networks/#{network_name}/disconnect", %{
-            "Container" => traefik_id,
-            "Force" => true
-          })
-        end
+        "/networks/#{network_name}/disconnect"
+        |> Client.post(%{"Container" => traefik_id, "Force" => true})
+        |> settle_attachment(network_name, false, :traefik_not_disconnected)
 
+      {:ok, _id, _networks} ->
         :ok
 
-      {:error, {:not_found, _}} ->
+      :absent ->
         :ok
 
       {:error, reason} ->
-        Logger.warning("Infrastructure: failed to inspect Traefik: #{inspect(reason)}")
-        :ok
+        {:error, {:traefik_unreadable, reason}}
+    end
+  end
+
+  # The daemon's answer to a connect or disconnect does not say whether Traefik ended up
+  # where it was asked to be. A container already on the network is refused with 403
+  # "endpoint with name … already exists in network …"; a disconnect of one that is not
+  # on it with 500 "container … is not connected to network …", the same status a real
+  # failure gets. So a refusal is settled by reading Traefik's networks again: in the
+  # state asked for is success, anything else is the refusal.
+  defp settle_attachment({:ok, _}, _network, _attached?, _failure), do: :ok
+
+  defp settle_attachment({:error, refusal}, network, attached?, failure) do
+    case traefik_attachments() do
+      {:ok, _id, networks} when is_map_key(networks, network) == attached? -> :ok
+      :absent when not attached? -> :ok
+      _ -> {:error, {failure, network, refusal}}
+    end
+  end
+
+  # Traefik's id and the networks it is on, `:absent` when there is no Traefik container.
+  defp traefik_attachments do
+    case Client.get("/containers/homelab-traefik/json") do
+      {:ok, %{"Id" => id, "NetworkSettings" => %{"Networks" => networks}}}
+      when is_map(networks) ->
+        {:ok, id, networks}
+
+      {:ok, body} ->
+        {:error, {:unexpected_inspect_body, body}}
+
+      {:error, {:not_found, _}} ->
+        :absent
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
@@ -1382,14 +1432,14 @@ defmodule Homelab.Infrastructure do
   network nothing is ever attached to, so it did nothing at all. Traefik itself is
   permanently on `homelab-iab-internal` (`NetworkMode` at container create), so the
   side that can actually be missing is the WORKLOAD's.
+
+  Returns what `sync_traefik_tenant_networks/0` returns.
   """
   def sync_traefik_networks do
     Homelab.Deployments.list_published_running()
     |> Enum.each(&Homelab.Deployments.publish_deployment/1)
 
     sync_traefik_tenant_networks()
-
-    :ok
   end
 
   @doc """
@@ -1408,6 +1458,11 @@ defmodule Homelab.Infrastructure do
   removed TCP route detaches Traefik on the next sync without needing to have recorded why
   it was attached. Only TENANT networks are considered — the ingress network and the
   proxy's own attachments are never candidates for removal here.
+
+  Every network is attempted. Returns `:ok`, or `{:error, {:traefik_networks_not_synced,
+  failures}}` listing `{network, reason}` for each network Traefik could not be moved onto
+  or off; `{:prune, {:traefik_unreadable, reason}}` when its memberships could not be read
+  for the prune.
   """
   def sync_traefik_tenant_networks do
     desired =
@@ -1416,25 +1471,38 @@ defmodule Homelab.Infrastructure do
       |> Enum.map(&SpecBuilder.tenant_network(&1.tenant))
       |> MapSet.new()
 
-    Enum.each(desired, &connect_traefik_to_network/1)
+    connected = Enum.map(desired, &{&1, connect_traefik_to_network(&1)})
 
-    traefik_tenant_networks()
-    |> Enum.reject(&MapSet.member?(desired, &1))
-    |> Enum.each(&disconnect_traefik_from_network/1)
+    pruned =
+      case traefik_tenant_networks() do
+        {:ok, networks} ->
+          networks
+          |> Enum.reject(&MapSet.member?(desired, &1))
+          |> Enum.map(&{&1, disconnect_traefik_from_network(&1)})
 
-    :ok
+        {:error, reason} ->
+          [{:prune, {:error, {:traefik_unreadable, reason}}}]
+      end
+
+    case for({network, {:error, reason}} <- connected ++ pruned, do: {network, reason}) do
+      [] -> :ok
+      failures -> {:error, {:traefik_networks_not_synced, failures}}
+    end
   end
 
   # Traefik's CURRENT tenant-network memberships. Matched on the `homelab_tenant_` prefix
   # `SpecBuilder.tenant_network/1` builds, so the ingress network, the default bridge and
   # anything an operator attached by hand are all out of scope for the prune above.
   defp traefik_tenant_networks do
-    case Client.get("/containers/homelab-traefik/json") do
-      {:ok, %{"NetworkSettings" => %{"Networks" => networks}}} when is_map(networks) ->
-        networks |> Map.keys() |> Enum.filter(&String.starts_with?(&1, "homelab_tenant_"))
+    case traefik_attachments() do
+      {:ok, _id, networks} ->
+        {:ok, networks |> Map.keys() |> Enum.filter(&String.starts_with?(&1, "homelab_tenant_"))}
 
-      _ ->
-        []
+      :absent ->
+        {:ok, []}
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 

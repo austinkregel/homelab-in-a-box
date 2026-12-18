@@ -19,6 +19,11 @@ defmodule Homelab.Infrastructure.Htpasswd do
 
   @doc """
   Returns `{:ok, "user:$2y$..."}` — a single bcrypt htpasswd line — or `{:error, reason}`.
+
+  The container is removed whether or not the line was produced, since it holds the
+  password on its command line. A removal that fails is
+  `{:error, {:htpasswd_container_not_removed, id, reason}}`, with the run's own error
+  appended when that failed too.
   """
   def generate(user, pass) when is_binary(user) and is_binary(pass) do
     body = %{
@@ -28,11 +33,34 @@ defmodule Homelab.Infrastructure.Htpasswd do
     }
 
     with :ok <- pull_image(),
-         {:ok, %{"Id" => id}} <- Client.post("/containers/create", body),
-         {:ok, _} <- Client.post("/containers/#{id}/start"),
+         {:ok, id} <- create(body) do
+      result = run(id)
+
+      case {Client.delete("/containers/#{id}?force=true"), result} do
+        {{:ok, _}, result} ->
+          result
+
+        {{:error, reason}, {:ok, _line}} ->
+          {:error, {:htpasswd_container_not_removed, id, reason}}
+
+        {{:error, reason}, {:error, run_error}} ->
+          {:error, {:htpasswd_container_not_removed, id, reason, run_error}}
+      end
+    end
+  end
+
+  defp create(body) do
+    case Client.post("/containers/create", body) do
+      {:ok, %{"Id" => id}} -> {:ok, id}
+      {:ok, other} -> {:error, {:unexpected_create_body, other}}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp run(id) do
+    with {:ok, _} <- Client.post("/containers/#{id}/start"),
          {:ok, _} <- Client.post("/containers/#{id}/wait"),
          {:ok, logs} <- Client.get("/containers/#{id}/logs?stdout=true&stderr=false") do
-      _ = Client.delete("/containers/#{id}?force=true")
       line = logs |> strip_docker_log_headers() |> String.trim()
 
       if String.contains?(line, ":$2") do
@@ -40,8 +68,6 @@ defmodule Homelab.Infrastructure.Htpasswd do
       else
         {:error, {:htpasswd_failed, line}}
       end
-    else
-      {:error, reason} -> {:error, reason}
     end
   end
 
