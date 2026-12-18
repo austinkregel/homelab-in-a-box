@@ -7,7 +7,9 @@ defmodule Homelab.Backups do
   alias Homelab.Accounts
   alias Homelab.Backups.Archive
   alias Homelab.Backups.BackupJob
+  alias Homelab.Backups.BackupSchedule
   alias Homelab.Backups.Failure
+  alias Homelab.Backups.Retention
   alias Homelab.Backups.TargetConfig
   alias Homelab.Deployments.Deployment
   alias Homelab.Deployments.PermanentHome
@@ -23,13 +25,16 @@ defmodule Homelab.Backups do
   opposite question — which apps are protected — and so always has rows to show.
 
   `:unprotected` means no job has ever been created, `:unverified` means jobs exist
-  but none has completed, `:protected` means at least one has.
+  but none has completed, `:protected` means at least one has. `:schedule` is the
+  deployment's `BackupSchedule`, or nil when none was ever set.
   """
   def coverage do
     jobs_by_deployment =
       BackupJob
       |> Repo.all()
       |> Enum.group_by(& &1.deployment_id)
+
+    schedules = BackupSchedule |> Repo.all() |> Map.new(&{&1.deployment_id, &1})
 
     Homelab.Deployments.list_deployments()
     |> Enum.map(fn deployment ->
@@ -39,6 +44,7 @@ defmodule Homelab.Backups do
       %{
         deployment: deployment,
         jobs: jobs,
+        schedule: Map.get(schedules, deployment.id),
         last_completed_at:
           completed
           |> Enum.map(& &1.completed_at)
@@ -224,6 +230,117 @@ defmodule Homelab.Backups do
     |> announce_change()
   end
 
+  @doc "The deployment's backup schedule, or nil when none was ever set."
+  def get_schedule(deployment_id) do
+    Repo.get_by(BackupSchedule, deployment_id: deployment_id)
+  end
+
+  @doc """
+  Turns a deployment's daily backup on or off and sets its UTC time of day. The next
+  slot is the first one after now.
+  """
+  def put_schedule(deployment_id, attrs) do
+    schedule = get_schedule(deployment_id) || %BackupSchedule{deployment_id: deployment_id}
+
+    schedule
+    |> BackupSchedule.changeset(attrs, DateTime.utc_now())
+    |> Repo.insert_or_update()
+    |> case do
+      {:ok, schedule} ->
+        :ok = announce_schedule_change(deployment_id)
+        {:ok, schedule}
+
+      {:error, changeset} ->
+        {:error, changeset}
+    end
+  end
+
+  # A schedule changes what the deployment's Backups tab and the Backups page's coverage
+  # show, so both are told, as for a run.
+  defp announce_schedule_change(deployment_id) do
+    for topic <- [topic(deployment_id), topic()] do
+      :ok =
+        Phoenix.PubSub.broadcast(
+          Homelab.PubSub,
+          topic,
+          {:backup_schedule_changed, deployment_id}
+        )
+    end
+
+    :ok
+  end
+
+  @doc """
+  Takes every enabled schedule whose slot has come, and queues a scheduled run for each.
+
+  Taking a slot moves the schedule's `next_run_at` to the first slot after `now`, as a
+  compare-and-set on the slot it read: a slot is taken once, and a schedule whose slots
+  passed while HIAB was down is taken once, not once per slot missed.
+
+  A deployment that already has a run queued or running gets no second one: that slot is
+  skipped, and the activity feed says so. Returns `{:queued, job}` or `{:skipped,
+  schedule}` for each slot taken.
+  """
+  def take_due_schedules(%DateTime{} = now) do
+    BackupSchedule
+    |> where([s], s.enabled and s.next_run_at <= ^now)
+    |> preload(deployment: [:app_template])
+    |> Repo.all()
+    |> Enum.flat_map(&take_slot(&1, now))
+  end
+
+  defp take_slot(%BackupSchedule{} = schedule, now) do
+    slot = schedule.next_run_at
+    next = BackupSchedule.next_slot(schedule.time_of_day, now)
+
+    {:ok, taken} =
+      Repo.transaction(fn ->
+        {count, _} =
+          BackupSchedule
+          |> where([s], s.id == ^schedule.id and s.next_run_at == ^slot and s.enabled)
+          |> Repo.update_all(set: [next_run_at: next, updated_at: naive_now()])
+
+        cond do
+          count == 0 ->
+            []
+
+          run_in_flight?(schedule.deployment_id) ->
+            [{:skipped, schedule}]
+
+          true ->
+            job =
+              Repo.insert!(%BackupJob{
+                deployment_id: schedule.deployment_id,
+                scheduled_at: slot,
+                trigger: :scheduled
+              })
+
+            [{:queued, job}]
+        end
+      end)
+
+    Enum.each(taken, &announce_taken_slot/1)
+    taken
+  end
+
+  defp run_in_flight?(deployment_id) do
+    BackupJob
+    |> where([b], b.deployment_id == ^deployment_id and b.status in [:pending, :running])
+    |> Repo.exists?()
+  end
+
+  defp announce_taken_slot({:queued, job}), do: announce_change({:ok, job})
+
+  defp announce_taken_slot({:skipped, schedule}) do
+    label = deployment_label(schedule.deployment)
+
+    ActivityLog.warn(
+      "backups",
+      "Scheduled backup of #{label} skipped: a backup of it was already queued or running",
+      %{deployment_id: schedule.deployment_id}
+    )
+  end
+
   @doc """
   Moves a `:pending` job to `:running`, as a compare-and-set on the row.
 
@@ -382,15 +499,24 @@ defmodule Homelab.Backups do
   # A run is written from a scheduler task, not from the page that asked for it, so the
   # page only learns that it started, finished or failed by being told.
   defp announce_change({:ok, %BackupJob{deployment_id: deployment_id}} = result) do
+    :ok = announce_job_change(deployment_id)
+    result
+  end
+
+  defp announce_change({:error, _changeset} = result), do: result
+
+  @doc """
+  Announces on the deployment's topic and on `topic/0` that one of its jobs was written.
+  Call it once the write is committed.
+  """
+  def announce_job_change(deployment_id) do
     for topic <- [topic(deployment_id), topic()] do
       :ok =
         Phoenix.PubSub.broadcast(Homelab.PubSub, topic, {:backup_job_changed, deployment_id})
     end
 
-    result
+    :ok
   end
-
-  defp announce_change({:error, _changeset} = result), do: result
 
   @doc """
   Archives a deployment's managed data to the configured destination.
@@ -425,6 +551,10 @@ defmodule Homelab.Backups do
       {:ok, manifest, target_kind} ->
         result = record_archive(running_job, manifest, target_kind)
         announce_success(deployment)
+
+        if running_job.trigger == :scheduled and match?({:ok, _}, result),
+          do: prune_in_task(deployment.id)
+
         result
 
       {:error, reason} ->
@@ -449,16 +579,41 @@ defmodule Homelab.Backups do
 
     # An announcement that can't be stored raises: a lapse nobody hears about is the
     # failure this exists to prevent. The outcome is already recorded either way.
+    notify_admins(deployment, "Backup failed: #{label}", summary)
+  end
+
+  @doc """
+  Raises an error notification for every administrator, linking to the deployment's
+  Backups tab. Raises when one can't be stored.
+  """
+  def notify_admins(%{id: deployment_id}, title, body) do
     for user <- Accounts.list_admins() do
       {:ok, _notification} =
         Notifications.create(%{
           user_id: user.id,
-          title: "Backup failed: #{label}",
-          body: summary,
+          title: title,
+          body: body,
           severity: "error",
-          link: "/deployments/#{deployment.id}?tab=backups"
+          link: "/deployments/#{deployment_id}?tab=backups"
         })
     end
+
+    :ok
+  end
+
+  @doc "What to call a deployment in the activity feed and notifications."
+  def deployment_label(%{app_template: %{name: name}}) when is_binary(name), do: name
+  def deployment_label(%{id: id}), do: "deployment #{id}"
+
+  # A scheduled run that completed makes the deployment's oldest scheduled backups
+  # surplus. Pruning them deletes archives at the destination, which can fail or take
+  # time, so it runs apart from the run: the run's outcome is already recorded and
+  # announced, and `Retention.prune/1` reports each deletion that fails itself.
+  defp prune_in_task(deployment_id) do
+    {:ok, _pid} =
+      Task.Supervisor.start_child(Homelab.Backups.RunSupervisor, fn ->
+        Retention.prune(deployment_id)
+      end)
 
     :ok
   end
@@ -470,9 +625,6 @@ defmodule Homelab.Backups do
 
     :ok
   end
-
-  defp deployment_label(%{app_template: %{name: name}}) when is_binary(name), do: name
-  defp deployment_label(%{id: id}), do: "deployment #{id}"
 
   # `managed_root/0` and the local target both raise when unconfigured rather than
   # guessing a path, so a raise here is an ordinary outcome and has to become a failed

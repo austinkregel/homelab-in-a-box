@@ -1,6 +1,8 @@
 defmodule HomelabWeb.BackupsLive do
   use HomelabWeb, :live_view
 
+  import HomelabWeb.LocalTime
+
   alias Homelab.Accounts
   alias Homelab.Tenants
   alias Homelab.Backups
@@ -58,6 +60,10 @@ defmodule HomelabWeb.BackupsLive do
 
   def handle_info({:deployment_changed, _deployment_id}, socket) do
     {:noreply, socket |> reload_jobs() |> reload_snapshots()}
+  end
+
+  def handle_info({:backup_schedule_changed, _deployment_id}, socket) do
+    {:noreply, assign(socket, :coverage, Backups.coverage())}
   end
 
   def handle_info(:destination_changed, socket) do
@@ -173,12 +179,6 @@ defmodule HomelabWeb.BackupsLive do
   defp format_size(bytes) when bytes < 1_048_576, do: "#{Float.round(bytes / 1024, 1)} KB"
   defp format_size(bytes), do: "#{Float.round(bytes / 1_048_576, 1)} MB"
 
-  defp format_datetime(nil), do: "—"
-
-  defp format_datetime(dt) do
-    Calendar.strftime(dt, "%b %d, %Y %H:%M")
-  end
-
   @impl true
   def render(assigns) do
     assigns = assign(assigns, :in_flight, in_flight(assigns.backups, DateTime.utc_now()))
@@ -278,8 +278,32 @@ defmodule HomelabWeb.BackupsLive do
             </.link>
           </:col>
           <:col :let={row} label="Space">{row.deployment.tenant.name}</:col>
+          <:col :let={row} label="Schedule">
+            <span :if={scheduled?(row)} id={"coverage-#{row.deployment.id}-schedule"}>
+              Daily at
+              <.local_time
+                id={"coverage-#{row.deployment.id}-schedule-time"}
+                at={row.schedule.next_run_at}
+                format="time"
+              />
+            </span>
+            <span
+              :if={!scheduled?(row)}
+              id={"coverage-#{row.deployment.id}-schedule"}
+              class="hl-subtle"
+            >
+              Off
+            </span>
+          </:col>
           <:col :let={row} label="Last backup">
-            <span class={row.last_completed_at && "hl-mono"}>{last_backup_label(row)}</span>
+            <span :if={row.last_completed_at} class="hl-mono">
+              <.local_time
+                id={"coverage-#{row.deployment.id}-last"}
+                at={row.last_completed_at}
+                format="numeric"
+              />
+            </span>
+            <span :if={!row.last_completed_at}>{last_backup_label(row)}</span>
           </:col>
           <:col :let={row} label="Status">
             <.pill tone={coverage_tone(row.state)}>{coverage_label(row.state)}</.pill>
@@ -373,13 +397,25 @@ defmodule HomelabWeb.BackupsLive do
               id={"backup-error-#{backup.id}"}
               message={backup.error_message}
             />
+            <p
+              :if={backup.prune_blocked}
+              id={"backup-kept-#{backup.id}"}
+              class="mt-1 max-w-md text-xs leading-4 hl-subtle"
+            >
+              Retention can't delete this backup: {backup.prune_blocked}
+            </p>
+          </:col>
+          <:col :let={backup} label="Trigger">
+            <span id={"backup-trigger-#{backup.id}"}>{trigger_label(backup.trigger)}</span>
           </:col>
           <:col :let={backup} label="Size" num>
             <% size = format_size(backup.size_bytes) %>
             <span class={["whitespace-nowrap", size == "—" && "hl-ink-faint"]}>{size}</span>
           </:col>
           <:col :let={backup} label="Created">
-            <span class="whitespace-nowrap">{format_datetime(backup.scheduled_at)}</span>
+            <span class="whitespace-nowrap">
+              <.local_time id={"backup-created-#{backup.id}"} at={backup.scheduled_at} />
+            </span>
           </:col>
           <:action :let={backup} :if={@admin?}>
             <button
@@ -421,9 +457,15 @@ defmodule HomelabWeb.BackupsLive do
         id="restore-dialog"
         icon="hero-arrow-path"
         title={"Restore #{@confirm_restore.job.deployment.app_template.name} from this backup?"}
-        sub={"Backup from #{format_datetime(@confirm_restore.job.scheduled_at)}"}
         on_cancel="cancel_restore"
       >
+        <p id="restore-dialog-from" class="hl-subtle">
+          Backup from
+          <.local_time
+            id="restore-dialog-from-at"
+            at={@confirm_restore.job.scheduled_at}
+          />
+        </p>
         <p class="hl-muted">
           Everything in
           <span id="restore-dialog-target" class="hl-mono break-all">{@confirm_restore.target}</span>
@@ -523,9 +565,14 @@ defmodule HomelabWeb.BackupsLive do
   defp coverage_tone(:unverified), do: "error"
   defp coverage_tone(:unprotected), do: "error"
 
-  defp last_backup_label(%{last_completed_at: nil, jobs: []}), do: "Never run"
-  defp last_backup_label(%{last_completed_at: nil}), do: "No successful run"
-  defp last_backup_label(%{last_completed_at: at}), do: Calendar.strftime(at, "%Y-%m-%d %H:%M")
+  defp last_backup_label(%{jobs: []}), do: "Never run"
+  defp last_backup_label(_row), do: "No successful run"
+
+  defp scheduled?(%{schedule: %{enabled: true}}), do: true
+  defp scheduled?(_row), do: false
+
+  defp trigger_label(:scheduled), do: "Schedule"
+  defp trigger_label(:manual), do: "Back up now"
 
   defp snapshot_count({:ok, snapshots}) do
     total = length(snapshots)
