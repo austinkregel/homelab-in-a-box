@@ -204,9 +204,10 @@ defmodule Homelab.Infrastructure do
   Idempotently ensures Traefik is running. Returns `{:ok, :already_running}`
   or `{:ok, :started}` on success.
 
-  A running Traefik that could not be moved onto or off a tenant network returns
-  `sync_traefik_networks/0`'s error instead: the proxy is up, but the TCP routes on those
-  networks are not served as configured.
+  A running Traefik that could not be moved onto or off a tenant network, or a running
+  routed deployment that could not join the ingress network, returns
+  `sync_traefik_networks/0`'s error instead: the proxy is up, but those routes are not
+  served as configured.
   """
   def ensure_traefik do
     with {:ok, template} <- build_traefik_template(),
@@ -1444,13 +1445,29 @@ defmodule Homelab.Infrastructure do
   permanently on `homelab-iab-internal` (`NetworkMode` at container create), so the
   side that can actually be missing is the WORKLOAD's.
 
-  Returns what `sync_traefik_tenant_networks/0` returns.
+  A deployment left off the ingress network serves nothing on its route, so every
+  deployment and every tenant network is attempted, and `:ok` means all of them are where
+  Traefik needs them. Otherwise `{:error, {:traefik_networks_not_synced, failures}}`:
+  `sync_traefik_tenant_networks/0`'s failures, after one `{ingress_network,
+  {:deployment_not_published, deployment_id, reason}}` for each deployment that could not
+  join the ingress network.
   """
   def sync_traefik_networks do
-    Homelab.Deployments.list_published_running()
-    |> Enum.each(&Homelab.Deployments.publish_deployment/1)
+    unpublished =
+      for deployment <- Homelab.Deployments.list_published_running(),
+          {:error, reason} <- [Homelab.Deployments.publish_deployment(deployment)],
+          do: {@network, {:deployment_not_published, deployment.id, reason}}
 
-    sync_traefik_tenant_networks()
+    tenant_failures =
+      case sync_traefik_tenant_networks() do
+        :ok -> []
+        {:error, {:traefik_networks_not_synced, failures}} -> failures
+      end
+
+    case unpublished ++ tenant_failures do
+      [] -> :ok
+      failures -> {:error, {:traefik_networks_not_synced, failures}}
+    end
   end
 
   @doc """

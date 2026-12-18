@@ -16,8 +16,14 @@ defmodule Homelab.Orchestrators.DockerEngineReplaceTest do
   @moduletag :capture_log
 
   alias Homelab.Orchestrators.DockerEngine
+  alias Homelab.Repo
 
   setup :verify_on_exit!
+
+  # The replace records the restart policy of the container it sets aside.
+  setup tags do
+    Homelab.DataCase.setup_sandbox(tags)
+  end
 
   setup do
     Process.put(:docker_client, Homelab.Mocks.DockerClient)
@@ -190,8 +196,7 @@ defmodule Homelab.Orchestrators.DockerEngineReplaceTest do
     test "is put back before the deploy, so the previous container is not left behind", %{
       daemon: daemon
     } do
-      previous =
-        add_container(daemon, "myapp-previous", "exited", restart_policy: %{"Name" => "no"})
+      previous = add_set_aside(daemon, @on_failure)
 
       add_container(daemon, "myapp", "running")
       plan_next(daemon, %{health: ["healthy"]})
@@ -206,11 +211,13 @@ defmodule Homelab.Orchestrators.DockerEngineReplaceTest do
     test "gives the previous container its name back when the replace then fails", %{
       daemon: daemon
     } do
-      previous = add_container(daemon, "myapp-previous", "exited")
+      previous = add_set_aside(daemon, @on_failure)
       plan_next(daemon, %{health: ["unhealthy"]})
 
       assert {:error, {:replacement_not_proven, _new, _why}} = DockerEngine.deploy(spec())
-      assert [%{id: ^previous, name: "myapp", state: "running"}] = containers(daemon)
+
+      assert [%{id: ^previous, name: "myapp", state: "running", restart_policy: @on_failure}] =
+               containers(daemon)
     end
 
     test "leaves a container of that name alone when it belongs to another deployment", %{
@@ -229,6 +236,20 @@ defmodule Homelab.Orchestrators.DockerEngineReplaceTest do
   end
 
   # --- the in-memory daemon --------------------------------------------------
+
+  # What a replace the app stopped part way leaves: the previous container stopped under
+  # `myapp-previous` with its restart policy off, and the policy it had recorded.
+  defp add_set_aside(daemon, restart_policy) do
+    id = add_container(daemon, "myapp-previous", "exited", restart_policy: %{"Name" => "no"})
+
+    Repo.insert!(%Homelab.Docker.SetAsideContainer{
+      container_id: id,
+      name: "myapp",
+      restart_policy: restart_policy
+    })
+
+    id
+  end
 
   defp add_container(daemon, name, state, opts \\ []) do
     Agent.get_and_update(daemon, fn s ->

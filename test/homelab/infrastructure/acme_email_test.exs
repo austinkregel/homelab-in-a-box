@@ -365,6 +365,7 @@ defmodule Homelab.Infrastructure.AcmeEmailTest do
          %{
            "Id" => "old-traefik",
            "State" => %{"Running" => true},
+           "HostConfig" => %{"RestartPolicy" => %{"Name" => "unless-stopped"}},
            "Config" => %{"Cmd" => cmd, "Env" => env},
            "NetworkSettings" => %{"Networks" => %{"homelab-iab-internal" => %{}}}
          }}

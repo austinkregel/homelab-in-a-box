@@ -6,7 +6,7 @@ defmodule Homelab.Orchestrators.DockerEngineSetAsideTest do
   these tests pin each call's own guarantees against `Homelab.Test.NetnsDaemon`.
   """
 
-  use ExUnit.Case, async: false
+  use Homelab.DataCase, async: false
 
   @moduletag :capture_log
 

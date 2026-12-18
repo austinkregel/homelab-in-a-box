@@ -282,6 +282,7 @@ defmodule Homelab.Infrastructure.RegistryInfraTest do
            %{
              "Id" => "old-traefik",
              "State" => %{"Running" => true},
+             "HostConfig" => %{"RestartPolicy" => %{"Name" => "unless-stopped"}},
              "Config" => %{
                "Cmd" => ["--certificatesresolvers.letsencrypt.acme.httpchallenge=true"],
                "Env" => []
