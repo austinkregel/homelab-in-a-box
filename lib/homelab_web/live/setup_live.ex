@@ -30,7 +30,8 @@ defmodule HomelabWeb.SetupLive do
       |> assign(:oidc_discovery, nil)
       |> assign(:oidc_test_result, nil)
       |> assign(:docker_info, nil)
-      |> assign(:selected_orchestrator, Settings.get("orchestrator", "docker_engine"))
+      |> assign(:selected_orchestrator, nil)
+      |> assign(:orchestrator_unknown, nil)
       |> assign(:selected_gateway, Settings.get("gateway"))
       |> assign(:swarm_available?, false)
       |> assign(:space_form, to_form(Tenants.change_tenant(%Tenant{})))
@@ -85,6 +86,27 @@ defmodule HomelabWeb.SetupLive do
     end
   end
 
+  # Starts the step on the orchestrator in effect: the recorded one, or, with none
+  # recorded, the one the daemon runs. When the daemon cannot be asked nothing is
+  # selected, and the step says why.
+  defp preselect_orchestrator(socket) do
+    if connected?(socket) do
+      case Homelab.Config.fetch_orchestrator() do
+        {:ok, module} ->
+          socket
+          |> assign(:selected_orchestrator, module.driver_id())
+          |> assign(:orchestrator_unknown, nil)
+
+        {:error, reason} ->
+          socket
+          |> assign(:selected_orchestrator, nil)
+          |> assign(:orchestrator_unknown, reason)
+      end
+    else
+      socket
+    end
+  end
+
   @impl true
   def handle_params(params, _uri, socket) do
     step = parse_step(params)
@@ -93,7 +115,9 @@ defmodule HomelabWeb.SetupLive do
     socket =
       cond do
         step == 3 ->
-          maybe_check_docker(socket)
+          socket
+          |> maybe_check_docker()
+          |> preselect_orchestrator()
 
         step == 5 ->
           mark_setup_completed(socket)
@@ -303,10 +327,8 @@ defmodule HomelabWeb.SetupLive do
     {:noreply, assign(socket, :selected_gateway, driver_id)}
   end
 
-  # Nothing-selected arrives as nil or as "", and neither may be recorded. nil is the one the
-  # `mount/3` default does not cover: `Settings.set(key, nil)` stores `to_string(nil)`, which
-  # `SystemSetting.changeset/2` drops as an empty value, so the row lands with a NULL `value`
-  # that `Settings.get("orchestrator", "docker_engine")` then serves as a cache HIT. "" is the
+  # Nothing-selected arrives as nil or as "", and neither may be recorded. nil is what the
+  # step starts on when the daemon cannot say which orchestrator the host runs. "" is the
   # one a truthiness check does not cover, and `select_orchestrator` assigns whatever `driver`
   # the client sends. Storing either leaves `Config.orchestrator/0` matching no module and
   # quietly inferring one from the daemon -- a recorded choice that is not the one in effect.
@@ -713,6 +735,15 @@ defmodule HomelabWeb.SetupLive do
 
     <section id="setup-orchestrators">
       <.section_heading title="Container orchestrator" />
+      <.notice
+        :if={@orchestrator_unknown}
+        id="setup-orchestrator-unknown"
+        tone="error"
+        title="Could not tell which orchestrator this host runs"
+      >
+        The Docker daemon did not say whether this host is a Swarm manager. Choose the orchestrator it runs.
+        <:details>{format_docker_error(@orchestrator_unknown)}</:details>
+      </.notice>
       <.item_list>
         <.driver_choice
           :for={mod <- @orchestrators}
