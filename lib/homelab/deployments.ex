@@ -14,7 +14,7 @@ defmodule Homelab.Deployments do
   alias Homelab.Deployments.Deployment
   alias Homelab.Deployments.Netns
   alias Homelab.Deployments.SpecBuilder
-  alias Homelab.Deployments.{Access, Release, ReleaseRunner, Releases}
+  alias Homelab.Deployments.{Access, Reclaim, Release, ReleaseRunner, Releases}
   alias Homelab.Networking.Hostname
   alias Homelab.Services.ActivityLog
 
@@ -630,10 +630,13 @@ defmodule Homelab.Deployments do
   (`deployment.external_id`) onto the active orchestrator, and enqueues it. Returns
   `{:ok, release}`, recorded as kind `"reclaim"`. See `Reclaim`.
 
-  A Start's steps, with `ReleaseSteps.RemoveSwarmService` between the image pull and the
-  container: the image is on the host before the service is removed, and the container
-  is deployed only once the service's task containers are gone. The release's runner holds
-  the deployment's lease through all of it, and `supersede_or_refuse/1` refuses to hand a
+  A Start's steps, with `ReleaseSteps.RemoveSwarmService` and then
+  `ReleaseSteps.AwaitSwarmTasks` between the image pull and the container: the image is on
+  the host before the service is removed, and the container is deployed only once the
+  service's task containers are gone. It is the one release the stranded check
+  (`refuse_stranded/2`) lets through for a stranded deployment, because it removes the
+  service it is stranded on. The release's runner holds
+  the deployment's lease through all of it, and `supersede_or_refuse/2` refuses to hand a
   Reclaim release over, so no other release is planned or run for the deployment while
   its Swarm task may still be alive.
 
@@ -657,6 +660,11 @@ defmodule Homelab.Deployments do
               %{
                 stage: :prepare,
                 type: :remove_swarm_service,
+                resource_handle: %{"service_id" => service_id}
+              },
+              %{
+                stage: :prepare,
+                type: :await_swarm_tasks,
                 resource_handle: %{"service_id" => service_id}
               }
             ] ++ workload_steps() ++ ingress_steps()
@@ -932,8 +940,11 @@ defmodule Homelab.Deployments do
   defp plan_stack_with_member(%Deployment{} = donor, companions) do
     case Enum.reject(companions, &(&1.id == donor.id)) do
       [] ->
-        with :ok <- ensure_none_in_flight([donor | Netns.children(donor)]) do
-          Releases.plan_release(donor, netns_stack_steps(donor))
+        steps = netns_stack_steps(donor)
+
+        with :ok <- ensure_none_in_flight([donor | Netns.children(donor)]),
+             :ok <- refuse_stranded(donor, steps) do
+          Releases.plan_release(donor, steps)
         end
 
       others ->
@@ -964,7 +975,8 @@ defmodule Homelab.Deployments do
         workload_steps() ++
         ingress_steps()
 
-    with :ok <- ensure_none_in_flight([app | all_companions]) do
+    with :ok <- ensure_none_in_flight([app | all_companions]),
+         :ok <- refuse_stranded(app, steps) do
       Releases.plan_release(app, steps)
     end
   end
@@ -1269,7 +1281,7 @@ defmodule Homelab.Deployments do
     #
     # The rows are left as they are, naming the containers still running. See
     # `reconverge_release/1`.
-    with :ok <- supersede_or_refuse(donor.id),
+    with :ok <- supersede_or_refuse(donor, steps),
          {:ok, release} <- Releases.plan_release(donor, steps, Keyword.take(opts, [:plan])) do
       ReleaseRunner.enqueue_or_log(release)
       {:ok, release}
@@ -1457,7 +1469,7 @@ defmodule Homelab.Deployments do
   # fails, a spec that will not build) leaves it running. The row has to keep naming
   # it, or the deployment reads as failed with no container while it serves.
   defp plan_and_enqueue(%Deployment{} = deployment, steps, kind) do
-    with :ok <- supersede_or_refuse(deployment.id),
+    with :ok <- supersede_or_refuse(deployment, steps),
          {:ok, release} <- Releases.plan_release(deployment, steps, plan: %{"kind" => kind}) do
       ReleaseRunner.enqueue_or_log(release)
       {:ok, release}
@@ -1488,22 +1500,68 @@ defmodule Homelab.Deployments do
   #     fresh container would then be pointed at. `abandon_release/2` makes the same
   #     argument about not acting on a plan you have stopped believing.
   #
-  #   * A RECLAIM (`reclaim_release/1`). Until its `:remove_swarm_service` step has run,
-  #     the deployment's Swarm task is alive, and a release that took over would deploy a
+  #   * A RECLAIM (`reclaim_release/1`). Until its `:await_swarm_tasks` step has run,
+  #     the deployment's Swarm task may be alive, and a release that took over would deploy a
   #     second container onto the same named volumes beside it, or never remove the
   #     service at all.
   #
   # A release that is `:rolling_back` refuses too: it has to be left alone to finish
   # undoing itself, and `supersede_release/1` does not move it (`Releases.supersedable?/1`).
-  defp supersede_or_refuse(anchor_id) do
+  #
+  # The stranded check (`refuse_stranded/2`) runs after those refusals and before the
+  # hand-over, so a plan it refuses supersedes nothing.
+  defp supersede_or_refuse(%Deployment{id: anchor_id} = anchor, steps) do
     case Releases.active_release_driving(anchor_id) do
       nil ->
-        :ok
+        refuse_stranded(anchor, steps)
 
       release ->
-        with :ok <- handover_refusal(release, anchor_id), do: hand_over(release, anchor_id)
+        with :ok <- handover_refusal(release, anchor_id),
+             :ok <- refuse_stranded(anchor, steps),
+             do: hand_over(release, anchor_id)
     end
   end
+
+  # Refuses a plan that would deploy a deployment stranded on Swarm (`Reclaim.stranded_among/1`):
+  # its container would run beside the Swarm task on the same named volumes, because
+  # nothing in an Engine release removes a Swarm service. Every planner in this module
+  # asks this before it plans, once nothing in flight refuses it: a config save and a Start
+  # (`plan_and_enqueue/3`), a stack (`redeploy_netns_stack/2`, `plan_stack_with_member/2`)
+  # and a deploy with companions (`plan_companion_release/2`), which `redeploy/1` replays.
+  #
+  # The deployments a plan deploys are its anchor and every deployment its steps name. One
+  # whose Swarm service the plan itself removes (a Reclaim's `:remove_swarm_service`) is
+  # the exception: that plan is the way off Swarm.
+  #
+  # `{:error, {:stranded_on_swarm, deployment_id, service_id}}` for the first stranded one;
+  # `{:error, {:swarm_check_failed, reason}}` when the daemon could not answer.
+  defp refuse_stranded(%Deployment{} = anchor, steps) do
+    removed =
+      for %{type: :remove_swarm_service, resource_handle: %{"service_id" => id}} <- steps,
+          do: id
+
+    ids = Enum.uniq([anchor.id | Enum.flat_map(steps, &step_deployment_ids/1)])
+
+    deployed =
+      from(d in Deployment, where: d.id in ^ids and not is_nil(d.external_id))
+      |> Repo.all()
+      |> Enum.reject(&(&1.external_id in removed))
+
+    case Reclaim.stranded_among(deployed) do
+      {:ok, []} ->
+        :ok
+
+      {:ok, [%{deployment: deployment, service_id: service_id} | _]} ->
+        {:error, {:stranded_on_swarm, deployment.id, service_id}}
+
+      {:error, reason} ->
+        {:error, {:swarm_check_failed, reason}}
+    end
+  end
+
+  defp step_deployment_ids(%{resource_handle: %{"deployment_id" => id}}), do: [id]
+  defp step_deployment_ids(%{resource_handle: %{"deployment_ids" => ids}}), do: ids
+  defp step_deployment_ids(_step), do: []
 
   # Same anchor: refused for an adoption or a reclaim, or for a release that can no
   # longer be superseded.

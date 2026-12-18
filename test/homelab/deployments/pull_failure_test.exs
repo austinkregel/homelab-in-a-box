@@ -55,6 +55,10 @@ defmodule Homelab.Deployments.PullFailureTest do
       "/containers/" <> _, _opts ->
         {:error, {:not_found, "no such container"}}
 
+      # A plain Engine, not part of a swarm.
+      "/services", _opts ->
+        {:error, {:http_error, 503, %{"message" => "This node is not a swarm manager."}}}
+
       _path, _opts ->
         {:ok, %{}}
     end)

@@ -1327,7 +1327,7 @@ defmodule HomelabWeb.SettingsLive do
     # Deployments left behind by an orchestrator switch. Distinct from discovery: these are
     # already managed, their data is already plane-owned, and there is nothing to migrate
     # but the workload itself. See `Homelab.Deployments.Reclaim`.
-    |> assign(:stranded, Reclaim.stranded())
+    |> assign_stranded(Reclaim.stranded())
     # Adopted deployments that never finished — :pending with no external_id. READ-ONLY:
     # they are the residue of failed imports (including the ones the inert space selector
     # left in the wrong space), and the platform cannot tell damage from a deliberate
@@ -1375,6 +1375,14 @@ defmodule HomelabWeb.SettingsLive do
   end
 
   defp load_section(socket, _), do: socket
+
+  # A daemon that could not say which deployments are stranded is shown as that, never as
+  # an empty list.
+  defp assign_stranded(socket, {:ok, stranded}),
+    do: assign(socket, stranded: stranded, stranded_error: nil)
+
+  defp assign_stranded(socket, {:error, reason}),
+    do: assign(socket, stranded: [], stranded_error: inspect(reason))
 
   # The driver a configured module names, or nil when none is configured or the module
   # does not declare one.
@@ -1682,6 +1690,7 @@ defmodule HomelabWeb.SettingsLive do
     ~H"""
     <ImportSection.section
       stranded={@stranded}
+      stranded_error={@stranded_error}
       incomplete_imports={@incomplete_imports}
       adoption_root={@adoption_root}
       managed_root={@managed_root}

@@ -31,6 +31,10 @@ defmodule Homelab.Deployments.ReleaseStep do
     # its image is pulled and before its container is deployed. See
     # `ReleaseSteps.RemoveSwarmService`.
     :remove_swarm_service,
+    # A Reclaim's, right after `:remove_swarm_service`: waits for the removed service's
+    # task containers to go before the container step runs. See
+    # `ReleaseSteps.AwaitSwarmTasks`.
+    :await_swarm_tasks,
     :dependency_container,
     :await_health,
     # Applies the credentials the app was configured with to the datastore that has to

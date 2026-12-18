@@ -146,7 +146,7 @@ defmodule Homelab.Deployments.ReclaimReleaseTest do
 
     row = Deployments.get_deployment!(ctx.deployment.id)
     assert row.external_id == "engine-new"
-    assert Reclaim.stranded() == []
+    assert Reclaim.stranded() == {:ok, []}
   end
 
   test "a pull that fails removes nothing and leaves the deployment reclaimable", ctx do
@@ -161,7 +161,7 @@ defmodule Homelab.Deployments.ReclaimReleaseTest do
 
     row = Deployments.get_deployment!(ctx.deployment.id)
     assert {row.external_id, row.status} == {@service_id, :failed}
-    assert [%{service_id: @service_id}] = Reclaim.stranded()
+    assert {:ok, [%{service_id: @service_id}]} = Reclaim.stranded()
 
     # The registry is back: the same deployment is reclaimed.
     stub(Homelab.Mocks.Orchestrator, :pull, fn spec -> {:ok, "sha256:" <> spec.image} end)
@@ -244,7 +244,7 @@ defmodule Homelab.Deployments.ReclaimReleaseTest do
 
     # Still naming the service, so it is still offered as stranded rather than lost.
     assert Deployments.get_deployment!(ctx.deployment.id).external_id == @service_id
-    assert [%{service_id: @service_id}] = Reclaim.stranded()
+    assert {:ok, [%{service_id: @service_id}]} = Reclaim.stranded()
   end
 
   test "a task that never stops is not raced", ctx do
@@ -260,11 +260,17 @@ defmodule Homelab.Deployments.ReclaimReleaseTest do
     assert {:ok, release} = reclaim_and_run(ctx.deployment)
 
     assert [{:pulled, _}, {:service_removed, @service_id}] = events()
-    assert Releases.get_release(release.id).status == :rolled_back
+
+    # The service is gone and nothing restores it, so this is not a clean rollback.
+    assert Releases.get_release(release.id).status == :rollback_failed
+
+    wait = step(release, :await_swarm_tasks)
+    assert wait.status == :failed
+    assert wait.reason_message =~ "tasks_still_running"
 
     removal = step(release, :remove_swarm_service)
-    assert removal.status == :failed
-    assert removal.reason_message =~ "tasks_still_running"
+    assert removal.status == :compensation_failed
+    assert removal.reason_message =~ "swarm_service_not_restored"
   end
 
   test "a second Reclaim while one is in flight is refused before anything is removed",
