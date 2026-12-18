@@ -241,8 +241,9 @@ defmodule Homelab.Services.ReconcilerTest do
       record_orchestrator_io(self())
       template = insert(:app_template, health_check: %{"path" => "/health"})
 
-      dep =
-        insert(:deployment, app_template: template, status: :deploying, external_id: "c1")
+      # Into :deploying the way a deploy puts it there, so the row records where it came from.
+      dep = insert(:deployment, app_template: template, status: :pending, external_id: "c1")
+      {:ok, _} = Deployments.transition_status(dep, :deploying, [:pending])
 
       # Present but not ready, so convergence leaves it :deploying for the sweep.
       Homelab.Mocks.Orchestrator
@@ -275,8 +276,9 @@ defmodule Homelab.Services.ReconcilerTest do
       record_orchestrator_io(self())
       template = insert(:app_template, health_check: %{"path" => "/health"})
 
-      dep =
-        insert(:deployment, app_template: template, status: :deploying, external_id: "c1")
+      # Into :deploying the way a deploy puts it there, so only the lease keeps it alive.
+      dep = insert(:deployment, app_template: template, status: :pending, external_id: "c1")
+      {:ok, _} = Deployments.transition_status(dep, :deploying, [:pending])
 
       {:ok, release} = Releases.plan_release(dep, [%{type: :app_container}])
       {:ok, _} = Releases.acquire_lease(release, "release-owner", 120)

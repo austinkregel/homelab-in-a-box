@@ -94,6 +94,29 @@ defmodule Homelab.Services.ReconcilerStateAgeTest do
     end
   end
 
+  describe "a :deploying row with no record of where it came from" do
+    # What a row that was :deploying when `status_changed_from` was added looks like.
+    test "is never failed by the deploy timeout" do
+      template = insert(:app_template, health_check: %{"path" => "/health"})
+
+      dep =
+        insert(:deployment, app_template: template, status: :deploying, external_id: "c1")
+
+      assert is_nil(Deployments.get_deployment!(dep.id).status_changed_from)
+
+      stub(Homelab.Mocks.Orchestrator, :list_services, fn ->
+        {:ok, [svc("c1", %{state: :running, health: :starting})]}
+      end)
+
+      start_supervised!({Reconciler, interval: :manual})
+
+      # Ten minutes not ready.
+      for _ <- 1..30, do: tick!(dep.id)
+
+      assert Deployments.get_deployment!(dep.id).status == :deploying
+    end
+  end
+
   describe "a running app that stops reporting healthy" do
     test "is demoted, never failed by the deploy timeout, and running again once healthy" do
       template = insert(:app_template, health_check: %{"path" => "/health"})

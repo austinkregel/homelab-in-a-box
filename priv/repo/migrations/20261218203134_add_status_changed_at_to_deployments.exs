@@ -9,7 +9,8 @@ defmodule Homelab.Repo.Migrations.AddStatusChangedAtToDeployments do
   # An existing row's entry time was never recorded. `updated_at` is the latest write to
   # the row, so it is no earlier than the entry time: backfilled from it, a row can only
   # look younger than it is, never older, and no sweep fires early on its account. The
-  # status it came from was never recorded either, and stays NULL.
+  # status it came from was never recorded either, and stays NULL; the deploy timeout
+  # leaves a NULL row alone.
   def up do
     alter table(:deployments) do
       add :status_changed_at, :utc_datetime
