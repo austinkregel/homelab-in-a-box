@@ -51,8 +51,10 @@ defmodule HomelabWeb.Layouts do
 
     ~H"""
     <div class="hl-frame h-screen overflow-hidden">
-      <aside id="app-sidebar" class="hl-rail flex flex-col gap-0.5 p-3 overflow-y-auto">
-        <div id="sidebar-top" class="flex flex-col gap-0.5">
+      <%!-- Only the top scrolls. The notification panel in the foot is wider than the sidebar,
+      and any overflow but visible on one of its ancestors here would clip it. --%>
+      <aside id="app-sidebar" class="hl-rail flex flex-col gap-0.5 p-3">
+        <div id="sidebar-top" class="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto">
           <a href="/" class="hl-row flex-nowrap gap-3 px-1 pt-1 pb-3">
             <.logo_mark size={32} />
             <div>
@@ -153,7 +155,7 @@ defmodule HomelabWeb.Layouts do
 
         <div
           id="sidebar-bottom"
-          class="mt-auto flex flex-col gap-0.5 border-t border-[color:var(--line)] pt-2"
+          class="flex flex-none flex-col gap-0.5 border-t border-[color:var(--line)] pt-2"
         >
           <.sidebar_link
             path={~p"/activity"}
