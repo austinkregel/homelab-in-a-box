@@ -231,7 +231,7 @@ defmodule HomelabWeb.DeploymentLiveTest do
       app = insert(:deployment, tenant: tenant, app_template: template, status: :failed)
       companion = insert(:deployment, tenant: tenant, status: :pending)
 
-      {:ok, _release} =
+      {:ok, release} =
         Releases.plan_release(app, [
           %{type: :dependency_container, resource_handle: %{"deployment_id" => companion.id}},
           %{type: :app_container}
@@ -241,7 +241,11 @@ defmodule HomelabWeb.DeploymentLiveTest do
       html = render_click(view, "switch_tab", %{"tab" => "releases"})
 
       # The companion has no release of its own, but the app's release is shown.
-      assert html =~ "part of another release"
+      assert has_element?(
+               view,
+               "#release-#{release.id}-row a[href='/deployments/#{app.id}?tab=releases']"
+             )
+
       assert html =~ "Dependency container started"
     end
 

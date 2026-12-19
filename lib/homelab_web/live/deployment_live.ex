@@ -168,16 +168,6 @@ defmodule HomelabWeb.DeploymentLive do
           Homelab.Deployments.Releases.topic(deployment.id)
         )
 
-        # Companions have no release of their own — their state lives on the app's
-        # release. Subscribe to that app's topic too so this page updates live.
-        if socket.assigns.driving_release &&
-             socket.assigns.driving_release.deployment_id != deployment.id do
-          Phoenix.PubSub.subscribe(
-            Homelab.PubSub,
-            Homelab.Deployments.Releases.topic(socket.assigns.driving_release.deployment_id)
-          )
-        end
-
         Phoenix.PubSub.subscribe(
           Homelab.PubSub,
           Homelab.Services.DockerEventListener.topic()
@@ -256,21 +246,16 @@ defmodule HomelabWeb.DeploymentLive do
 
   defp parse_schedule_time(_value), do: {:error, "Choose the time of day the backup runs."}
 
-  # Loads the release history where this deployment is the app, plus the single
-  # "driving" release that governs its lifecycle (the app's release even when
-  # this deployment is only a companion in it).
+  # The releases that deployed this deployment, its own and those of another app, newest
+  # first. The newest governs its lifecycle: it is the "driving" release.
   defp assign_releases(socket) do
-    id = socket.assigns.deployment.id
-    releases = Homelab.Deployments.Releases.list_releases_for_deployment(id)
-    driving = Homelab.Deployments.Releases.driving_release(id)
+    releases =
+      Homelab.Deployments.Releases.list_releases_for_deployment(socket.assigns.deployment.id)
 
     socket
     |> assign(:releases, releases)
-    |> assign(:driving_release, driving)
-    |> assign(
-      :step_subjects,
-      Homelab.Deployments.step_subjects(Enum.reject([driving | releases], &is_nil/1))
-    )
+    |> assign(:driving_release, List.first(releases))
+    |> assign(:step_subjects, Homelab.Deployments.step_subjects(releases))
   end
 
   @impl true
@@ -311,9 +296,8 @@ defmodule HomelabWeb.DeploymentLive do
       do: {:noreply, socket}
 
   def handle_info({:release_updated, _release_deployment_id}, socket) do
-    # We only subscribe to topics for this deployment and its driving release, so
-    # any release update we receive is relevant — refresh the deployment row, the
-    # release history, and the driving release together.
+    # This deployment's topic carries every release that deploys it, so any update is
+    # relevant: refresh the deployment row and its releases together.
     deployment = Deployments.get_deployment!(socket.assigns.deployment.id)
 
     {:noreply,
@@ -1273,8 +1257,8 @@ defmodule HomelabWeb.DeploymentLive do
         <ReleasesTab.tab
           :if={@active_tab == "releases"}
           admin?={@admin?}
+          deployment={@deployment}
           releases={@releases}
-          driving_release={@driving_release}
           step_subjects={@step_subjects}
         />
       </div>

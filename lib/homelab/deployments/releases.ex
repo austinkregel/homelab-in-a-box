@@ -21,11 +21,21 @@ defmodule Homelab.Deployments.Releases do
   @doc "Per-deployment releases topic; the deployment detail view subscribes here."
   def topic(deployment_id), do: "releases:deployment:#{deployment_id}"
 
-  defp broadcast_release_updated(deployment_id) do
-    msg = {:release_updated, deployment_id}
+  # Sent on the topic of every deployment the release deploys, so each one's page follows
+  # it. The message names the deployment the release is anchored on.
+  defp broadcast_release_updated(%Release{} = release) do
+    msg = {:release_updated, release.deployment_id}
     Phoenix.PubSub.broadcast(Homelab.PubSub, topic(), msg)
-    Phoenix.PubSub.broadcast(Homelab.PubSub, topic(deployment_id), msg)
+
+    for id <- deployment_ids(release),
+        do: Phoenix.PubSub.broadcast(Homelab.PubSub, topic(id), msg)
+
     :ok
+  end
+
+  defp deployment_ids(%Release{deployment_id: anchor_id, steps: steps}) do
+    named = Enum.flat_map(steps, &handle_id((&1.resource_handle || %{})["deployment_id"]))
+    Enum.uniq([anchor_id | named])
   end
 
   # --- Planning -------------------------------------------------------------
@@ -69,14 +79,29 @@ defmodule Homelab.Deployments.Releases do
   def get_release!(id), do: Release |> Repo.get!(id) |> Repo.preload(:steps)
   def get_release(id), do: Release |> Repo.get(id) |> preload_steps()
 
-  @doc "The most recent releases for a deployment (newest first), steps preloaded."
+  @doc """
+  The most recent releases that deployed a deployment (newest first), steps preloaded:
+  its own, and those of another deployment that deployed it along the way. The second
+  kind is how a container in a shared network, or a datastore behind an app, is deployed.
+  """
   def list_releases_for_deployment(deployment_id, limit \\ 5) do
     Release
-    |> where([r], r.deployment_id == ^deployment_id)
+    |> where(^deploys(deployment_id))
     |> order_by([r], desc: r.inserted_at, desc: r.id)
     |> limit(^limit)
     |> Repo.all()
-    |> Enum.map(&preload_steps/1)
+    |> Repo.preload(:steps)
+  end
+
+  # Whether a release deploys `deployment_id`: it is anchored on it, or one of its steps
+  # names it in `resource_handle["deployment_id"]`.
+  defp deploys(deployment_id) do
+    naming_steps =
+      from s in ReleaseStep,
+        where: fragment("?->>'deployment_id' = ?", s.resource_handle, ^to_string(deployment_id)),
+        select: s.release_id
+
+    dynamic([r], r.deployment_id == ^deployment_id or r.id in subquery(naming_steps))
   end
 
   @doc """
@@ -88,21 +113,8 @@ defmodule Homelab.Deployments.Releases do
   their own; their provisioning lives on the app's release. This resolves that
   release from either end so every deployment can surface its real state.
   """
-  def driving_release(deployment_id) do
-    id_str = to_string(deployment_id)
-
-    Release
-    |> join(:left, [r], s in assoc(r, :steps))
-    |> where(
-      [r, s],
-      r.deployment_id == ^deployment_id or
-        fragment("?->>'deployment_id' = ?", s.resource_handle, ^id_str)
-    )
-    |> order_by([r], desc: r.inserted_at, desc: r.id)
-    |> limit(1)
-    |> Repo.one()
-    |> preload_steps()
-  end
+  def driving_release(deployment_id),
+    do: deployment_id |> list_releases_for_deployment(1) |> List.first()
 
   @doc "The single active (non-terminal) release for a deployment, if any."
   def get_active_release(deployment_id) do
@@ -128,16 +140,9 @@ defmodule Homelab.Deployments.Releases do
   whatever its status; this one is a guard and returns only an in-flight one.
   """
   def active_release_driving(deployment_id) do
-    id_str = to_string(deployment_id)
-
     Release
-    |> join(:left, [r], s in assoc(r, :steps))
     |> where([r], r.status in ^Release.active_statuses())
-    |> where(
-      [r, s],
-      r.deployment_id == ^deployment_id or
-        fragment("?->>'deployment_id' = ?", s.resource_handle, ^id_str)
-    )
+    |> where(^deploys(deployment_id))
     |> order_by([r], desc: r.inserted_at, desc: r.id)
     |> limit(1)
     |> Repo.one()
@@ -268,7 +273,7 @@ defmodule Homelab.Deployments.Releases do
     release = get_release!(id)
 
     if count == 1 do
-      broadcast_release_updated(release.deployment_id)
+      broadcast_release_updated(release)
       emit_finished(release)
       {:ok, release}
     else
@@ -542,13 +547,7 @@ defmodule Homelab.Deployments.Releases do
     step = Repo.get!(ReleaseStep, id)
 
     if count == 1 do
-      deployment_id =
-        Release
-        |> where([r], r.id == ^step.release_id)
-        |> select([r], r.deployment_id)
-        |> Repo.one()
-
-      broadcast_release_updated(deployment_id)
+      broadcast_release_updated(get_release!(step.release_id))
       {:ok, step}
     else
       {:noop, step}
@@ -665,8 +664,8 @@ defmodule Homelab.Deployments.Releases do
   end
 
   defp broadcast_step_changed(%ReleaseStep{release_id: release_id}) do
-    case Repo.get(Release, release_id) do
-      %Release{deployment_id: deployment_id} -> broadcast_release_updated(deployment_id)
+    case get_release(release_id) do
+      %Release{} = release -> broadcast_release_updated(release)
       nil -> :ok
     end
   end

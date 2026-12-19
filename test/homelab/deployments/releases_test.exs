@@ -316,6 +316,34 @@ defmodule Homelab.Deployments.ReleasesTest do
 
       assert length(Releases.list_releases_for_deployment(deployment.id, 1)) == 1
     end
+
+    test "includes each release another deployment ran that deployed this one, once" do
+      tenant = insert(:tenant)
+      donor = insert(:deployment, tenant: tenant)
+      child = insert(:deployment, tenant: tenant)
+      bystander = insert(:deployment, tenant: tenant)
+
+      own = plan(child)
+      {:ok, _} = Releases.transition_release(own, :running, [:planning])
+      {:ok, unrelated} = Releases.plan_release(bystander, [%{type: :app_container}])
+
+      {:ok, stack} =
+        Releases.plan_release(donor, [
+          %{type: :app_container},
+          %{type: :netns_child_container, resource_handle: %{"deployment_id" => child.id}},
+          %{type: :await_health, resource_handle: %{"deployment_id" => child.id}}
+        ])
+
+      ids = fn id, limit ->
+        id |> Releases.list_releases_for_deployment(limit) |> Enum.map(& &1.id)
+      end
+
+      assert ids.(child.id, 5) == [stack.id, own.id]
+      assert ids.(child.id, 2) == [stack.id, own.id]
+      assert ids.(donor.id, 5) == [stack.id]
+      assert ids.(bystander.id, 5) == [unrelated.id]
+      assert Releases.driving_release(child.id).id == stack.id
+    end
   end
 
   describe "PubSub broadcasts" do
@@ -338,6 +366,37 @@ defmodule Homelab.Deployments.ReleasesTest do
       {:ok, _} = Releases.transition_step(step, :completed, [:pending])
       assert_receive {:release_updated, deployment_id}
       assert deployment_id == deployment.id
+    end
+
+    test "every deployment a release deploys hears its changes, and no other does" do
+      tenant = insert(:tenant)
+      donor = insert(:deployment, tenant: tenant)
+      child = insert(:deployment, tenant: tenant)
+      bystander = insert(:deployment, tenant: tenant)
+
+      {:ok, release} =
+        Releases.plan_release(donor, [
+          %{type: :app_container},
+          %{type: :netns_child_container, resource_handle: %{"deployment_id" => child.id}},
+          %{type: :await_health, resource_handle: %{"deployment_id" => child.id}}
+        ])
+
+      [first | _] = release.steps
+      donor_id = donor.id
+
+      for id <- [child.id, bystander.id],
+          do: Phoenix.PubSub.subscribe(Homelab.PubSub, Releases.topic(id))
+
+      {:ok, _} = Releases.transition_release(release, :provisioning, [:planning])
+      assert_received {:release_updated, ^donor_id}
+
+      {:ok, _} = Releases.transition_step(first, :running, [:pending])
+      assert_received {:release_updated, ^donor_id}
+
+      :ok = Releases.record_step_note(first, "waiting")
+      assert_received {:release_updated, ^donor_id}
+
+      refute_received {:release_updated, _}
     end
 
     test "a no-op transition does not broadcast" do

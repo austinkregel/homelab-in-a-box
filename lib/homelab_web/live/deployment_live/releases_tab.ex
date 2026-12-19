@@ -1,8 +1,8 @@
 defmodule HomelabWeb.DeploymentLive.ReleasesTab do
   @moduledoc """
   The Releases tab of a deployment: the latest release with its steps grouped by stage,
-  the releases before it, and the re-run control. A companion with no release of its own
-  shows the app release that provisions it.
+  the releases before it, and the re-run control. The releases are every one that deployed
+  it; one that another app ran names that app and links to its Releases tab.
   """
   use HomelabWeb, :html
 
@@ -12,22 +12,15 @@ defmodule HomelabWeb.DeploymentLive.ReleasesTab do
   alias Homelab.Deployments.ReleaseStep
 
   attr :admin?, :boolean, required: true, doc: "whether the viewer may re-run the deploy"
-  attr :releases, :list, required: true
-  attr :driving_release, :any, required: true
+  attr :deployment, :map, required: true, doc: "the deployment the page is about"
+  attr :releases, :list, required: true, doc: "the releases that deployed it, newest first"
   attr :step_subjects, :map, required: true
 
   def tab(assigns) do
-    {current, history} =
-      case assigns.releases do
-        [latest | earlier] -> {latest, earlier}
-        [] -> {assigns.driving_release, []}
-      end
-
     assigns =
       assign(assigns,
-        current: current,
-        history: history,
-        companion?: assigns.releases == [] && assigns.driving_release != nil
+        current: List.first(assigns.releases),
+        history: Enum.drop(assigns.releases, 1)
       )
 
     ~H"""
@@ -37,24 +30,22 @@ defmodule HomelabWeb.DeploymentLive.ReleasesTab do
         <:actions :if={@admin?}>
           <.redeploy_button
             id="releases-redeploy"
-            release={@driving_release}
+            release={@current}
             size="h-9 px-4 text-sm"
             subjects={@step_subjects}
           />
         </:actions>
       </.page_header>
 
-      <section :if={@current && !@companion?} id="releases-current">
+      <section :if={@current} id="releases-current">
         <.section_heading title={current_heading(@current)} />
         <.item_list>
-          <.release_entry release={@current} subjects={@step_subjects} expanded />
-        </.item_list>
-      </section>
-
-      <section :if={@companion?} id="releases-driving">
-        <.section_heading title="Provisioned as part of another release" />
-        <.item_list>
-          <.release_entry release={@current} subjects={@step_subjects} expanded />
+          <.release_entry
+            release={@current}
+            run_by={run_by(@current, @deployment, @step_subjects)}
+            subjects={@step_subjects}
+            expanded
+          />
         </.item_list>
       </section>
 
@@ -64,6 +55,7 @@ defmodule HomelabWeb.DeploymentLive.ReleasesTab do
           <.release_entry
             :for={release <- @history}
             release={release}
+            run_by={run_by(release, @deployment, @step_subjects)}
             subjects={@step_subjects}
             expanded={false}
           />
@@ -98,9 +90,14 @@ defmodule HomelabWeb.DeploymentLive.ReleasesTab do
 
   defp format_time(datetime), do: Calendar.strftime(datetime, "%b %-d, %H:%M")
 
+  # The other deployment whose release this is, or nil when it is the page's own.
+  defp run_by(%Release{deployment_id: id}, %{id: id}, _subjects), do: nil
+  defp run_by(%Release{deployment_id: id}, _deployment, subjects), do: Map.fetch!(subjects, id)
+
   # One release: its row, then its steps. The steps of the release the page is about are
   # open; earlier releases open theirs from the row's menu.
   attr :release, :map, required: true
+  attr :run_by, :any, required: true, doc: "the other deployment that ran it, or nil"
   attr :subjects, :map, required: true
   attr :expanded, :boolean, required: true
 
@@ -118,7 +115,19 @@ defmodule HomelabWeb.DeploymentLive.ReleasesTab do
         ident={"##{@release.id}"}
       >
         <:title>{release_kind(@release)}</:title>
-        <:sub>{release_sub(@release)}</:sub>
+        <:sub>
+          <span :if={@run_by}>
+            Run by
+            <.link
+              navigate={~p"/deployments/#{@run_by.id}?tab=releases"}
+              class="font-medium text-[color:var(--primary-text)]"
+            >
+              {@run_by.app_template.name}
+            </.link>
+            ·
+          </span>
+          {release_sub(@release)}
+        </:sub>
         <:meta>{format_time(@release.inserted_at)}</:meta>
         <:actions>
           <.overflow_menu

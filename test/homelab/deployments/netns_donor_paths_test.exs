@@ -172,6 +172,27 @@ defmodule Homelab.Deployments.NetnsDonorPathsTest do
     stack
   end
 
+  describe "a finished stack release" do
+    setup :up_stack
+
+    test "is each member's release, and each health check still names its member", ctx do
+      members = [ctx.donor.id | Enum.map(ctx.children, & &1.id)]
+      release = Releases.driving_release(ctx.donor.id)
+
+      for id <- members do
+        assert Enum.map(Releases.list_releases_for_deployment(id), & &1.id) == [release.id]
+      end
+
+      checked =
+        for %{type: :await_health} = step <- release.steps do
+          assert step.status == :completed
+          step.resource_handle["deployment_id"]
+        end
+
+      assert Enum.sort(checked) == Enum.sort(members)
+    end
+  end
+
   describe "starting a donor that has containers in its namespace" do
     setup :up_stack
 

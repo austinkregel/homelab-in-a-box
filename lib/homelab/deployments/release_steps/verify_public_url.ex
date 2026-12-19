@@ -76,11 +76,13 @@ defmodule Homelab.Deployments.ReleaseSteps.VerifyPublicUrl do
       nil ->
         # Planned only for deployments that hold a name, so this is a race (the domain
         # was cleared between plan and run), not a misplan. Nothing to verify.
-        {:ok, %{"verified" => false, "reason" => "no domain"}}
+        {:ok, %{"verified" => false, "reason" => "no domain", "deployment_id" => deployment_id}}
 
       domain ->
         deadline = System.monotonic_time(:millisecond) + step_timeout_ms(step)
-        poll(domain, deadline, step_interval_ms(step))
+
+        with {:ok, result} <- poll(domain, deadline, step_interval_ms(step)),
+             do: {:ok, Map.put(result, "deployment_id", deployment_id)}
     end
   end
 

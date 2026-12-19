@@ -407,7 +407,6 @@ defmodule HomelabWeb.DeploymentTabsTest do
       end
 
       refute has_element?(view, "#releases-empty")
-      refute has_element?(view, "#releases-driving")
     end
 
     test "says so when there are no releases", %{conn: conn, deployment: dep} do
@@ -433,7 +432,7 @@ defmodule HomelabWeb.DeploymentTabsTest do
 
       view = open(conn, companion, "releases")
 
-      assert has_element?(view, "#releases-driving #release-#{release.id}")
+      assert has_element?(view, "#releases-current #release-#{release.id}")
       refute has_element?(view, "#releases-empty")
     end
   end
