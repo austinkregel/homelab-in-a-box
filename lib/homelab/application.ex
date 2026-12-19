@@ -37,6 +37,13 @@ defmodule Homelab.Application do
       # Needs the settings the runner just migrated and cached; stops the app before
       # anything below can route under a base domain that does not exist.
       Homelab.BaseDomainCheck,
+      # The stack HIAB exports to is in the database; what records metrics for the export
+      # can start only once it is known whether there is one.
+      Homelab.Observability.StackExport,
+      %{
+        id: Homelab.Observability.MetricsBridge,
+        start: {HomelabWeb.Telemetry, :start_otlp_bridge, []}
+      },
       # Oban starts after migrations so its job table exists.
       {Oban, Application.fetch_env!(:homelab, Oban)},
       %{
@@ -69,6 +76,11 @@ defmodule Homelab.Application do
         Homelab.Services.MetricsCollector,
         Homelab.Services.RegistrarSyncer,
         Homelab.Services.WorkbenchJanitor,
+        %{
+          id: Homelab.Observability.StackConfig,
+          start: {Task, :start_link, [Homelab.Observability.StackExport, :refresh_config, []]},
+          restart: :temporary
+        },
         # Last, so its first check finds the services above already started.
         Homelab.Services.SystemStatusMonitor
       ]

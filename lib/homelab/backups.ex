@@ -101,6 +101,25 @@ defmodule Homelab.Backups do
     end
   end
 
+  @doc """
+  Leaves the mounts at `paths` out of the backups of a deployment being created, for an
+  app HIAB sets up itself. Nothing is announced: it is part of creating the deployment.
+  """
+  def leave_out(%Deployment{} = deployment, paths) do
+    for path <- paths do
+      {:ok, mount} = find_mount(deployment, path)
+
+      Repo.insert!(%Mount{
+        deployment_id: deployment.id,
+        container_path: path,
+        source: mount.source,
+        left_out: true
+      })
+    end
+
+    :ok
+  end
+
   # What HIAB saw behind another source at this path says nothing about this one.
   defp on_new_choice(source, left_out?) do
     from m in Mount,
