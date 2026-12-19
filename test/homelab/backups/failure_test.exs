@@ -47,6 +47,7 @@ defmodule Homelab.Backups.FailureTest do
       unexplained = Failure.describe({:something_new, 1}).summary
 
       for {reason, named} <- [
+            {{:backup_root_not_mounted, "/backups"}, ["/backups"]},
             {:no_mounts, []},
             {{:nothing_to_back_up, ["/media", "/tmp"]}, ["/media, /tmp"]},
             {{:mounts_unreadable, :odd}, []},

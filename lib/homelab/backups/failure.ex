@@ -81,6 +81,15 @@ defmodule Homelab.Backups.Failure do
     }
   end
 
+  defp classify({:backup_root_not_mounted, root}) do
+    %{
+      summary:
+        "The backup root #{root} is not mounted into HIAB's container, so backups written " <>
+          "there would be deleted with it.",
+      fix: "Mount a folder of the host's there, or choose one that is mounted."
+    }
+  end
+
   defp classify({:unknown_target_kind, kind}) do
     %{
       summary: "#{inspect(kind)} is not a destination this instance knows how to write to.",

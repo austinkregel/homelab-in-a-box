@@ -837,7 +837,7 @@ defmodule Homelab.Backups do
   # Reasons travel as terms rather than strings so `Failure` can recognise them; an
   # `inspect` at this boundary would leave it matching on prose.
   defp attempt_backup(deployment, key) do
-    with {:ok, target, config} <- TargetConfig.resolve(),
+    with {:ok, target, config} <- TargetConfig.resolve_for_writing(),
          {:ok, manifest} <-
            held(deployment, :backup, &archive(&1, deployment, target, config, key)) do
       {:ok, manifest, target.kind()}
