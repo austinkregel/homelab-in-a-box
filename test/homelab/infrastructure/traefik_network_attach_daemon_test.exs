@@ -1,12 +1,15 @@
 defmodule Homelab.Infrastructure.TraefikNetworkAttachDaemonTest do
   @moduledoc """
-  Moving Traefik onto and off networks against a real daemon (`:integration`): the daemon
-  at `HOMELAB_TEST_DOCKER_URL`, a throwaway `docker:27-dind` whose port is published on
-  127.0.0.1. Never point it at a daemon that runs anything else: the tests create and
-  remove `homelab-traefik` and the networks named below on it.
+  Moving Traefik onto and off networks against a real Swarm manager (`:integration`; see
+  `Homelab.SwarmTestDaemon`). Never point it at a daemon that runs anything else: the
+  tests create and remove `homelab-traefik` and the networks named below on it.
 
   An `alpine` container named `homelab-traefik` stands in for Traefik: only its name and
   its networks are read.
+
+  A Swarm manager refuses a running container's connect to a missing network with 500
+  "Could not attach to network …: rpc error: code = NotFound desc = network … not found";
+  a daemon outside Swarm refuses it with 404 "network … not found".
   """
 
   use Homelab.DataCase, async: false
@@ -15,20 +18,16 @@ defmodule Homelab.Infrastructure.TraefikNetworkAttachDaemonTest do
   @moduletag :capture_log
   @moduletag timeout: 300_000
 
-  alias Homelab.Docker.{Client, ReqClient}
+  alias Homelab.Docker.Client
   alias Homelab.Infrastructure
+  alias Homelab.SwarmTestDaemon
 
   @net "homelab_tenant_attachtest"
   @missing "homelab_tenant_nosuchnet"
 
   setup do
-    url =
-      System.get_env("HOMELAB_TEST_DOCKER_URL") ||
-        raise "the :integration tests need HOMELAB_TEST_DOCKER_URL, the TCP URL of a " <>
-                "throwaway daemon"
-
-    Application.put_env(:homelab, ReqClient, base_url: url)
-    Process.put(:docker_client, ReqClient)
+    SwarmTestDaemon.use!()
+    url = System.fetch_env!("HOMELAB_TEST_DOCKER_URL")
 
     on_exit(fn ->
       {:ok, %Req.Response{status: status}} =
@@ -42,9 +41,6 @@ defmodule Homelab.Infrastructure.TraefikNetworkAttachDaemonTest do
 
         assert status in [204, 404]
       end
-
-      Application.delete_env(:homelab, ReqClient)
-      ReqClient.reset_api_version_cache()
     end)
 
     assert :ok = Client.post_stream("/images/create?fromImage=alpine:3")
@@ -70,8 +66,11 @@ defmodule Homelab.Infrastructure.TraefikNetworkAttachDaemonTest do
   end
 
   test "a network that does not exist is not joined, and says so" do
-    assert {:error, {:traefik_not_connected, @missing, {:not_found, _}}} =
+    assert {:error,
+            {:traefik_not_connected, @missing, {:http_error, 500, %{"message" => message}}}} =
              Infrastructure.connect_traefik_to_network(@missing)
+
+    assert message =~ "network #{@missing} not found"
 
     refute @missing in Infrastructure.traefik_networks()
   end
