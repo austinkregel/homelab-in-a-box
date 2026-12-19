@@ -379,6 +379,26 @@ defmodule HomelabWeb.DeploymentSettingsTabDesignTest do
       assert present?(doc, "#settings-prereleases-toggle[aria-checked=true]")
     end
 
+    test "answered: the tags take the group's width, not the 300px control column", %{git: git} do
+      tags = for n <- 1..50, do: %{tag: "1.#{n}.0"}
+      doc = render_settings(git, %{available_tags: {:ok, tags}})
+
+      list = LazyHTML.query(doc, "#settings-group-version > #settings-tags.hl-row")
+      assert list |> LazyHTML.query("[phx-click=settings_select_tag]") |> Enum.count() == 50
+      refute present?(doc, ".hl-setting-control [phx-click=settings_select_tag]")
+    end
+
+    test "a setting's row stays on one line only when it holds an input" do
+      css = File.read!("assets/css/hiab.css")
+
+      selectors =
+        for [_, selector] <- Regex.scan(~r/^([^{}\n]+)\{[^}]*flex-wrap:nowrap/m, css),
+            selector =~ ".hl-setting-control",
+            do: selector
+
+      assert selectors == [".hl-setting-control .hl-row:has(>.hl-input)"]
+    end
+
     test "answered with nothing: says so", %{git: git} do
       doc = render_settings(git, %{available_tags: {:ok, []}})
 
