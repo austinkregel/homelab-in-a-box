@@ -84,7 +84,7 @@ defmodule Homelab.Storage do
         }
 
   @typedoc "A named host path root, either operator-registered or a built-in."
-  @type root :: %{name: String.t(), path: String.t(), builtin: boolean()}
+  @type root :: %{name: String.t(), path: String.t() | nil, builtin: boolean()}
 
   @type usage_result :: {:ok, map()} | {:error, term()}
 
@@ -343,16 +343,31 @@ defmodule Homelab.Storage do
   The built-ins (`adoption_root`, `managed_root`) are listed alongside the custom ones
   and marked `builtin: true`. They are not editable here — Settings → Infrastructure owns
   them, and having two forms write the same key is how they end up disagreeing.
+
+  A built-in that nobody has configured on a containerized install has no path: it is
+  listed with `path: nil`, and no folder is attributed to it.
   """
   @spec mount_roots() :: [root()]
   def mount_roots do
     builtin = [
-      %{name: "Adoption root", path: AdoptionPolicy.adoption_root(), builtin: true},
-      %{name: "Managed root", path: PermanentHome.managed_root(), builtin: true}
+      %{
+        name: "Adoption root",
+        path: configured_path(AdoptionPolicy.fetch_adoption_root()),
+        builtin: true
+      },
+      %{
+        name: "Managed root",
+        path: configured_path(PermanentHome.fetch_managed_root()),
+        builtin: true
+      }
     ]
 
     builtin ++ custom_roots()
   end
+
+  defp configured_path({:ok, path}), do: path
+  defp configured_path({:error, :adoption_root_unconfigured}), do: nil
+  defp configured_path({:error, :managed_root_unconfigured}), do: nil
 
   @doc "Only the operator-registered roots, in insertion order."
   @spec custom_roots() :: [root()]

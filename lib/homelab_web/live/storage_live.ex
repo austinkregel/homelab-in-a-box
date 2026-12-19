@@ -268,6 +268,10 @@ defmodule HomelabWeb.StorageLive do
       "read_only" => "false"
     }
 
+  defp registered_paths(roots) do
+    roots |> Enum.map(& &1.path) |> Enum.reject(&is_nil/1) |> Enum.join(" · ")
+  end
+
   defp volume_list(socket) do
     case socket.assigns.volumes do
       {:ok, volumes} -> volumes
@@ -637,7 +641,7 @@ defmodule HomelabWeb.StorageLive do
             {root.name}
             <span :if={root.builtin} class="hl-tag ml-2">Built-in</span>
           </:col>
-          <:col :let={root} label="Host path" mono>{root.path}</:col>
+          <:col :let={root} label="Host path" mono>{root.path || "Not set"}</:col>
           <:action :let={root}>
             <button
               :if={not root.builtin}
@@ -796,8 +800,9 @@ defmodule HomelabWeb.StorageLive do
             autocomplete="off"
             class="hl-input hl-mono"
           />
-          <p class="hl-subtle">
-            Registered roots: <span class="hl-mono">{Enum.map_join(@roots, " · ", & &1.path)}</span>
+          <p :if={registered_paths(@roots) != ""} class="hl-subtle">
+            Registered roots:
+            <span id="registered-roots" class="hl-mono">{registered_paths(@roots)}</span>
           </p>
         </div>
 
