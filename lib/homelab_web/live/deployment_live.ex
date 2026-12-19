@@ -8,6 +8,7 @@ defmodule HomelabWeb.DeploymentLive do
   alias Homelab.Deployments.Netns
   alias Homelab.Deployments.Readiness
   alias Homelab.Deployments.Reclaim
+  alias Homelab.Deployments.Releases
   alias Homelab.Deployments.SettingsForm
   alias Homelab.Deployments.SpecBuilder
   alias Homelab.Deployments.VolumeSpec
@@ -165,7 +166,7 @@ defmodule HomelabWeb.DeploymentLive do
 
         Phoenix.PubSub.subscribe(
           Homelab.PubSub,
-          Homelab.Deployments.Releases.topic(deployment.id)
+          Releases.topic(deployment.id)
         )
 
         Phoenix.PubSub.subscribe(
@@ -249,8 +250,7 @@ defmodule HomelabWeb.DeploymentLive do
   # The releases that deployed this deployment, its own and those of another app, newest
   # first. The newest governs its lifecycle: it is the "driving" release.
   defp assign_releases(socket) do
-    releases =
-      Homelab.Deployments.Releases.list_releases_for_deployment(socket.assigns.deployment.id)
+    releases = Releases.list_releases_for_deployment(socket.assigns.deployment.id)
 
     socket
     |> assign(:releases, releases)
