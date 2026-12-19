@@ -336,6 +336,7 @@ defmodule HomelabWeb.DeploymentReleasesBackupsTabsTest do
         insert(:backup_job,
           deployment: dep,
           status: :completed,
+          manifest: backup_manifest(dep),
           scheduled_at: started,
           started_at: started,
           completed_at: DateTime.add(started, 420),
@@ -353,6 +354,31 @@ defmodule HomelabWeb.DeploymentReleasesBackupsTabsTest do
       assert has_element?(view, "#{row} td.hl-num", "7 min")
       assert has_element?(view, "#backups-last", "Last backup Dec 15, 04:14")
       refute has_element?(view, "#backups-empty")
+    end
+
+    test "the header says when no run has made a backup that can be restored", %{
+      conn: conn,
+      deployment: dep
+    } do
+      insert(:backup_job, deployment: dep, status: :running)
+      refute has_element?(open(conn, dep, "backups"), "#backups-never-succeeded")
+
+      # Completed, with no record of which mounts it holds.
+      insert(:backup_job, deployment: dep, status: :completed, completed_at: DateTime.utc_now())
+      view = open(conn, dep, "backups")
+      assert has_element?(view, "#backups-never-succeeded", "Never succeeded")
+      refute has_element?(view, "#backups-last")
+
+      insert(:backup_job,
+        deployment: dep,
+        status: :completed,
+        completed_at: DateTime.utc_now(),
+        manifest: backup_manifest(dep)
+      )
+
+      view = open(conn, dep, "backups")
+      refute has_element?(view, "#backups-never-succeeded")
+      assert has_element?(view, "#backups-last")
     end
 
     test "a failed run shows its stored reason on the row", %{conn: conn, deployment: dep} do

@@ -18,8 +18,11 @@ defmodule Homelab.Backups.Contents do
       skipped, because it has nothing that outlives a reboot;
     * **borrowed** from another app (`Homelab.Deployments.VolumeSpec`), and skipped: it is
       in that app's backup;
-    * **anything else**, which fails the backup. A filesystem HIAB does not know could be
-      a share or a disk, and either guess can cost the operator their data.
+    * **left out** by the operator, and skipped without being looked at;
+    * **a question** for the operator, which fails the backup until it is answered
+      (`Homelab.Backups.Mount`). A filesystem HIAB does not know could be a share or a
+      disk, and a folder that is somewhere else than last time may be one whose share or
+      disk is not mounted. Either guess can cost the operator their data.
 
   A filesystem mounted inside a folder is a mount of its own here, so a share inside a
   folder that is on disk is left out and the folder is not.
@@ -35,8 +38,8 @@ defmodule Homelab.Backups.Contents do
 
   import Ecto.Query
 
-  alias Homelab.Backups.{Mount, TarIndex}
-  alias Homelab.Deployments.{Access, Deployment, SpecBuilder, VolumeSpec}
+  alias Homelab.Backups.{Coverage, Mount, TarIndex}
+  alias Homelab.Deployments.{Deployment, SpecBuilder}
   alias Homelab.Docker.{Client, HelperContainer}
   alias Homelab.Repo
 
@@ -78,23 +81,27 @@ defmodule Homelab.Backups.Contents do
 
   `track` is called with the id of each helper before it is started, so that one left
   behind by a crash can be found.
+
+  `restoring` are the paths a backup is being put back to. One of those is in the plan even
+  when it is left out of backups now: the backup has it.
   """
-  @spec plan(Deployment.t(), (String.t() -> :ok)) :: {:ok, plan()} | {:error, term()}
-  def plan(%Deployment{} = deployment, track) do
+  @spec plan(Deployment.t(), (String.t() -> :ok), [String.t()]) ::
+          {:ok, plan()} | {:error, term()}
+  def plan(%Deployment{} = deployment, track, restoring \\ []) do
     deployment = Repo.preload(deployment, [:tenant, :app_template])
+    known = known(deployment, restoring)
 
     with {:ok, mounts} <- mounts(deployment),
-         {candidates, skipped} = split_unreadable(mounts, borrowed_paths(deployment)),
+         {candidates, skipped} =
+           split_unreadable(mounts, Coverage.borrowed_paths(deployment), known),
          :ok <- check_types(candidates),
          :ok <- check_volumes_exist(candidates),
          :ok <- check_breadth(candidates),
          {:ok, found} <- probe(candidates, track),
-         {:ok, parts, more_skipped} <- classify(found, mounts),
-         :ok <- check_shares_still_mounted(deployment, parts),
+         {:ok, entries} <- classify(found, mounts, known),
+         {:ok, parts, more_skipped} <- settle(deployment, entries),
          skipped = skipped ++ more_skipped,
          :ok <- check_any(parts, skipped) do
-      remember(deployment, parts, more_skipped)
-
       {:ok,
        %{
          parts:
@@ -110,14 +117,24 @@ defmodule Homelab.Backups.Contents do
 
   defp mounts(%Deployment{external_id: id} = deployment) do
     case Homelab.Config.orchestrator().mounts(id) do
-      {:ok, mounts} -> {:ok, mounts}
+      {:ok, mounts} -> {:ok, one_form(mounts)}
       {:error, :not_found} -> configured_mounts(deployment)
       {:error, reason} -> {:error, {:mounts_unreadable, reason}}
     end
   end
 
   # An app with no container has what its settings say.
-  defp configured_mounts(deployment), do: {:ok, SpecBuilder.volumes(deployment)}
+  defp configured_mounts(deployment), do: {:ok, deployment |> SpecBuilder.volumes() |> one_form()}
+
+  defp one_form(mounts), do: Enum.map(mounts, &%{&1 | source: Mount.source(&1.type, &1.source)})
+
+  # What is recorded about the app's mounts, by the path and source it is about.
+  defp known(%Deployment{id: id}, restoring) do
+    for row <- Repo.all(where(Mount, deployment_id: ^id)), into: %{} do
+      restored? = Enum.any?(restoring, &within?(&1, row.container_path))
+      {{row.container_path, row.source}, %{row | left_out: row.left_out and not restored?}}
+    end
+  end
 
   # The daemon creates a volume that does not exist when something mounts it, and an empty
   # one would be backed up as if it were the app's data.
@@ -133,23 +150,25 @@ defmodule Homelab.Backups.Contents do
     end)
   end
 
-  defp borrowed_paths(deployment) do
-    deployment
-    |> Access.effective_volumes()
-    |> Enum.map(&VolumeSpec.normalize/1)
-    |> Enum.filter(& &1["borrowed"])
-    |> MapSet.new(& &1["container_path"])
-  end
-
-  defp split_unreadable(mounts, borrowed) do
+  defp split_unreadable(mounts, borrowed, known) do
     {skipped, candidates} =
-      Enum.split_with(mounts, &(&1.type == "tmpfs" or MapSet.member?(borrowed, &1.target)))
+      mounts
+      |> Enum.map(&{&1, unread_reason(&1, borrowed, known)})
+      |> Enum.split_with(fn {_mount, reason} -> reason end)
 
-    {candidates,
-     Enum.map(skipped, fn mount ->
-       reason = if mount.type == "tmpfs", do: :memory, else: :borrowed
+    {Enum.map(candidates, &elem(&1, 0)),
+     Enum.map(skipped, fn {mount, reason} ->
        %{path: mount.target, source: mount.source, reason: reason, detail: nil}
      end)}
+  end
+
+  defp unread_reason(%{type: type, target: target, source: source}, borrowed, known) do
+    cond do
+      type == "tmpfs" -> :memory
+      MapSet.member?(borrowed, target) -> :borrowed
+      match?(%Mount{left_out: true}, known[{target, source}]) -> :left_out
+      true -> nil
+    end
   end
 
   # A Swarm service can mount a volume it does not name, and each of its tasks then gets
@@ -298,12 +317,26 @@ defmodule Homelab.Backups.Contents do
 
   # -- deciding --
 
-  defp classify(found, mounts) do
+  # Each mount with what was decided about it.
+  defp classify(found, mounts, known) do
     targets = Enum.map(mounts, & &1.target)
 
-    with :ok <- check_volumes_hold_no_mounts(found), :ok <- check_inside_are_folders(found) do
-      found |> Enum.flat_map(&expand(&1, targets)) |> sort_out()
+    with :ok <- check_volumes_hold_no_mounts(found),
+         :ok <- check_inside_are_folders(found),
+         entries = Enum.flat_map(found, &(expand(&1, targets) ++ gone(&1, targets, known))),
+         :ok <- check_seen(entries) do
+      {:ok,
+       Enum.map(entries, fn entry ->
+         before = known[{entry.path, entry.source}]
+         Map.merge(entry, %{before: before, decision: decide(entry, before)})
+       end)}
     end
+  end
+
+  defp check_seen(entries) do
+    Enum.find_value(entries, :ok, fn %{seen: seen, path: path} ->
+      if is_nil(seen), do: {:error, {:mounts_unreadable, {:not_mounted, path}}}
+    end)
   end
 
   # The daemon can be asked for a folder without what is mounted inside it, but not for a
@@ -327,33 +360,30 @@ defmodule Homelab.Backups.Contents do
     end)
   end
 
-  defp sort_out(entries) do
-    entries
-    |> Enum.reduce_while({:ok, [], []}, fn entry, {:ok, parts, skipped} ->
-      case decide(entry) do
-        {:part, part} -> {:cont, {:ok, [part | parts], skipped}}
-        {:skip, skip} -> {:cont, {:ok, parts, [skip | skipped]}}
-        {:error, reason} -> {:halt, {:error, reason}}
-      end
-    end)
-    |> case do
-      {:ok, parts, skipped} -> {:ok, Enum.reverse(parts), Enum.reverse(skipped)}
-      error -> error
+  # Records every mount with what was decided, then fails on the first question.
+  defp settle(deployment, entries) do
+    rows = Enum.map(entries, &row/1)
+    :ok = remember(deployment, rows)
+
+    case Enum.find(rows, & &1.question) do
+      nil ->
+        {:ok, for(%{decision: :part} = entry <- entries, do: part(entry)),
+         for(%{decision: {:skip, reason}} = entry <- entries, do: skip(entry, reason))}
+
+      row ->
+        {:error, Mount.failure(row)}
     end
   end
+
+  # Whether the app has another mount of its own over `path`, somewhere inside `target`.
+  defp hidden?(path, target, targets),
+    do: Enum.any?(targets, &(&1 != target and within?(&1, target) and within?(path, &1)))
 
   # A mount, and each filesystem mounted inside it that the app can see. One under
   # another of the app's own mounts is hidden from the app by it.
   defp expand(%{mount: mount, here: here, inside: inside}, targets) do
     visible =
-      Enum.reject(inside, fn %{relative: relative} ->
-        path = Path.join(mount.target, relative)
-
-        Enum.any?(
-          targets,
-          &(&1 != mount.target and within?(&1, mount.target) and within?(path, &1))
-        )
-      end)
+      Enum.reject(inside, &hidden?(Path.join(mount.target, &1.relative), mount.target, targets))
 
     own = %{
       path: mount.target,
@@ -382,37 +412,66 @@ defmodule Homelab.Backups.Contents do
     [own | nested]
   end
 
-  defp decide(%{seen: nil, path: path}), do: {:error, {:mounts_unreadable, {:not_mounted, path}}}
+  # What HIAB saw mounted inside a folder before and does not see now. Its files are missing
+  # from the folder, and a backup would hold the folder without them.
+  defp gone(%{mount: %{type: "bind"} = mount, inside: inside}, targets, known) do
+    for {{path, source}, %Mount{storage: storage}}
+        when storage in [:disk, :network, :unknown] <- known,
+        path != mount.target and within?(path, mount.target),
+        relative = Path.relative_to(path, mount.target),
+        source == Path.join(mount.source, relative),
+        not Enum.any?(inside, &(&1.relative == relative)),
+        not hidden?(path, mount.target, targets),
+        do: %{path: path, type: "bind", source: source, seen: :gone, inside: []}
+  end
 
-  defp decide(%{seen: seen, path: path, source: source} = entry) do
-    case {seen.storage, seen.kind} do
-      {:network, _} ->
-        {:skip, skip(entry, :network)}
+  defp gone(_volume, _targets, _known), do: []
 
-      {:memory, _} ->
-        {:skip, skip(entry, :memory)}
+  defp decide(_entry, %Mount{left_out: true}), do: {:skip, :left_out}
+  defp decide(%{seen: :gone}, _before), do: {:question, :gone}
+  defp decide(%{seen: %{storage: :network}}, _before), do: {:skip, :network}
+  defp decide(%{seen: %{storage: :memory}}, _before), do: {:skip, :memory}
+  defp decide(%{seen: %{kind: "other"}}, _before), do: {:skip, :not_files}
 
-      {_, "other"} ->
-        {:skip, skip(entry, :not_files)}
+  defp decide(%{seen: %{storage: :disk} = seen, type: type}, before),
+    do: if(moved?(before, type, seen.filesystem), do: {:question, :changed}, else: :part)
 
-      {:disk, kind} when kind in ["dir", "file"] ->
-        {:part,
-         %{
-           path: path,
-           kind: if(kind == "dir", do: :dir, else: :file),
-           type: entry.type,
-           source: source,
-           filesystem: seen.filesystem,
-           inside: entry.inside
-         }}
+  # The operator has said that this filesystem, here, is this host's disk.
+  defp decide(%{seen: %{storage: :unknown, filesystem: same}}, %Mount{
+         storage: :disk,
+         filesystem: same
+       }),
+       do: :part
 
-      {:unknown, _} ->
-        {:error, {:unknown_filesystem, path, source, seen.filesystem}}
-    end
+  defp decide(%{seen: %{storage: :unknown}}, _before), do: {:question, :unknown_filesystem}
+
+  # Docker's own directory can move to another disk, and its volumes with it. A folder is
+  # where the operator put it, so one on another filesystem than before has either been
+  # moved or lost what was mounted there.
+  defp moved?(%Mount{storage: storage}, _type, _now) when storage in [:network, :unknown],
+    do: true
+
+  defp moved?(%Mount{storage: :disk, filesystem: before}, "bind", now), do: before != now
+  defp moved?(_before, _type, _now), do: false
+
+  defp part(%{seen: seen} = entry) do
+    %{
+      path: entry.path,
+      kind: kind(entry),
+      type: entry.type,
+      source: entry.source,
+      filesystem: seen.filesystem,
+      inside: entry.inside
+    }
   end
 
   defp skip(%{path: path, source: source, seen: seen}, reason),
-    do: %{path: path, source: source, reason: reason, detail: seen}
+    do: %{path: path, source: source, reason: reason, detail: if(is_map(seen), do: seen)}
+
+  defp kind(%{seen: %{kind: "dir"}}), do: :dir
+  defp kind(%{seen: %{kind: "file"}}), do: :file
+  defp kind(%{seen: %{kind: "other"}}), do: :other
+  defp kind(%{seen: :gone, before: before}), do: before.kind
 
   defp check_any([], []), do: {:error, :no_mounts}
   defp check_any([], skipped), do: {:error, {:nothing_to_back_up, Enum.map(skipped, & &1.path)}}
@@ -420,48 +479,61 @@ defmodule Homelab.Backups.Contents do
 
   # -- what it was last time --
 
-  # The same folder, on a share when HIAB last looked and on the host's own disk now: the
-  # share is not mounted, and what is there instead is the empty folder it mounts on.
-  defp check_shares_still_mounted(%Deployment{id: id}, parts) do
-    shares =
-      Mount
-      |> where([m], m.deployment_id == ^id and m.storage == :network)
-      |> select([m], {m.container_path, m.source})
-      |> Repo.all()
-      |> MapSet.new()
+  # What is recorded about a mount. While there is a question about it, that is still what
+  # was there before, which is what the question is about.
+  defp row(%{decision: {:question, question}} = entry) do
+    before = if entry.before && entry.before.storage, do: entry.before
 
-    case Enum.find(parts, &MapSet.member?(shares, {&1.path, &1.source})) do
-      nil -> :ok
-      part -> {:error, {:share_not_mounted, part.path, part.source}}
-    end
+    Map.merge(row_of(entry), %{
+      storage: if(before, do: before.storage, else: :unknown),
+      filesystem: if(before, do: before.filesystem, else: entry.seen.filesystem),
+      question: question,
+      found: if(is_map(entry.seen), do: entry.seen.filesystem)
+    })
   end
 
-  defp remember(%Deployment{id: id}, parts, skipped) do
+  # Left out while what was mounted there is not.
+  defp row(%{seen: :gone, before: before} = entry) do
+    Map.merge(row_of(entry), %{storage: before.storage, filesystem: before.filesystem})
+  end
+
+  defp row(%{decision: decision, seen: seen} = entry) do
+    storage = if decision == :part, do: :disk, else: seen.storage
+    Map.merge(row_of(entry), %{storage: storage, filesystem: seen.filesystem})
+  end
+
+  defp row_of(entry) do
+    %{
+      container_path: entry.path,
+      source: entry.source,
+      kind: kind(entry),
+      question: nil,
+      found: nil
+    }
+  end
+
+  defp remember(%Deployment{id: id}, rows) do
     now = NaiveDateTime.utc_now() |> NaiveDateTime.truncate(:second)
+    times = %{deployment_id: id, inserted_at: now, updated_at: now}
 
-    rows =
-      for part <- parts do
-        %{path: part.path, source: part.source, storage: :disk, filesystem: part.filesystem}
-      end ++
-        for %{detail: %{storage: storage} = seen} = skip <- skipped, storage != :disk do
-          %{path: skip.path, source: skip.source, storage: storage, filesystem: seen.filesystem}
-        end
+    # Leaving a mount out is about what was mounted there when the operator chose it.
+    replace =
+      from m in Mount,
+        update: [
+          set: [
+            left_out: fragment("? AND ? = EXCLUDED.source", m.left_out, m.source),
+            source: fragment("EXCLUDED.source"),
+            kind: fragment("EXCLUDED.kind"),
+            storage: fragment("EXCLUDED.storage"),
+            filesystem: fragment("EXCLUDED.filesystem"),
+            question: fragment("EXCLUDED.question"),
+            found: fragment("EXCLUDED.found"),
+            updated_at: fragment("EXCLUDED.updated_at")
+          ]
+        ]
 
-    rows =
-      Enum.map(rows, fn row ->
-        %{
-          deployment_id: id,
-          container_path: row.path,
-          source: row.source,
-          storage: row.storage,
-          filesystem: row.filesystem,
-          inserted_at: now,
-          updated_at: now
-        }
-      end)
-
-    Repo.insert_all(Mount, rows,
-      on_conflict: {:replace, [:source, :storage, :filesystem, :updated_at]},
+    Repo.insert_all(Mount, Enum.map(rows, &Map.merge(&1, times)),
+      on_conflict: replace,
       conflict_target: [:deployment_id, :container_path]
     )
 

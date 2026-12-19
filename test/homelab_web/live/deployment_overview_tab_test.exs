@@ -317,7 +317,7 @@ defmodule HomelabWeb.DeploymentOverviewTabTest do
       conn: conn,
       deployment: dep
     } do
-      insert(:backup_job, deployment: dep, status: :completed)
+      insert(:backup_job, deployment: dep, status: :completed, manifest: backup_manifest(dep))
       assert Readiness.ready?(Deployments.get_deployment!(dep.id))
 
       view = open(conn, dep)

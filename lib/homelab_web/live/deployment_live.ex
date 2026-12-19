@@ -98,6 +98,7 @@ defmodule HomelabWeb.DeploymentLive do
       |> assign(:known_volumes, [])
       |> assign(:known_volumes_error, nil)
       |> assign(:backup_jobs, [])
+      |> assign(:backup_mounts, [])
       |> assign(:gpu_advertised_kinds, unread_gpu_kinds())
       |> assign(:netns_candidates, [])
       |> assign(:netns_donor, nil)
@@ -190,7 +191,12 @@ defmodule HomelabWeb.DeploymentLive do
   # land where they say they do. An unknown or missing tab falls back to overview
   # rather than rendering a page with no visible panel.
   defp apply_tab(socket, tab) when tab in @tabs do
-    socket = if tab == "backups", do: assign_backup_jobs(socket), else: socket
+    socket =
+      case tab do
+        "backups" -> assign_backup_jobs(socket)
+        "volumes" -> assign_backup_mounts(socket)
+        _ -> socket
+      end
 
     socket =
       if tab == "logs" do
@@ -214,6 +220,10 @@ defmodule HomelabWeb.DeploymentLive do
     |> assign(:backup_jobs, Backups.list_backup_jobs_for_deployment(socket.assigns.deployment.id))
     |> assign_backup_schedule()
   end
+
+  # What the Volumes tab says about each mount's backups.
+  defp assign_backup_mounts(socket),
+    do: assign(socket, :backup_mounts, Backups.mount_coverage(socket.assigns.deployment))
 
   # The schedule as saved, and the form showing it. The form's time is the schedule's
   # UTC time of day; the page shows and edits it in the viewer's own zone.
@@ -307,15 +317,22 @@ defmodule HomelabWeb.DeploymentLive do
      |> assign_derived()}
   end
 
-  # The topic is this deployment's alone. The runs are re-read only while the Backups tab
-  # shows them; opening the tab reads them afresh.
+  # The topic is this deployment's alone. The runs and the mounts are re-read only while the
+  # tab that shows them is open; opening it reads them afresh. A run changes both: it
+  # records what it found behind each mount, and which of them its archive holds.
   def handle_info(
         {:backup_job_changed, _deployment_id},
         %{assigns: %{active_tab: "backups"}} = socket
       ),
       do: {:noreply, assign_backup_jobs(socket)}
 
-  def handle_info({:backup_job_changed, _deployment_id}, socket), do: {:noreply, socket}
+  def handle_info({changed, _deployment_id}, %{assigns: %{active_tab: "volumes"}} = socket)
+      when changed in [:backup_job_changed, :backup_mounts_changed],
+      do: {:noreply, assign_backup_mounts(socket)}
+
+  def handle_info({changed, _deployment_id}, socket)
+      when changed in [:backup_job_changed, :backup_mounts_changed],
+      do: {:noreply, socket}
 
   def handle_info(
         {:backup_schedule_changed, _deployment_id},
@@ -804,6 +821,36 @@ defmodule HomelabWeb.DeploymentLive do
     end
   end
 
+  # Backing a mount up or not is HIAB's own business, so neither of these recreates the app.
+  # The announcement each one makes is what re-reads the tab.
+  def handle_event("set_mount_backed_up", %{"path" => path, "backed_up" => backed_up}, socket) do
+    left_out? = backed_up == "false"
+
+    case Backups.put_left_out(socket.assigns.deployment, path, left_out?) do
+      :ok ->
+        message =
+          if left_out?,
+            do: "#{path} is left out of backups from now on.",
+            else: "#{path} is in the next backup."
+
+        {:noreply, put_flash(socket, :info, message)}
+
+      {:error, :not_found} ->
+        {:noreply, put_flash(socket, :error, "This app no longer mounts #{path}.")}
+    end
+  end
+
+  def handle_event("confirm_mount", %{"path" => path}, socket) do
+    case Backups.confirm_mount(socket.assigns.deployment, path) do
+      :ok ->
+        {:noreply, put_flash(socket, :info, "Saved. Back up again to include it.")}
+
+      # Answered elsewhere, or a backup found what it was missing since the page was drawn.
+      {:error, _already_settled} ->
+        {:noreply, socket |> assign_backup_mounts() |> put_flash(:info, "Already settled.")}
+    end
+  end
+
   def handle_event("trigger_backup", _params, socket) do
     deployment = socket.assigns.deployment
 
@@ -1247,6 +1294,7 @@ defmodule HomelabWeb.DeploymentLive do
           :if={@active_tab == "volumes"}
           admin?={@admin?}
           deployment={@deployment}
+          backup_mounts={@backup_mounts}
           volumes_edit_mode={@volumes_edit_mode}
           volumes_rows={@volumes_rows}
           known_volumes={@known_volumes}
@@ -1296,7 +1344,14 @@ defmodule HomelabWeb.DeploymentLive do
     |> assign(:readiness, Readiness.checks(deployment))
     |> assign_settings_form(deployment)
     |> assign_netns(deployment)
+    |> refresh_backup_mounts()
   end
+
+  # A save or a deploy can change what the app mounts under an open Volumes tab.
+  defp refresh_backup_mounts(%{assigns: %{active_tab: "volumes"}} = socket),
+    do: assign_backup_mounts(socket)
+
+  defp refresh_backup_mounts(socket), do: socket
 
   # Seeded whenever the deployment is (re)loaded, not only on entering edit mode: the
   # Settings tab renders the whole configuration in READ mode too, and a form that only

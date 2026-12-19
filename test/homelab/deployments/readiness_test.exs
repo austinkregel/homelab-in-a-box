@@ -66,9 +66,29 @@ defmodule Homelab.Deployments.ReadinessTest do
       assert check(d, :backups).status == :gap
     end
 
-    test "passes once a backup has completed" do
+    test "passes once a backup holds everything the app keeps" do
+      d = insert(:deployment)
+      insert(:backup_job, deployment: d, status: :completed, manifest: backup_manifest(d))
+      assert check(d, :backups).status == :pass
+    end
+
+    test "gaps when the only completed backup cannot be restored" do
       d = insert(:deployment)
       insert(:backup_job, deployment: d, status: :completed)
+      assert check(d, :backups).status == :gap
+    end
+
+    test "gaps while a mount is in no backup, and sends the operator to Volumes" do
+      volumes = [%{"container_path" => "/data"}, %{"container_path" => "/config"}]
+      d = insert(:deployment, app_template: build(:app_template, volumes: volumes))
+      manifest = backup_manifest(d, ["/data"])
+      insert(:backup_job, deployment: d, status: :completed, manifest: manifest)
+
+      assert %{status: :gap, fix_tab: "volumes"} = check(d, :backups)
+    end
+
+    test "passes for an app that keeps nothing" do
+      d = insert(:deployment, app_template: build(:app_template, volumes: []))
       assert check(d, :backups).status == :pass
     end
   end
@@ -135,7 +155,7 @@ defmodule Homelab.Deployments.ReadinessTest do
             )
         )
 
-      insert(:backup_job, deployment: d, status: :completed)
+      insert(:backup_job, deployment: d, status: :completed, manifest: backup_manifest(d))
 
       assert Readiness.ready?(d)
       assert Readiness.gaps(d) == []

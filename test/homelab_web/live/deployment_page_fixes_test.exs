@@ -72,7 +72,11 @@ defmodule HomelabWeb.DeploymentPageFixesTest do
       view = open(conn, dep, "backups")
 
       {:ok, job} =
-        Backups.create_backup_job(%{deployment_id: dep.id, scheduled_at: DateTime.utc_now()})
+        Backups.create_backup_job(%{
+          deployment_id: dep.id,
+          scheduled_at: DateTime.utc_now(),
+          manifest: backup_manifest(dep)
+        })
 
       assert has_element?(view, "#backup-job-#{job.id} .hl-pill", "Pending")
 

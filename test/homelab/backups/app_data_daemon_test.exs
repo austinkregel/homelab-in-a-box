@@ -287,6 +287,60 @@ defmodule Homelab.Backups.AppDataDaemonTest do
       volumes |> Enum.map(& &1["Name"]) |> Enum.sort()
     end
 
+    test "is backed up and put back around a folder that is left out", %{
+      deployment: deployment,
+      folder: folder
+    } do
+      Repo.update!(
+        Ecto.Changeset.change(deployment.app_template,
+          volumes: [
+            %{
+              "container_path" => "/config/library",
+              "source" => "#{folder}/library",
+              "type" => "bind"
+            }
+          ]
+        )
+      )
+
+      deployment = Deployments.get_deployment!(deployment.id)
+      whole = back_up!(deployment)
+      assert :ok = Backups.put_left_out(deployment, "/config/library", true)
+
+      job = back_up!(deployment)
+      assert Enum.sort(paths(job)) == ["/app.yaml", "/config", "/linked"]
+      assert %{"/config/library" => "left_out"} = skipped(job)
+
+      host!("echo changed > #{folder}/library/book; echo changed > #{folder}/app.yaml")
+      restore!(job)
+      assert host!("cat #{folder}/library/book #{folder}/app.yaml") == "changed\nport: 1\n"
+
+      # A backup from before it was left out still holds it, and puts it back.
+      restore!(whole)
+      assert host!("cat #{folder}/library/book") == "book\n"
+    end
+
+    # A disk that is not mounted leaves an empty folder, which is still a folder on disk.
+    test "is refused when the disk mounted inside one of them is gone", %{
+      deployment: deployment,
+      folder: folder
+    } do
+      host!("""
+      set -e
+      umount #{folder}/config/deep/drive
+      mkdir -p #{folder}/real/disk
+      mount --bind #{folder}/real/disk #{folder}/config/deep/drive
+      """)
+
+      job = back_up!(deployment)
+      assert "/config/deep/drive" in paths(job)
+
+      host!("umount #{folder}/config/deep/drive")
+      assert {:ok, job} = Backups.execute_backup(insert(:backup_job, deployment: deployment))
+      assert job.status == :failed
+      assert job.error_message =~ "#{folder}/config/deep/drive"
+    end
+
     test "is refused when one of its files has something mounted on it", %{
       deployment: deployment,
       container: id,

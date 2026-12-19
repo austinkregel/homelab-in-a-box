@@ -10,7 +10,9 @@ defmodule HomelabWeb.DeploymentVolumesTabTest do
   import Homelab.Factory
   import Mox
 
+  alias Homelab.Backups.Mount
   alias Homelab.Deployments.SpecBuilder
+  alias Homelab.Repo
 
   setup :set_mox_global
   setup :verify_on_exit!
@@ -137,6 +139,210 @@ defmodule HomelabWeb.DeploymentVolumesTabTest do
                "#volume-mount-1-menu-menu hr + #volume-mount-1-detach[data-danger]",
                "Detach from plex…"
              )
+    end
+  end
+
+  describe "what backups do with each mount" do
+    defp seen(deployment, path, source, attrs) do
+      Repo.insert!(
+        struct!(
+          %Mount{
+            deployment_id: deployment.id,
+            container_path: path,
+            source: source,
+            kind: :dir,
+            storage: :disk,
+            filesystem: "ext4"
+          },
+          attrs
+        )
+      )
+    end
+
+    defp with_mounts(tenant, volumes) do
+      insert(:deployment,
+        tenant: tenant,
+        app_template: insert(:app_template, name: "plex", volumes: volumes)
+      )
+    end
+
+    defp folder(path, source),
+      do: %{"container_path" => path, "source" => source, "type" => "bind"}
+
+    test "is said on its row, and counted for its group", %{conn: conn, deployment: dep} do
+      view = open(conn, dep)
+      assert has_element?(view, "#volume-mount-0-state", "Unprotected")
+      assert has_element?(view, "#volume-mount-1-state", "Not backed up")
+      assert has_element?(view, "#volume-mount-2-state", "Unprotected")
+      assert has_element?(view, "#volumes-named-count", "0 of 2 backed up")
+
+      insert(:backup_job,
+        deployment: dep,
+        status: :completed,
+        manifest: backup_manifest(dep, ["/config"])
+      )
+
+      view = open(conn, dep)
+      assert has_element?(view, "#volume-mount-0-state", "Protected")
+      assert has_element?(view, "#volume-mount-2-state", "Unprotected")
+      assert has_element?(view, "#volumes-named-count", "1 of 2 backed up")
+      assert has_element?(view, "#volumes-folders-count", "0 of 1 backed up")
+    end
+
+    test "is Never succeeded when every run failed", %{conn: conn, deployment: dep} do
+      insert(:backup_job, deployment: dep, status: :failed)
+      assert has_element?(open(conn, dep), "#volume-mount-0-state", "Never succeeded")
+    end
+
+    test "can be changed from the row's menu, without recreating the app", %{
+      conn: conn,
+      deployment: dep
+    } do
+      stub(Homelab.Mocks.Orchestrator, :deploy, fn _spec -> flunk("the app was recreated") end)
+      view = open(conn, dep)
+
+      view |> element("#volume-mount-2-backup", "Leave out of backups") |> render_click()
+
+      assert has_element?(view, "#volume-mount-2-state", "Not backed up")
+      assert [%Mount{container_path: "/movies", left_out: true}] = Repo.all(Mount)
+
+      view |> element("#volume-mount-2-backup", "Include in backups") |> render_click()
+
+      assert has_element?(view, "#volume-mount-2-state", "Unprotected")
+      assert [%Mount{left_out: false}] = Repo.all(Mount)
+    end
+
+    test "has no choice where there is none to make", %{conn: conn, deployment: dep} do
+      seen(dep, "/movies", "/media/Movies", storage: :network, filesystem: "cifs")
+      view = open(conn, dep)
+
+      # Another app's volume, and a network share.
+      for idx <- [1, 2] do
+        assert has_element?(view, "#volume-mount-#{idx}-state", "Not backed up")
+        refute has_element?(view, "#volume-mount-#{idx}-backup")
+      end
+
+      assert has_element?(view, "#volume-mount-2 .hl-item-sub", "Network share")
+    end
+
+    test "is one state for the host's files", %{conn: conn, tenant: tenant} do
+      dep =
+        with_mounts(tenant, [
+          folder("/data", "/srv/data"),
+          folder("/app.yaml", "/srv/app.yaml"),
+          folder("/key.pem", "/srv/key.pem")
+        ])
+
+      seen(dep, "/app.yaml", "/srv/app.yaml", kind: :file)
+      seen(dep, "/key.pem", "/srv/key.pem", kind: :file, left_out: true)
+
+      insert(:backup_job,
+        deployment: dep,
+        status: :completed,
+        manifest: backup_manifest(dep, ["/data", "/app.yaml"])
+      )
+
+      view = open(conn, dep)
+
+      assert has_element?(view, "#volumes-folders-list #volume-mount-0-state", "Protected")
+      assert has_element?(view, "#volumes-files-list #volume-mount-1", "/app.yaml")
+      assert has_element?(view, "#volumes-files-list #volume-mount-2", "/key.pem")
+      assert has_element?(view, "#volumes-files-count", "2 files")
+      assert has_element?(view, "#volumes-files-state", "Protected")
+      refute has_element?(view, "#volume-mount-1-state")
+
+      # A file can still be left out by itself.
+      assert has_element?(view, "#volume-mount-2-backup", "Include in backups")
+    end
+
+    test "is said of a disk inside a folder too", %{conn: conn, tenant: tenant} do
+      dep = with_mounts(tenant, [folder("/data", "/srv/data")])
+      seen(dep, "/data/photos", "/srv/data/photos", [])
+      seen(dep, "/data/share", "/srv/data/share", storage: :network, filesystem: "nfs4")
+
+      view = open(conn, dep)
+
+      assert has_element?(view, "#volume-mount-0-inside-0", "/data/photos")
+      assert has_element?(view, "#volume-mount-0-inside-0-state", "Unprotected")
+      assert has_element?(view, "#volume-mount-0-inside-1-state", "Not backed up")
+      refute has_element?(view, "#volume-mount-0-inside-1-backup")
+
+      view |> element("#volume-mount-0-inside-0-backup") |> render_click()
+
+      assert has_element?(view, "#volume-mount-0-inside-0-state", "Not backed up")
+      assert has_element?(view, "#volume-mount-0-state", "Unprotected")
+    end
+
+    test "is asked when HIAB cannot tell, and the answer settles it", %{
+      conn: conn,
+      deployment: dep
+    } do
+      seen(dep, "/movies", "/media/Movies",
+        storage: :unknown,
+        filesystem: "fuse.mergerfs",
+        question: :unknown_filesystem,
+        found: "fuse.mergerfs"
+      )
+
+      view = open(conn, dep)
+      assert has_element?(view, "#volume-mount-2-state", "Action needed")
+      assert has_element?(view, "#volumes-question-0", "fuse.mergerfs")
+
+      view |> element("#volumes-question-0-confirm") |> render_click()
+
+      refute has_element?(view, "#volumes-question-0")
+      assert has_element?(view, "#volume-mount-2-state", "Unprotected")
+      assert [%Mount{question: nil, storage: :disk}] = Repo.all(Mount)
+    end
+
+    test "a question can be settled by leaving the mount out", %{conn: conn, deployment: dep} do
+      seen(dep, "/movies", "/media/Movies",
+        storage: :network,
+        filesystem: "cifs",
+        question: :changed,
+        found: "ext4"
+      )
+
+      view = open(conn, dep)
+      view |> element("#volumes-question-0-leave-out") |> render_click()
+
+      refute has_element?(view, "#volumes-question-0")
+      assert has_element?(view, "#volume-mount-2-state", "Not backed up")
+    end
+
+    test "changes on a page that is open when a backup finds something", %{
+      conn: conn,
+      deployment: dep
+    } do
+      view = open(conn, dep)
+
+      seen(dep, "/movies", "/media/Movies", question: :changed, found: "cifs")
+
+      Phoenix.PubSub.broadcast(
+        Homelab.PubSub,
+        Homelab.Backups.topic(dep.id),
+        {:backup_mounts_changed, dep.id}
+      )
+
+      assert has_element?(view, "#volumes-question-0")
+      assert has_element?(view, "#volume-mount-2-state", "Action needed")
+    end
+
+    test "a member sees it and cannot change it", %{conn: conn, deployment: dep} do
+      seen(dep, "/movies", "/media/Movies", question: :changed, found: "cifs")
+      view = conn |> log_in_user(insert(:user, role: :member)) |> open(dep)
+
+      assert has_element?(view, "#volume-mount-2-state", "Action needed")
+      assert has_element?(view, "#volumes-question-0")
+      refute has_element?(view, "#volumes-question-0-confirm")
+      refute has_element?(view, "#volumes-question-0-leave-out")
+      refute has_element?(view, "#volume-mount-0-backup")
+
+      render_click(view, "set_mount_backed_up", %{"path" => "/config", "backed_up" => "false"})
+      render_click(view, "confirm_mount", %{"path" => "/movies"})
+
+      assert [%Mount{container_path: "/movies", question: :changed, left_out: false}] =
+               Repo.all(Mount)
     end
   end
 

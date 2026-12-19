@@ -113,8 +113,8 @@ defmodule Homelab.Backups.Failure do
 
   defp classify({:nothing_to_back_up, paths}) do
     %{
-      summary: "Nothing this app mounts is its own data on this host's disks.",
-      fix: "Left out: #{Enum.join(paths, ", ")}."
+      summary: "Everything this app mounts is left out of its backups.",
+      fix: "Left out: #{Enum.join(paths, ", ")}. Volumes says why."
     }
   end
 
@@ -129,7 +129,7 @@ defmodule Homelab.Backups.Failure do
   end
 
   defp classify({:unsupported_mount, path, type}) do
-    %{summary: "HIAB cannot back up the #{type} mount at #{path}.", fix: nil}
+    %{summary: "HIAB cannot back up the #{type} mount at #{path}.", fix: leave_out_fix()}
   end
 
   defp classify({:mount_holds_docker, path, source}) do
@@ -137,7 +137,7 @@ defmodule Homelab.Backups.Failure do
       summary:
         "#{path} is #{source} on the host, which holds Docker's own data: every app's " <>
           "volumes and every image.",
-      fix: "Mount only the folder this app needs."
+      fix: "Mount only the folder this app needs, or leave it out of backups under Volumes."
     }
   end
 
@@ -160,7 +160,7 @@ defmodule Homelab.Backups.Failure do
       summary:
         "#{path} is #{source} on a #{filesystem} filesystem, which could be this host's disk " <>
           "or a network share.",
-      fix: nil
+      fix: "Say which under Volumes."
     }
   end
 
@@ -169,7 +169,25 @@ defmodule Homelab.Backups.Failure do
       summary:
         "#{path} is #{source}, which was a network share when HIAB last looked and is a " <>
           "folder on this host's disk now.",
-      fix: "Mount the share again."
+      fix: "Mount the share again, or say under Volumes that the folder is this host's now."
+    }
+  end
+
+  defp classify({:filesystem_changed, path, source, before, now}) do
+    %{
+      summary:
+        "#{path} is #{source}, which was on a #{before} filesystem when HIAB last looked and " <>
+          "is on #{now} now.",
+      fix: "Mount what was there again, or say under Volumes that the folder has moved."
+    }
+  end
+
+  defp classify({:nothing_mounted, path, source}) do
+    %{
+      summary:
+        "#{path} is #{source}, which had a disk of its own mounted when HIAB last looked and " <>
+          "has none now.",
+      fix: "Mount the disk again, or say under Volumes that it is gone."
     }
   end
 
@@ -410,6 +428,8 @@ defmodule Homelab.Backups.Failure do
   defp docker_unreachable do
     %{summary: "HIAB could not reach Docker.", fix: "Check that Docker is running on the host."}
   end
+
+  defp leave_out_fix, do: "Leave it out of backups under Volumes."
 
   defp kind("dir"), do: "folder"
   defp kind("file"), do: "file"

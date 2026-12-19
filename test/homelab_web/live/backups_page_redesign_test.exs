@@ -94,6 +94,7 @@ defmodule HomelabWeb.BackupsPageRedesignTest do
       insert(:backup_job,
         deployment: protected,
         status: :completed,
+        manifest: backup_manifest(protected),
         snapshot_id: "s1",
         completed_at: ~U[2026-12-16 04:15:00Z]
       )
@@ -127,6 +128,55 @@ defmodule HomelabWeb.BackupsPageRedesignTest do
       assert has_element?(view, "#{row} .hl-pill.hl-error", "Unprotected")
 
       refute has_element?(view, "#coverage-empty")
+    end
+
+    test "an app with a question, one partly backed up and one that keeps nothing", %{
+      conn: conn
+    } do
+      asked = deploy("Jellyfin")
+      stateless = insert(:app_template, name: "Whoami", volumes: [])
+      nothing = insert(:deployment, app_template: stateless)
+
+      two =
+        insert(:app_template,
+          name: "Gitea",
+          volumes: [%{"container_path" => "/data"}, %{"container_path" => "/config"}]
+        )
+
+      partial = insert(:deployment, app_template: two)
+
+      insert(:backup_job,
+        deployment: partial,
+        status: :completed,
+        manifest: backup_manifest(partial, ["/data"])
+      )
+
+      Homelab.Repo.insert!(%Homelab.Backups.Mount{
+        deployment_id: asked.id,
+        container_path: "/data",
+        source: asked |> backup_manifest() |> get_in(["mounts", Access.at(0), "source"]),
+        storage: :unknown,
+        filesystem: "fuse.mergerfs",
+        question: :unknown_filesystem,
+        found: "fuse.mergerfs"
+      })
+
+      {view, _html} = open(conn)
+
+      assert has_element?(view, "#coverage-#{asked.id} .hl-pill.hl-warning", "Action needed")
+
+      assert has_element?(
+               view,
+               "#coverage-#{asked.id}-volumes[href='/deployments/#{asked.id}?tab=volumes']"
+             )
+
+      assert has_element?(view, "#coverage-#{partial.id} .hl-pill.hl-warning", "Partly protected")
+      assert has_element?(view, "#coverage-#{partial.id}-volumes")
+      assert has_element?(view, "#coverage-#{nothing.id} .hl-pill", "Nothing to back up")
+      refute has_element?(view, "#coverage-#{nothing.id}-volumes")
+
+      # An app with nothing to back up is not one left unprotected.
+      assert has_element?(view, "#coverage-count", "0 of 2 protected")
     end
   end
 

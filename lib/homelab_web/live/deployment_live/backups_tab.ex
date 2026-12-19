@@ -10,6 +10,8 @@ defmodule HomelabWeb.DeploymentLive.BackupsTab do
   import HomelabWeb.DeploymentLive.Components, only: [format_bytes: 1]
   import HomelabWeb.LocalTime
 
+  alias Homelab.Backups
+
   attr :admin?, :boolean, required: true, doc: "whether the viewer may start a backup"
 
   attr :jobs, :list,
@@ -29,7 +31,8 @@ defmodule HomelabWeb.DeploymentLive.BackupsTab do
   def tab(assigns) do
     assigns =
       assign(assigns,
-        last_backup_at: last_backup_at(assigns.jobs),
+        last_backup_at: Backups.last_restorable_at(assigns.jobs),
+        ended?: Enum.any?(assigns.jobs, &(&1.status in [:completed, :failed])),
         in_flight: in_flight(assigns.jobs, DateTime.utc_now()),
         scheduled?: match?(%{enabled: true}, assigns.schedule)
       )
@@ -52,6 +55,9 @@ defmodule HomelabWeb.DeploymentLive.BackupsTab do
           <span id="backups-last">
             Last backup <.local_time id="backups-last-at" at={@last_backup_at} format="short" />
           </span>
+        </:fact>
+        <:fact :if={!@last_backup_at and @ended?}>
+          <.state id="backups-never-succeeded" tone="error">Never succeeded</.state>
         </:fact>
         <:actions :if={@admin?}>
           <%!-- The label is the state of the run, read from the job rather than from the
@@ -176,13 +182,6 @@ defmodule HomelabWeb.DeploymentLive.BackupsTab do
       </.empty_state>
     </div>
     """
-  end
-
-  defp last_backup_at(jobs) do
-    jobs
-    |> Enum.filter(&(&1.status == :completed and &1.completed_at))
-    |> Enum.map(& &1.completed_at)
-    |> Enum.max(DateTime, fn -> nil end)
   end
 
   # Whether a run is under way: `:running` once the scheduler has started one, `:queued`

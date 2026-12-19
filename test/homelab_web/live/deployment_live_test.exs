@@ -2484,7 +2484,7 @@ defmodule HomelabWeb.DeploymentLiveTest do
           domain: "ready.example.com"
         )
 
-      insert(:backup_job, deployment: dep, status: :completed)
+      insert(:backup_job, deployment: dep, status: :completed, manifest: backup_manifest(dep))
 
       {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}")
       assert has_element?(view, "#production-ready")
