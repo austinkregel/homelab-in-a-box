@@ -1,6 +1,7 @@
 defmodule Homelab.Services.ReconcilerNoHealthcheckTest do
   @moduledoc """
-  An app whose container reports no health, at the reconciler's real thresholds.
+  An app that declares no healthcheck, or whose container reports none, at the
+  reconciler's real thresholds.
 
   Passes are not evenly spaced: one also runs when a backup finishes, when HIAB starts and
   whenever it reconnects to Docker, so two can land seconds apart. Nothing about the app
@@ -79,14 +80,15 @@ defmodule Homelab.Services.ReconcilerNoHealthcheckTest do
     |> Repo.update!()
   end
 
-  for {name, health_check} <- [
-        {"with no healthcheck", Macro.escape(%{})},
+  for {name, health_check, health} <- [
+        {"with no healthcheck", Macro.escape(%{}), :none},
         {"whose container does not report the declared healthcheck",
-         Macro.escape(%{"path" => "/health"})}
+         Macro.escape(%{"path" => "/health"}), :none},
+        {"with only its image's healthcheck, which passes", Macro.escape(%{}), :healthy}
       ] do
     test "a running app #{name} is left alone by passes that run close together" do
       app = deployment(:running, unquote(health_check))
-      report(:none)
+      report(unquote(health))
 
       start_supervised!({Reconciler, interval: :manual})
       for _ <- 1..3, do: :ok = Reconciler.sync_now()
