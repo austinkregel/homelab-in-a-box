@@ -14,6 +14,8 @@ defmodule Homelab.Backups.Targets.LocalDisk do
 
   @behaviour Homelab.Backups.Target
 
+  alias Homelab.Backups.Contents
+
   @frames_dir "frames"
 
   @impl true
@@ -173,6 +175,43 @@ defmodule Homelab.Backups.Targets.LocalDisk do
         sure it is bind-mounted into this container.
         """
     end
+  end
+
+  @doc """
+  Whether files at `path` outlive the container this code runs in, by its mount table
+  (`/proc/self/mountinfo`).
+
+  A folder nothing is mounted at is part of the container, and is deleted with it. So is
+  what is kept in memory.
+  """
+  @spec kept?(String.t(), String.t()) :: boolean()
+  def kept?(path, mountinfo \\ File.read!("/proc/self/mountinfo")) do
+    path = Path.expand(path)
+
+    # The deepest mount holds the path, and of two at one place the later one.
+    {point, filesystem} =
+      mountinfo
+      |> String.split("\n", trim: true)
+      |> Enum.map(&mount_point/1)
+      |> Enum.filter(fn {point, _filesystem} -> Contents.within?(path, point) end)
+      |> Enum.reverse()
+      |> Enum.max_by(fn {point, _filesystem} -> length(Path.split(point)) end)
+
+    point != "/" and filesystem not in ["tmpfs", "ramfs"]
+  end
+
+  # `36 35 98:0 /source /point rw,noatime master:1 - ext3 /dev/root rw`, with any number of
+  # fields before the dash.
+  defp mount_point(line) do
+    [mount, filesystem] = String.split(line, " - ", parts: 2)
+    point = mount |> String.split(" ") |> Enum.at(4)
+
+    {unescape(point), filesystem |> String.split(" ") |> hd()}
+  end
+
+  # The kernel writes a space, a tab, a newline and a backslash as `\040` and so on.
+  defp unescape(point) do
+    Regex.replace(~r/\\([0-7]{3})/, point, fn _, octal -> <<String.to_integer(octal, 8)>> end)
   end
 
   defp object_dir(config, key), do: Path.join(root!(config), key)

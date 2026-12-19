@@ -13,6 +13,7 @@ defmodule HomelabWeb.SettingsLive do
   alias Homelab.Orchestrators.DockerSwarm
   alias Homelab.Services.Reconciler
   alias Homelab.Backups
+  alias Homelab.Backups.Failure
   alias Homelab.Backups.Keys, as: BackupKeys
   alias Homelab.Backups.Retention
   alias Homelab.Backups.TargetConfig
@@ -1556,7 +1557,7 @@ defmodule HomelabWeb.SettingsLive do
     keys = TargetConfig.settings_keys()
 
     socket
-    |> assign(:backup_target_status, TargetConfig.resolve())
+    |> assign(:backup_target_status, TargetConfig.resolve_for_writing())
     |> assign(
       :backup_target_form,
       to_form(
@@ -1606,6 +1607,11 @@ defmodule HomelabWeb.SettingsLive do
 
   defp target_error_message({:relative_backup_root, root}) do
     "#{root} is not an absolute host path."
+  end
+
+  defp target_error_message({:backup_root_not_mounted, _root} = reason) do
+    %{summary: summary, fix: fix} = Failure.describe(reason)
+    "#{summary} #{fix}"
   end
 
   defp target_error_message(:no_target_configured), do: "No destination is configured."

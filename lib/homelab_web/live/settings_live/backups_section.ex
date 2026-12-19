@@ -51,6 +51,10 @@ defmodule HomelabWeb.SettingsLive.BackupsSection do
                   <.state id="backup-target-status" tone="success">
                     Backups are written to {module.display_name()}
                   </.state>
+                <% {:error, {:backup_root_not_mounted, _root}} -> %>
+                  <.state id="backup-target-status" tone="error">
+                    Not mounted into HIAB's container
+                  </.state>
                 <% {:error, _} -> %>
                   <.state id="backup-target-status" tone="warning">Not configured</.state>
               <% end %>

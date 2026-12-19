@@ -338,7 +338,7 @@ A restore reads and checks the whole archive first. Then it stops the app, moves
 
 On Swarm, an app is backed up only when its tasks run on the node HIAB talks to.
 
-Every archive is encrypted under the **recovery key** in Settings → Backups. Keep a copy somewhere else: without it no backup can be read. With a schedule on, the newest backup of each of the last 7 days and 4 weeks is kept, and backups made by hand are never deleted for you. A local folder as the destination has to be mounted into HIAB's container, or the backups go when the container does. HIAB's own database is not included; see [PRODUCTION.md](PRODUCTION.md#6-backups).
+Every archive is encrypted under the **recovery key** in Settings → Backups. Keep a copy somewhere else: without it no backup can be read. With a schedule on, the newest backup of each of the last 7 days and 4 weeks is kept, and backups made by hand are never deleted for you. A local folder as the destination has to be mounted into HIAB's container, where it would otherwise be deleted with the container; HIAB refuses to back up to one that is not. HIAB's own database is not included; see [PRODUCTION.md](PRODUCTION.md#6-backups).
 
 ### Workbench
 

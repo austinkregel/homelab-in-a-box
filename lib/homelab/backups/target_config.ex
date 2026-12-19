@@ -13,6 +13,7 @@ defmodule Homelab.Backups.TargetConfig do
   """
 
   alias Homelab.Backups.Targets.{LocalDisk, S3}
+  alias Homelab.Infrastructure
   alias Homelab.Settings
 
   @kind_setting "backup_target_kind"
@@ -26,6 +27,23 @@ defmodule Homelab.Backups.TargetConfig do
       "s3" -> s3()
       nil -> {:error, :no_target_configured}
       other -> {:error, {:unknown_target_kind, other}}
+    end
+  end
+
+  @doc """
+  The configured target, if what is written to it now is still there after HIAB's container
+  is replaced. `resolve/0` is for reading what it already holds.
+  """
+  @spec resolve_for_writing() :: {:ok, module(), map()} | {:error, term()}
+  def resolve_for_writing do
+    case resolve() do
+      {:ok, LocalDisk, %{root: root}} = resolved ->
+        if Infrastructure.containerized?() and not LocalDisk.kept?(root),
+          do: {:error, {:backup_root_not_mounted, root}},
+          else: resolved
+
+      other ->
+        other
     end
   end
 
