@@ -191,7 +191,7 @@ h1,h2,h3,p{margin:0}
 .hl-setting-control{display:flex;flex-direction:column;align-items:flex-end;gap:6px}
 .hl-setting-control .hl-input{max-width:300px}
 /* An input with its own button: one line, the button never drops below. */
-.hl-setting-control .hl-row{flex-wrap:nowrap;width:100%;max-width:300px}
+.hl-setting-control .hl-row:has(>.hl-input){flex-wrap:nowrap;width:100%;max-width:300px}
 .hl-setting-control .hl-row .hl-input{flex:1;min-width:0}
 .hl-setting-note{font-size:12px;line-height:16px;color:var(--ink-subtle);text-align:right}
 

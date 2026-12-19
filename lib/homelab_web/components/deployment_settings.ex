@@ -189,27 +189,6 @@ defmodule HomelabWeb.DeploymentSettings do
         label="Versions"
         help="From the registry, newest first. Picking one fills in the image."
       >
-        <div
-          :if={match?({:ok, [_ | _]}, @tags)}
-          class="hl-row justify-end"
-          role="group"
-          aria-label="Versions"
-        >
-          <button
-            :for={tag <- elem(@tags, 1)}
-            id={"settings-tag-#{tag.tag}"}
-            type="button"
-            phx-click="settings_select_tag"
-            phx-value-tag={tag.tag}
-            aria-pressed={to_string(tagged?(@form.image, tag.tag))}
-            class={[
-              "hl-btn hl-btn-sm hl-btn-secondary",
-              tagged?(@form.image, tag.tag) && "hl-primary"
-            ]}
-          >
-            {tag.tag}
-          </button>
-        </div>
         <span :if={@tags == {:ok, []}} id="settings-tags-empty" class="hl-subtle">
           The registry lists no versions to show here.
         </span>
@@ -220,6 +199,31 @@ defmodule HomelabWeb.DeploymentSettings do
           The registry did not answer — type a tag into the image instead.
         </span>
       </.setting_row>
+
+      <%!-- Up to fifty tags, so they wrap across the whole group under their label rather
+            than inside the 300px control column. --%>
+      <div
+        :if={@editing && match?({:ok, [_ | _]}, @tags)}
+        id="settings-tags"
+        class="hl-row px-6 pb-4"
+        role="group"
+        aria-label="Versions"
+      >
+        <button
+          :for={tag <- elem(@tags, 1)}
+          id={"settings-tag-#{tag.tag}"}
+          type="button"
+          phx-click="settings_select_tag"
+          phx-value-tag={tag.tag}
+          aria-pressed={to_string(tagged?(@form.image, tag.tag))}
+          class={[
+            "hl-btn hl-btn-sm hl-btn-secondary",
+            tagged?(@form.image, tag.tag) && "hl-primary"
+          ]}
+        >
+          {tag.tag}
+        </button>
+      </div>
 
       <.setting_row
         :if={@editing && (@tags == :loading || match?({:ok, _}, @tags))}
