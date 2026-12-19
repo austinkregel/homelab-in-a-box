@@ -17,8 +17,14 @@ defmodule Homelab.Test.NetnsDaemon do
   `overlap/1`. Two donors running at once is one such moment.
 
   How a created container behaves is planned per deployment with `plan/3`: its health
-  statuses in order (`health: ["starting", "unhealthy"]`), a failed create or start.
-  A container whose create carried a `Healthcheck` and has no plan reports `healthy`.
+  statuses in order (`health: ["starting", "unhealthy"]`), a failed create or start, an
+  exit `exits_after_ms` after it starts, or a restart by its restart policy
+  `restarts_after_ms` after it starts. A container whose create carried a `Healthcheck`
+  and has no plan reports `healthy`.
+
+  Inspect reports `StartedAt` and `RestartCount` as Docker does: a start through the API
+  sets `StartedAt` and resets `RestartCount` to 0; a restart by the restart policy counts
+  one and sets a new `StartedAt`.
 
   A pull puts the image in the daemon's store under a new image id the first time, and
   keeps that id on every pull after, as a tag whose image has not changed does.
@@ -161,7 +167,10 @@ defmodule Homelab.Test.NetnsDaemon do
   @doc "Every container, as `%{id, name, state, network_mode, deployment_id, restart_policy}`."
   def containers(daemon) do
     daemon
-    |> Agent.get(& &1.containers)
+    |> Agent.get_and_update(fn s ->
+      s = %{s | containers: Map.new(s.containers, fn {id, c} -> {id, settle(c)} end)}
+      {s.containers, s}
+    end)
     |> Map.values()
     |> Enum.sort_by(& &1.seq)
     |> Enum.map(fn c ->
@@ -252,24 +261,52 @@ defmodule Homelab.Test.NetnsDaemon do
           {not_found(), s}
 
         c ->
+          c = settle(c)
           s = put_in(s.containers[c.id], %{c | inspects: c.inspects + 1})
           {{:ok, inspect_body(c)}, s}
       end
     end)
   end
 
+  # What the container's plan says has happened to its run by now.
+  defp settle(%{state: "running", started_at: %DateTime{} = started_at, plan: plan} = c) do
+    ran_ms = DateTime.diff(DateTime.utc_now(), started_at, :millisecond)
+
+    cond do
+      is_integer(plan[:exits_after_ms]) and ran_ms >= plan.exits_after_ms ->
+        %{c | state: "exited"}
+
+      is_integer(plan[:restarts_after_ms]) and c.restart_count == 0 and
+          ran_ms >= plan.restarts_after_ms ->
+        %{
+          c
+          | restart_count: 1,
+            started_at: DateTime.add(started_at, plan.restarts_after_ms, :millisecond)
+        }
+
+      true ->
+        c
+    end
+  end
+
+  defp settle(c), do: c
+
   defp inspect_body(c) do
     state =
       %{
         "Status" => c.state,
         "Running" => c.state == "running",
-        "ExitCode" => if(c.state == "exited", do: 1, else: 0)
+        "Restarting" => false,
+        "ExitCode" => if(c.state == "exited", do: 1, else: 0),
+        "StartedAt" =>
+          if(c.started_at, do: DateTime.to_iso8601(c.started_at), else: "0001-01-01T00:00:00Z")
       }
       |> put_health(c)
 
     %{
       "Id" => c.id,
       "Name" => "/" <> c.name,
+      "RestartCount" => c.restart_count,
       "State" => state,
       "HostConfig" => %{"RestartPolicy" => c.restart_policy, "NetworkMode" => c.network_mode},
       "Config" => %{"Labels" => c.labels, "Image" => c.image, "Tty" => false},
@@ -336,7 +373,9 @@ defmodule Homelab.Test.NetnsDaemon do
       plan: plan,
       inspects: 0,
       run: 0,
-      joined: nil
+      joined: nil,
+      started_at: nil,
+      restart_count: 0
     }
 
     {{:ok, %{"Id" => id}},
@@ -375,7 +414,17 @@ defmodule Homelab.Test.NetnsDaemon do
 
           {:ok, joined} ->
             s = record_overlap(s, c)
-            c = %{c | state: "running", inspects: 0, run: c.run + 1, joined: joined}
+
+            c = %{
+              c
+              | state: "running",
+                inspects: 0,
+                run: c.run + 1,
+                joined: joined,
+                started_at: DateTime.utc_now(),
+                restart_count: 0
+            }
+
             s = put_in(s.containers[c.id], c)
             {{:ok, %{}}, %{s | log: [{:start, c.id} | s.log]}}
         end

@@ -333,7 +333,7 @@ defmodule Homelab.Orchestrators.DockerEngine do
   def get_service(service_id) do
     case Client.get("/containers/#{service_id}/json") do
       {:ok, container} when is_map(container) ->
-        {:ok, parse_inspect_status(container)}
+        parse_inspect_status(container)
 
       {:error, {:not_found, _}} ->
         {:error, :not_found}
@@ -1117,16 +1117,41 @@ defmodule Homelab.Orchestrators.DockerEngine do
     state = container["State"] || %{}
     name = (container["Name"] || "") |> String.trim_leading("/")
 
-    %{
-      id: container["Id"],
-      name: name,
-      state: map_inspect_state(state),
-      health: parse_health_status(get_in(state, ["Health", "Status"])),
-      replicas: if(state["Running"], do: 1, else: 0),
-      image: config["Image"] || "",
-      labels: config["Labels"] || %{}
-    }
+    with {:ok, started_at} <- run_started_at(state) do
+      {:ok,
+       %{
+         id: container["Id"],
+         name: name,
+         state: map_inspect_state(state),
+         health: parse_health_status(get_in(state, ["Health", "Status"])),
+         replicas: if(state["Running"], do: 1, else: 0),
+         image: config["Image"] || "",
+         labels: config["Labels"] || %{},
+         started_at: started_at,
+         # The daemon sets a new `StartedAt` on every start and counts each restart by
+         # the restart policy in `RestartCount`.
+         runs:
+           if(state["Running"] == true,
+             do: [{state["StartedAt"], container["RestartCount"]}],
+             else: []
+           )
+       }}
+    end
   end
+
+  # When the current run started. None for a container that is not running, nor for one
+  # the daemon is restarting, which it reports as running.
+  defp run_started_at(%{"Running" => true, "Restarting" => true}), do: {:ok, nil}
+
+  defp run_started_at(%{"Running" => true, "StartedAt" => started_at})
+       when is_binary(started_at) do
+    case DateTime.from_iso8601(started_at) do
+      {:ok, time, _offset} -> {:ok, time}
+      {:error, reason} -> {:error, {:unreadable_start_time, started_at, reason}}
+    end
+  end
+
+  defp run_started_at(_state), do: {:ok, nil}
 
   defp map_container_state("running"), do: :running
   defp map_container_state("exited"), do: :stopped

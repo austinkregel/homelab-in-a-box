@@ -28,7 +28,13 @@ defmodule Homelab.Orchestrators.DockerEngineReplaceTest do
   setup do
     Process.put(:docker_client, Homelab.Mocks.DockerClient)
     Application.put_env(:homelab, :await_health_interval_ms, 1)
-    on_exit(fn -> Application.delete_env(:homelab, :await_health_interval_ms) end)
+    # A replacement still not healthy at this deadline has failed.
+    Application.put_env(:homelab, :await_health_timeout_ms, 200)
+
+    on_exit(fn ->
+      Application.delete_env(:homelab, :await_health_interval_ms)
+      Application.delete_env(:homelab, :await_health_timeout_ms)
+    end)
 
     {:ok, daemon} =
       Agent.start_link(fn ->

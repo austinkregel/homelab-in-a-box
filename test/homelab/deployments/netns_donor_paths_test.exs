@@ -32,7 +32,8 @@ defmodule Homelab.Deployments.NetnsDonorPathsTest do
             :orchestrator,
             :docker_client,
             :ingress_proxy_ensurer,
-            :await_health_interval_ms
+            :await_health_interval_ms,
+            :await_health_timeout_ms
           ],
           do: {key, Application.fetch_env(:homelab, key)}
 
@@ -40,6 +41,8 @@ defmodule Homelab.Deployments.NetnsDonorPathsTest do
     Application.put_env(:homelab, :docker_client, Homelab.Mocks.DockerClient)
     Application.put_env(:homelab, :ingress_proxy_ensurer, fn -> {:ok, :already_running} end)
     Application.put_env(:homelab, :await_health_interval_ms, 1)
+    # A container still not healthy at this deadline has failed.
+    Application.put_env(:homelab, :await_health_timeout_ms, 200)
 
     on_exit(fn ->
       for {key, value} <- previous do
