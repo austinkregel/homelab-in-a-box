@@ -424,7 +424,8 @@ defmodule Homelab.Deployments.ReleaseRunner do
   end
 
   # One span per step run, named after the step type, marked as an error when the step
-  # did not complete. A no-op when traces are not exported.
+  # ends the run. An advisory step that failed does not: the release goes on without it.
+  # A no-op when traces are not exported.
   defp traced_step(step, release_id, run) do
     Tracer.with_span "release.step #{step.type}", %{
       attributes: %{

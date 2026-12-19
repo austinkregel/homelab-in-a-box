@@ -40,7 +40,7 @@ defmodule Homelab.MixProject do
 
   # The OpenTelemetry SDKs are `runtime: false` deps, which a release leaves out unless
   # they are named here. `:load` puts them in the release without starting them;
-  # `Homelab.Observability.start/0` starts them when an OTLP endpoint is configured.
+  # `Homelab.Observability.start/1` starts them when an OTLP endpoint is configured.
   defp releases do
     [
       homelab: [
