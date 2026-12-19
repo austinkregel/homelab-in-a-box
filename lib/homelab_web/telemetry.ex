@@ -2,32 +2,33 @@ defmodule HomelabWeb.Telemetry do
   use Supervisor
   import Telemetry.Metrics
 
+  alias Homelab.Observability
+  alias Homelab.Observability.MetricsBridge
+
   def start_link(arg) do
     Supervisor.start_link(__MODULE__, arg, name: __MODULE__)
   end
 
   @impl true
   def init(_arg) do
-    children =
-      [
-        # Telemetry poller will execute the given period measurements
-        # every 10_000ms. Learn more here: https://hexdocs.pm/telemetry_metrics
-        {:telemetry_poller, measurements: periodic_measurements(), period: 10_000}
-      ] ++ otlp_exporter()
+    children = [
+      # Telemetry poller will execute the given period measurements
+      # every 10_000ms. Learn more here: https://hexdocs.pm/telemetry_metrics
+      {:telemetry_poller, measurements: periodic_measurements(), period: 10_000}
+    ]
 
     Supervisor.init(children, strategy: :one_for_one)
   end
 
-  # Records `otlp_metrics/0` as OpenTelemetry instruments when metrics are exported
-  # over OTLP (see Homelab.Observability).
-  defp otlp_exporter do
-    if Homelab.Observability.current().metrics do
-      [
-        {Homelab.Observability.MetricsBridge,
-         metrics: otlp_metrics(), observe: otlp_observations()}
-      ]
+  @doc """
+  Starts what records `otlp_metrics/0` as OpenTelemetry instruments, or returns `:ignore`
+  when metrics are not exported over OTLP (see `Homelab.Observability`).
+  """
+  def start_otlp_bridge do
+    if Observability.current().metrics do
+      MetricsBridge.start_link(metrics: otlp_metrics(), observe: otlp_observations())
     else
-      []
+      :ignore
     end
   end
 
@@ -97,7 +98,7 @@ defmodule HomelabWeb.Telemetry do
 
   @doc """
   The metrics exported over OTLP. A curated subset of `metrics/0` with histograms in
-  place of summaries, plus HIAB's own outcomes, which `observability/vmalert` alerts
+  place of summaries, plus HIAB's own outcomes, which `priv/vmalert` alerts
   on. Each name becomes an instrument, so each must be unique across this list.
   """
   def otlp_metrics do

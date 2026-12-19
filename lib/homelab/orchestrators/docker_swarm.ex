@@ -12,6 +12,7 @@ defmodule Homelab.Orchestrators.DockerSwarm do
   alias Homelab.Deployments.ImageOrigin
   alias Homelab.Docker.Client
   alias Homelab.Docker.Image
+  alias Homelab.Docker.LogConfig
   alias Homelab.Docker.LogStream
   alias Homelab.Docker.Network
   alias Homelab.Docker.RegistryAuth
@@ -61,6 +62,7 @@ defmodule Homelab.Orchestrators.DockerSwarm do
          # which a freshly-created (empty) network can be swept by a racing cleanup or
          # prune before anything attaches to it.
          {:ok, image} <- service_image(spec),
+         {:ok, spec} <- LogConfig.put(spec),
          :ok <- ensure_networks(spec) do
       auth = registry_auth_opts(spec.image)
       spec = %{spec | image: image}
@@ -1194,7 +1196,14 @@ defmodule Homelab.Orchestrators.DockerSwarm do
       "EndpointSpec" => build_endpoint_spec(spec.ports)
     }
     |> maybe_add_mounts(spec)
+    |> maybe_put_log_driver(Map.get(spec, :log_config))
   end
+
+  # See `Homelab.Docker.LogConfig`. nil = the daemon's default.
+  defp maybe_put_log_driver(payload, nil), do: payload
+
+  defp maybe_put_log_driver(payload, %{driver: driver, options: options}),
+    do: put_in(payload, ["TaskTemplate", "LogDriver"], %{"Name" => driver, "Options" => options})
 
   # Swarm CANNOT pass a device. `--device` / `DeviceRequests` are rejected in swarm mode,
   # and the device-support proposal (moby/swarmkit#2682) has been open since 2018 with no

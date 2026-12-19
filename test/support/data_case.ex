@@ -33,13 +33,20 @@ defmodule Homelab.DataCase do
   end
 
   @doc """
-  Sets up the sandbox based on the test tags.
+  Sets up the sandbox based on the test tags. A test with a `:timeout` of its own keeps
+  its connections that long, instead of the sandbox's two minutes.
   """
   def setup_sandbox(tags) do
-    pid = Ecto.Adapters.SQL.Sandbox.start_owner!(Homelab.Repo, shared: not tags[:async])
+    opts =
+      case tags do
+        %{timeout: timeout} -> [shared: not tags[:async], ownership_timeout: timeout]
+        _ -> [shared: not tags[:async]]
+      end
+
+    pid = Ecto.Adapters.SQL.Sandbox.start_owner!(Homelab.Repo, opts)
     # Oban runs on its own repo; own its sandbox too so code that enqueues jobs
     # (e.g. ReleaseRunner.enqueue/1) is testable.
-    oban_pid = Ecto.Adapters.SQL.Sandbox.start_owner!(Homelab.ObanRepo, shared: not tags[:async])
+    oban_pid = Ecto.Adapters.SQL.Sandbox.start_owner!(Homelab.ObanRepo, opts)
 
     # The settings cache is a global ETS table the SQL sandbox can't roll back, so
     # a prior test's cached values (base_domain, registry creds, setup_completed,

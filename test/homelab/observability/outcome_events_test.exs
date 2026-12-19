@@ -1,6 +1,6 @@
 defmodule Homelab.Observability.OutcomeEventsTest do
   @moduledoc """
-  The `:telemetry` events the alert rules in `observability/vmalert` count: one per
+  The `:telemetry` events the alert rules in `priv/vmalert` count: one per
   release and per backup run that finished, carrying its outcome.
   """
   # Not async: a finished backup run writes to the notification feed, whose settings are

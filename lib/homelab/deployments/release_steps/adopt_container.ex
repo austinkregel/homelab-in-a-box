@@ -35,6 +35,7 @@ defmodule Homelab.Deployments.ReleaseSteps.AdoptContainer do
   alias Homelab.Deployments
   alias Homelab.Deployments.{PermanentHome, SpecBuilder}
   alias Homelab.Deployments.Migrate.{ContainerControl, LocalCopyEngine}
+  alias Homelab.Observability.Stacks
 
   @deployable_from [:pending, :deploying, :failed, :stopped]
 
@@ -83,7 +84,9 @@ defmodule Homelab.Deployments.ReleaseSteps.AdoptContainer do
       # Secrets come from `SpecBuilder.build_env/5` now — see the note there. The
       # credentials `AdoptCredentials` imported from the original container reach the
       # replacement on every deploy path, not just this one.
-      case orchestrator().deploy(Map.put(spec, :image_id, image_id)) do
+      spec = spec |> Map.put(:image_id, image_id) |> Stacks.label_log_lines()
+
+      case orchestrator().deploy(spec) do
         {:ok, new_id} ->
           Deployments.transition_status(deployment, :deploying, @deployable_from,
             external_id: new_id

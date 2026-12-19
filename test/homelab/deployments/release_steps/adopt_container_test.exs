@@ -159,6 +159,26 @@ defmodule Homelab.Deployments.ReleaseSteps.AdoptContainerTest do
     assert Deployments.get_deployment!(deployment.id).external_id == "new-managed-id"
   end
 
+  test "with an observability stack, the replacement's log lines name the app", %{
+    deployment: deployment,
+    targets: targets
+  } do
+    space = insert(:tenant)
+    Repo.insert!(%Homelab.Observability.Stack{tenant_id: space.id, retention_days: 30})
+    test_pid = self()
+
+    stub(Homelab.Mocks.Orchestrator, :deploy, fn spec ->
+      send(test_pid, {:deployed, spec})
+      {:ok, "new-managed-id"}
+    end)
+
+    {s, ctx} = step(deployment, targets)
+    assert {:ok, _} = AdoptContainer.run(s, ctx)
+
+    assert_received {:deployed, %{labels: labels, log_labels: [_ | _] = log_labels}}
+    assert log_labels -- Map.keys(labels) == []
+  end
+
   test "compensate undeploys the replacement and resumes the original (never removes it)", %{
     deployment: deployment
   } do

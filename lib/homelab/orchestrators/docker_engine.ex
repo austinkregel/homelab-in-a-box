@@ -15,6 +15,7 @@ defmodule Homelab.Orchestrators.DockerEngine do
   alias Homelab.Docker.Client
   alias Homelab.Docker.ContainerReplace
   alias Homelab.Docker.Image
+  alias Homelab.Docker.LogConfig
   alias Homelab.Docker.LogStream
   alias Homelab.Docker.Network
   alias Homelab.Deployments.GpuSpec
@@ -45,6 +46,7 @@ defmodule Homelab.Orchestrators.DockerEngine do
   # network right before the create closes that window.
   def deploy(%{previous_set_aside: true} = spec) do
     with :ok <- image_on_host(spec),
+         {:ok, spec} <- LogConfig.put(spec),
          :ok <- ensure_network(spec.network) do
       deploy_beside_set_aside(spec, build_container_payload(spec))
     end
@@ -53,6 +55,7 @@ defmodule Homelab.Orchestrators.DockerEngine do
   def deploy(spec) do
     with :ok <- image_on_host(spec),
          :ok <- recover_interrupted_replace(spec),
+         {:ok, spec} <- LogConfig.put(spec),
          :ok <- ensure_network(spec.network) do
       body = build_container_payload(spec)
 
@@ -799,6 +802,7 @@ defmodule Homelab.Orchestrators.DockerEngine do
     |> maybe_put_devices(Map.get(spec, :devices))
     |> maybe_put_capabilities(spec)
     |> maybe_put_sysctls(Map.get(spec, :sysctls))
+    |> maybe_put_log_config(Map.get(spec, :log_config))
     |> maybe_put_aliases(spec)
     |> maybe_put_gw_priority(spec)
     |> maybe_put_list("Cmd", Map.get(spec, :command))
@@ -828,6 +832,12 @@ defmodule Homelab.Orchestrators.DockerEngine do
     do: put_in_host_config(payload, "Sysctls", sysctls)
 
   defp maybe_put_sysctls(payload, _sysctls), do: payload
+
+  # See `Homelab.Docker.LogConfig`. nil = the daemon's default.
+  defp maybe_put_log_config(payload, nil), do: payload
+
+  defp maybe_put_log_config(payload, %{driver: driver, options: options}),
+    do: put_in_host_config(payload, "LogConfig", %{"Type" => driver, "Config" => options})
 
   # Operator-requested device passthrough (/dev/net/tun for a VPN client, a USB dongle
   # for a Zigbee coordinator).

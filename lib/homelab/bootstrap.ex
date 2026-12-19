@@ -341,7 +341,7 @@ defmodule Homelab.Bootstrap do
   end
 
   defp connect_self_to_network do
-    container_id = get_own_container_id()
+    container_id = Homelab.SelfContainer.id()
 
     if container_id do
       case Client.get("/networks/#{@network}") do
@@ -376,34 +376,6 @@ defmodule Homelab.Bootstrap do
       {:error, reason} ->
         Logger.warning("Bootstrap: failed to join network: #{inspect(reason)}")
         :ok
-    end
-  end
-
-  defp get_own_container_id do
-    hostname = System.get_env("HOSTNAME")
-
-    cond do
-      Homelab.ContainerId.hostname?(hostname) ->
-        hostname
-
-      File.exists?("/proc/self/cgroup") ->
-        case File.read("/proc/self/cgroup") do
-          {:ok, content} ->
-            content
-            |> String.split("\n")
-            |> Enum.find_value(fn line ->
-              case Regex.run(~r|/docker/([a-f0-9]{64})|, line) do
-                [_, id] -> id
-                _ -> nil
-              end
-            end)
-
-          _ ->
-            nil
-        end
-
-      true ->
-        nil
     end
   end
 

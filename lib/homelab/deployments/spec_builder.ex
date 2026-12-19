@@ -15,8 +15,10 @@ defmodule Homelab.Deployments.SpecBuilder do
 
     * **App network** (`homelab_tenant_<tenant>`) — a PRIVATE, tenant-scoped network
       that every container in the tenant sits on. This is where a web tier reaches
-      its datastores. **Traefik never joins it**, so a datastore on it is not
-      publicly reachable. It is each container's primary `NetworkMode`.
+      its datastores. Traefik joins it only for a TCP route or to be scraped by the
+      observability stack (`Infrastructure.sync_traefik_tenant_networks/0`), and routes
+      only what asks for it, so a datastore on it is not publicly reachable. It is each
+      container's primary `NetworkMode`.
     * **Ingress network** (`Infrastructure.internal_network/0`, `homelab-iab-internal`)
       — the shared network Traefik lives on. Only a ROUTED tier (a proxy
       `exposure_mode` WITH a domain, i.e. `traefik.enable=true`) is additionally

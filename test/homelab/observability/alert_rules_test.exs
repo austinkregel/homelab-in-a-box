@@ -1,6 +1,6 @@
 defmodule Homelab.Observability.AlertRulesTest do
   @moduledoc """
-  The vmalert rules in `observability/vmalert` select only what HIAB exports. A metric or
+  The vmalert rules in `priv/vmalert` select only what HIAB exports. A metric or
   a status renamed in the app would otherwise leave a rule that matches nothing and never
   fires.
   """
@@ -11,7 +11,7 @@ defmodule Homelab.Observability.AlertRulesTest do
   alias Homelab.Observability
   alias Homelab.Observability.MetricsBridge
 
-  @rules_dir Path.expand("../../../observability/vmalert", __DIR__)
+  @rules_dir Path.expand("../../../priv/vmalert", __DIR__)
 
   @statuses %{
     "homelab.release.finished" => Release.terminal_statuses(),

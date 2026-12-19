@@ -140,7 +140,7 @@ A mismatch here is the most common post-deploy login failure.
     readable strings (`mfa` as `Module.fun/arity`, file names as text).
   - *Export failures:* when a signal's export starts failing, the app logs one
     error naming the signal and URL, and one warning when it succeeds again.
-- **Alerts:** `observability/vmalert/` has vmalert rules for these signals:
+- **Alerts:** `priv/vmalert/` has vmalert rules for these signals:
   failed releases and backups, deployments left failed, the app going silent,
   and error logs. See its README.
 

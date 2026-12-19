@@ -37,6 +37,6 @@ With two vmalerts instead, give each one its own file and data source.
 Check the files after changing them:
 
 ```bash
-docker run --rm -v "$PWD/observability/vmalert:/rules:ro" \
+docker run --rm -v "$PWD/priv/vmalert:/rules:ro" \
   victoriametrics/vmalert:v1.151.0 '-rule=/rules/*.rules.yml' -dryRun
 ```

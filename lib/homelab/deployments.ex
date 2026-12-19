@@ -17,6 +17,7 @@ defmodule Homelab.Deployments do
   alias Homelab.Deployments.SpecBuilder
   alias Homelab.Deployments.{Access, Reclaim, Release, ReleaseRunner, Releases}
   alias Homelab.Networking.Hostname
+  alias Homelab.Observability.Stacks
   alias Homelab.Services.ActivityLog
 
   @doc """
@@ -1696,7 +1697,7 @@ defmodule Homelab.Deployments do
 
     case SpecBuilder.build(deployment) do
       {:ok, spec} ->
-        case Homelab.Config.orchestrator().deploy(spec) do
+        case Homelab.Config.orchestrator().deploy(Stacks.label_log_lines(spec)) do
           {:ok, external_id} ->
             ActivityLog.info("deploy", "#{deployment.app_template.name} deployed", %{
               deployment_id: deployment.id,

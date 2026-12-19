@@ -37,6 +37,7 @@ defmodule Homelab.Deployments.ReleaseSteps.DeployContainer do
   alias Homelab.Deployments
   alias Homelab.Deployments.{Releases, SpecBuilder}
   alias Homelab.Deployments.ReleaseSteps.{PullImage, RemovePreviousStack, SetAsideStack}
+  alias Homelab.Observability.Stacks
 
   @deployable_from [:pending, :deploying, :failed, :stopped]
 
@@ -93,7 +94,7 @@ defmodule Homelab.Deployments.ReleaseSteps.DeployContainer do
         do: Map.put(spec, :previous_set_aside, true),
         else: spec
 
-    case orchestrator().deploy(spec) do
+    case orchestrator().deploy(Stacks.label_log_lines(spec)) do
       {:ok, external_id} ->
         case Deployments.transition_status(deployment, :deploying, @deployable_from,
                external_id: external_id

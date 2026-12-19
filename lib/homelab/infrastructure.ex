@@ -12,6 +12,7 @@ defmodule Homelab.Infrastructure do
   alias Homelab.Infrastructure.CertResolver
   alias Homelab.Networking.DnsReadiness
   alias Homelab.Networking.Hostname
+  alias Homelab.Observability.Stacks
   alias Homelab.Services.ActivityLog
 
   @system_label "homelab.system"
@@ -153,7 +154,7 @@ defmodule Homelab.Infrastructure do
 
     * `/.dockerenv` — the daemon creates it in every container it starts.
     * `$HOSTNAME` shaped like a container id — the same probe
-      `Bootstrap.get_own_container_id/0` and `Infrastructure.self_service_url/0`
+      `Homelab.SelfContainer.id/0` and `Infrastructure.self_service_url/0`
       use to find our own container through the Engine API.
 
   Overridable with `config :homelab, :containerized, true | false` so a test (or
@@ -1475,8 +1476,9 @@ defmodule Homelab.Infrastructure do
   end
 
   @doc """
-  Attaches Traefik to the tenant networks that TCP routes need, and detaches it from the
-  ones that no longer do.
+  Attaches Traefik to the tenant networks that TCP routes need and to the observability
+  stack's, whose vmagent scrapes Traefik's metrics there, and detaches it from the ones
+  that need it no longer.
 
   This is the inverse of how an HTTP route is made reachable, and deliberately so. An
   HTTP-routed workload joins the shared ingress network; a TCP-routed one — in practice a
@@ -1501,6 +1503,7 @@ defmodule Homelab.Infrastructure do
       Homelab.Deployments.list_tcp_routed()
       |> Enum.filter(& &1.tenant)
       |> Enum.map(&SpecBuilder.tenant_network(&1.tenant))
+      |> Enum.concat(Stacks.scrape_networks())
       |> MapSet.new()
 
     connected = Enum.map(desired, &{&1, connect_traefik_to_network(&1)})
