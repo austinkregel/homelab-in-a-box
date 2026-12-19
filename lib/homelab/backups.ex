@@ -9,8 +9,10 @@ defmodule Homelab.Backups do
   alias Homelab.Backups.BackupJob
   alias Homelab.Backups.BackupSchedule
   alias Homelab.Backups.Contents
+  alias Homelab.Backups.Coverage
   alias Homelab.Backups.Failure
   alias Homelab.Backups.Hold
+  alias Homelab.Backups.Mount
   alias Homelab.Backups.Restore
   alias Homelab.Backups.RestoreRun
   alias Homelab.Backups.Retention
@@ -29,40 +31,137 @@ defmodule Homelab.Backups do
   so the page went empty exactly when something had been lost. Coverage asks the
   opposite question — which apps are protected — and so always has rows to show.
 
-  `:unprotected` means no job has ever been created, `:unverified` means jobs exist
-  but none has completed, `:protected` means at least one has. `:schedule` is the
-  deployment's `BackupSchedule`, or nil when none was ever set.
+  `:state` is `Homelab.Backups.Coverage.state/1`, and `:last_completed_at` is when the
+  newest backup that can be restored finished. `:schedule` is the deployment's
+  `BackupSchedule`, or nil when none was ever set.
   """
   def coverage do
-    jobs_by_deployment =
-      BackupJob
-      |> Repo.all()
-      |> Enum.group_by(& &1.deployment_id)
-
+    jobs_by_deployment = BackupJob |> Repo.all() |> Enum.group_by(& &1.deployment_id)
+    mounts_by_deployment = Mount |> Repo.all() |> Enum.group_by(& &1.deployment_id)
     schedules = BackupSchedule |> Repo.all() |> Map.new(&{&1.deployment_id, &1})
 
     Homelab.Deployments.list_deployments()
     |> Enum.map(fn deployment ->
       jobs = Map.get(jobs_by_deployment, deployment.id, [])
-      completed = Enum.filter(jobs, &(&1.status == :completed))
+      known = Map.get(mounts_by_deployment, deployment.id, [])
 
       %{
         deployment: deployment,
         jobs: jobs,
         schedule: Map.get(schedules, deployment.id),
-        last_completed_at:
-          completed
-          |> Enum.map(& &1.completed_at)
-          |> Enum.reject(&is_nil/1)
-          |> Enum.max(fn -> nil end),
-        state:
-          cond do
-            completed != [] -> :protected
-            jobs != [] -> :unverified
-            true -> :unprotected
-          end
+        last_completed_at: last_restorable_at(jobs),
+        state: deployment |> Coverage.mounts(jobs, known) |> Coverage.state()
       }
     end)
+  end
+
+  @doc "When the newest of `jobs` that can be restored finished, or nil."
+  def last_restorable_at(jobs) do
+    jobs
+    |> Enum.filter(&(Coverage.restorable?(&1) and &1.completed_at))
+    |> Enum.map(& &1.completed_at)
+    |> Enum.max(DateTime, fn -> nil end)
+  end
+
+  @doc "The deployment's mounts and what its backups do with each (`Homelab.Backups.Coverage`)."
+  def mount_coverage(%Deployment{id: id} = deployment) do
+    deployment
+    |> Repo.preload([:tenant, :app_template])
+    |> Coverage.mounts(
+      Repo.all(where(BackupJob, deployment_id: ^id)),
+      Repo.all(where(Mount, deployment_id: ^id))
+    )
+  end
+
+  @doc """
+  Leaves the mount at `path` out of the deployment's backups, or puts it back in them. The
+  app is not touched, and backups already made keep what they hold.
+
+  The choice is about what is mounted there now: pointing the mount at something else
+  backs that up.
+  """
+  def put_left_out(%Deployment{} = deployment, path, left_out?) when is_boolean(left_out?) do
+    with {:ok, mount} <- find_mount(deployment, path) do
+      %Mount{deployment_id: deployment.id, container_path: path}
+      |> Ecto.Changeset.change(source: mount.source, left_out: left_out?)
+      |> Repo.insert!(
+        on_conflict: on_new_choice(mount.source, left_out?),
+        conflict_target: [:deployment_id, :container_path]
+      )
+
+      verb = if left_out?, do: "left out of", else: "included in"
+
+      ActivityLog.info(
+        "backups",
+        "#{path} of #{mount.label} is #{verb} its backups",
+        %{deployment_id: deployment.id}
+      )
+
+      announce_mount_change(deployment.id)
+    end
+  end
+
+  # What HIAB saw behind another source at this path says nothing about this one.
+  defp on_new_choice(source, left_out?) do
+    from m in Mount,
+      update: [
+        set: [
+          left_out: ^left_out?,
+          kind: fragment("CASE WHEN ? = ? THEN ? END", m.source, ^source, m.kind),
+          storage: fragment("CASE WHEN ? = ? THEN ? END", m.source, ^source, m.storage),
+          filesystem: fragment("CASE WHEN ? = ? THEN ? END", m.source, ^source, m.filesystem),
+          question: fragment("CASE WHEN ? = ? THEN ? END", m.source, ^source, m.question),
+          found: fragment("CASE WHEN ? = ? THEN ? END", m.source, ^source, m.found),
+          source: ^source,
+          updated_at: ^naive_now()
+        ]
+      ]
+  end
+
+  @doc """
+  Answers the question about the mount at `path` (`Homelab.Backups.Mount`): what is there
+  now is this host's own, and is backed up from the next run on.
+  """
+  def confirm_mount(%Deployment{} = deployment, path) do
+    case find_mount(deployment, path) do
+      {:ok, %{question: %Mount{} = row}} ->
+        accept(row)
+        announce_mount_change(deployment.id)
+
+      {:ok, %{question: nil}} ->
+        {:error, :no_question}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  # Nothing is mounted there any more, so the files there are the folder's around it.
+  defp accept(%Mount{question: :gone} = row), do: Repo.delete!(row, allow_stale: true)
+
+  defp accept(%Mount{found: found} = row) do
+    row
+    |> Ecto.Changeset.change(storage: :disk, filesystem: found, question: nil, found: nil)
+    |> Repo.update!()
+  end
+
+  defp find_mount(deployment, path) do
+    deployment = Repo.preload(deployment, [:app_template])
+
+    case deployment |> mount_coverage() |> Enum.find(&(&1.path == path)) do
+      nil -> {:error, :not_found}
+      mount -> {:ok, Map.put(mount, :label, deployment_label(deployment))}
+    end
+  end
+
+  # What is left out changes what protects the app, so both topics are told, as for a run.
+  defp announce_mount_change(deployment_id) do
+    for topic <- [topic(deployment_id), topic()] do
+      :ok =
+        Phoenix.PubSub.broadcast(Homelab.PubSub, topic, {:backup_mounts_changed, deployment_id})
+    end
+
+    :ok
   end
 
   @doc """
@@ -1045,7 +1144,8 @@ defmodule Homelab.Backups do
 
   defp replace(hold, deployment, manifest, read) do
     with :ok <- Hold.check_pausable(hold),
-         {:ok, plan} <- Contents.plan(deployment, &Hold.track_helper(hold, &1)),
+         paths = Enum.map(manifest["mounts"], & &1["path"]),
+         {:ok, plan} <- Contents.plan(deployment, &Hold.track_helper(hold, &1), paths),
          {:ok, pairs} <- Restore.match(manifest, plan),
          {:ok, hold} <- Hold.pause(hold),
          :ok <- Restore.check_not_in_use(pairs) do

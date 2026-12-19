@@ -56,6 +56,8 @@ defmodule Homelab.Backups.FailureTest do
             {{:file_mounted_inside, "/config", "/srv/a/file"}, ["/config", "/srv/a/file"]},
             {{:unknown_filesystem, "/m", "/mnt/m", "fuse.mergerfs"}, ["/mnt/m", "fuse.mergerfs"]},
             {{:share_not_mounted, "/m", "/mnt/m"}, ["/m", "/mnt/m"]},
+            {{:filesystem_changed, "/m", "/mnt/m", "xfs", "ext4"}, ["/mnt/m", "xfs", "ext4"]},
+            {{:nothing_mounted, "/m/disk", "/mnt/m/disk"}, ["/mnt/m/disk"]},
             {{:files_missed, "/data", 10, 9}, ["/data had 10", "9 were read"]},
             {:tar_incomplete, []},
             {:tar_malformed, []},

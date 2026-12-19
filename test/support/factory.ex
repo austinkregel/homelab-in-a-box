@@ -1,6 +1,8 @@
 defmodule Homelab.Factory do
   use ExMachina.Ecto, repo: Homelab.Repo
 
+  alias Homelab.Deployments.SpecBuilder
+
   def user_factory do
     %Homelab.Accounts.User{
       sub: sequence(:sub, &"oidc-sub-#{&1}"),
@@ -100,6 +102,33 @@ defmodule Homelab.Factory do
       size_bytes: nil,
       error_message: nil,
       deployment: build(:deployment)
+    }
+  end
+
+  @doc """
+  The part of a backup's manifest that says which mounts it holds: every one the settings
+  of `deployment` have, or those at `paths`. A backup without it cannot be restored.
+  """
+  def backup_manifest(deployment, paths \\ nil) do
+    volumes =
+      deployment
+      |> Homelab.Repo.preload([:tenant, :app_template])
+      |> SpecBuilder.volumes()
+      |> Enum.filter(&(is_nil(paths) or &1.target in paths))
+
+    %{
+      "mounts" =>
+        for {volume, index} <- Enum.with_index(volumes) do
+          %{
+            "index" => index,
+            "path" => volume.target,
+            "kind" => "dir",
+            "type" => volume.type,
+            "source" => volume.source,
+            "filesystem" => "ext4",
+            "entries" => 1
+          }
+        end
     }
   end
 

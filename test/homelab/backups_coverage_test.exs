@@ -13,19 +13,39 @@ defmodule Homelab.BackupsCoverageTest do
       assert [%{state: :unprotected, last_completed_at: nil}] = Backups.coverage()
     end
 
-    test "reports an app whose jobs never completed as unverified" do
+    test "reports an app whose runs all failed as never succeeded" do
       deployment = insert(:deployment)
       insert(:backup_job, deployment: deployment, status: :failed)
 
-      assert [%{state: :unverified}] = Backups.coverage()
+      assert [%{state: :never_succeeded}] = Backups.coverage()
     end
 
-    test "reports an app with a completed job as protected, with its time" do
+    test "reports an app whose mounts a completed job holds as protected, with its time" do
       deployment = insert(:deployment)
       at = ~U[2026-03-02 10:00:00Z]
-      insert(:backup_job, deployment: deployment, status: :completed, completed_at: at)
+
+      insert(:backup_job,
+        deployment: deployment,
+        status: :completed,
+        completed_at: at,
+        manifest: backup_manifest(deployment)
+      )
 
       assert [%{state: :protected, last_completed_at: ^at}] = Backups.coverage()
+    end
+
+    # Runs from before backups held an app's own files completed, and hold nothing of it.
+    test "does not count a completed job that cannot be restored" do
+      deployment = insert(:deployment)
+
+      insert(:backup_job,
+        deployment: deployment,
+        status: :completed,
+        completed_at: ~U[2026-03-02 10:00:00Z],
+        manifest: %{"key" => "app/20260302T100000Z"}
+      )
+
+      assert [%{state: :never_succeeded, last_completed_at: nil}] = Backups.coverage()
     end
 
     test "keeps a row for every app, so the page cannot go empty" do

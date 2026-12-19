@@ -158,6 +158,7 @@ defmodule HomelabWeb.BackupScheduleLiveTest do
         insert(:backup_job,
           deployment: deployment,
           status: :completed,
+          manifest: backup_manifest(deployment),
           trigger: :scheduled,
           started_at: ~U[2026-12-15 04:07:00Z],
           completed_at: ~U[2026-12-15 04:14:00Z]

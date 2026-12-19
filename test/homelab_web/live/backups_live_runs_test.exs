@@ -55,7 +55,9 @@ defmodule HomelabWeb.BackupsLiveRunsTest do
     conn: conn,
     deployment: dep
   } do
-    job = insert(:backup_job, deployment: dep, status: :running)
+    job =
+      insert(:backup_job, deployment: dep, status: :running, manifest: backup_manifest(dep))
+
     {:ok, view, _html} = live(conn, ~p"/backups")
     refute view |> element("#coverage-#{dep.id}") |> render() =~ "Protected"
 

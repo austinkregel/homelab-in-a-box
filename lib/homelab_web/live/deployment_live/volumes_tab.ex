@@ -1,10 +1,12 @@
 defmodule HomelabWeb.DeploymentLive.VolumesTab do
   @moduledoc """
-  The Volumes tab of a deployment: what is mounted where, and the editor that picks
-  each mount's kind — a managed volume, a shared one, or a host folder.
+  The Volumes tab of a deployment: what is mounted where, whether its backups hold it, and
+  the editor that picks each mount's kind — a managed volume, a shared one, or a host
+  folder.
   """
   use HomelabWeb, :html
 
+  alias Homelab.Backups.{Failure, Mount}
   alias Homelab.Deployments.Access
   alias Homelab.Deployments.SpecBuilder
   alias Homelab.Deployments.VolumeSpec
@@ -14,6 +16,11 @@ defmodule HomelabWeb.DeploymentLive.VolumesTab do
 
   attr :admin?, :boolean, required: true, doc: "whether the viewer may edit the mounts"
   attr :deployment, :map, required: true
+
+  attr :backup_mounts, :list,
+    required: true,
+    doc: "what the app's backups do with each mount (`Homelab.Backups.mount_coverage/1`)"
+
   attr :volumes_edit_mode, :boolean, required: true
   attr :volumes_rows, :list, required: true
   attr :known_volumes, :list, required: true
@@ -27,8 +34,14 @@ defmodule HomelabWeb.DeploymentLive.VolumesTab do
 
     # Each mount keeps its position in the effective list, because that is the index
     # `start_volumes_edit` gives its editor row and `remove_volume` deletes by.
-    indexed = Enum.with_index(mounts)
-    {folders, named} = Enum.split_with(indexed, fn {vol, _idx} -> VolumeSpec.bind?(vol) end)
+    backups = Map.new(assigns.backup_mounts, &{&1.path, &1})
+
+    indexed =
+      for {vol, idx} <- Enum.with_index(mounts),
+          do: {vol, idx, backups[VolumeSpec.normalize(vol)["container_path"]]}
+
+    {binds, named} = Enum.split_with(indexed, fn {vol, _, _} -> VolumeSpec.bind?(vol) end)
+    {files, folders} = Enum.split_with(binds, &match?({_, _, %{kind: :file}}, &1))
 
     assigns =
       assign(assigns,
@@ -36,6 +49,9 @@ defmodule HomelabWeb.DeploymentLive.VolumesTab do
         mount_count: length(mounts),
         named: named,
         folders: folders,
+        files: files,
+        inside: Enum.group_by(assigns.backup_mounts, & &1.inside),
+        questions: Enum.filter(assigns.backup_mounts, & &1.question),
         changes: unsaved_changes(assigns.volumes_rows, mounts),
         kinds: @kinds
       )
@@ -89,14 +105,26 @@ defmodule HomelabWeb.DeploymentLive.VolumesTab do
         id="volumes-table"
         class="flex flex-col gap-6"
       >
+        <.question
+          :for={{mount, i} <- Enum.with_index(@questions)}
+          id={"volumes-question-#{i}"}
+          admin?={@admin?}
+          mount={mount}
+        />
+
         <section :if={@named != []} id="volumes-named">
-          <.section_heading title="Volumes" />
+          <.section_heading title="Volumes">
+            <:actions>
+              <span id="volumes-named-count" class="hl-subtle">{backed_up_count(@named)}</span>
+            </:actions>
+          </.section_heading>
           <.item_list id="volumes-named-list">
             <.mount_row
-              :for={{vol, idx} <- @named}
+              :for={{vol, idx, backup} <- @named}
               admin?={@admin?}
               vol={vol}
               idx={idx}
+              backup={backup}
               deployment={@deployment}
               app={@app}
             />
@@ -104,13 +132,53 @@ defmodule HomelabWeb.DeploymentLive.VolumesTab do
         </section>
 
         <section :if={@folders != []} id="volumes-folders">
-          <.section_heading title="Host folders" />
+          <.section_heading title="Host folders">
+            <:actions>
+              <span id="volumes-folders-count" class="hl-subtle">
+                {backed_up_count(@folders)}
+              </span>
+            </:actions>
+          </.section_heading>
           <.item_list id="volumes-folders-list">
+            <%= for {vol, idx, backup} <- @folders do %>
+              <.mount_row
+                admin?={@admin?}
+                vol={vol}
+                idx={idx}
+                backup={backup}
+                deployment={@deployment}
+                app={@app}
+              />
+              <.inside_row
+                :for={{mount, i} <- Enum.with_index(inside(@inside, backup))}
+                id={"volume-mount-#{idx}-inside-#{i}"}
+                admin?={@admin?}
+                mount={mount}
+              />
+            <% end %>
+          </.item_list>
+        </section>
+
+        <%!-- One state for all of them: they are small, and go into the archive together. --%>
+        <section :if={@files != []} id="volumes-files">
+          <.section_heading title="Host files">
+            <:actions>
+              <span class="hl-row gap-4 text-xs leading-4">
+                <span id="volumes-files-count" class="hl-subtle">
+                  {length(@files)} {if length(@files) == 1, do: "file", else: "files"}
+                </span>
+                <.backup_state id="volumes-files-state" state={files_state(@files)} />
+              </span>
+            </:actions>
+          </.section_heading>
+          <.item_list id="volumes-files-list">
             <.mount_row
-              :for={{vol, idx} <- @folders}
+              :for={{vol, idx, backup} <- @files}
               admin?={@admin?}
               vol={vol}
               idx={idx}
+              backup={backup}
+              state?={false}
               deployment={@deployment}
               app={@app}
             />
@@ -210,32 +278,164 @@ defmodule HomelabWeb.DeploymentLive.VolumesTab do
     """
   end
 
+  attr :id, :string, required: true
+  attr :admin?, :boolean, required: true
+  attr :mount, :map, required: true, doc: "a mount with a `question`"
+
+  # What HIAB found behind a mount that it cannot judge, with the two ways to settle it.
+  # Mounting a missing share or disk again settles it as well: the next backup sees it.
+  defp question(assigns) do
+    assigns =
+      assign(assigns,
+        summary: Failure.describe(Mount.failure(assigns.mount.question)).summary,
+        remount?: assigns.mount.question.question != :unknown_filesystem
+      )
+
+    ~H"""
+    <.notice id={@id} tone="warning" title={"Should #{@mount.path} be backed up?"}>
+      {@summary} Backups of this app fail until this is settled.
+      <span :if={@remount?}>If something should be mounted there, mount it and back up again.</span>
+      <span :if={@admin?} class="hl-row mt-3 flex-wrap">
+        <button
+          id={"#{@id}-confirm"}
+          type="button"
+          class="hl-btn hl-btn-sm hl-btn-secondary"
+          phx-click="confirm_mount"
+          phx-value-path={@mount.path}
+        >
+          {confirm_label(@mount.question.question)}
+        </button>
+        <button
+          id={"#{@id}-leave-out"}
+          type="button"
+          class="hl-btn hl-btn-sm hl-btn-secondary"
+          phx-click="set_mount_backed_up"
+          phx-value-path={@mount.path}
+          phx-value-backed_up="false"
+        >
+          Leave it out of backups
+        </button>
+      </span>
+    </.notice>
+    """
+  end
+
+  defp confirm_label(:unknown_filesystem), do: "It's on this host's disk"
+  defp confirm_label(:changed), do: "It's on this host's disk now"
+  defp confirm_label(:gone), do: "It's gone for good"
+
+  attr :id, :string, default: nil
+  attr :state, :atom, required: true
+
+  defp backup_state(assigns) do
+    {tone, word} = state_words(assigns.state)
+    assigns = assign(assigns, tone: tone, word: word)
+
+    ~H"""
+    <.state id={@id} tone={@tone}>{@word}</.state>
+    """
+  end
+
+  defp state_words(:protected), do: {"success", "Protected"}
+  defp state_words(:action_needed), do: {"warning", "Action needed"}
+  defp state_words(:not_backed_up), do: {"subtle", "Not backed up"}
+  defp state_words(:never_succeeded), do: {"error", "Never succeeded"}
+  defp state_words(:unprotected), do: {"error", "Unprotected"}
+
+  defp backed_up_count(rows) do
+    protected = Enum.count(rows, &match?({_vol, _idx, %{state: :protected}}, &1))
+    "#{protected} of #{length(rows)} backed up"
+  end
+
+  # The state that most needs attention, of the files that are to be backed up.
+  defp files_state(files) do
+    states = for {_vol, _idx, %{state: state}} <- files, do: state
+
+    Enum.find(
+      [:action_needed, :never_succeeded, :unprotected, :protected],
+      :not_backed_up,
+      &(&1 in states)
+    )
+  end
+
+  defp inside(_inside, nil), do: []
+  defp inside(inside, %{path: path}), do: Map.get(inside, path, [])
+
+  attr :id, :string, required: true
+  attr :admin?, :boolean, required: true
+  attr :mount, :map, required: true
+
+  # A share or a disk the host has mounted inside one of the app's folders. The app's
+  # settings have nothing to edit or detach there.
+  defp inside_row(assigns) do
+    ~H"""
+    <.list_item id={@id} tone="subtle" status="Folder" status_icon="hero-folder-mini">
+      <:title><span class="hl-mono">{@mount.path}</span></:title>
+      <:sub>{inside_sub(@mount)}</:sub>
+      <:meta><.backup_state id={"#{@id}-state"} state={@mount.state} /></:meta>
+      <:actions :if={@admin?}>
+        <%!-- As wide as the menu button, so the states line up down the list. --%>
+        <span :if={!choosable?(@mount)} class="block w-8"></span>
+        <.overflow_menu
+          :if={choosable?(@mount)}
+          id={"#{@id}-menu"}
+          label={"Actions for #{@mount.path}"}
+          menu_label={@mount.path}
+        >
+          <:item
+            id={"#{@id}-backup"}
+            icon={choice_icon(@mount)}
+            on_click="set_mount_backed_up"
+            phx-value-path={@mount.path}
+            phx-value-backed_up={to_string(@mount.reason == :left_out)}
+          >
+            {choice_label(@mount)}
+          </:item>
+        </.overflow_menu>
+      </:actions>
+    </.list_item>
+    """
+  end
+
+  # A share, another app's volume, or what is only in memory is never backed up, so there
+  # is nothing to choose.
+  defp choosable?(nil), do: false
+  defp choosable?(%{state: :not_backed_up, reason: reason}), do: reason == :left_out
+  defp choosable?(_mount), do: true
+
+  defp choice_label(%{reason: :left_out}), do: "Include in backups"
+  defp choice_label(_mount), do: "Leave out of backups"
+
+  defp choice_icon(%{reason: :left_out}), do: "hero-archive-box"
+  defp choice_icon(_mount), do: "hero-archive-box-x-mark"
+
   attr :admin?, :boolean, required: true
   attr :vol, :map, required: true
   attr :idx, :integer, required: true
+  attr :backup, :map, required: true, doc: "the mount's entry in `backup_mounts`, or nil"
+  attr :state?, :boolean, default: true, doc: "whether the row shows its own backup state"
   attr :deployment, :map, required: true
   attr :app, :string, required: true
 
   defp mount_row(assigns) do
-    bind? = VolumeSpec.bind?(assigns.vol)
     path = VolumeSpec.normalize(assigns.vol)["container_path"]
+    {word, icon} = mount_word(assigns.vol, assigns.backup)
 
     assigns =
       assign(assigns,
-        bind?: bind?,
+        word: word,
+        icon: icon,
         path: path,
-        sub: mount_sub(assigns.vol, assigns.deployment)
+        sub: mount_sub(assigns.vol, assigns.backup, assigns.deployment)
       )
 
     ~H"""
-    <.list_item
-      id={"volume-mount-#{@idx}"}
-      tone="subtle"
-      status={if(@bind?, do: "Folder", else: "Volume")}
-      status_icon={if(@bind?, do: "hero-folder-mini", else: "hero-circle-stack-mini")}
-    >
+    <.list_item id={"volume-mount-#{@idx}"} tone="subtle" status={@word} status_icon={@icon}>
       <:title><span class="hl-mono">{@path || "—"}</span></:title>
       <:sub>{@sub}</:sub>
+      <:meta :if={@state? and @backup}>
+        <.backup_state id={"volume-mount-#{@idx}-state"} state={@backup.state} />
+      </:meta>
       <:actions :if={@admin?}>
         <.overflow_menu
           id={"volume-mount-#{@idx}-menu"}
@@ -248,6 +448,16 @@ defmodule HomelabWeb.DeploymentLive.VolumesTab do
             on_click="start_volumes_edit"
           >
             Edit mount…
+          </:item>
+          <:item
+            :if={choosable?(@backup)}
+            id={"volume-mount-#{@idx}-backup"}
+            icon={choice_icon(@backup)}
+            on_click="set_mount_backed_up"
+            phx-value-path={@path}
+            phx-value-backed_up={to_string(@backup.reason == :left_out)}
+          >
+            {choice_label(@backup)}
           </:item>
           <%!-- Detaching is an edit: it opens the editor without this row, and the
                 save bar confirms it. Removing a mount never deletes its data. --%>
@@ -509,21 +719,43 @@ defmodule HomelabWeb.DeploymentLive.VolumesTab do
   defp kind_help("bind", _app),
     do: "A folder already on the host. The path is the host's, not the container's."
 
+  defp mount_word(vol, backup) do
+    cond do
+      not VolumeSpec.bind?(vol) -> {"Volume", "hero-circle-stack-mini"}
+      match?(%{kind: :file}, backup) -> {"File", "hero-document-mini"}
+      true -> {"Folder", "hero-folder-mini"}
+    end
+  end
+
   # The line under a mount in the list: what is mounted (the volume's name, or the host
-  # path for a folder), then what the stored row says about it.
-  defp mount_sub(vol, deployment) do
+  # path for a folder), then what the stored row says about it and why a backup leaves it
+  # out.
+  defp mount_sub(vol, backup, deployment) do
     [
       if(VolumeSpec.bind?(vol),
         do: vol["source"] || "—",
         else: volume_source_name(vol, deployment)
       ),
       vol["borrowed"] == true && "Owned by another app",
+      backup && reason_words(backup.reason),
       vol["read_only"] == true && "read-only",
       vol["description"] not in [nil, ""] && vol["description"]
     ]
-    |> Enum.filter(&is_binary/1)
-    |> Enum.join(" · ")
+    |> join_facts()
   end
+
+  defp inside_sub(mount),
+    do: join_facts([mount.source, "Inside #{mount.inside}", reason_words(mount.reason)])
+
+  defp join_facts(facts), do: facts |> Enum.filter(&is_binary/1) |> Enum.join(" · ")
+
+  defp reason_words(:left_out), do: "Left out of backups"
+  defp reason_words(:network), do: "Network share"
+  defp reason_words(:memory), do: "In memory"
+  defp reason_words(:not_files), do: "Not a file or folder"
+  # The row says whose it is.
+  defp reason_words(:borrowed), do: nil
+  defp reason_words(nil), do: nil
 
   # What is actually mounted at a row: the name it carries, or — for a managed row that
   # carries none — the name SpecBuilder will derive, through SpecBuilder itself so the

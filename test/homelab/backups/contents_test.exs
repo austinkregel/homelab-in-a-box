@@ -9,7 +9,8 @@ defmodule Homelab.Backups.ContentsTest do
   import Mox
 
   alias Homelab.BackupDaemon
-  alias Homelab.Backups.Contents
+  alias Homelab.Backups
+  alias Homelab.Backups.{Contents, Mount}
   alias Homelab.BackupTarget
   alias Homelab.Mocks.Orchestrator
 
@@ -22,12 +23,16 @@ defmodule Homelab.Backups.ContentsTest do
 
   # An app whose container mounts `mounts`, as `{path, source, type}`.
   defp app(mounts, attrs \\ []) do
+    mounts(mounts)
+    insert(:deployment, Keyword.merge([external_id: "app"], attrs))
+  end
+
+  defp mounts(mounts) do
     mounts =
       for {path, source, type} <- mounts,
           do: %{target: path, source: source, type: type, read_only: false}
 
     stub(Orchestrator, :mounts, fn "app" -> {:ok, mounts} end)
-    insert(:deployment, Keyword.merge([external_id: "app"], attrs))
   end
 
   defp plan(deployment), do: Contents.plan(deployment, fn _helper -> :ok end)
@@ -210,6 +215,230 @@ defmodule Homelab.Backups.ContentsTest do
     end)
 
     assert {:ok, %{parts: [%{path: "/media"}]}} = plan(deployment)
+  end
+
+  describe "a mount the operator leaves out" do
+    defp configured(volumes) do
+      insert(:deployment,
+        external_id: "app",
+        app_template: build(:app_template, volumes: volumes)
+      )
+    end
+
+    test "is in no backup, and is not looked at" do
+      BackupDaemon.put_source("vol")
+      BackupDaemon.put_source("/pool", filesystem: "fuse.mergerfs")
+
+      deployment =
+        configured([
+          %{"container_path" => "/data", "source" => "vol"},
+          %{"container_path" => "/media", "source" => "/pool/", "type" => "bind"}
+        ])
+
+      mounts([{"/data", "vol", "volume"}, {"/media", "/pool", "bind"}])
+      assert {:error, {:unknown_filesystem, "/media", "/pool", _}} = plan(deployment)
+
+      assert :ok = Backups.put_left_out(deployment, "/media", true)
+
+      assert {:ok, %{parts: [%{path: "/data"}], skipped: [skip]}} = plan(deployment)
+      assert %{path: "/media", source: "/pool", reason: :left_out} = skip
+
+      assert :ok = Backups.put_left_out(deployment, "/media", false)
+      assert {:error, {:unknown_filesystem, _, _, _}} = plan(deployment)
+    end
+
+    # Any of these fails the backup of the whole app.
+    test "can be one no backup could hold" do
+      BackupDaemon.put_source("vol")
+
+      deployment =
+        configured([
+          %{"container_path" => "/data", "source" => "vol"},
+          %{"container_path" => "/host", "source" => "/", "type" => "bind"}
+        ])
+
+      mounts([{"/data", "vol", "volume"}, {"/host", "/", "bind"}])
+      assert {:error, {:mount_holds_docker, "/host", "/"}} = plan(deployment)
+
+      assert :ok = Backups.put_left_out(deployment, "/host", true)
+      assert {:ok, %{parts: [%{path: "/data"}]}} = plan(deployment)
+    end
+
+    test "is backed up again once something else is mounted there" do
+      BackupDaemon.put_source("old")
+      BackupDaemon.put_source("new")
+      deployment = configured([%{"container_path" => "/data", "source" => "old"}])
+      assert :ok = Backups.put_left_out(deployment, "/data", true)
+
+      mounts([{"/data", "old", "volume"}])
+      assert {:error, {:nothing_to_back_up, ["/data"]}} = plan(deployment)
+
+      mounts([{"/data", "new", "volume"}])
+      assert {:ok, %{parts: [%{path: "/data", source: "new"}]}} = plan(deployment)
+      assert [%Mount{source: "new", left_out: false}] = Repo.all(Mount)
+    end
+
+    test "can be a disk inside a folder, and stays out while the folder is backed up" do
+      BackupDaemon.put_source("/srv/app", inside: [{"disk", "ext4"}])
+
+      deployment =
+        configured([%{"container_path" => "/app", "source" => "/srv/app", "type" => "bind"}])
+
+      mounts([{"/app", "/srv/app", "bind"}])
+      assert {:ok, %{parts: [_app, _disk]}} = plan(deployment)
+      assert :ok = Backups.put_left_out(deployment, "/app/disk", true)
+
+      for _ <- 1..2 do
+        assert {:ok, %{parts: [part], skipped: [skip]}} = plan(deployment)
+        assert %{path: "/app", inside: ["disk"]} = part
+        assert %{path: "/app/disk", reason: :left_out} = skip
+      end
+
+      # Nor is it missed while it is not mounted.
+      BackupDaemon.put_source("/srv/app")
+      assert {:ok, %{parts: [%{path: "/app"}]}} = plan(deployment)
+    end
+
+    test "is put back by a restore of a backup that holds it" do
+      BackupDaemon.put_source("vol")
+      deployment = configured([%{"container_path" => "/data", "source" => "vol"}])
+      mounts([{"/data", "vol", "volume"}])
+      assert :ok = Backups.put_left_out(deployment, "/data", true)
+
+      assert {:ok, %{parts: [%{path: "/data"}]}} =
+               Contents.plan(deployment, fn _ -> :ok end, ["/data"])
+
+      assert {:error, {:nothing_to_back_up, _}} =
+               Contents.plan(deployment, fn _ -> :ok end, ["/other"])
+
+      assert [%Mount{left_out: true}] = Repo.all(Mount)
+    end
+  end
+
+  describe "a question" do
+    defp ask(source, deployment) do
+      BackupDaemon.put_source(source, filesystem: "fuse.mergerfs")
+      assert {:error, {:unknown_filesystem, _, _, _}} = plan(deployment)
+    end
+
+    defp folder(source) do
+      deployment =
+        insert(:deployment,
+          external_id: "app",
+          app_template:
+            build(:app_template,
+              volumes: [%{"container_path" => "/media", "source" => source, "type" => "bind"}]
+            )
+        )
+
+      mounts([{"/media", source, "bind"}])
+      deployment
+    end
+
+    test "about an unknown filesystem is answered for that filesystem and that folder" do
+      deployment = folder("/pool")
+      ask("/pool", deployment)
+      assert :ok = Backups.confirm_mount(deployment, "/media")
+
+      for _ <- 1..2, do: assert({:ok, %{parts: [%{path: "/media"}]}} = plan(deployment))
+
+      BackupDaemon.put_source("/pool", filesystem: "fuse.sshfs")
+
+      assert plan(deployment) ==
+               {:error, {:unknown_filesystem, "/media", "/pool", "fuse.sshfs"}}
+
+      assert :ok = Backups.confirm_mount(deployment, "/media")
+      mounts([{"/media", "/other", "bind"}])
+      BackupDaemon.put_source("/other", filesystem: "fuse.sshfs")
+      assert {:error, {:unknown_filesystem, "/media", "/other", _}} = plan(deployment)
+    end
+
+    # What is under a pool that is not mounted is an empty folder of the host's own.
+    test "is asked when a folder is on another filesystem than before" do
+      deployment = folder("/pool")
+      ask("/pool", deployment)
+      assert :ok = Backups.confirm_mount(deployment, "/media")
+      assert {:ok, _plan} = plan(deployment)
+
+      BackupDaemon.put_source("/pool", filesystem: "ext4")
+      changed = {:filesystem_changed, "/media", "/pool", "fuse.mergerfs", "ext4"}
+      for _ <- 1..2, do: assert(plan(deployment) == {:error, changed})
+
+      assert :ok = Backups.confirm_mount(deployment, "/media")
+      assert {:ok, %{parts: [%{filesystem: "ext4"}]}} = plan(deployment)
+    end
+
+    test "about a folder that was a share is answered by saying it is this host's" do
+      deployment = folder("/media")
+      BackupDaemon.put_source("/media", filesystem: "cifs")
+      assert {:error, {:nothing_to_back_up, _}} = plan(deployment)
+
+      BackupDaemon.put_source("/media")
+      assert plan(deployment) == {:error, {:share_not_mounted, "/media", "/media"}}
+
+      assert :ok = Backups.confirm_mount(deployment, "/media")
+      assert {:ok, %{parts: [%{path: "/media"}]}} = plan(deployment)
+
+      # And is asked again if it is ever a share again.
+      BackupDaemon.put_source("/media", filesystem: "cifs")
+      assert {:error, {:nothing_to_back_up, _}} = plan(deployment)
+      BackupDaemon.put_source("/media")
+      assert {:error, {:share_not_mounted, _, _}} = plan(deployment)
+    end
+
+    # The folder is still there and still on disk, with the disk's files missing from it.
+    test "is asked when a disk inside a folder is not mounted any more" do
+      deployment = folder("/srv/app")
+      BackupDaemon.put_source("/srv/app", inside: [{"photos", "ext4"}])
+      assert {:ok, %{parts: [_folder, _photos]}} = plan(deployment)
+
+      BackupDaemon.put_source("/srv/app")
+      gone = {:error, {:nothing_mounted, "/media/photos", "/srv/app/photos"}}
+      for _ <- 1..2, do: assert(plan(deployment) == gone)
+
+      BackupDaemon.put_source("/srv/app", inside: [{"photos", "ext4"}])
+      assert {:ok, %{parts: [_folder, _photos]}} = plan(deployment)
+
+      BackupDaemon.put_source("/srv/app")
+      assert plan(deployment) == gone
+      assert :ok = Backups.confirm_mount(deployment, "/media/photos")
+      assert {:ok, %{parts: [%{path: "/media", inside: []}]}} = plan(deployment)
+    end
+
+    test "goes away by itself once what was missing is back" do
+      deployment = folder("/media")
+      BackupDaemon.put_source("/media", filesystem: "cifs")
+      plan(deployment)
+      BackupDaemon.put_source("/media")
+      plan(deployment)
+      assert [%Mount{question: :changed, storage: :network, found: "ext4"}] = Repo.all(Mount)
+
+      BackupDaemon.put_source("/media", filesystem: "cifs")
+      plan(deployment)
+      assert [%Mount{question: nil, storage: :network, found: nil}] = Repo.all(Mount)
+      assert Backups.confirm_mount(deployment, "/media") == {:error, :no_question}
+    end
+
+    test "is recorded for every mount that has one, though the backup names the first" do
+      BackupDaemon.put_source("/a", filesystem: "fuse.x")
+      BackupDaemon.put_source("/b", filesystem: "fuse.y")
+
+      assert {:error, {:unknown_filesystem, "/a", "/a", "fuse.x"}} =
+               plan(app([{"/a", "/a", "bind"}, {"/b", "/b", "bind"}]))
+
+      assert Mount |> Repo.all() |> Enum.map(&{&1.container_path, &1.question}) |> Enum.sort() ==
+               [{"/a", :unknown_filesystem}, {"/b", :unknown_filesystem}]
+    end
+
+    # Docker's own directory can move to another disk without any app losing anything.
+    test "is not asked about a volume whose filesystem changed" do
+      BackupDaemon.put_source("vol")
+      deployment = app([{"/data", "vol", "volume"}])
+      assert {:ok, _plan} = plan(deployment)
+
+      BackupDaemon.put_source("vol", filesystem: "xfs")
+      assert {:ok, %{parts: [%{filesystem: "xfs"}]}} = plan(deployment)
+    end
   end
 
   test "an orchestrator that cannot say what the app mounts fails the plan" do

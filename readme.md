@@ -323,8 +323,14 @@ What is in it:
 | Network shares (CIFS, SMB3, NFS) | Left out, also when mounted inside a folder that is backed up |
 | `tmpfs`, sockets, devices | Left out |
 | A volume borrowed from another app | Left out: it is in that app's backup |
-| A filesystem HIAB does not recognise, such as FUSE | The backup fails and names it |
-| A folder that was a network share last time and is not now | The backup fails: the share is not mounted |
+| Anything you leave out yourself | Left out, until something else is mounted there |
+| A filesystem HIAB does not recognise, such as FUSE | Action needed |
+| A folder that was a network share, or on another filesystem, when HIAB last looked | Action needed |
+| A disk or share that was mounted inside a folder and is gone | Action needed |
+
+**Action needed** means the app's backups fail until you settle it, because the folder could be the empty one left behind by a disk or share that is not mounted. Mount what is missing, or answer on the deployment's **Volumes** tab. The same tab shows whether each mount is in a backup, and its ⋯ menu leaves a mount out or puts it back in. Neither recreates the app. Restoring an older backup puts back every mount it holds, including one that is left out now.
+
+An app is **Protected** when every mount that should be backed up is in a backup that can be restored, and **Partly protected** when only some are.
 
 Another app that writes to the same folder is not stopped. If files come or go while the folder is read, the backup fails and names it.
 

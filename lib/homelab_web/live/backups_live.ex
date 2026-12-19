@@ -62,7 +62,8 @@ defmodule HomelabWeb.BackupsLive do
     {:noreply, socket |> reload_jobs() |> reload_snapshots()}
   end
 
-  def handle_info({:backup_schedule_changed, _deployment_id}, socket) do
+  def handle_info({changed, _deployment_id}, socket)
+      when changed in [:backup_schedule_changed, :backup_mounts_changed] do
     {:noreply, assign(socket, :coverage, Backups.coverage())}
   end
 
@@ -267,7 +268,10 @@ defmodule HomelabWeb.BackupsLive do
         <.section_heading id="coverage-heading" title="Coverage">
           <:actions :if={@coverage != []}>
             <span id="coverage-count" class="hl-subtle">
-              {Enum.count(@coverage, &(&1.state == :protected))} of {length(@coverage)} protected
+              {Enum.count(@coverage, &(&1.state == :protected))} of {Enum.count(
+                @coverage,
+                &(&1.state != :nothing)
+              )} protected
             </span>
           </:actions>
         </.section_heading>
@@ -313,6 +317,15 @@ defmodule HomelabWeb.BackupsLive do
           </:col>
           <:col :let={row} label="Status">
             <.pill tone={coverage_tone(row.state)}>{coverage_label(row.state)}</.pill>
+            <%!-- The app's Volumes tab has the question, or the mounts no backup holds. --%>
+            <.link
+              :if={row.state in [:action_needed, :partial]}
+              id={"coverage-#{row.deployment.id}-volumes"}
+              navigate={~p"/deployments/#{row.deployment.id}?tab=volumes"}
+              class="hl-subtle ml-2"
+            >
+              Volumes
+            </.link>
           </:col>
         </.table_well>
 
@@ -546,13 +559,17 @@ defmodule HomelabWeb.BackupsLive do
   defp format_status(status), do: to_string(status)
 
   defp coverage_label(:protected), do: "Protected"
-  defp coverage_label(:unverified), do: "Never succeeded"
+  defp coverage_label(:partial), do: "Partly protected"
+  defp coverage_label(:action_needed), do: "Action needed"
+  defp coverage_label(:never_succeeded), do: "Never succeeded"
   defp coverage_label(:unprotected), do: "Unprotected"
+  defp coverage_label(:nothing), do: "Nothing to back up"
 
   # A deployment whose every run failed is no more protected than one never backed up.
   defp coverage_tone(:protected), do: "success"
-  defp coverage_tone(:unverified), do: "error"
-  defp coverage_tone(:unprotected), do: "error"
+  defp coverage_tone(state) when state in [:partial, :action_needed], do: "warning"
+  defp coverage_tone(state) when state in [:never_succeeded, :unprotected], do: "error"
+  defp coverage_tone(:nothing), do: "neutral"
 
   defp last_backup_label(%{jobs: []}), do: "Never run"
   defp last_backup_label(_row), do: "No successful run"

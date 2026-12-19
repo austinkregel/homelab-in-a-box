@@ -16,6 +16,7 @@ defmodule Homelab.Deployments.Readiness do
 
   alias Homelab.Deployments.{Access, Deployment, DeploymentSecret, Netns, SpecBuilder}
   alias Homelab.Backups
+  alias Homelab.Backups.Coverage
   alias Homelab.Repo
 
   @type status :: :pass | :gap
@@ -74,18 +75,19 @@ defmodule Homelab.Deployments.Readiness do
   end
 
   defp backups_check(deployment) do
-    jobs = Backups.list_backup_jobs_for_deployment(deployment.id)
-    verified? = Enum.any?(jobs, &(&1.status == :completed))
+    state = deployment |> Backups.mount_coverage() |> Coverage.state()
 
-    detail =
-      cond do
-        verified? -> "A backup has completed successfully."
-        jobs != [] -> "Backup configured, but no successful run yet."
-        true -> "No backups configured."
-      end
-
-    check(:backups, "Backups", verified?, detail, "backups")
+    # Which mounts are the problem is on the Volumes tab.
+    tab = if state in [:partial, :action_needed], do: "volumes", else: "backups"
+    check(:backups, "Backups", state in [:protected, :nothing], backups_detail(state), tab)
   end
+
+  defp backups_detail(:protected), do: "A backup holds everything this app keeps."
+  defp backups_detail(:nothing), do: "This app keeps nothing that needs a backup."
+  defp backups_detail(:partial), do: "Some of what this app keeps is in no backup yet."
+  defp backups_detail(:action_needed), do: "HIAB cannot decide what to back up without you."
+  defp backups_detail(:never_succeeded), do: "Backups have run, and none has worked yet."
+  defp backups_detail(:unprotected), do: "This app has not been backed up."
 
   defp resilience_check(deployment) do
     health? = SpecBuilder.declares_healthcheck?(Access.effective_health_check(deployment))

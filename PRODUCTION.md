@@ -234,8 +234,8 @@ values are only recoverable while the *original* container still exists.
 folder named after the app under the managed root, seen from inside HIAB's own
 container, and never the app's volumes or folders. Most failed with "There is
 nothing at … to back up". One that says `completed` holds whatever was in that
-folder, and cannot be restored from the app. Make a new backup of every app after
-upgrading.
+folder, and cannot be restored from the app. The app shows as Unprotected or Never
+succeeded until it has a new one, so make a new backup of every app after upgrading.
 
 **A config save used to strip a container's credentials.** Saving anything on a
 deployment's page recreated its container without the generated or adopted secrets.
