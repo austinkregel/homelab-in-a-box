@@ -255,6 +255,67 @@ defmodule HomelabWeb.DeploymentNetnsTest do
     assert Enum.any?(release.steps, &(&1.type == :netns_child_container))
   end
 
+  describe "saving one tab's change to a container others share the network of" do
+    setup %{app: app, donor: donor} do
+      {:ok, app} = Deployments.update_deployment(app, %{network_parent_id: donor.id})
+      %{app: app}
+    end
+
+    test "an environment change takes everything on its network round with it", ctx do
+      {:ok, view, _html} = live(ctx.conn, ~p"/deployments/#{ctx.donor.id}")
+
+      html =
+        render_click(view, "save_env", %{"env" => %{"VPN_SERVICE_PROVIDER" => "custom"}})
+
+      assert Repo.reload!(ctx.donor).env_overrides["VPN_SERVICE_PROVIDER"] == "custom"
+      assert_whole_group_redeployed(ctx)
+      assert html =~ "for the whole network group"
+    end
+
+    test "a volume change takes everything on its network round with it", ctx do
+      {:ok, view, _html} = live(ctx.conn, ~p"/deployments/#{ctx.donor.id}")
+
+      html =
+        render_click(view, "save_volumes", %{
+          "volumes" => %{
+            "0" => %{"type" => "managed", "source" => "", "container_path" => "/gluetun"}
+          }
+        })
+
+      assert_whole_group_redeployed(ctx)
+      assert html =~ "for the whole network group"
+    end
+
+    test "an environment change to an app on that network replaces only the app", ctx do
+      {:ok, view, _html} = live(ctx.conn, ~p"/deployments/#{ctx.app.id}")
+
+      html = render_click(view, "save_env", %{"env" => %{"TZ" => "UTC"}})
+
+      release = Repo.one!(Homelab.Deployments.Release) |> Repo.preload(:steps)
+      assert release.deployment_id == ctx.app.id
+      refute Enum.any?(release.steps, &(&1.type == :set_aside_stack))
+      refute html =~ "for the whole network group"
+    end
+
+    defp assert_whole_group_redeployed(%{app: app, donor: donor}) do
+      release = Repo.one!(Homelab.Deployments.Release) |> Repo.preload(:steps)
+
+      assert release.deployment_id == donor.id
+      assert release.plan["kind"] == "reconfigure"
+
+      assert [%{resource_handle: %{"deployment_ids" => ids}}] =
+               Enum.filter(release.steps, &(&1.type == :set_aside_stack))
+
+      assert ids == [donor.id, app.id]
+
+      assert Enum.any?(
+               release.steps,
+               &(&1.type == :netns_child_container and
+                   &1.resource_handle["deployment_id"] == app.id)
+             )
+    end
+  end
+
   test "a container already inside a namespace is not offered as a host", %{
     conn: conn,
     tenant: tenant,
