@@ -334,7 +334,7 @@ defmodule Homelab.Docker.ReqClient do
   end
 
   defp send_request(req_opts) do
-    case Req.request(req_opts) do
+    case req_opts |> Req.new() |> traced() |> Req.request() do
       {:ok, %Req.Response{status: status, body: body}} when status in 200..299 ->
         {:ok, body}
 
@@ -352,6 +352,20 @@ defmodule Homelab.Docker.ReqClient do
 
       {:error, reason} ->
         {:error, {:connection_error, reason}}
+    end
+  end
+
+  # A client span per request/response call when traces are exported. The streaming
+  # calls (pull, build, push, events) are not traced: their span would last as long as
+  # the stream. `Homelab.Observability.RootSampler` keeps a Docker call's span only
+  # inside a trace something else started.
+  defp traced(%Req.Request{method: method} = request) do
+    if Homelab.Observability.current().traces do
+      OpentelemetryReq.attach(request,
+        span_name: "docker #{method |> to_string() |> String.upcase()}"
+      )
+    else
+      request
     end
   end
 

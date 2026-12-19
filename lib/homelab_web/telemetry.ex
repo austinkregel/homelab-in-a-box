@@ -13,25 +13,21 @@ defmodule HomelabWeb.Telemetry do
         # Telemetry poller will execute the given period measurements
         # every 10_000ms. Learn more here: https://hexdocs.pm/telemetry_metrics
         {:telemetry_poller, measurements: periodic_measurements(), period: 10_000}
-      ] ++ prometheus_exporter()
+      ] ++ otlp_exporter()
 
     Supervisor.init(children, strategy: :one_for_one)
   end
 
-  # Exposes a Prometheus-compatible /metrics endpoint on a dedicated port
-  # (default 9568) when :prometheus_exporter_port is configured (prod). It is
-  # meant to be scraped by Prometheus over the internal Docker network — it is
-  # deliberately not published to the host or routed through the public proxy.
-  defp prometheus_exporter do
-    case Application.get_env(:homelab, :prometheus_exporter_port) do
-      nil ->
-        []
-
-      port ->
-        [
-          {TelemetryMetricsPrometheus,
-           metrics: prometheus_metrics(), port: port, name: :homelab_prometheus}
-        ]
+  # Records `otlp_metrics/0` as OpenTelemetry instruments when metrics are exported
+  # over OTLP (see Homelab.Observability).
+  defp otlp_exporter do
+    if Homelab.Observability.current().metrics do
+      [
+        {Homelab.Observability.MetricsBridge,
+         metrics: otlp_metrics(), observe: otlp_observations()}
+      ]
+    else
+      []
     end
   end
 
@@ -99,13 +95,25 @@ defmodule HomelabWeb.Telemetry do
     ]
   end
 
-  # Prometheus only supports counter/sum/last_value/distribution (not summary),
-  # so this is a curated, collision-free subset of the metrics above expressed
-  # in those types. Each metric name must be unique across this list.
-  defp prometheus_metrics do
+  @doc """
+  The metrics exported over OTLP. A curated subset of `metrics/0` with histograms in
+  place of summaries, plus HIAB's own outcomes, which `observability/vmalert` alerts
+  on. Each name becomes an instrument, so each must be unique across this list.
+  """
+  def otlp_metrics do
     duration_buckets = [10, 50, 100, 250, 500, 1_000, 2_500, 5_000]
 
     [
+      counter("homelab.release.finished",
+        event_name: [:homelab, :release, :finished],
+        tags: [:status],
+        description: "Releases that reached a final status, by that status"
+      ),
+      counter("homelab.backup.finished",
+        event_name: [:homelab, :backup, :finished],
+        tags: [:status],
+        description: "Backup runs that completed or failed, by outcome"
+      ),
       distribution("phoenix.endpoint.stop.duration",
         unit: {:native, :millisecond},
         reporter_options: [buckets: duration_buckets]
@@ -121,6 +129,14 @@ defmodule HomelabWeb.Telemetry do
       ),
       last_value("vm.memory.total", unit: {:byte, :byte}),
       last_value("vm.total_run_queue_lengths.total")
+    ]
+  end
+
+  @doc "Gauges read on each export rather than recorded from events."
+  def otlp_observations do
+    [
+      {:"homelab.deployments", %{unit: :"1", description: "Deployments in each status"},
+       {Homelab.Observability.Metrics, :deployments_by_status, []}}
     ]
   end
 
