@@ -1,0 +1,75 @@
+# HIAB alerts on its own metrics, evaluated against VictoriaMetrics.
+#
+# HIAB exports these metrics when OTEL_EXPORTER_OTLP_METRICS_ENDPOINT is set. The names
+# keep their dots, which is VictoriaMetrics' default; with
+# -opentelemetry.usePrometheusNaming they would be underscores and these rules would
+# match nothing.
+#
+# A release's outcome is its final status: "running" (it worked), "rolled_back" (it
+# failed and HIAB undid it), "rollback_failed" (it failed and undoing it failed too),
+# "superseded" (a newer release took over) and "failed" (an admin abandoned a stuck
+# release in Settings). Only the second and third are alerts.
+groups:
+  - name: hiab
+    interval: 30s
+    rules:
+      - alert: HIABDown
+        expr: absent_over_time(vm.memory.total{"service.name"="homelab-in-a-box"}[5m])
+        labels:
+          severity: critical
+        annotations:
+          summary: "HIAB has sent no metrics for 5 minutes"
+          description: >-
+            HIAB sends its metrics every 15 seconds. It is down, or it cannot reach
+            VictoriaMetrics. Check the container (docker ps, docker logs homelab); its
+            log names the export that is failing.
+
+      - alert: HIABReleaseFailed
+        expr: >-
+          sum(
+            increase(homelab.release.finished{"service.name"="homelab-in-a-box", status="rolled_back"}[10m])
+          ) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} app release(s) failed and were rolled back in the last 10 minutes"
+          description: >-
+            A deploy or redeploy did not complete and HIAB undid its steps. HIAB's
+            Activity page names the app; the app's Releases tab shows the step that
+            failed and why.
+
+      - alert: HIABRollbackFailed
+        expr: >-
+          sum(
+            increase(homelab.release.finished{"service.name"="homelab-in-a-box", status="rollback_failed"}[10m])
+          ) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $value }} app release(s) failed and could not be rolled back in the last 10 minutes"
+          description: >-
+            A deploy failed and undoing it failed too, so the app may be left half
+            changed. The app's Releases tab in HIAB shows which step of the rollback
+            failed.
+
+      - alert: HIABDeploymentsFailed
+        expr: max by (status) (homelab.deployments{"service.name"="homelab-in-a-box", status="failed"}) > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} app(s) in HIAB have been failed for 15 minutes"
+          description: "HIAB has not brought them back. Open each one in HIAB to see why."
+
+      - alert: HIABBackupFailed
+        expr: >-
+          sum(
+            increase(homelab.backup.finished{"service.name"="homelab-in-a-box", status="failed"}[1h])
+          ) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} backup run(s) failed in the last hour"
+          description: >-
+            HIAB's Backups page shows which app and why. A run interrupted by a HIAB
+            restart counts as failed.

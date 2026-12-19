@@ -47,6 +47,7 @@ defmodule Homelab.Deployments.ReleaseRunner do
   use Oban.Worker, queue: :releases, max_attempts: 5
 
   require Logger
+  require OpenTelemetry.Tracer, as: Tracer
 
   alias Homelab.Repo
   alias Homelab.Deployments.{LeaseLostError, Release, ReleaseFacts, Releases, ReleaseSteps}
@@ -413,10 +414,35 @@ defmodule Homelab.Deployments.ReleaseRunner do
         :ok
 
       {:ok, step} ->
-        dispatch(handler_for(step.type), step, ctx, release_id, owner)
+        traced_step(step, release_id, fn ->
+          dispatch(handler_for(step.type), step, ctx, release_id, owner)
+        end)
 
       {:lease_lost, holder} ->
         {:lease_lost, holder, :before_step}
+    end
+  end
+
+  # One span per step run, named after the step type, marked as an error when the step
+  # ends the run. An advisory step that failed does not: the release goes on without it.
+  # A no-op when traces are not exported.
+  defp traced_step(step, release_id, run) do
+    Tracer.with_span "release.step #{step.type}", %{
+      attributes: %{
+        "homelab.release.id": release_id,
+        "homelab.release.step": to_string(step.type),
+        "homelab.release.step_id": step.id
+      }
+    } do
+      result = run.()
+
+      case result do
+        :ok -> :ok
+        {:error, reason} -> Tracer.set_status(:error, format_error(reason))
+        {:lease_lost, _holder, moment} -> Tracer.set_status(:error, "lease lost #{moment}")
+      end
+
+      result
     end
   end
 
@@ -697,11 +723,15 @@ defmodule Homelab.Deployments.ReleaseRunner do
     runner = self()
     tag = make_ref()
     docker_client = Process.get(:docker_client)
+    # The step's span lives in this process's context; carried over, the Docker calls
+    # and queries the step makes are recorded inside it.
+    otel_ctx = OpenTelemetry.Ctx.get_current()
 
     step_pid =
       spawn_link(fn ->
         Process.put(:"$callers", callers)
         if docker_client, do: Process.put(:docker_client, docker_client)
+        _ = OpenTelemetry.Ctx.attach(otel_ctx)
 
         outcome =
           try do

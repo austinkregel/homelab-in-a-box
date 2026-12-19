@@ -234,6 +234,21 @@ defmodule Homelab.Deployments do
       before.exposure_mode_override != mutated.exposure_mode_override
   end
 
+  @doc """
+  How many deployments are in each status, with every status present: one that no
+  deployment is in counts 0.
+  """
+  def count_by_status do
+    counts =
+      Deployment
+      |> group_by([d], d.status)
+      |> select([d], {d.status, count(d.id)})
+      |> Repo.all()
+      |> Map.new()
+
+    Map.new(Ecto.Enum.values(Deployment, :status), &{&1, Map.get(counts, &1, 0)})
+  end
+
   def update_status(%Deployment{} = deployment, status, opts \\ []) do
     deployment
     |> Deployment.status_changeset(status, opts)

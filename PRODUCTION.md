@@ -54,7 +54,9 @@ Optional but recommended:
   encrypts every credential stored in the database, so rotating it makes
   existing encrypted settings unreadable. Set it explicitly only if you intend
   to manage it as a Docker/Swarm secret.
-- `SENTRY_DSN` — point at your stack's Sentry to receive crash reports.
+- `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`,
+  `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` — where the app sends its own traces,
+  metrics and logs. See [Observability](#5-observability).
 
 ## 2. Deploy (single node)
 
@@ -107,20 +109,40 @@ A mismatch here is the most common post-deploy login failure.
 
 - **Health:** `GET /api/v1/health` returns 200 when the DB is reachable, 503
   otherwise. The container `HEALTHCHECK` uses it.
-- **Metrics:** Prometheus format is exposed on port **9568** at `/metrics`
-  (only started in prod). It is intentionally not published or proxied; let
-  Prometheus reach it over a shared Docker network. Scrape config:
+- **Logs:** structured JSON on stdout in prod (`docker logs homelab`).
+- **Traces, metrics and logs over OpenTelemetry (OTLP/HTTP):** each signal is
+  sent only when it has an endpoint. With none set, nothing is exported and the
+  OpenTelemetry SDK is not started. For the VictoriaMetrics stack:
 
-  ```yaml
-  - job_name: homelab-in-a-box
-    static_configs:
-      - targets: ["homelab:9568"]
+  ```bash
+  OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://victoria-traces:10428/insert/opentelemetry/v1/traces
+  OTEL_EXPORTER_OTLP_METRICS_ENDPOINT=http://victoria-metrics:8428/opentelemetry/v1/metrics
+  OTEL_EXPORTER_OTLP_LOGS_ENDPOINT=http://victoria-logs:9428/insert/opentelemetry/v1/logs
   ```
 
-  For this to work, attach Prometheus and this app to a common network (see the
-  commented "stack-internal" block in `docker-compose.prod.yml`).
-- **Logs:** structured JSON in prod (`docker logs homelab`).
-- **Errors:** set `SENTRY_DSN` to enable Sentry reporting.
+  The app must reach those hosts: attach it to the stack's network (see the
+  commented "stack-internal" block in `docker-compose.prod.yml`). A changed
+  endpoint takes effect on restart.
+
+  - *Traces:* HTTP requests, LiveView events, Oban jobs, one span per release
+    step, and the Ecto queries and Docker API calls made inside those. A query
+    or Docker call outside any of them (the background polling loops) starts no
+    trace.
+  - *Metrics:* sent every 15 s with cumulative temporality. With
+    VictoriaMetrics' default flags the names keep their dots:
+    `homelab.release.finished{status}`, `homelab.backup.finished{status}`,
+    `homelab.deployments{status}`, `phoenix.endpoint.stop.duration_bucket`,
+    `phoenix.router_dispatch.stop.duration_bucket{route}`,
+    `homelab.repo.query.total_time_bucket`, `vm.memory.total`,
+    `vm.total_run_queue_lengths.total`. Every series carries
+    `service.name="homelab-in-a-box"`.
+  - *Logs:* warning and above. Stdout logging is unchanged. Metadata is sent as
+    readable strings (`mfa` as `Module.fun/arity`, file names as text).
+  - *Export failures:* when a signal's export starts failing, the app logs one
+    error naming the signal and URL, and one warning when it succeeds again.
+- **Alerts:** `observability/vmalert/` has vmalert rules for these signals:
+  failed releases and backups, deployments left failed, the app going silent,
+  and error logs. See its README.
 
 ## 6. Backups
 
@@ -248,4 +270,4 @@ When you convert the node to a manager and join others:
 - [ ] OIDC login round-trips (redirect URI registered)
 - [ ] App URL has no `localhost:4000` anywhere
 - [ ] Restarting the container keeps you logged in (stable `secret_key_base`)
-- [ ] Prometheus is scraping `:9568/metrics` (if integrated)
+- [ ] If OTLP endpoints are set: `docker logs homelab` shows `OpenTelemetry export:` with each signal's URL, and no `export to … is failing` error

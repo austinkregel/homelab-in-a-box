@@ -230,13 +230,6 @@ if config_env() == :prod do
     ],
     secret_key_base: secret_key_base
 
-  # Error tracking. Inert unless SENTRY_DSN is set — point it at the Sentry
-  # instance in your homelab stack to start receiving crash reports.
-  config :sentry,
-    dsn: System.get_env("SENTRY_DSN"),
-    environment_name: System.get_env("SENTRY_ENV", "production"),
-    release: System.get_env("RELEASE_VSN")
-
   # Structured JSON logs in production for easier aggregation/searching.
   config :logger, :default_handler,
     formatter: LoggerJSON.Formatters.Basic.new(metadata: [:request_id])
