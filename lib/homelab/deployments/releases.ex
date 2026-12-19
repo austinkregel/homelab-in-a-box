@@ -206,6 +206,17 @@ defmodule Homelab.Deployments.Releases do
     MapSet.new(anchors ++ companions)
   end
 
+  @doc "Every deployment `release` deploys: its own, and each one a step of it names."
+  def deployed_ids(%Release{deployment_id: anchor_id} = release) do
+    named =
+      release
+      |> ensure_steps()
+      |> Map.fetch!(:steps)
+      |> Enum.flat_map(&handle_id((&1.resource_handle || %{})["deployment_id"]))
+
+    Enum.uniq([anchor_id | named])
+  end
+
   # Handles are written with `to_string(id)`, so they come back as text and have to be
   # cast to match the integer ids every caller holds. Parsed here rather than in SQL:
   # a `::bigint` cast raises on the whole query if any handle ever carries something

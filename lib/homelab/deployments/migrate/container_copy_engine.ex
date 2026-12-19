@@ -20,29 +20,21 @@ defmodule Homelab.Deployments.Migrate.ContainerCopyEngine do
   another `{:error, _}` on a daemon/helper failure. The helper container is always
   removed.
 
-  Configure the helper image with `:migrate_helper_image` (default `alpine:3.20`).
+  The helper image is `Homelab.Docker.HelperContainer.image/0`.
   Select this engine with `config :homelab, :migrate_copy_engine,
   Homelab.Deployments.Migrate.ContainerCopyEngine`.
   """
 
   @behaviour Homelab.Deployments.Migrate.CopyEngine
 
-  require Logger
-
-  alias Homelab.Docker.Client
-
-  @default_image "alpine:3.20"
-  # The DB cold-copy of a large dir can take minutes; give the wait room.
-  @wait_timeout 1_800_000
+  alias Homelab.Docker.HelperContainer
 
   @impl true
   def migrate(source, dest, _opts \\ []) do
-    image = helper_image()
-
-    with :ok <- ensure_image(image),
-         {:ok, id} <- create(image, source, dest) do
+    with :ok <- HelperContainer.ensure_image(),
+         {:ok, id} <- create(source, dest) do
       result = run_and_collect(id)
-      _ = remove(id)
+      _ = HelperContainer.remove(id)
       result
     end
   end
@@ -92,9 +84,9 @@ defmodule Homelab.Deployments.Migrate.ContainerCopyEngine do
   # --- daemon orchestration -------------------------------------------------
 
   defp run_and_collect(id) do
-    with :ok <- start(id),
-         {:ok, status} <- wait(id),
-         {:ok, log} <- logs(id) do
+    with :ok <- HelperContainer.start(id),
+         {:ok, status} <- HelperContainer.wait(id),
+         {:ok, log} <- HelperContainer.logs(id) do
       interpret(status, log)
     end
   end
@@ -109,70 +101,14 @@ defmodule Homelab.Deployments.Migrate.ContainerCopyEngine do
   defp interpret(3, _log), do: {:error, {:verify_mismatch, :container}}
 
   defp interpret(status, log),
-    do: {:error, {:helper_failed, status, String.slice(log, -2000, 2000)}}
+    do: {:error, {:helper_failed, status, HelperContainer.tail(log)}}
 
-  defp create(image, source, dest) do
-    body = %{
-      "Image" => image,
+  defp create(source, dest) do
+    HelperContainer.create_from(%{
+      "Image" => HelperContainer.image(),
       "Cmd" => ["/bin/sh", "-c", build_script()],
       "Tty" => true,
       "HostConfig" => %{"Binds" => binds(source, dest), "AutoRemove" => false}
-    }
-
-    case Client.post("/containers/create", body) do
-      {:ok, %{"Id" => id}} -> {:ok, id}
-      {:error, reason} -> {:error, {:create_failed, reason}}
-    end
+    })
   end
-
-  defp start(id) do
-    case Client.post("/containers/#{id}/start") do
-      {:ok, _} -> :ok
-      {:error, reason} -> {:error, {:start_failed, reason}}
-    end
-  end
-
-  defp wait(id) do
-    case Client.post("/containers/#{id}/wait", nil, receive_timeout: @wait_timeout) do
-      {:ok, %{"StatusCode" => code}} -> {:ok, code}
-      {:error, reason} -> {:error, {:wait_failed, reason}}
-    end
-  end
-
-  defp logs(id) do
-    case Client.get("/containers/#{id}/logs?stdout=true&stderr=true") do
-      {:ok, body} when is_binary(body) -> {:ok, body}
-      {:ok, _} -> {:ok, ""}
-      {:error, reason} -> {:error, {:logs_failed, reason}}
-    end
-  end
-
-  defp remove(id), do: Client.delete("/containers/#{id}?force=true")
-
-  defp ensure_image(image) do
-    case Client.get("/images/#{image}/json") do
-      {:ok, _} -> :ok
-      {:error, {:not_found, _}} -> pull(image)
-      {:error, reason} -> {:error, {:image_inspect_failed, reason}}
-    end
-  end
-
-  defp pull(image) do
-    {name, tag} = split_image(image)
-    Logger.info("[container_copy] pulling helper image #{image}")
-
-    case Client.post_stream("/images/create?fromImage=#{name}&tag=#{tag}") do
-      :ok -> :ok
-      {:error, reason} -> {:error, {:image_pull_failed, reason}}
-    end
-  end
-
-  defp split_image(image) do
-    case String.split(image, ":", parts: 2) do
-      [name, tag] -> {name, tag}
-      [name] -> {name, "latest"}
-    end
-  end
-
-  defp helper_image, do: Application.get_env(:homelab, :migrate_helper_image, @default_image)
 end

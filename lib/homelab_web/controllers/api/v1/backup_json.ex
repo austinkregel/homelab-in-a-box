@@ -1,5 +1,5 @@
 defmodule HomelabWeb.Api.V1.BackupJSON do
-  alias Homelab.Backups.BackupJob
+  alias Homelab.Backups.{BackupJob, RestoreRun}
 
   def index(%{backup_jobs: jobs}) do
     %{data: Enum.map(jobs, &data/1)}
@@ -20,8 +20,13 @@ defmodule HomelabWeb.Api.V1.BackupJSON do
       snapshot_id: job.snapshot_id,
       size_bytes: job.size_bytes,
       error_message: job.error_message,
+      restores: Enum.map(job.restores, &restore/1),
       inserted_at: job.inserted_at,
       updated_at: job.updated_at
     }
+  end
+
+  defp restore(%RestoreRun{} = restore) do
+    Map.take(restore, [:id, :status, :started_at, :completed_at, :error_message, :inserted_at])
   end
 end

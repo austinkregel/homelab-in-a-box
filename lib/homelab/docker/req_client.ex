@@ -152,6 +152,74 @@ defmodule Homelab.Docker.ReqClient do
     end
   end
 
+  @impl true
+  def get_stream(path, acc, fun, opts \\ []) when is_function(fun, 2) do
+    with {:ok, url} <- versioned_url(path) do
+      [method: :get, url: url, retry: false, raw: true, receive_timeout: 600_000]
+      |> maybe_add_unix_socket()
+      |> Keyword.merge(opts)
+      |> Keyword.put(:into, fold_body(acc, fun))
+      |> Req.request()
+      |> streamed(acc)
+    end
+  end
+
+  # The accumulator lives on the response, which is what Req threads from one chunk to
+  # the next. Only a 200 carries the stream: any other status carries the daemon's error.
+  defp fold_body(initial, fun) do
+    fn
+      {:data, data}, {req, %Req.Response{status: 200} = resp} ->
+        case fun.(data, Req.Response.get_private(resp, :stream_acc, initial)) do
+          {:cont, acc} ->
+            {:cont, {req, Req.Response.put_private(resp, :stream_acc, acc)}}
+
+          {:halt, reason} ->
+            {:halt, {req, Req.Response.put_private(resp, :stream_halted, {:error, reason})}}
+        end
+
+      {:data, data}, {req, resp} ->
+        {:cont, {req, %{resp | body: resp.body <> data}}}
+    end
+  end
+
+  defp streamed({:ok, %Req.Response{status: 200} = resp}, initial) do
+    case Req.Response.get_private(resp, :stream_halted) do
+      {:error, reason} -> {:error, reason}
+      nil -> {:ok, Req.Response.get_private(resp, :stream_acc, initial)}
+    end
+  end
+
+  defp streamed({:ok, %Req.Response{status: 404, body: body}}, _initial),
+    do: {:error, {:not_found, body}}
+
+  defp streamed({:ok, %Req.Response{status: status, body: body}}, _initial),
+    do: {:error, {:http_error, status, body}}
+
+  defp streamed({:error, reason}, _initial), do: {:error, {:connection_error, reason}}
+
+  @impl true
+  def put_stream(path, chunks, opts \\ []) do
+    with {:ok, url} <- versioned_url(path) do
+      [
+        method: :put,
+        url: url,
+        body: chunks,
+        headers: [{"content-type", "application/x-tar"}],
+        retry: false,
+        receive_timeout: 600_000
+      ]
+      |> maybe_add_unix_socket()
+      |> Keyword.merge(opts)
+      |> Req.request()
+      |> case do
+        {:ok, %Req.Response{status: 200}} -> :ok
+        {:ok, %Req.Response{status: 404, body: body}} -> {:error, {:not_found, body}}
+        {:ok, %Req.Response{status: status, body: body}} -> {:error, {:http_error, status, body}}
+        {:error, reason} -> {:error, {:connection_error, reason}}
+      end
+    end
+  end
+
   # Splits "registry.example.com/homelab-built/app:1.2" into {name, tag},
   # defaulting the tag to "latest". A ":" only counts as a tag separator when it
   # appears in the final path segment (registry host ports contain ":").

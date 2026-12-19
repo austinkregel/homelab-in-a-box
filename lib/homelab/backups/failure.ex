@@ -14,6 +14,8 @@ defmodule Homelab.Backups.Failure do
     * `detail` — the original term, for when the summary is not enough.
   """
 
+  alias Homelab.Docker.HelperContainer
+
   @type described :: %{summary: String.t(), fix: String.t() | nil, detail: String.t()}
 
   @doc "Describes a failure reason."
@@ -93,19 +95,219 @@ defmodule Homelab.Backups.Failure do
     }
   end
 
-  defp classify({:source_missing, path}) do
+  defp classify({:written_elsewhere, destination}) do
     %{
-      summary: "There is nothing at #{path} to back up.",
-      fix:
-        "Check that the managed root is mounted into this container and that the " <>
-          "deployment has written data."
+      summary: "This backup was written to #{destination}, which is not the destination now.",
+      fix: "Choose #{destination} under Settings → Backups to read it."
     }
   end
 
-  defp classify({:tar_failed, status, stderr}) do
+  # -- what the app keeps, and where (`Homelab.Backups.Contents`) --
+
+  defp classify(:no_mounts) do
     %{
-      summary: "Reading the volume failed (tar exited #{status}), so the archive is incomplete.",
-      fix: first_line(stderr)
+      summary: "This app has no volumes or folders, so there is nothing to back up.",
+      fix: "Anything it should keep needs a mount under Volumes."
+    }
+  end
+
+  defp classify({:nothing_to_back_up, paths}) do
+    %{
+      summary: "Nothing this app mounts is its own data on this host's disks.",
+      fix: "Left out: #{Enum.join(paths, ", ")}."
+    }
+  end
+
+  defp classify({:volume_missing, name}) do
+    %{summary: "The volume #{name} does not exist.", fix: "Deploy the app to create it."}
+  end
+
+  defp classify({:mounts_unreadable, {:connection_error, _}}), do: docker_unreachable()
+
+  defp classify({:mounts_unreadable, _reason}) do
+    %{summary: "Docker did not say what this app mounts in a form HIAB can read.", fix: nil}
+  end
+
+  defp classify({:unsupported_mount, path, type}) do
+    %{summary: "HIAB cannot back up the #{type} mount at #{path}.", fix: nil}
+  end
+
+  defp classify({:mount_holds_docker, path, source}) do
+    %{
+      summary:
+        "#{path} is #{source} on the host, which holds Docker's own data: every app's " <>
+          "volumes and every image.",
+      fix: "Mount only the folder this app needs."
+    }
+  end
+
+  defp classify({:mount_inside_volume, name, relative}) do
+    %{
+      summary: "Something else is mounted at #{relative} inside the volume #{name}.",
+      fix: "Unmount it, and mount it into the app as a folder of its own."
+    }
+  end
+
+  defp classify({:file_mounted_inside, path, file}) do
+    %{
+      summary: "#{file}, in the folder behind #{path}, has something mounted on it.",
+      fix: "Unmount it. A folder with a mounted file in it cannot be restored."
+    }
+  end
+
+  defp classify({:unknown_filesystem, path, source, filesystem}) do
+    %{
+      summary:
+        "#{path} is #{source} on a #{filesystem} filesystem, which could be this host's disk " <>
+          "or a network share.",
+      fix: nil
+    }
+  end
+
+  defp classify({:share_not_mounted, path, source}) do
+    %{
+      summary:
+        "#{path} is #{source}, which was a network share when HIAB last looked and is a " <>
+          "folder on this host's disk now.",
+      fix: "Mount the share again."
+    }
+  end
+
+  defp classify({:files_missed, path, expected, read}) do
+    %{
+      summary: "#{path} had #{expected} files and folders, and #{read} were read.",
+      fix: "Stop whatever else writes to that folder while the backup runs."
+    }
+  end
+
+  defp classify(reason) when reason in [:tar_incomplete, :tar_malformed] do
+    %{summary: "Docker stopped sending the app's files part way through.", fix: nil}
+  end
+
+  # -- stopping the app (`Homelab.Backups.Hold`) --
+
+  defp classify({:busy, :release}) do
+    %{
+      summary: "A deploy of this app was running for over an hour.",
+      fix: "Try again when the deploy has finished."
+    }
+  end
+
+  defp classify({:busy, :backup}) do
+    %{
+      summary: "Another backup or restore had this app for over an hour.",
+      fix: "Try again when it has finished."
+    }
+  end
+
+  defp classify({:cannot_pause, {:on_another_node, _nodes}}) do
+    %{
+      summary: "This app runs on another node of the swarm, and its files are there.",
+      fix: "HIAB backs up apps on the node it runs on."
+    }
+  end
+
+  defp classify({:cannot_pause, :node_unknown}) do
+    %{
+      summary: "This app has no running task, so HIAB cannot tell which node its files are on.",
+      fix: "Start the app first."
+    }
+  end
+
+  defp classify({:cannot_pause, {:cannot_pause_service_mode, mode}}) do
+    %{summary: "HIAB cannot stop a #{mode} Swarm service for a backup.", fix: nil}
+  end
+
+  defp classify({:cannot_pause, {:connection_error, _}}), do: docker_unreachable()
+
+  defp classify({:cannot_pause, _reason}) do
+    %{summary: "Docker did not say whether the app is running.", fix: nil}
+  end
+
+  defp classify({:not_paused, _id, _reason}) do
+    %{summary: "The app could not be stopped, so its files were left alone.", fix: nil}
+  end
+
+  # -- the container the files are read and written through --
+
+  defp classify({:image_pull_failed, _reason}) do
+    %{
+      summary: "Docker could not pull #{HelperContainer.image()}, which backups run in.",
+      fix: "Check that this host can reach the image's registry."
+    }
+  end
+
+  defp classify({:helper_failed, _status, output}) do
+    %{summary: "Reading or writing the app's files failed.", fix: last_line(output)}
+  end
+
+  @helper_steps [:image_inspect_failed, :create_failed, :start_failed, :wait_failed, :logs_failed]
+
+  defp classify({step, {:connection_error, _}}) when step in @helper_steps,
+    do: docker_unreachable()
+
+  defp classify({:create_failed, _reason}) do
+    %{summary: "Docker could not mount the app's files for the backup.", fix: nil}
+  end
+
+  defp classify({:connection_error, _reason}), do: docker_unreachable()
+
+  # -- restoring (`Homelab.Backups.Restore`) --
+
+  defp classify(:no_mounts_recorded) do
+    %{
+      summary: "This backup was made before HIAB backed up an app's own volumes and folders.",
+      fix: "Take a new backup."
+    }
+  end
+
+  defp classify(:restore_in_flight) do
+    %{summary: "This app is already being restored.", fix: nil}
+  end
+
+  defp classify({:restore_mount_missing, path}) do
+    %{
+      summary: "The backup has #{path}, and the app no longer mounts anything there.",
+      fix: "Add the mount back under Volumes, then restore again."
+    }
+  end
+
+  defp classify({:restore_mount_skipped, path, _reason}) do
+    %{
+      summary: "The backup has #{path}, which is not on this host's disk any more.",
+      fix: nil
+    }
+  end
+
+  defp classify({:restore_kind_changed, path, from, to}) do
+    %{
+      summary: "#{path} is a #{kind(from)} in the backup and a #{kind(to)} in the app now.",
+      fix: nil
+    }
+  end
+
+  defp classify({:restore_in_use, names}) do
+    %{
+      summary: "Something else that writes to the same files is running.",
+      fix: "Stop #{Enum.join(names, ", ")}, then restore again."
+    }
+  end
+
+  defp classify({:restore_files_missed, path, expected, written}) do
+    %{
+      summary:
+        "#{path} has #{expected} files and folders in the backup, and #{written} were " <>
+          "written. The app has the files it had before.",
+      fix: nil
+    }
+  end
+
+  defp classify({:restore_not_undone, _reason, _undo_reason}) do
+    %{
+      summary:
+        "The restore failed, and the files it replaced are not back yet. The app stays " <>
+          "stopped until they are.",
+      fix: "HIAB keeps trying. Check that Docker is running and the disk has space."
     }
   end
 
@@ -177,16 +379,13 @@ defmodule Homelab.Backups.Failure do
   end
 
   defp classify({:runner_exited, _reason}) do
-    %{
-      summary: "The process running this backup stopped before it finished.",
-      fix: "Run the backup again."
-    }
+    %{summary: "The process running this stopped before it finished.", fix: "Run it again."}
   end
 
   defp classify(:interrupted_by_restart) do
     %{
-      summary: "Homelab restarted while this backup was running, so it did not finish.",
-      fix: "Run the backup again."
+      summary: "HIAB restarted while this was running, so it did not finish.",
+      fix: "Run it again."
     }
   end
 
@@ -205,10 +404,21 @@ defmodule Homelab.Backups.Failure do
   end
 
   defp classify(_other) do
-    %{summary: "The backup failed.", fix: nil}
+    %{summary: "It stopped on an error HIAB has no explanation for.", fix: nil}
   end
 
+  defp docker_unreachable do
+    %{summary: "HIAB could not reach Docker.", fix: "Check that Docker is running on the host."}
+  end
+
+  defp kind("dir"), do: "folder"
+  defp kind("file"), do: "file"
+
   defp storage_fix, do: "Treat this archive as unusable and check the storage it came from."
+
+  # A script's last line is the one it stopped on.
+  defp last_line(output),
+    do: output |> String.split("\n", trim: true) |> List.last() |> first_line()
 
   defp first_line(nil), do: nil
 

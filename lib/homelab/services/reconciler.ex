@@ -39,6 +39,7 @@ defmodule Homelab.Services.Reconciler do
   require Logger
 
   alias Homelab.Accounts
+  alias Homelab.Backups.Hold
   alias Homelab.Deployments
   alias Homelab.Deployments.{Access, Netns, ReleaseRunner, Releases, SpecBuilder}
   alias Homelab.Notifications
@@ -199,8 +200,9 @@ defmodule Homelab.Services.Reconciler do
 
             actual_by_id = Map.new(managed, &{&1.id, &1})
 
-            # Deployments owned by an in-flight release are left to the saga.
-            leased = Releases.leased_deployment_ids()
+            # Deployments owned by an in-flight release are left to the saga, and those
+            # stopped for a backup or a restore to the run that stopped them.
+            leased = MapSet.union(Releases.leased_deployment_ids(), Hold.held_ids())
 
             resume_stuck_releases()
             adopt_stranded_pending(leased)

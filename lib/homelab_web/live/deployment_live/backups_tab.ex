@@ -6,10 +6,9 @@ defmodule HomelabWeb.DeploymentLive.BackupsTab do
   """
   use HomelabWeb, :html
 
+  import HomelabWeb.BackupComponents
   import HomelabWeb.DeploymentLive.Components, only: [format_bytes: 1]
   import HomelabWeb.LocalTime
-
-  alias Homelab.Backups.Failure
 
   attr :admin?, :boolean, required: true, doc: "whether the viewer may start a backup"
 
@@ -149,7 +148,12 @@ defmodule HomelabWeb.DeploymentLive.BackupsTab do
                 format="short"
               />
             </p>
-            <.failure :if={job.status == :failed} id={"backup-job-#{job.id}-failure"} job={job} />
+            <.failure_detail
+              :if={job.status == :failed}
+              id={"backup-job-#{job.id}-failure"}
+              message={job.error_message}
+            />
+            <.restore_state id={"backup-job-#{job.id}-restore"} restores={job.restores} />
             <p :if={job.prune_blocked} id={"backup-job-#{job.id}-kept"} class="hl-subtle mt-1">
               Retention can't delete this backup: {job.prune_blocked}
             </p>
@@ -170,26 +174,6 @@ defmodule HomelabWeb.DeploymentLive.BackupsTab do
       >
         Back up now archives this app's data to the backup destination.
       </.empty_state>
-    </div>
-    """
-  end
-
-  # The reason a run failed, as `Backups.execute_backup/1` stored it: the condition, the
-  # next action when there is one, and the original term behind Details.
-  attr :id, :string, required: true
-  attr :job, :map, required: true
-
-  defp failure(assigns) do
-    assigns = assign(assigns, :failure, Failure.from_message(assigns.job.error_message))
-
-    ~H"""
-    <div id={@id} class="mt-1 max-w-md space-y-1 text-xs leading-4">
-      <p class="hl-ink-error">{@failure.summary}</p>
-      <p :if={@failure.fix} class="hl-subtle">{@failure.fix}</p>
-      <details :if={@failure.detail != ""}>
-        <summary class="hl-subtle cursor-pointer">Details</summary>
-        <code class="hl-mono break-all">{@failure.detail}</code>
-      </details>
     </div>
     """
   end

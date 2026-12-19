@@ -16,6 +16,7 @@ defmodule HomelabWeb.Api.V1.BackupController do
 
   alias Homelab.Backups
   alias Homelab.Deployments
+  alias Homelab.Services.BackupScheduler
 
   action_fallback HomelabWeb.Api.V1.FallbackController
 
@@ -42,20 +43,25 @@ defmodule HomelabWeb.Api.V1.BackupController do
     with {:ok, deployment} <-
            Deployments.get_deployment_for_tenant(space_id, backup_params["deployment_id"]),
          {:ok, job} <-
-           Backups.create_backup_job(Map.put(backup_params, "deployment_id", deployment.id)) do
+           Backups.create_backup_job(Map.put(backup_params, "deployment_id", deployment.id)),
+         {:ok, job} <- Backups.get_backup_job_for_tenant(space_id, job.id) do
       conn
       |> put_status(:created)
       |> render(:show, backup_job: job)
     end
   end
 
-  # Restores over the deployment's own managed data. This used to pass a literal
-  # `/data/restore`, a path no container mounts, so the call succeeded and put the data
-  # nowhere while the response said the restore had happened.
+  # A restore stops the app and can take as long as its data is large, so this answers once
+  # it is queued. The backup's `restores` say how it went.
   def restore(conn, %{"space_id" => space_id, "id" => id}) do
     with {:ok, job} <- Backups.get_backup_job_for_tenant(space_id, id),
-         :ok <- Backups.restore_backup(job.id) do
-      render(conn, :show, backup_job: job)
+         {:ok, _restore} <- Backups.request_restore(job.id),
+         {:ok, job} <- Backups.get_backup_job_for_tenant(space_id, id) do
+      BackupScheduler.check_now()
+
+      conn
+      |> put_status(:accepted)
+      |> render(:show, backup_job: job)
     end
   end
 end

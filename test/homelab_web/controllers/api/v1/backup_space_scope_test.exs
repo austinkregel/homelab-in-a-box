@@ -93,20 +93,28 @@ defmodule HomelabWeb.Api.V1.BackupTenantScopeTest do
 
       conn = post(conn, ~p"/api/v1/spaces/#{mine.id}/backups/#{job.id}/restore")
 
-      assert %{"data" => %{"id" => id}} = json_response(conn, 200)
+      assert %{"data" => %{"id" => id}} = json_response(conn, 202)
       assert id == job.id
+      assert [%{backup_job_id: ^id}] = Homelab.Backups.list_pending_restores()
     end
 
     test "will not restore another tenant's snapshot", %{
       conn: conn,
       mine: mine,
-      their_job: their_job
+      theirs: theirs
     } do
-      # The whole point: no `expect` on the provider, so a call to it fails the test.
-      # A 404 that still ran the restore would be worthless.
-      conn = post(conn, ~p"/api/v1/spaces/#{mine.id}/backups/#{their_job.id}/restore")
+      BackupTarget.configure_local()
+      template = insert(:app_template, slug: "scoped-theirs")
+      deployment = insert(:deployment, tenant: theirs, app_template: template)
+      BackupTarget.seed_service!("scoped-theirs", %{"a.txt" => "theirs"})
+
+      {:ok, job} =
+        Homelab.Backups.execute_backup(insert(:backup_job, deployment: deployment))
+
+      conn = post(conn, ~p"/api/v1/spaces/#{mine.id}/backups/#{job.id}/restore")
 
       assert json_response(conn, 404)
+      assert Homelab.Backups.list_pending_restores() == []
     end
   end
 

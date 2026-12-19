@@ -41,6 +41,7 @@ defmodule HomelabWeb.BackupsRestoreAndMenuTest do
         deployment: deployment,
         status: :completed,
         snapshot_id: "restore_snap_1",
+        manifest: %{"mounts" => [%{"path" => "/config"}, %{"path" => "/var/www/html"}]},
         scheduled_at: ~U[2026-12-01 04:15:00Z],
         completed_at: ~U[2026-12-01 04:16:00Z]
       )
@@ -60,14 +61,12 @@ defmodule HomelabWeb.BackupsRestoreAndMenuTest do
       assert has_element?(view, "#restore-dialog")
       assert has_element?(view, "#restore-dialog-title", "Nextcloud")
 
-      {:ok, job} = Homelab.Backups.get_backup_job(backup.id)
-      target = Homelab.Backups.restore_target(job)
-      assert has_element?(view, "#restore-dialog-target", target)
+      assert has_element?(view, "#restore-dialog-paths li", "/config")
+      assert has_element?(view, "#restore-dialog-paths li", "/var/www/html")
+      assert has_element?(view, "#restore-dialog", "The app stops")
       assert has_element?(view, "#restore-dialog", "Dec 01, 2026 04:15")
 
-      # Nothing ran: a restore, failed or not, reports itself in a flash.
-      refute has_element?(view, "#flash-info")
-      refute has_element?(view, "#flash-error")
+      assert Homelab.Backups.list_pending_restores() == []
     end
 
     test "Keep it closes the dialog without restoring", %{conn: conn, backup: backup} do
@@ -77,8 +76,7 @@ defmodule HomelabWeb.BackupsRestoreAndMenuTest do
       view |> element("#restore-cancel") |> render_click()
 
       refute has_element?(view, "#restore-dialog")
-      refute has_element?(view, "#flash-info")
-      refute has_element?(view, "#flash-error")
+      assert Homelab.Backups.list_pending_restores() == []
     end
 
     test "Escape closes the dialog without restoring", %{conn: conn, backup: backup} do
@@ -88,18 +86,28 @@ defmodule HomelabWeb.BackupsRestoreAndMenuTest do
       view |> element("#restore-dialog") |> render_keydown(%{"key" => "Escape"})
 
       refute has_element?(view, "#restore-dialog")
-      refute has_element?(view, "#flash-error")
+      assert Homelab.Backups.list_pending_restores() == []
     end
 
-    test "confirming runs the restore and reports its result", %{conn: conn, backup: backup} do
+    test "confirming queues one restore, and a second is refused while it waits", %{
+      conn: conn,
+      backup: %{id: backup_id}
+    } do
       {:ok, view, _html} = live(conn, ~p"/backups")
 
-      view |> element("#restore-#{backup.id}") |> render_click()
+      view |> element("#restore-#{backup_id}") |> render_click()
       view |> element("#restore-confirm") |> render_click()
 
       refute has_element?(view, "#restore-dialog")
-      # The factory's job has no archive manifest, so the restore itself fails and says so.
-      assert has_element?(view, "#flash-error", "no_archive_manifest")
+      assert has_element?(view, "#flash-info", "Restore started.")
+      assert has_element?(view, "#backup-restore-#{backup_id}", "Restore queued")
+      assert [%{backup_job_id: ^backup_id}] = Homelab.Backups.list_pending_restores()
+
+      view |> element("#restore-#{backup_id}") |> render_click()
+
+      refute has_element?(view, "#restore-dialog")
+      assert has_element?(view, "#flash-error", "already being restored")
+      assert [_only] = Homelab.Backups.list_pending_restores()
     end
   end
 

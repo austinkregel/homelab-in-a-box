@@ -28,6 +28,7 @@ defmodule Homelab.Backups.Retention do
   alias Homelab.Backups
   alias Homelab.Backups.BackupJob
   alias Homelab.Backups.BackupSchedule
+  alias Homelab.Backups.RestoreRun
   alias Homelab.Backups.TargetConfig
   alias Homelab.Repo
   alias Homelab.Services.ActivityLog
@@ -127,8 +128,10 @@ defmodule Homelab.Backups.Retention do
     end
   end
 
+  # A backup being restored is read twice over the length of the restore.
   defp prunable_jobs(deployment_id) do
     BackupJob
+    |> where([b], b.id not in subquery(RestoreRun.in_flight_backup_ids()))
     |> where(
       [b],
       b.deployment_id == ^deployment_id and b.trigger == :scheduled and

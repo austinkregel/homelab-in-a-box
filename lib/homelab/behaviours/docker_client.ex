@@ -54,4 +54,28 @@ defmodule Homelab.Behaviours.DockerClient do
   """
   @callback upload_archive(container :: String.t(), path :: String.t(), tar :: binary()) ::
               :ok | {:error, term()}
+
+  @doc """
+  GETs `path` and folds `fun` over the body as it arrives, returning the last
+  accumulator. Nothing is buffered: the next chunk is read once `fun` has returned, so
+  a slow `fun` slows the daemon rather than filling memory.
+
+  `fun` returns `{:cont, acc}`, or `{:halt, reason}` to close the connection and have
+  the call return `{:error, reason}`. A connection that ends before the body does is
+  `{:error, {:connection_error, reason}}`.
+  """
+  @callback get_stream(
+              path,
+              acc,
+              fun :: (binary(), acc -> {:cont, acc} | {:halt, term()}),
+              opts
+            ) :: {:ok, acc} | {:error, term()}
+            when acc: term()
+
+  @doc """
+  PUTs a tar to `path`, sending each chunk of `chunks` as it is produced. An exception
+  raised while producing one closes the connection before the tar's end, and is raised
+  to the caller.
+  """
+  @callback put_stream(path, chunks :: Enumerable.t(), opts) :: :ok | {:error, term()}
 end

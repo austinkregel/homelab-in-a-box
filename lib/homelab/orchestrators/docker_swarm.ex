@@ -852,6 +852,116 @@ defmodule Homelab.Orchestrators.DockerSwarm do
     end
   end
 
+  @impl true
+  def mounts(service_id) do
+    case read_service(service_id) do
+      {:ok, service} ->
+        {:ok,
+         service
+         |> get_in(["Spec", "TaskTemplate", "ContainerSpec", "Mounts"])
+         |> List.wrap()
+         |> Enum.map(&parse_mount/1)}
+
+      {:error, {:not_found, _}} ->
+        {:error, :not_found}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp parse_mount(%{"Target" => target} = mount) do
+    %{
+      type: mount["Type"] || "volume",
+      source: mount["Source"],
+      target: target,
+      read_only: mount["ReadOnly"] == true
+    }
+  end
+
+  # A task's volumes and folders are on the node that runs it, and this host can only read
+  # its own. So a service is paused only when its tasks are known to be here.
+  @impl true
+  def pause_record(service_id) do
+    with {:ok, service} <- read_service(service_id),
+         {:ok, replicas} <- replicated(service),
+         {:ok, tasks} <- list_tasks(%{"service" => [service["ID"]]}),
+         :ok <- on_this_node(tasks) do
+      {:ok, %{"id" => service["ID"], "replicas" => replicas}}
+    else
+      {:error, {:not_found, _}} -> {:error, :not_found}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp replicated(%{"Spec" => %{"Mode" => %{"Replicated" => %{"Replicas" => replicas}}}}),
+    do: {:ok, replicas}
+
+  defp replicated(%{"Spec" => %{"Mode" => mode}}),
+    do: {:error, {:cannot_pause_service_mode, mode |> Map.keys() |> Enum.join(", ")}}
+
+  defp on_this_node(tasks) do
+    nodes =
+      tasks
+      |> Enum.filter(&(&1["DesiredState"] in @active_desired_states))
+      |> Enum.map(& &1["NodeID"])
+      |> Enum.reject(&(&1 in [nil, ""]))
+      |> Enum.uniq()
+
+    case Client.get("/info") do
+      {:ok, %{"Swarm" => %{"NodeID" => here}}} when nodes == [here] -> :ok
+      {:ok, %{"Swarm" => %{"NodeID" => _here, "Nodes" => 1}}} when nodes == [] -> :ok
+      {:ok, %{"Swarm" => %{"NodeID" => _here}}} when nodes == [] -> {:error, :node_unknown}
+      {:ok, %{"Swarm" => %{"NodeID" => here}}} -> {:error, {:on_another_node, nodes -- [here]}}
+      {:ok, other} -> {:error, {:unexpected_info_body, other}}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # A service scaled to zero keeps its id, spec, networks and volumes.
+  @impl true
+  def pause(%{"replicas" => 0}), do: :ok
+
+  def pause(%{"id" => id}) do
+    with :ok <- scale(id, 0), :ok <- await_no_tasks(id) do
+      :ok
+    else
+      {:error, reason} -> {:error, {:not_paused, id, reason}}
+    end
+  end
+
+  @impl true
+  def resume(%{"replicas" => 0}), do: :ok
+
+  def resume(%{"id" => id, "replicas" => replicas}) do
+    case scale(id, replicas) do
+      {:error, {:not_found, _}} -> {:error, :not_found}
+      result -> result
+    end
+  end
+
+  defp scale(id, replicas) do
+    with {:ok, service} <- read_service(id),
+         {:ok, spec} <- service_spec(service) do
+      spec
+      |> Map.put("Mode", %{"Replicated" => %{"Replicas" => replicas}})
+      |> post_update(service)
+    end
+  end
+
+  # Swarm kills a container that outlives its own stop period, so every task ends. A task
+  # it has stopped is `shutdown`, or gone from the list once its node reports it removed.
+  defp await_no_tasks(id) do
+    with {:ok, tasks} <- list_tasks(%{"service" => [id]}) do
+      if Enum.all?(tasks, &(task_state(&1) in ["shutdown", "remove" | @ended_states])),
+        do: :ok,
+        else: await_no_tasks_again(id)
+    end
+  end
+
+  defp await_no_tasks_again(id),
+    do: after_interval(id, waiting(nil), fn _wait -> await_no_tasks(id) end)
+
   # A service's state is read off its tasks, so the services are listed with theirs: one
   # `/tasks` call for all of them, not one per service.
   @impl true

@@ -49,6 +49,7 @@ defmodule Homelab.Deployments.ReleaseRunner do
   require Logger
   require OpenTelemetry.Tracer, as: Tracer
 
+  alias Homelab.Backups.Hold
   alias Homelab.Repo
   alias Homelab.Deployments.{LeaseLostError, Release, ReleaseFacts, Releases, ReleaseSteps}
   alias Homelab.Services.ActivityLog
@@ -181,11 +182,20 @@ defmodule Homelab.Deployments.ReleaseRunner do
             {:snooze, @snooze_seconds}
 
           true ->
-            case Releases.acquire_lease(release, owner, lease_ttl_seconds()) do
-              {:ok, release} -> drive(release, owner)
-              :taken -> {:snooze, @snooze_seconds}
-            end
+            take_lease_and_drive(release, owner)
         end
+    end
+  end
+
+  # A backup or a restore has the container stopped while it reads or replaces its files,
+  # so a release waits for it to end, as it waits for another release.
+  defp take_lease_and_drive(release, owner) do
+    take = fn -> Releases.acquire_lease(release, owner, lease_ttl_seconds()) end
+
+    case release |> Releases.deployed_ids() |> Hold.unless_held(take) do
+      {:ok, release} -> drive(release, owner)
+      :taken -> {:snooze, @snooze_seconds}
+      :held -> {:snooze, @snooze_seconds}
     end
   end
 

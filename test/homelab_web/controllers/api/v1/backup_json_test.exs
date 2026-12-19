@@ -2,7 +2,7 @@ defmodule HomelabWeb.Api.V1.BackupJSONTest do
   use ExUnit.Case, async: true
 
   alias HomelabWeb.Api.V1.BackupJSON
-  alias Homelab.Backups.BackupJob
+  alias Homelab.Backups.{BackupJob, RestoreRun}
 
   defp backup_job(attrs \\ %{}) do
     defaults = %BackupJob{
@@ -15,6 +15,7 @@ defmodule HomelabWeb.Api.V1.BackupJSONTest do
       snapshot_id: "snap-abc",
       size_bytes: 1_048_576,
       error_message: nil,
+      restores: [],
       inserted_at: ~N[2026-06-01 00:00:00],
       updated_at: ~N[2026-06-02 00:00:00]
     }
@@ -59,9 +60,25 @@ defmodule HomelabWeb.Api.V1.BackupJSONTest do
                  :snapshot_id,
                  :size_bytes,
                  :error_message,
+                 :restores,
                  :inserted_at,
                  :updated_at
                ])
+    end
+
+    test "renders each restore of the backup, newest first as loaded" do
+      restores = [
+        %RestoreRun{id: 8, status: :running, started_at: ~U[2026-06-27 02:00:00Z]},
+        %RestoreRun{id: 7, status: :failed, error_message: "no"}
+      ]
+
+      %{data: data} = BackupJSON.show(%{backup_job: backup_job(%{restores: restores})})
+
+      assert [%{id: 8, status: :running}, %{id: 7, status: :failed, error_message: "no"}] =
+               data.restores
+
+      assert Map.keys(hd(data.restores)) |> Enum.sort() ==
+               [:completed_at, :error_message, :id, :inserted_at, :started_at, :status]
     end
 
     test "preserves nil optional fields for a pending (not-yet-run) job" do

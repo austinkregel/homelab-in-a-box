@@ -1,18 +1,14 @@
 defmodule Homelab.Services.BackupSchedulerRunOwnershipTest do
   @moduledoc """
-  The scheduler fails a job only for the run that started it.
+  A job has one run, and only the run that started it may fail it.
 
-  Each check dispatches every job that is `:pending` when it reads them, so a check that
-  reads a job before the run dispatched by the previous check has started it dispatches
-  that job a second time. The second run finds the job started and leaves it, but if it
-  exits abnormally before that, its :DOWN used to fail the job by id while the first run
-  was still writing the archive.
+  A check can read a job as `:pending` whose run was dispatched by the check before and has
+  not started it yet. Dispatching it again stopped the app twice over, and a second run that
+  exited before starting used to fail the job under the first. So the scheduler leaves a
+  job alone while it watches a run of it, whatever the row says.
 
-  The test forces that ordering. The job is set back to `:pending` while the first run
-  is writing, which is what the second check reads in the race. A trigger refuses the
-  second run's start, so it exits before starting. Before the scheduler handles that
-  exit, a debug hook installed in the scheduler puts the job back to `:running`, as the
-  first run had it.
+  A run that exits before it starts its job has changed nothing: the job stays due, and is
+  tried again later rather than at once.
   """
   use Homelab.DataCase, async: false
 
@@ -20,7 +16,6 @@ defmodule Homelab.Services.BackupSchedulerRunOwnershipTest do
   import Homelab.Factory
 
   alias Homelab.Backups.BackupJob
-  alias Homelab.Backups.Failure
   alias Homelab.Backups.TargetConfig
   alias Homelab.BackupTarget
   alias Homelab.HeldRequests
@@ -33,7 +28,13 @@ defmodule Homelab.Services.BackupSchedulerRunOwnershipTest do
 
   setup do
     BackupTarget.configure_local()
-    :ok
+    template = insert(:app_template, slug: "one-run", name: "Paperless")
+    deployment = insert(:deployment, app_template: template)
+    BackupTarget.seed_service!("one-run", %{"a.txt" => "data"})
+
+    past = DateTime.utc_now() |> DateTime.add(-60) |> DateTime.truncate(:second)
+    job = insert(:backup_job, deployment: deployment, scheduled_at: past, status: :pending)
+    {:ok, job: job}
   end
 
   # An S3 destination whose first request is held open until the test lets it go, so a
@@ -60,8 +61,18 @@ defmodule Homelab.Services.BackupSchedulerRunOwnershipTest do
     Bypass.pass(held.bypass)
   end
 
-  defp set_status(job_id, status) do
-    {1, _} = Repo.update_all(from(b in BackupJob, where: b.id == ^job_id), set: [status: status])
+  # `check_now/0` is a cast whose handler sends `:check_schedules` to the scheduler itself,
+  # so the second of these returns once the check is done.
+  defp check_and_wait do
+    BackupScheduler.check_now()
+    _ = :sys.get_state(BackupScheduler)
+    _ = :sys.get_state(BackupScheduler)
+    :ok
+  end
+
+  defp start_scheduler do
+    start_supervised!({BackupSupervisor, enabled: false, interval: :timer.hours(1)})
+    Process.whereis(BackupScheduler)
   end
 
   # Changed inside the test's sandbox transaction, so the trigger is rolled back with it.
@@ -81,49 +92,37 @@ defmodule Homelab.Services.BackupSchedulerRunOwnershipTest do
     """)
   end
 
-  test "a second run of a job that exits before starting it leaves the run writing it alone" do
-    template = insert(:app_template, slug: "double-dispatch", name: "Paperless")
-    deployment = insert(:deployment, app_template: template)
-    BackupTarget.seed_service!("double-dispatch", %{"a.txt" => "data"})
-    hold_uploads("double-dispatch")
-
-    past = DateTime.utc_now() |> DateTime.add(-60) |> DateTime.truncate(:second)
-    job = insert(:backup_job, deployment: deployment, scheduled_at: past, status: :pending)
-
-    start_supervised!({BackupSupervisor, enabled: false, interval: :timer.hours(1)})
-    scheduler = Process.whereis(BackupScheduler)
+  test "a job whose run is going is not run again, though its row reads pending", %{job: job} do
+    hold_uploads("one-run")
+    start_scheduler()
 
     BackupScheduler.check_now()
     assert_receive {:request_held, handler}, 5_000
     [writer] = Task.Supervisor.children(Homelab.Backups.RunSupervisor)
-    assert Repo.get!(BackupJob, job.id).status == :running
 
-    set_status(job.id, :pending)
+    {1, _} = Repo.update_all(where(BackupJob, id: ^job.id), set: [status: :pending])
+    check_and_wait()
+
+    assert Task.Supervisor.children(Homelab.Backups.RunSupervisor) == [writer]
+    assert BackupScheduler.status().jobs_dispatched == 1
+    {1, _} = Repo.update_all(where(BackupJob, id: ^job.id), set: [status: :running])
+
+    # That run goes on to record its own outcome: the destination refuses its upload.
+    writer_ref = Process.monitor(writer)
+    HeldRequests.release(handler)
+    assert_receive {:DOWN, ^writer_ref, :process, ^writer, :normal}, 5_000
+
+    finished = Repo.get!(BackupJob, job.id)
+    assert finished.status == :failed
+    refute finished.error_message =~ "stopped before it finished"
+  end
+
+  test "a run that exits before starting its job leaves it due, says so, and waits", %{job: job} do
     refuse_starts()
-
-    test = self()
-
-    restore_running = fn
-      :armed, {:in, {:DOWN, _ref, :process, pid, _reason}}, _state when pid != writer ->
-        Repo.query!("DROP TRIGGER refuse_backup_start ON backup_jobs")
-        set_status(job.id, :running)
-        send(test, {:second_run_exited, pid})
-        :done
-
-      :armed, _event, _state ->
-        :armed
-    end
-
-    :ok = :sys.install(scheduler, {restore_running, :armed})
     Phoenix.PubSub.subscribe(Homelab.PubSub, ActivityLog.topic())
+    scheduler = start_scheduler()
 
     BackupScheduler.check_now()
-    assert_receive {:second_run_exited, second_run}, 5_000
-    assert second_run != writer
-    _ = :sys.get_state(scheduler)
-
-    assert Repo.get!(BackupJob, job.id).status == :running
-    assert Task.Supervisor.children(Homelab.Backups.RunSupervisor) |> Enum.member?(writer)
 
     assert_receive {:activity_event,
                     %{
@@ -134,17 +133,12 @@ defmodule Homelab.Services.BackupSchedulerRunOwnershipTest do
                    5_000
 
     assert reason =~ "start refused"
+    assert Repo.get!(BackupJob, job.id).status == :pending
 
-    # The first run finishes its write and records its own outcome: the destination
-    # refuses its upload.
-    writer_ref = Process.monitor(writer)
-    HeldRequests.release(handler)
-    assert_receive {:DOWN, ^writer_ref, :process, ^writer, :normal}, 5_000
-
-    finished = Repo.get!(BackupJob, job.id)
-    assert finished.status == :failed
-
-    refute Failure.from_message(finished.error_message).summary ==
-             "The process running this backup stopped before it finished."
+    # Twice over, for a check the scheduler sent itself as it handled the exit.
+    _ = :sys.get_state(scheduler)
+    _ = :sys.get_state(scheduler)
+    assert BackupScheduler.status().jobs_dispatched == 1
+    assert :sys.get_state(scheduler).runs == %{}
   end
 end

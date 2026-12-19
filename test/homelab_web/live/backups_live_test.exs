@@ -7,6 +7,8 @@ defmodule HomelabWeb.BackupsLiveTest do
   import Mox
 
   alias Homelab.Backups.BackupJob
+  alias Homelab.Backups.Failure
+  alias Homelab.Backups.RestoreRun
   alias Homelab.BackupTarget
 
   setup :set_mox_global
@@ -182,7 +184,8 @@ defmodule HomelabWeb.BackupsLiveTest do
       conn: conn,
       deployment: dep
     } do
-      # Nothing was ever written into the managed root, so there is no volume to archive.
+      # The container mounts a volume the daemon does not have.
+      BackupTarget.run_container(dep)
       {:ok, view, _html} = live(conn, ~p"/backups")
 
       {_html, job} = trigger_and_wait(view, dep)
@@ -192,31 +195,39 @@ defmodule HomelabWeb.BackupsLiveTest do
       # The row states the condition in the operator's language and keeps the original
       # term behind a disclosure, so neither audience loses out.
       detail = view |> element("#backup-error-#{job.id}") |> render()
-      assert detail =~ "nothing at"
-      assert detail =~ ":source_missing"
+      assert detail =~ "does not exist"
+      assert detail =~ ":volume_missing"
     end
 
-    test "the volume archived is the operator's managed root, not a hardcoded /data", %{
+    test "Restore puts the app's files back, and the row follows it to its end", %{
       conn: conn,
       deployment: dep,
       template: template
     } do
-      # `/data/tenants/<tenant>/<app>` is a directory nothing in this codebase creates,
-      # while the real location is an editable Settings value.
-      dir = BackupTarget.seed_service!(template.slug, %{"marker.txt" => "from managed root"})
-      assert dir == Homelab.Deployments.PermanentHome.service_dir(template.slug)
-      refute dir =~ "/data/tenants"
+      dir = BackupTarget.seed_service!(template.slug, %{"marker.txt" => "backed up"})
 
       {:ok, view, _html} = live(conn, ~p"/backups")
       {_html, job} = trigger_and_wait(view, dep)
-
       assert job.status == :completed
+      File.write!(Path.join(dir, "marker.txt"), "written since")
 
-      # Proof it read that directory and not some other one: the archive restores the
-      # file that was seeded there.
-      File.rm_rf!(dir)
-      assert :ok = Homelab.Backups.restore_backup(job.id)
-      assert File.read!(Path.join(dir, "marker.txt")) == "from managed root"
+      view |> element("#restore-#{job.id}") |> render_click()
+      assert has_element?(view, "#restore-dialog-paths li", "/data")
+      view |> element("#restore-confirm") |> render_click()
+      assert has_element?(view, "#flash-info", "Restore started.")
+
+      await_restore(job)
+      _ = :sys.get_state(view.pid)
+
+      assert has_element?(view, "#backup-restore-#{job.id}", "Restored")
+      assert File.read!(Path.join(dir, "marker.txt")) == "backed up"
+    end
+
+    defp await_restore(%{deployment_id: deployment_id} = job) do
+      if Homelab.Backups.being_restored?(job) do
+        assert_receive {:backup_job_changed, ^deployment_id}, 5_000
+        await_restore(job)
+      end
     end
 
     test "closes dropdown after triggering backup", %{conn: conn, deployment: dep} do
@@ -252,10 +263,40 @@ defmodule HomelabWeb.BackupsLiveTest do
       {:ok, deployment: deployment, backup: backup}
     end
 
-    test "restores from a completed backup", %{conn: conn, backup: backup} do
+    for {status, words} <- [pending: "Restore queued", running: "Restoring…"] do
+      test "a backup with a #{status} restore says so and cannot be deleted", %{
+        conn: conn,
+        backup: backup
+      } do
+        Homelab.Repo.insert!(%RestoreRun{backup_job_id: backup.id, status: unquote(status)})
+        {:ok, view, _html} = live(conn, ~p"/backups")
+
+        assert has_element?(view, "#backup-restore-#{backup.id}", unquote(words))
+        view |> element("#delete-backup-#{backup.id}") |> render_click()
+
+        assert has_element?(view, "#flash-error", "being restored")
+        assert {:ok, _job} = Homelab.Backups.get_backup_job(backup.id)
+      end
+    end
+
+    test "only the latest restore is shown, with why it failed", %{conn: conn, backup: backup} do
+      Homelab.Repo.insert!(%RestoreRun{
+        backup_job_id: backup.id,
+        status: :completed,
+        completed_at: ~U[2026-12-01 00:00:00Z]
+      })
+
+      Homelab.Repo.insert!(%RestoreRun{
+        backup_job_id: backup.id,
+        status: :failed,
+        error_message: Failure.to_message({:restore_in_use, ["sonarr"]})
+      })
+
       {:ok, view, _html} = live(conn, ~p"/backups")
-      html = render_click(view, "restore", %{"backup_id" => to_string(backup.id)})
-      assert html =~ "Backup restore completed" or html =~ "Restore"
+
+      assert has_element?(view, "#backup-restore-#{backup.id}", "Restore failed")
+      assert has_element?(view, "#backup-restore-#{backup.id}-failure", "Stop sonarr")
+      refute has_element?(view, "#backup-restore-#{backup.id}", "Restored")
     end
 
     test "delete_backup removes the job record", %{conn: conn, backup: backup} do
@@ -349,32 +390,26 @@ defmodule HomelabWeb.BackupsLiveTest do
     test "a row with no archive behind it cannot be restored", %{conn: conn, backup: backup} do
       {:ok, view, _html} = live(conn, ~p"/backups")
 
-      html = render_click(view, "restore", %{"backup_id" => to_string(backup.id)})
-      assert html =~ "Restore failed"
-      assert html =~ "no_archive_manifest"
+      for event <- ["confirm_restore", "restore"] do
+        render_click(view, event, %{"backup_id" => to_string(backup.id)})
+        assert has_element?(view, "#flash-error", "recorded no archive")
+        refute has_element?(view, "#restore-dialog")
+      end
+
+      assert Homelab.Backups.list_pending_restores() == []
     end
 
-    test "a corrupt archive fails the restore and leaves live data alone", %{
+    test "a backup made before HIAB read an app's own volumes cannot be restored", %{
       conn: conn,
-      deployment: deployment,
-      template: template,
-      paths: paths
+      backup: backup
     } do
-      dir = BackupTarget.seed_service!(template.slug, %{"a.txt" => "original"})
-
-      {:ok, job} =
-        Homelab.Backups.execute_backup(insert(:backup_job, deployment: deployment))
-
-      frame = Path.join([paths.backup_root, job.archive_key, "frames", "00000000"])
-      <<head::binary-40, byte, rest::binary>> = File.read!(frame)
-      File.write!(frame, <<head::binary, Bitwise.bxor(byte, 1), rest::binary>>)
-      File.write!(Path.join(dir, "a.txt"), "live data")
-
+      backup |> Ecto.Changeset.change(manifest: %{"key" => "plex/old"}) |> Homelab.Repo.update!()
       {:ok, view, _html} = live(conn, ~p"/backups")
-      html = render_click(view, "restore", %{"backup_id" => to_string(job.id)})
 
-      assert html =~ "Restore failed"
-      assert File.read!(Path.join(dir, "a.txt")) == "live data"
+      view |> element("#restore-#{backup.id}") |> render_click()
+
+      assert has_element?(view, "#flash-error", "Take a new backup.")
+      refute has_element?(view, "#restore-dialog")
     end
   end
 

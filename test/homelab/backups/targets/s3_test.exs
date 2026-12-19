@@ -18,11 +18,7 @@ defmodule Homelab.Backups.Targets.S3Test do
       prefix: "hiab"
     }
 
-    base = Path.join(System.tmp_dir!(), "hiab-s3-#{System.unique_integer([:positive])}")
-    File.mkdir_p!(base)
-    on_exit(fn -> File.rm_rf(base) end)
-
-    %{bypass: bypass, config: config, base: base}
+    %{bypass: bypass, config: config}
   end
 
   # A stand-in for the object store: keeps parts in an Agent so a test can assert on
@@ -305,48 +301,45 @@ defmodule Homelab.Backups.Targets.S3Test do
   end
 
   describe "round trip through the archive" do
-    test "a tree survives being written to and read back from S3", %{
+    # The bytes in two pieces that fall on no frame boundary.
+    defp source(<<head::binary-10_000, rest::binary>>) do
+      fn acc, fun ->
+        with {:cont, acc} <- fun.(head, acc), {:cont, acc} <- fun.(rest, acc) do
+          {:ok, acc}
+        else
+          {:halt, reason} -> {:error, reason}
+        end
+      end
+    end
+
+    test "bytes survive being written to and read back from S3", %{
       bypass: bypass,
-      config: config,
-      base: base
+      config: config
     } do
       store = start_store()
       stub_s3(bypass, store)
 
-      source = Path.join(base, "source")
-      dest = Path.join(base, "restored")
-      File.mkdir_p!(Path.join(source, "nested"))
-      File.write!(Path.join(source, "a.txt"), "hello s3")
-      File.write!(Path.join(source, "nested/b.bin"), :crypto.strong_rand_bytes(70_000))
-
+      bytes = :crypto.strong_rand_bytes(70_000)
       opts = [master_key: @master_key, frame_size: 16_384, compression: :none]
 
-      assert {:ok, manifest} = Archive.create(source, S3, config, "vol/rt", opts)
+      assert {:ok, manifest} = Archive.create(source(bytes), S3, config, "vol/rt", opts)
       assert manifest.frames > 3
 
-      assert :ok = Archive.extract(manifest, S3, config, dest, master_key: @master_key)
-
-      assert File.read!(Path.join(dest, "a.txt")) == "hello s3"
-
-      assert File.read!(Path.join(source, "nested/b.bin")) ==
-               File.read!(Path.join(dest, "nested/b.bin"))
+      assert {:ok, chunks} = Archive.read(manifest, S3, config, master_key: @master_key)
+      assert Enum.join(chunks) == bytes
     end
 
     test "corruption in the stored object is caught on the way back", %{
       bypass: bypass,
-      config: config,
-      base: base
+      config: config
     } do
       store = start_store()
       stub_s3(bypass, store)
 
-      source = Path.join(base, "source")
-      dest = Path.join(base, "restored")
-      File.mkdir_p!(source)
-      File.write!(Path.join(source, "a.bin"), :crypto.strong_rand_bytes(60_000))
-
+      bytes = :crypto.strong_rand_bytes(60_000)
       opts = [master_key: @master_key, frame_size: 16_384, compression: :none]
-      {:ok, manifest} = Archive.create(source, S3, config, "vol/rot", opts)
+      {:ok, manifest} = Archive.create(source(bytes), S3, config, "vol/rot", opts)
+      assert Archive.verify(manifest, S3, config, master_key: @master_key) == :ok
 
       Agent.update(store, fn state ->
         update_in(state.objects, fn objects ->
@@ -357,8 +350,8 @@ defmodule Homelab.Backups.Targets.S3Test do
         end)
       end)
 
-      assert {:error, _} = Archive.extract(manifest, S3, config, dest, master_key: @master_key)
-      refute File.exists?(dest)
+      assert Archive.verify(manifest, S3, config, master_key: @master_key) ==
+               {:error, {:frame_tampered, 0}}
     end
   end
 

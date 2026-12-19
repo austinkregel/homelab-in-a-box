@@ -1,20 +1,23 @@
 defmodule Homelab.Backups.Archive do
   @moduledoc """
-  Turns a volume into one encrypted archive, and turns it back again.
+  Turns a stream of bytes into one encrypted archive, and turns it back again.
 
-      volume -> tar -> gzip? -> frames -> AES-256-GCM -> target
-                  |                          |
-                  `- sha256(plaintext)       `- sha256(ciphertext)
+      source -> gzip? -> frames -> AES-256-GCM -> target
+        |                              |
+        `- sha256(plaintext)           `- sha256(ciphertext)
 
-  Every stage is a stream. Peak memory is one frame, whether the volume is 200 MB or
+  Every stage is a stream. Peak memory is one frame, whether the source is 200 MB or
   500 GB, which it has to be: the app runs under a 1 GB limit and the largest volume
   here is half a terabyte.
 
+  The archive does not know what the bytes are. `Homelab.Backups.Contents` hands it the
+  tar of an app's volumes and folders, and takes it back for a restore.
+
   ## The two digests
 
-  `plaintext_sha256` is taken over the tar bytes *before* compression and encryption.
-  It is the restore-correctness proof: extract recomputes it and refuses to hand over
-  a tree whose bytes are not the bytes that went in.
+  `plaintext_sha256` is taken over the source's bytes *before* compression and
+  encryption. It is the restore-correctness proof: reading recomputes it and raises
+  rather than end the stream normally when the bytes are not the bytes that went in.
 
   `archive_sha256` is taken over the framed ciphertext. It lets a stored artifact be
   checked for rot or truncation without holding the key, which is what makes a cheap
@@ -33,9 +36,7 @@ defmodule Homelab.Backups.Archive do
   One frame is also one S3 multipart part, so nothing downstream re-chunks.
   """
 
-  alias Homelab.Backups.{Keys, Target}
-
-  require Logger
+  alias Homelab.Backups.{Keys, ReadError, Target}
 
   @magic "HIAB"
   @version 1
@@ -47,12 +48,17 @@ defmodule Homelab.Backups.Archive do
   # tiny frames and so a volume larger than that can scale it up.
   @default_frame_size 64 * 1024 * 1024
 
-  # How much is pulled off the pipe at a time. The OS pipe buffer is what throttles
-  # tar, so this only needs to be large enough to keep syscalls cheap.
-  @pipe_chunk 256 * 1024
-
   @enforce_keys [:id, :key, :data_key, :frame_size, :compression]
   defstruct [:id, :key, :data_key, :frame_size, :compression]
+
+  @typedoc """
+  Folds a function over the bytes to archive, the way
+  `Homelab.Behaviours.DockerClient.get_stream/4` does: the function returns
+  `{:cont, acc}` or `{:halt, reason}`, and the source `{:ok, acc}` once every byte has
+  been given or `{:error, reason}`.
+  """
+  @type source :: (acc :: term(), (binary(), term() -> {:cont, term()} | {:halt, term()}) ->
+                     {:ok, term()} | {:error, term()})
 
   @type manifest :: %{
           required(:id) => String.t(),
@@ -70,7 +76,8 @@ defmodule Homelab.Backups.Archive do
         }
 
   @doc """
-  Archives `source_path` to `key` on `target`, returning the manifest.
+  Archives everything `source` gives to `key` on `target`, returning the manifest. A
+  source that fails leaves nothing on the target.
 
   The data key is fresh per archive and is returned wrapped under the backup master
   key, so rotating the master key rewrites a few hundred bytes per artifact rather
@@ -78,17 +85,9 @@ defmodule Homelab.Backups.Archive do
 
   Options: `:frame_size`, `:compression` (`:gzip` | `:none`), `:master_key`.
   """
-  @spec create(String.t(), module(), Target.config(), String.t(), keyword()) ::
+  @spec create(source(), module(), Target.config(), String.t(), keyword()) ::
           {:ok, manifest()} | {:error, term()}
-  def create(source_path, target, config, key, opts \\ []) do
-    if File.exists?(source_path) do
-      do_create(source_path, target, config, key, opts)
-    else
-      {:error, {:source_missing, source_path}}
-    end
-  end
-
-  defp do_create(source_path, target, config, key, opts) do
+  def create(source, target, config, key, opts \\ []) when is_function(source, 2) do
     master_key = Keyword.get_lazy(opts, :master_key, &Keys.backup_master_key/0)
 
     archive = %__MODULE__{
@@ -100,12 +99,12 @@ defmodule Homelab.Backups.Archive do
     }
 
     case target.open(config, key, opts) do
-      {:ok, handle} -> write_frames(archive, source_path, target, handle, master_key)
+      {:ok, handle} -> write_frames(archive, source, target, handle, master_key)
       {:error, reason} -> {:error, {:target_unavailable, reason}}
     end
   end
 
-  defp write_frames(archive, source_path, target, handle, master_key) do
+  defp write_frames(archive, source, target, handle, master_key) do
     state = %{
       handle: handle,
       buffer: <<>>,
@@ -118,7 +117,7 @@ defmodule Homelab.Backups.Archive do
     }
 
     try do
-      with {:ok, state} <- stream_tar(source_path, archive, target, state),
+      with {:ok, state} <- source.(state, &absorb(&1, archive, target, &2)),
            {:ok, state} <- flush_compressor(archive, target, state),
            {:ok, state} <- seal_buffer(archive, target, state, :final),
            {:ok, stored} <- target.close(state.handle) do
@@ -137,135 +136,6 @@ defmodule Homelab.Backups.Archive do
     end
   end
 
-  # -- tar --
-
-  # GNU tar, writing into a FIFO rather than onto the port's stdout.
-  #
-  # Reading tar's stdout through the port looks simpler and does not work: a port has
-  # no input flow control (`busy_limits_msgq` governs the output direction only), so
-  # tar runs as fast as the disk allows and the entire archive piles up in the owner's
-  # mailbox. Measured, that was 34 MB of mailbox for a 32 MB volume — memory tracking
-  # the volume, which at 500 GB is the container's whole budget many times over.
-  #
-  # A FIFO pushes the problem down to the kernel, which already solves it: the pipe
-  # buffer fills and tar blocks in `write` until this catches up. The port stays, but
-  # only to carry the exit status. Exit 1 is tar's "some files differ" (something
-  # changed while being read) and exit 2 is fatal; both are surfaced rather than folded
-  # into success, because a partial archive reporting success is the failure this
-  # feature exists to prevent.
-  defp stream_tar(source_path, archive, target, state) do
-    {parent, entry} = split_source(source_path)
-    scratch = Path.join(System.tmp_dir!(), "hiab-tar-#{archive.id}")
-    fifo_path = scratch <> ".fifo"
-    err_path = scratch <> ".err"
-
-    try do
-      with :ok <- make_fifo(fifo_path) do
-        command =
-          "exec tar -cf - -C #{shell_quote(parent)} #{shell_quote(entry)} " <>
-            "> #{shell_quote(fifo_path)} 2> #{shell_quote(err_path)}"
-
-        port =
-          Port.open({:spawn_executable, sh()}, [
-            :binary,
-            :exit_status,
-            :use_stdio,
-            :stream,
-            args: ["-c", command]
-          ])
-
-        # Both ends block until the other arrives, so this rendezvous with the
-        # redirection the shell performs before it execs tar.
-        case :file.open(fifo_path, [:read, :binary, :raw]) do
-          {:ok, io} ->
-            try do
-              drain_fifo(io, port, archive, target, state, err_path)
-            after
-              :file.close(io)
-            end
-
-          {:error, reason} ->
-            close_port(port)
-            {:error, {:fifo_unreadable, reason}}
-        end
-      end
-    after
-      File.rm(fifo_path)
-      File.rm(err_path)
-    end
-  end
-
-  defp make_fifo(path) do
-    File.rm(path)
-
-    case System.cmd("mkfifo", [path], stderr_to_stdout: true) do
-      {_out, 0} -> :ok
-      {out, status} -> {:error, {:mkfifo_failed, status, String.trim(out)}}
-    end
-  rescue
-    ErlangError -> {:error, {:mkfifo_failed, :enoent, "mkfifo is not installed"}}
-  end
-
-  defp drain_fifo(io, port, archive, target, state, err_path) do
-    case :file.read(io, @pipe_chunk) do
-      {:ok, chunk} ->
-        case absorb(chunk, archive, target, state) do
-          {:ok, state} ->
-            drain_fifo(io, port, archive, target, state, err_path)
-
-          {:error, reason} ->
-            close_port(port)
-            {:error, reason}
-        end
-
-      :eof ->
-        await_tar(port, state, err_path)
-
-      {:error, reason} ->
-        close_port(port)
-        {:error, {:pipe_read_failed, reason}}
-    end
-  end
-
-  defp await_tar(port, state, err_path) do
-    receive do
-      {^port, {:exit_status, 0}} ->
-        {:ok, state}
-
-      {^port, {:exit_status, status}} ->
-        {:error, {:tar_failed, status, read_stderr(err_path)}}
-    after
-      30_000 ->
-        close_port(port)
-        {:error, {:tar_failed, :no_exit_status, read_stderr(err_path)}}
-    end
-  end
-
-  defp close_port(port) do
-    if is_port(port) and Port.info(port) != nil, do: Port.close(port)
-    :ok
-  rescue
-    ArgumentError -> :ok
-  end
-
-  defp read_stderr(path) do
-    case File.read(path) do
-      {:ok, contents} -> contents |> String.trim() |> String.slice(0, 2_000)
-      {:error, _} -> ""
-    end
-  end
-
-  # A single file is archived by name from its own directory; a directory is archived
-  # as itself, so extracting reproduces the tree rather than scattering its contents.
-  defp split_source(source_path) do
-    trimmed = Path.absname(source_path)
-    {Path.dirname(trimmed), Path.basename(trimmed)}
-  end
-
-  defp sh, do: System.find_executable("sh") || "/bin/sh"
-
-  defp shell_quote(value), do: "'" <> String.replace(value, "'", "'\\''") <> "'"
-
   # -- framing --
 
   defp absorb(chunk, archive, target, state) do
@@ -278,7 +148,10 @@ defmodule Homelab.Backups.Archive do
     compressed = compress(state.compressor, chunk)
     buffer = state.buffer <> compressed
 
-    seal_buffer(archive, target, %{state | buffer: buffer}, :while_full)
+    case seal_buffer(archive, target, %{state | buffer: buffer}, :while_full) do
+      {:ok, state} -> {:cont, state}
+      {:error, reason} -> {:halt, reason}
+    end
   end
 
   # `:while_full` emits only whole frames, so every frame but the last is exactly
@@ -458,27 +331,41 @@ defmodule Homelab.Backups.Archive do
   # -- reading back --
 
   @doc """
-  Extracts the archive described by `manifest` into `dest`.
+  The bytes the archive was made from, as a stream that decrypts and checks each frame
+  as it is read.
 
-  Restores through a staging directory and moves it into place only once the
-  plaintext digest matches, so a failed or tampered restore never leaves partial
-  bytes where the application expects its data. Returns `{:error, :digest_mismatch}`
-  rather than a tree that is not what was backed up.
-
-  Pass `verify_only: true` to stream the whole artifact, check everything, and write
-  nothing — the deep verification the Backups page reports.
+  The stream raises `Homelab.Backups.ReadError` at the first frame that does not open,
+  and at its end when the archive is short or its bytes are not the ones that went in.
+  A consumer that reaches the end without an exception has had exactly what was backed
+  up; one that does not must discard what it was given.
   """
-  @spec extract(manifest(), module(), Target.config(), String.t(), keyword()) ::
-          :ok | {:error, term()}
-  def extract(manifest, target, config, dest, opts \\ []) do
+  @spec read(manifest(), module(), Target.config(), keyword()) ::
+          {:ok, Enumerable.t()} | {:error, term()}
+  def read(manifest, target, config, opts \\ []) do
     master_key = Keyword.get_lazy(opts, :master_key, &Keys.backup_master_key/0)
-    verify_only? = Keyword.get(opts, :verify_only, false)
     id = fetch(manifest, :id)
 
     with {:ok, data_key} <- unwrap_data_key(fetch(manifest, :wrapped_data_key), id, master_key),
-         {:ok, stream} <- open_read(target, config, manifest, opts) do
-      run_extract(manifest, stream, data_key, dest, verify_only?)
+         {:ok, frames} <- open_read(target, config, manifest, opts) do
+      {:ok,
+       frames
+       |> decrypted(id, data_key, fetch(manifest, :frames))
+       |> decompressed(manifest |> fetch(:compression) |> normalize_compression())
+       |> digested(fetch(manifest, :plaintext_sha256))}
     end
+  end
+
+  @doc """
+  Reads the whole archive back and checks everything, keeping nothing: the deep
+  verification the Backups page reports, and what a restore does before it touches an
+  app.
+  """
+  @spec verify(manifest(), module(), Target.config(), keyword()) :: :ok | {:error, term()}
+  def verify(manifest, target, config, opts \\ []) do
+    with {:ok, chunks} <- read(manifest, target, config, opts), do: Stream.run(chunks)
+  rescue
+    error in ReadError -> {:error, error.reason}
+    error -> {:error, {:archive_exception, Exception.message(error)}}
   end
 
   # A target that stores the archive as one object (S3) has to know where the frame
@@ -494,80 +381,69 @@ defmodule Homelab.Backups.Archive do
     end
   end
 
-  defp run_extract(manifest, stream, data_key, dest, verify_only?) do
-    id = fetch(manifest, :id)
-    compression = manifest |> fetch(:compression) |> normalize_compression()
-
-    staging =
-      Path.join(
-        System.tmp_dir!(),
-        "hiab-restore-#{id}-#{System.unique_integer([:positive])}"
-      )
-
-    try do
-      with :ok <- File.mkdir_p(staging),
-           {:ok, tar_path, digest, frames} <-
-             rebuild(stream, id, data_key, compression, staging),
-           # Frames first: a missing frame off the end also fails the digest, and
-           # "the artifact is short" is a more useful answer than "the bytes differ".
-           :ok <- check_frames(frames, fetch(manifest, :frames)),
-           :ok <- check_digest(digest, fetch(manifest, :plaintext_sha256)) do
-        if verify_only? do
-          :ok
-        else
-          unpack_and_swap(tar_path, staging, dest)
-        end
-      end
-    after
-      File.rm_rf(staging)
-    end
-  end
-
-  defp rebuild(stream, id, data_key, compression, staging) do
-    tar_path = Path.join(staging, "archive.tar")
-
-    case File.open(tar_path, [:write, :binary, :raw]) do
-      {:ok, io} ->
-        z = open_decompressor(compression)
-
-        try do
-          fold_frames(stream, io, id, data_key, z, tar_path)
-        after
-          File.close(io)
-          close_decompressor(z)
-        end
-
-      {:error, reason} ->
-        {:error, {:staging_unwritable, reason}}
-    end
-  end
-
-  defp fold_frames(stream, io, id, data_key, z, tar_path) do
-    initial = {:ok, :crypto.hash_init(:sha256), 0}
-
-    result =
-      Enum.reduce_while(stream, initial, fn frame, {:ok, hash, index} ->
+  # The frame count is checked here, before the digest: a missing frame off the end also
+  # fails the digest, and "the archive is short" is the more useful answer.
+  defp decrypted(frames, id, data_key, expected) do
+    Stream.transform(
+      frames,
+      fn -> 0 end,
+      fn frame, index ->
         case open_frame(frame, id, data_key, index) do
-          {:ok, plain} ->
-            plain = decompress(z, plain)
-            :ok = IO.binwrite(io, plain)
-            {:cont, {:ok, :crypto.hash_update(hash, plain), index + 1}}
-
-          {:error, reason} ->
-            {:halt, {:error, reason}}
+          {:ok, plain} -> {[plain], index + 1}
+          {:error, reason} -> raise ReadError, reason: reason
         end
-      end)
+      end,
+      fn
+        ^expected -> {[], expected}
+        actual -> raise ReadError, reason: {:frame_count_mismatch, expected, actual}
+      end,
+      fn _index -> :ok end
+    )
+  end
 
-    case result do
-      {:ok, hash, frames} ->
-        tail = flush_decompressor(z)
-        :ok = IO.binwrite(io, tail)
-        hash = :crypto.hash_update(hash, tail)
-        {:ok, tar_path, Base.encode16(:crypto.hash_final(hash), case: :lower), frames}
+  defp decompressed(chunks, :none), do: chunks
 
-      {:error, reason} ->
-        {:error, reason}
-    end
+  defp decompressed(chunks, :gzip) do
+    Stream.transform(
+      chunks,
+      fn ->
+        z = :zlib.open()
+        :ok = :zlib.inflateInit(z, 31)
+        z
+      end,
+      fn chunk, z -> {inflated(z, chunk), z} end,
+      fn z -> :zlib.close(z) end
+    )
+  end
+
+  # A frame of zeros inflates to about a thousand times its size, so it is inflated a
+  # piece at a time rather than all at once.
+  defp inflated(z, chunk) do
+    Stream.unfold({:inflate, chunk}, fn
+      :done ->
+        nil
+
+      {:inflate, input} ->
+        case :zlib.safeInflate(z, input) do
+          {:continue, output} -> {IO.iodata_to_binary(output), {:inflate, []}}
+          {:finished, output} -> {IO.iodata_to_binary(output), :done}
+        end
+    end)
+  end
+
+  defp digested(chunks, expected) do
+    Stream.transform(
+      chunks,
+      fn -> :crypto.hash_init(:sha256) end,
+      fn chunk, hash -> {[chunk], :crypto.hash_update(hash, chunk)} end,
+      fn hash ->
+        case finish_hash(hash) do
+          ^expected -> {[], hash}
+          actual -> raise ReadError, reason: {:digest_mismatch, expected, actual}
+        end
+      end,
+      fn _hash -> :ok end
+    )
   end
 
   # A frame is rejected for the wrong index as firmly as for a bad tag: the index is
@@ -605,93 +481,6 @@ defmodule Homelab.Backups.Archive do
       plain when is_binary(plain) -> {:ok, plain}
       :error -> {:error, {:frame_tampered, index}}
     end
-  end
-
-  defp check_digest(actual, expected) when actual == expected, do: :ok
-  defp check_digest(actual, expected), do: {:error, {:digest_mismatch, expected, actual}}
-
-  defp check_frames(actual, expected) when actual == expected, do: :ok
-  defp check_frames(actual, expected), do: {:error, {:frame_count_mismatch, expected, actual}}
-
-  # The tree is assembled beside the destination and moved in only after the digest
-  # has matched, so a restore never streams bytes over live data.
-  defp unpack_and_swap(tar_path, staging, dest) do
-    unpacked = Path.join(staging, "tree")
-
-    with :ok <- File.mkdir_p(unpacked),
-         :ok <- run_untar(tar_path, unpacked),
-         {:ok, [entry]} <- File.ls(unpacked),
-         :ok <- File.mkdir_p(Path.dirname(dest)),
-         :ok <- replace(Path.join(unpacked, entry), dest) do
-      :ok
-    else
-      {:ok, entries} -> {:error, {:unexpected_archive_root, entries}}
-      {:error, reason} -> {:error, reason}
-    end
-  end
-
-  defp run_untar(tar_path, dest) do
-    case System.cmd(sh(), [
-           "-c",
-           "exec tar -xf #{shell_quote(tar_path)} -C #{shell_quote(dest)} 2>&1"
-         ]) do
-      {_out, 0} -> :ok
-      {out, status} -> {:error, {:untar_failed, status, String.slice(out, 0, 2_000)}}
-    end
-  end
-
-  # `File.rename/2` is atomic within a filesystem but fails across devices, which is
-  # exactly what happens when staging is on tmpfs and the destination is on disk.
-  defp replace(from, dest) do
-    previous = dest <> ".replaced-#{System.unique_integer([:positive])}"
-    existed? = File.exists?(dest)
-
-    with :ok <- if(existed?, do: File.rename(dest, previous), else: :ok),
-         :ok <- move(from, dest) do
-      if existed?, do: File.rm_rf(previous)
-      :ok
-    else
-      {:error, reason} ->
-        if existed? and not File.exists?(dest), do: File.rename(previous, dest)
-        {:error, {:swap_failed, reason}}
-    end
-  end
-
-  defp move(from, dest) do
-    case File.rename(from, dest) do
-      :ok ->
-        :ok
-
-      {:error, :exdev} ->
-        with {:ok, _} <- File.cp_r(from, dest), do: :ok
-
-      {:error, reason} ->
-        {:error, reason}
-    end
-  end
-
-  defp open_decompressor(:none), do: nil
-
-  defp open_decompressor(:gzip) do
-    z = :zlib.open()
-    :ok = :zlib.inflateInit(z, 31)
-    z
-  end
-
-  defp decompress(nil, chunk), do: chunk
-  defp decompress(z, chunk), do: z |> :zlib.inflate(chunk) |> IO.iodata_to_binary()
-
-  defp flush_decompressor(nil), do: <<>>
-  defp flush_decompressor(_z), do: <<>>
-
-  defp close_decompressor(nil), do: :ok
-
-  defp close_decompressor(z) do
-    :zlib.inflateEnd(z)
-    :zlib.close(z)
-    :ok
-  rescue
-    ErlangError -> :ok
   end
 
   defp normalize_compression(value) when value in [:gzip, :none], do: value

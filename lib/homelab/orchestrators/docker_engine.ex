@@ -317,6 +317,75 @@ defmodule Homelab.Orchestrators.DockerEngine do
   end
 
   @impl true
+  def mounts(service_id) do
+    case Client.get("/containers/#{service_id}/json") do
+      {:ok, %{"Mounts" => mounts}} when is_list(mounts) ->
+        {:ok, Enum.map(mounts, &parse_mount/1)}
+
+      {:ok, other} ->
+        {:error, {:unexpected_inspect_body, other}}
+
+      {:error, {:not_found, _}} ->
+        {:error, :not_found}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  # A volume's `Source` is where its data sits on the host; its name is what mounts it.
+  defp parse_mount(%{"Type" => type, "Destination" => target} = mount) do
+    %{
+      type: type,
+      source: if(type == "volume", do: mount["Name"], else: mount["Source"]),
+      target: target,
+      read_only: mount["RW"] == false
+    }
+  end
+
+  @impl true
+  def pause_record(service_id) do
+    case Client.get("/containers/#{service_id}/json") do
+      {:ok, %{"Id" => id, "State" => %{"Running" => running}}} ->
+        {:ok, %{"id" => id, "running" => running}}
+
+      {:ok, other} ->
+        {:error, {:unexpected_inspect_body, other}}
+
+      {:error, {:not_found, _}} ->
+        {:error, :not_found}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  # The daemon answers once the container has stopped, which takes as long as the
+  # container's own stop timeout allows it.
+  @pause_timeout_ms 600_000
+
+  @impl true
+  def pause(%{"running" => false}), do: :ok
+
+  def pause(%{"id" => id}) do
+    case Client.post("/containers/#{id}/stop", nil, receive_timeout: @pause_timeout_ms) do
+      {:ok, _} -> :ok
+      {:error, reason} -> {:error, {:not_paused, id, reason}}
+    end
+  end
+
+  @impl true
+  def resume(%{"running" => false}), do: :ok
+
+  def resume(%{"id" => id}) do
+    case Client.post("/containers/#{id}/start") do
+      {:ok, _} -> :ok
+      {:error, {:not_found, _}} -> {:error, :not_found}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @impl true
   def list_services do
     filters = Jason.encode!(%{"label" => ["homelab.managed=true"]})
 

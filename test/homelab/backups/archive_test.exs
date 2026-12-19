@@ -1,28 +1,42 @@
 defmodule Homelab.Backups.ArchiveTest do
   use ExUnit.Case, async: true
 
-  alias Homelab.Backups.Archive
+  alias Homelab.Backups.{Archive, ReadError}
   alias Homelab.Backups.Targets.LocalDisk
 
   @master_key Base.decode16!("00112233445566778899AABBCCDDEEFF00112233445566778899AABBCCDDEEFF")
 
   setup do
-    base = Path.join(System.tmp_dir!(), "hiab-archive-#{System.unique_integer([:positive])}")
-    source = Path.join(base, "source")
-    root = Path.join(base, "backups")
-    dest = Path.join(base, "restored")
-
-    File.mkdir_p!(source)
+    root = Path.join(System.tmp_dir!(), "hiab-archive-#{System.unique_integer([:positive])}")
     File.mkdir_p!(root)
-    on_exit(fn -> File.rm_rf(base) end)
+    on_exit(fn -> File.rm_rf(root) end)
 
-    %{base: base, source: source, dest: dest, config: %{root: root}}
+    %{config: %{root: root}}
   end
 
   defp opts(extra \\ []), do: Keyword.merge([master_key: @master_key], extra)
 
-  defp create(source, config, key, extra \\ []) do
-    Archive.create(source, LocalDisk, config, key, opts(extra))
+  defp create(chunks, config, key, extra \\ []) do
+    Archive.create(source(chunks), LocalDisk, config, key, opts(extra))
+  end
+
+  # The bytes to archive, given a chunk at a time the way the Docker client gives a
+  # response body.
+  defp source(chunks),
+    do: fn acc, fun ->
+      chunks |> List.wrap() |> Enum.reduce_while({:ok, acc}, &give(&1, &2, fun))
+    end
+
+  defp give(chunk, {:ok, acc}, fun) do
+    case fun.(chunk, acc) do
+      {:cont, acc} -> {:cont, {:ok, acc}}
+      {:halt, reason} -> {:halt, {:error, reason}}
+    end
+  end
+
+  defp read!(manifest, config) do
+    {:ok, chunks} = Archive.read(manifest, LocalDisk, config, opts())
+    chunks |> Enum.to_list() |> IO.iodata_to_binary()
   end
 
   defp frame_path(config, key, index) do
@@ -35,120 +49,75 @@ defmodule Homelab.Backups.ArchiveTest do
   end
 
   describe "round trip" do
-    test "restores a tree byte for byte", %{source: source, dest: dest, config: config} do
-      File.mkdir_p!(Path.join(source, "nested/deeper"))
-      File.write!(Path.join(source, "top.txt"), "top level")
-      File.write!(Path.join(source, "nested/mid.bin"), :crypto.strong_rand_bytes(4096))
-      File.write!(Path.join(source, "nested/deeper/leaf.txt"), "leaf")
+    test "gives back the bytes it was given, whatever chunks they came in", %{config: config} do
+      chunks = for size <- [1, 70_000, 3, 16_384], do: :crypto.strong_rand_bytes(size)
 
-      assert {:ok, manifest} = create(source, config, "vol/1")
-      assert :ok = Archive.extract(manifest, LocalDisk, config, dest, opts())
-
-      assert File.read!(Path.join(dest, "top.txt")) == "top level"
-      assert File.read!(Path.join(dest, "nested/deeper/leaf.txt")) == "leaf"
-
-      assert File.read!(Path.join(source, "nested/mid.bin")) ==
-               File.read!(Path.join(dest, "nested/mid.bin"))
+      assert {:ok, manifest} = create(chunks, config, "vol/1", frame_size: 16_384)
+      assert read!(manifest, config) == IO.iodata_to_binary(chunks)
+      assert :ok = Archive.verify(manifest, LocalDisk, config, opts())
     end
 
-    test "preserves file modes", %{source: source, dest: dest, config: config} do
-      script = Path.join(source, "run.sh")
-      File.write!(script, "#!/bin/sh\necho hi\n")
-      File.chmod!(script, 0o750)
+    test "works uncompressed", %{config: config} do
+      payload = :crypto.strong_rand_bytes(100_000)
 
-      assert {:ok, manifest} = create(source, config, "vol/modes")
-      assert :ok = Archive.extract(manifest, LocalDisk, config, dest, opts())
-
-      %File.Stat{mode: mode} = File.stat!(Path.join(dest, "run.sh"))
-      assert Bitwise.band(mode, 0o777) == 0o750
-    end
-
-    test "preserves symlinks as symlinks", %{source: source, dest: dest, config: config} do
-      File.write!(Path.join(source, "real.txt"), "real")
-      File.ln_s!("real.txt", Path.join(source, "link.txt"))
-
-      assert {:ok, manifest} = create(source, config, "vol/links")
-      assert :ok = Archive.extract(manifest, LocalDisk, config, dest, opts())
-
-      assert {:ok, %File.Stat{type: :symlink}} = File.lstat(Path.join(dest, "link.txt"))
-      assert File.read_link!(Path.join(dest, "link.txt")) == "real.txt"
-    end
-
-    test "handles an empty directory", %{source: source, dest: dest, config: config} do
-      assert {:ok, manifest} = create(source, config, "vol/empty")
-      assert :ok = Archive.extract(manifest, LocalDisk, config, dest, opts())
-
-      assert File.dir?(dest)
-    end
-
-    test "works uncompressed", %{source: source, dest: dest, config: config} do
-      File.write!(Path.join(source, "a.bin"), :crypto.strong_rand_bytes(100_000))
-
-      assert {:ok, manifest} = create(source, config, "vol/raw", compression: :none)
+      assert {:ok, manifest} = create(payload, config, "vol/raw", compression: :none)
       assert manifest.compression == :none
-      assert :ok = Archive.extract(manifest, LocalDisk, config, dest, opts())
-
-      assert File.read!(Path.join(source, "a.bin")) == File.read!(Path.join(dest, "a.bin"))
+      assert read!(manifest, config) == payload
     end
 
-    test "spans many frames when the frame size is small", %{
-      source: source,
-      dest: dest,
-      config: config
-    } do
-      File.write!(Path.join(source, "big.bin"), :crypto.strong_rand_bytes(300_000))
+    test "spans many frames when the frame size is small", %{config: config} do
+      payload = :crypto.strong_rand_bytes(300_000)
 
       assert {:ok, manifest} =
-               create(source, config, "vol/framed", frame_size: 16_384, compression: :none)
+               create(payload, config, "vol/framed", frame_size: 16_384, compression: :none)
 
       assert manifest.frames > 10
-      assert :ok = Archive.extract(manifest, LocalDisk, config, dest, opts())
-      assert File.read!(Path.join(source, "big.bin")) == File.read!(Path.join(dest, "big.bin"))
+      assert read!(manifest, config) == payload
+    end
+
+    test "reads back with the manifest as the database returns it", %{config: config} do
+      assert {:ok, manifest} = create("stored as json", config, "vol/json")
+      stored = manifest |> Jason.encode!() |> Jason.decode!()
+
+      assert read!(stored, config) == "stored as json"
     end
   end
 
   describe "manifest" do
-    test "records both digests, sizes and the frame count", %{source: source, config: config} do
-      File.write!(Path.join(source, "a.txt"), String.duplicate("compressible ", 5_000))
+    test "records both digests, sizes and the frame count", %{config: config} do
+      payload = String.duplicate("compressible ", 5_000)
 
-      assert {:ok, manifest} = create(source, config, "vol/meta", frame_size: 32_768)
+      assert {:ok, manifest} = create(payload, config, "vol/meta", frame_size: 32_768)
 
       assert Regex.match?(~r/^[0-9a-f]{64}$/, manifest.plaintext_sha256)
       assert Regex.match?(~r/^[0-9a-f]{64}$/, manifest.archive_sha256)
       assert manifest.plaintext_sha256 != manifest.archive_sha256
-      assert manifest.plaintext_bytes > 0
+      assert manifest.plaintext_bytes == byte_size(payload)
       assert manifest.stored_bytes > 0
       assert manifest.frames >= 1
       assert manifest.key == "vol/meta"
     end
 
-    test "gzip actually shrinks compressible data", %{source: source, config: config} do
-      File.write!(Path.join(source, "a.txt"), String.duplicate("aaaaaaaaaa", 20_000))
+    test "gzip actually shrinks compressible data", %{config: config} do
+      payload = String.duplicate("aaaaaaaaaa", 20_000)
 
-      assert {:ok, zipped} = create(source, config, "vol/z", compression: :gzip)
-      assert {:ok, raw} = create(source, config, "vol/r", compression: :none)
+      assert {:ok, zipped} = create(payload, config, "vol/z", compression: :gzip)
+      assert {:ok, raw} = create(payload, config, "vol/r", compression: :none)
 
       assert zipped.stored_bytes < div(raw.stored_bytes, 5)
       assert zipped.plaintext_sha256 == raw.plaintext_sha256
     end
 
-    test "names the key that wrote it", %{source: source, config: config} do
-      File.write!(Path.join(source, "a.txt"), "x")
-
-      assert {:ok, manifest} = create(source, config, "vol/fp")
+    test "names the key that wrote it", %{config: config} do
+      assert {:ok, manifest} = create("x", config, "vol/fp")
 
       assert manifest.key_fingerprint ==
                Homelab.Backups.Keys.fingerprint_of(@master_key)
     end
 
-    test "a fresh data key per archive, each wrapped to its own archive id", %{
-      source: source,
-      config: config
-    } do
-      File.write!(Path.join(source, "a.txt"), "x")
-
-      assert {:ok, first} = create(source, config, "vol/k1")
-      assert {:ok, second} = create(source, config, "vol/k2")
+    test "a fresh data key per archive, each wrapped to its own archive id", %{config: config} do
+      assert {:ok, first} = create("x", config, "vol/k1")
+      assert {:ok, second} = create("x", config, "vol/k2")
 
       assert first.wrapped_data_key != second.wrapped_data_key
       assert first.id != second.id
@@ -161,175 +130,127 @@ defmodule Homelab.Backups.ArchiveTest do
   end
 
   describe "integrity" do
-    setup %{source: source, config: config} do
-      File.write!(Path.join(source, "payload.bin"), :crypto.strong_rand_bytes(120_000))
+    setup %{config: config} do
+      payload = :crypto.strong_rand_bytes(120_000)
 
       {:ok, manifest} =
-        create(source, config, "vol/integrity", frame_size: 16_384, compression: :none)
+        create(payload, config, "vol/integrity", frame_size: 16_384, compression: :none)
 
       assert manifest.frames > 4
       %{manifest: manifest}
     end
 
-    test "a single flipped bit is rejected", %{
-      manifest: manifest,
-      config: config,
-      dest: dest
-    } do
+    defp verify(manifest, config, opts \\ opts()),
+      do: Archive.verify(manifest, LocalDisk, config, opts)
+
+    test "a single flipped bit is rejected", %{manifest: manifest, config: config} do
       path = frame_path(config, manifest.key, 2)
       <<head::binary-40, byte, rest::binary>> = File.read!(path)
       File.write!(path, <<head::binary, Bitwise.bxor(byte, 1), rest::binary>>)
 
-      assert {:error, {:frame_tampered, 2}} =
-               Archive.extract(manifest, LocalDisk, config, dest, opts())
+      assert {:error, {:frame_tampered, 2}} = verify(manifest, config)
     end
 
-    test "a truncated frame is rejected", %{manifest: manifest, config: config, dest: dest} do
+    test "a truncated frame is rejected", %{manifest: manifest, config: config} do
       path = frame_path(config, manifest.key, 1)
       contents = File.read!(path)
       File.write!(path, binary_part(contents, 0, byte_size(contents) - 64))
 
-      assert {:error, {:frame_truncated, 1}} =
-               Archive.extract(manifest, LocalDisk, config, dest, opts())
+      assert {:error, {:frame_truncated, 1}} = verify(manifest, config)
     end
 
     # Frames are sealed with their index as additional data, so swapping two of them
-    # fails to open rather than silently producing a scrambled tree.
-    test "reordered frames are rejected", %{manifest: manifest, config: config, dest: dest} do
+    # fails to open rather than silently producing scrambled bytes.
+    test "reordered frames are rejected", %{manifest: manifest, config: config} do
       a = frame_path(config, manifest.key, 1)
       b = frame_path(config, manifest.key, 2)
       first = File.read!(a)
       File.write!(a, File.read!(b))
       File.write!(b, first)
 
-      assert {:error, {:frame_out_of_order, 1, 2}} =
-               Archive.extract(manifest, LocalDisk, config, dest, opts())
+      assert {:error, {:frame_out_of_order, 1, 2}} = verify(manifest, config)
     end
 
     test "a missing frame off the end is caught by the frame count", %{
       manifest: manifest,
-      config: config,
-      dest: dest
+      config: config
     } do
       File.rm!(frame_path(config, manifest.key, manifest.frames - 1))
       expected = manifest.frames
 
-      assert {:error, {:frame_count_mismatch, ^expected, actual}} =
-               Archive.extract(manifest, LocalDisk, config, dest, opts())
-
+      assert {:error, {:frame_count_mismatch, ^expected, actual}} = verify(manifest, config)
       assert actual == expected - 1
     end
 
-    test "the wrong master key cannot open it", %{
-      manifest: manifest,
-      config: config,
-      dest: dest
-    } do
+    test "the wrong master key cannot open it", %{manifest: manifest, config: config} do
       other = :crypto.strong_rand_bytes(32)
 
-      assert {:error, :key_mismatch} =
-               Archive.extract(manifest, LocalDisk, config, dest, master_key: other)
+      assert {:error, :key_mismatch} = verify(manifest, config, master_key: other)
     end
 
-    test "a manifest claiming the wrong digest is refused", %{
-      manifest: manifest,
-      config: config,
-      dest: dest
-    } do
+    test "a manifest claiming the wrong digest is refused", %{manifest: manifest, config: config} do
       tampered = %{manifest | plaintext_sha256: String.duplicate("0", 64)}
 
-      assert {:error, {:digest_mismatch, _, _}} =
-               Archive.extract(tampered, LocalDisk, config, dest, opts())
+      assert {:error, {:digest_mismatch, _, _}} = verify(tampered, config)
     end
 
-    test "nothing is written to the destination when verification fails", %{
-      manifest: manifest,
-      config: config,
-      dest: dest
-    } do
-      tampered = %{manifest | plaintext_sha256: String.duplicate("0", 64)}
-
-      assert {:error, _} = Archive.extract(tampered, LocalDisk, config, dest, opts())
-      refute File.exists?(dest)
-    end
-  end
-
-  describe "verify_only" do
-    test "streams the whole artifact and writes nothing", %{
-      source: source,
-      dest: dest,
-      config: config
-    } do
-      File.write!(Path.join(source, "a.bin"), :crypto.strong_rand_bytes(50_000))
-      {:ok, manifest} = create(source, config, "vol/verify", frame_size: 8_192)
-
-      assert :ok = Archive.extract(manifest, LocalDisk, config, dest, opts(verify_only: true))
-      refute File.exists?(dest)
-    end
-
-    test "fails on a corrupt artifact", %{source: source, dest: dest, config: config} do
-      File.write!(Path.join(source, "a.bin"), :crypto.strong_rand_bytes(50_000))
-      {:ok, manifest} = create(source, config, "vol/verify2", frame_size: 8_192)
+    test "a compressed archive is checked the same way", %{config: config} do
+      {:ok, manifest} = create(:crypto.strong_rand_bytes(50_000), config, "vol/zipped")
 
       path = frame_path(config, manifest.key, 0)
       <<head::binary-30, byte, rest::binary>> = File.read!(path)
       File.write!(path, <<head::binary, Bitwise.bxor(byte, 255), rest::binary>>)
 
-      assert {:error, _} =
-               Archive.extract(manifest, LocalDisk, config, dest, opts(verify_only: true))
-    end
-  end
-
-  describe "restore over existing data" do
-    test "replaces the tree only after the digest matches", %{
-      source: source,
-      dest: dest,
-      config: config
-    } do
-      File.write!(Path.join(source, "new.txt"), "new contents")
-      {:ok, manifest} = create(source, config, "vol/swap")
-
-      File.mkdir_p!(dest)
-      File.write!(Path.join(dest, "old.txt"), "old contents")
-
-      assert :ok = Archive.extract(manifest, LocalDisk, config, dest, opts())
-
-      assert File.read!(Path.join(dest, "new.txt")) == "new contents"
-      refute File.exists?(Path.join(dest, "old.txt"))
+      assert {:error, {:frame_tampered, 0}} = verify(manifest, config)
     end
 
-    test "leaves existing data in place when the restore fails", %{
-      source: source,
-      dest: dest,
+    # A restore streams the bytes into an app's volumes, so it has to learn that they are
+    # wrong before the stream ends, not from a stream that ends as if all were well.
+    test "a consumer is never handed a normal end to a stream that is wrong", %{
+      manifest: manifest,
       config: config
     } do
-      File.write!(Path.join(source, "new.txt"), "new contents")
-      {:ok, manifest} = create(source, config, "vol/swapfail")
-
-      File.mkdir_p!(dest)
-      File.write!(Path.join(dest, "old.txt"), "old contents")
-
       tampered = %{manifest | plaintext_sha256: String.duplicate("0", 64)}
-      assert {:error, _} = Archive.extract(tampered, LocalDisk, config, dest, opts())
+      assert {:ok, chunks} = Archive.read(tampered, LocalDisk, config, opts())
 
-      assert File.read!(Path.join(dest, "old.txt")) == "old contents"
+      assert_raise ReadError, fn -> Enum.each(chunks, fn _chunk -> :ok end) end
     end
   end
 
-  describe "failures" do
-    test "a missing source is reported, not archived as empty", %{config: config} do
-      assert {:error, {:source_missing, _}} =
-               create("/nonexistent/path/nothing-here", config, "vol/missing")
+  describe "a source that fails" do
+    test "fails the archive and leaves nothing on the destination", %{config: config} do
+      source = fn acc, fun ->
+        {:cont, _acc} = fun.(:crypto.strong_rand_bytes(50_000), acc)
+        {:error, {:connection_error, :closed}}
+      end
+
+      assert {:error, {:connection_error, :closed}} =
+               Archive.create(
+                 source,
+                 LocalDisk,
+                 config,
+                 "vol/cut",
+                 opts(frame_size: 8_192, compression: :none)
+               )
+
+      assert {:ok, []} = LocalDisk.list(config, "")
     end
 
-    test "a single file is archived by name", %{base: base, dest: dest, config: config} do
-      file = Path.join(base, "lonely.txt")
-      File.write!(file, "just me")
+    test "is told to stop when the destination refuses a write", %{config: config} do
+      test = self()
 
-      assert {:ok, manifest} = create(file, config, "vol/single")
-      assert :ok = Archive.extract(manifest, LocalDisk, config, dest, opts())
+      source = fn acc, fun ->
+        File.rm_rf!(Path.join(config.root, "vol/full"))
+        result = fun.(:crypto.strong_rand_bytes(20_000), acc)
+        send(test, result)
+        {:halt, reason} = result
+        {:error, reason}
+      end
 
-      assert File.read!(dest) == "just me"
+      assert {:error, {:target_write_failed, _}} =
+               Archive.create(source, LocalDisk, config, "vol/full", opts(frame_size: 8_192))
+
+      assert_received {:halt, {:target_write_failed, _}}
     end
   end
 
@@ -339,49 +260,83 @@ defmodule Homelab.Backups.ArchiveTest do
     # lives) while the archive runs, rather than reading it once afterwards, which
     # reports whatever the collector has not got to yet.
     @tag :memory
-    test "binary memory tracks the frame size, not the volume size", %{
-      source: source,
-      config: config
-    } do
-      payload = 32 * 1024 * 1024
-      File.write!(Path.join(source, "big.bin"), :crypto.strong_rand_bytes(payload))
-
+    test "writing holds a frame, not the volume", %{config: config} do
       {peak, manifest} =
         with_binary_memory_sampler(fn ->
           {:ok, manifest} =
-            create(source, config, "vol/mem", frame_size: 64 * 1024, compression: :none)
+            Archive.create(
+              random_source(512, 64 * 1024),
+              LocalDisk,
+              config,
+              "vol/mem",
+              opts(frame_size: 64 * 1024, compression: :none)
+            )
 
           manifest
         end)
 
-      assert is_integer(peak)
-
       assert manifest.frames > 400
 
-      # Observed around 1.2 MB: a frame, the pipe chunk, and slack. Anything that
-      # buffers the archive instead of streaming it lands near the 32 MB payload and
-      # trips this by a wide margin.
+      # Anything that buffers the archive instead of streaming it lands near the 32 MB
+      # payload and trips this by a wide margin.
       assert peak < 4 * 1024 * 1024,
-             "binary memory peaked #{div(peak, 1024)} KiB above baseline " <>
-               "archiving #{div(payload, 1024)} KiB through 64 KiB frames"
+             "binary memory peaked #{div(peak, 1024)} KiB archiving 32 MiB through 64 KiB frames"
     end
 
-    # The mailbox is the other place the archive can accumulate: reading tar through
-    # the port instead of a FIFO queued the whole volume as port messages.
     @tag :memory
-    test "tar does not outrun the consumer into the mailbox", %{source: source, config: config} do
-      File.write!(Path.join(source, "big.bin"), :crypto.strong_rand_bytes(16 * 1024 * 1024))
-      owner = self()
+    test "reading holds a frame, not the volume", %{config: config} do
+      {:ok, manifest} =
+        Archive.create(
+          random_source(512, 64 * 1024),
+          LocalDisk,
+          config,
+          "vol/mem-read",
+          opts(frame_size: 64 * 1024, compression: :none)
+        )
 
-      sampler = spawn_link(fn -> send(owner, {:queue, sample_queue(owner, 0)}) end)
+      {peak, result} =
+        with_binary_memory_sampler(fn ->
+          Archive.verify(manifest, LocalDisk, config, opts())
+        end)
 
-      {:ok, _manifest} =
-        create(source, config, "vol/mailbox", frame_size: 64 * 1024, compression: :none)
+      assert result == :ok
+      assert peak < 4 * 1024 * 1024, "binary memory peaked #{div(peak, 1024)} KiB"
+    end
 
-      send(sampler, :stop)
+    # One small frame of zeros inflates to tens of megabytes. A sparse database file is
+    # mostly zeros, and at the default frame size its first frame would inflate to more
+    # memory than the machine has.
+    @tag :memory
+    test "reading does not inflate a whole frame at once", %{config: config} do
+      zeros = :binary.copy(<<0>>, 64 * 1024)
 
-      assert_receive {:queue, peak}, 5_000
-      assert peak < 32, "mailbox peaked at #{peak} messages"
+      source = fn acc, fun ->
+        Enum.reduce(1..1024, {:ok, acc}, fn _, {:ok, acc} ->
+          {:cont, acc} = fun.(zeros, acc)
+          {:ok, acc}
+        end)
+      end
+
+      {:ok, manifest} = Archive.create(source, LocalDisk, config, "vol/zeros", opts())
+      assert manifest.frames == 1
+      assert manifest.plaintext_bytes == 64 * 1024 * 1024
+
+      {peak, result} =
+        with_binary_memory_sampler(fn ->
+          Archive.verify(manifest, LocalDisk, config, opts())
+        end)
+
+      assert result == :ok
+      assert peak < 8 * 1024 * 1024, "binary memory peaked #{div(peak, 1024)} KiB"
+    end
+  end
+
+  defp random_source(count, size) do
+    fn acc, fun ->
+      Enum.reduce(1..count, {:ok, acc}, fn _, {:ok, acc} ->
+        {:cont, acc} = fun.(:crypto.strong_rand_bytes(size), acc)
+        {:ok, acc}
+      end)
     end
   end
 
@@ -422,22 +377,6 @@ defmodule Homelab.Backups.ArchiveTest do
     case Process.info(pid, :binary) do
       {:binary, refs} -> Enum.reduce(refs, 0, fn {_id, size, _count}, acc -> acc + size end)
       _ -> 0
-    end
-  end
-
-  defp sample_queue(pid, peak) do
-    receive do
-      :stop ->
-        peak
-    after
-      1 ->
-        len =
-          case Process.info(pid, :message_queue_len) do
-            {:message_queue_len, n} -> n
-            _ -> 0
-          end
-
-        sample_queue(pid, max(peak, len))
     end
   end
 end

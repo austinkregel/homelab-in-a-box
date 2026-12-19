@@ -106,7 +106,7 @@ defmodule Homelab.Backups.RunLifecycleTest do
     await_status(job.id, :failed)
 
     assert summary(job.id) ==
-             {:failed, "The process running this backup stopped before it finished."}
+             {:failed, "The process running this stopped before it finished."}
 
     assert Repo.get!(BackupJob, job.id).error_message =~ ":killed"
   end
@@ -128,7 +128,7 @@ defmodule Homelab.Backups.RunLifecycleTest do
     await_status(job.id, :failed)
 
     assert summary(job.id) ==
-             {:failed, "Homelab restarted while this backup was running, so it did not finish."}
+             {:failed, "HIAB restarted while this was running, so it did not finish."}
   end
 
   test "a job left running by a previous boot is failed when the scheduler starts" do
@@ -140,7 +140,7 @@ defmodule Homelab.Backups.RunLifecycleTest do
     _ = :sys.get_state(BackupScheduler)
 
     assert summary(job.id) ==
-             {:failed, "Homelab restarted while this backup was running, so it did not finish."}
+             {:failed, "HIAB restarted while this was running, so it did not finish."}
 
     assert Repo.get!(BackupJob, finished.id).status == :completed
   end

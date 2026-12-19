@@ -173,6 +173,48 @@ defmodule Homelab.Behaviours.Orchestrator do
 
   @optional_callbacks set_aside_record: 1, set_aside: 1, reinstate: 1, remove_set_aside: 1
 
+  @typedoc """
+  One mount of a running workload. `source` is the volume's name for a `"volume"` and the
+  host path for a `"bind"`; a mount with nothing behind it on the host has none.
+  """
+  @type mount :: %{
+          type: String.t(),
+          source: String.t() | nil,
+          target: String.t(),
+          read_only: boolean()
+        }
+
+  @doc """
+  Every mount the workload really has, including any its image declares that the
+  deployment does not. `{:error, :not_found}` when there is no such workload.
+  """
+  @callback mounts(service_id()) :: {:ok, [mount()]} | {:error, term()}
+
+  @typedoc """
+  What `pause/1` and `resume/1` need to know about a workload. String keys, because a
+  backup stores it before it pauses anything (`Homelab.Backups.Hold`).
+  """
+  @type pause_record :: %{required(String.t()) => term()}
+
+  @doc """
+  Reads what `pause/1` and `resume/1` need, before anything is done to the workload.
+  `{:error, :not_found}` when there is no such workload, and an error when pausing it
+  would not leave its data still and readable from this host.
+  """
+  @callback pause_record(service_id()) :: {:ok, pause_record()} | {:error, term()}
+
+  @doc """
+  Stops the workload in place, returning once nothing of it is running. It keeps its id,
+  configuration and volumes. Pausing one that is not running does nothing.
+  """
+  @callback pause(pause_record()) :: :ok | {:error, term()}
+
+  @doc """
+  Starts a paused workload again, as it was. One that was not running when its record was
+  read is left as it is. `{:error, :not_found}` when it no longer exists.
+  """
+  @callback resume(pause_record()) :: :ok | {:error, term()}
+
   @type network :: %{name: String.t(), driver: String.t(), labels: map()}
   @type volume :: %{name: String.t(), driver: String.t(), labels: map()}
 

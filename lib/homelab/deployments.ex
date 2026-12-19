@@ -10,6 +10,7 @@ defmodule Homelab.Deployments do
   require Logger
   alias Homelab.Repo
   alias Homelab.Backups
+  alias Homelab.Backups.Hold
   alias Homelab.Deployments.Datastore
   alias Homelab.Deployments.Deployment
   alias Homelab.Deployments.Netns
@@ -640,9 +641,20 @@ defmodule Homelab.Deployments do
   def stop_deployment(%Deployment{} = deployment) do
     deployment = Repo.preload(deployment, [:tenant, :app_template])
 
-    with :ok <- stop_netns_children(deployment) do
+    with :ok <- not_held(deployment),
+         :ok <- none_held(Netns.children(deployment)),
+         :ok <- stop_netns_children(deployment) do
       stop_for(deployment, :operator)
     end
+  end
+
+  # A backup or a restore has the container stopped and its files open, and starts it again
+  # when it is done (`Homelab.Backups.Hold`).
+  defp not_held(%Deployment{id: id}),
+    do: if(Hold.held?(id), do: {:error, :held_for_backup}, else: :ok)
+
+  defp none_held(deployments) do
+    if Enum.any?(deployments, &Hold.held?(&1.id)), do: {:error, :held_for_backup}, else: :ok
   end
 
   # Every child with a container in the donor's namespace, oldest first, stopping at the
@@ -790,9 +802,9 @@ defmodule Homelab.Deployments do
   def restart_deployment(%Deployment{external_id: nil}), do: {:error, :not_deployed}
 
   def restart_deployment(%Deployment{} = deployment) do
-    case Homelab.Config.orchestrator().restart(deployment.external_id) do
-      :ok -> update_status(deployment, :deploying)
-      {:error, reason} -> {:error, reason}
+    with :ok <- not_held(deployment),
+         :ok <- Homelab.Config.orchestrator().restart(deployment.external_id) do
+      update_status(deployment, :deploying)
     end
   end
 
@@ -811,7 +823,7 @@ defmodule Homelab.Deployments do
 
     case Netns.children(deployment) do
       [] ->
-        do_destroy(deployment)
+        with :ok <- not_held(deployment), do: do_destroy(deployment)
 
       children ->
         {:error, {:netns_donor_in_use, Enum.map(children, & &1.id)}}

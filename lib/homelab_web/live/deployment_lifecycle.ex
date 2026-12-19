@@ -120,6 +120,9 @@ defmodule HomelabWeb.DeploymentLifecycle do
 
   defp describe(:restart, :not_deployed), do: "it has no container to restart"
 
+  defp describe(_action, :held_for_backup),
+    do: "a backup or restore of it is running, and starts it again when it is done"
+
   defp describe(_action, {:stranded_on_swarm, _id, _service_id} = reason),
     do: Reclaim.refusal_message(reason)
 
