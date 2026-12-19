@@ -49,7 +49,7 @@ defmodule Homelab.Deployments.ReleaseSteps.AwaitHealth do
 
     case ready(deployment, declares_hc?, seen) do
       :ready ->
-        {:ok, %{"healthy" => true}}
+        {:ok, %{"healthy" => true, "deployment_id" => deployment_id}}
 
       {:stopped, state} ->
         {:error, {:stopped_before_up, deployment_id, state}}

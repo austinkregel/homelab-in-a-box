@@ -197,26 +197,119 @@ defmodule HomelabWeb.DeploymentReleasesBackupsTabsTest do
     end
   end
 
-  describe "releases tab for a companion" do
-    test "shows the app release that provisions it", %{
-      conn: conn,
-      tenant: tenant,
-      template: template
-    } do
-      app = insert(:deployment, tenant: tenant, app_template: template, status: :failed)
-      companion = insert(:deployment, tenant: tenant, status: :pending)
+  describe "releases tab for an app another app's release deploys" do
+    setup %{tenant: tenant} do
+      donor =
+        insert(:deployment,
+          tenant: tenant,
+          app_template: insert(:app_template, name: "Gluetun", slug: "gluetun"),
+          status: :running
+        )
 
+      {:ok, donor: donor}
+    end
+
+    defp plan_stack(donor, member) do
       {:ok, release} =
-        Releases.plan_release(app, [
-          %{type: :dependency_container, resource_handle: %{"deployment_id" => companion.id}}
+        Releases.plan_release(donor, [
+          %{stage: :workload, type: :app_container},
+          %{
+            stage: :namespace,
+            type: :netns_child_container,
+            resource_handle: %{"deployment_id" => member.id}
+          },
+          %{
+            stage: :namespace,
+            type: :await_health,
+            resource_handle: %{"deployment_id" => member.id}
+          }
         ])
 
-      view = open(conn, companion, "releases")
+      release
+    end
 
-      assert has_element?(view, "#releases-driving h2", "Provisioned as part of another release")
-      assert has_element?(view, "#releases-driving #release-#{release.id}-row")
-      refute has_element?(view, "#releases-current")
+    test "with no releases of its own, that release is the current one", %{
+      conn: conn,
+      deployment: dep,
+      donor: donor
+    } do
+      release = plan_stack(donor, dep)
+      view = open(conn, dep, "releases")
+
+      assert has_element?(view, "#releases-current h2", "In progress")
+      assert has_element?(view, "#releases-current #release-#{release.id}-row")
       refute has_element?(view, "#releases-empty")
+    end
+
+    test "a newer one is current, above the app's own releases", %{
+      conn: conn,
+      deployment: dep,
+      donor: donor
+    } do
+      {:ok, own} = Releases.plan_release(dep, [%{type: :app_container}])
+      own = finish(own, :running)
+      stack = plan_stack(donor, dep)
+
+      view = open(conn, dep, "releases")
+
+      assert has_element?(view, "#releases-header .hl-header-facts", "Planning ##{stack.id}")
+      assert has_element?(view, "#releases-current h2", "In progress")
+      assert has_element?(view, "#releases-current #release-#{stack.id}-row")
+
+      for step <- stack.steps,
+          do: assert(has_element?(view, "#releases-current #release-step-#{step.id}"))
+
+      refute has_element?(view, "#releases-current #release-#{own.id}")
+      assert has_element?(view, "#releases-history #release-#{own.id}-row")
+    end
+
+    test "its row names the app that ran it and links there, and the app's own does not", %{
+      conn: conn,
+      deployment: dep,
+      donor: donor
+    } do
+      {:ok, own} = Releases.plan_release(dep, [%{type: :app_container}])
+      own = finish(own, :running)
+      stack = plan_stack(donor, dep)
+
+      view = open(conn, dep, "releases")
+      path = "/deployments/#{donor.id}?tab=releases"
+
+      assert has_element?(
+               view,
+               "#release-#{stack.id}-row .hl-item-sub a[href='#{path}']",
+               "Gluetun"
+             )
+
+      assert has_element?(view, "#release-#{stack.id}-row .hl-item-sub", "3 steps")
+      refute has_element?(view, "#release-#{own.id}-row .hl-item-sub a")
+
+      donor_view = open(conn, donor, "releases")
+      assert has_element?(donor_view, "#release-#{stack.id}-row .hl-item-sub", "3 steps")
+      refute has_element?(donor_view, "#release-#{stack.id}-row .hl-item-sub a")
+    end
+
+    test "one that starts while the page is open appears and follows its steps", %{
+      conn: conn,
+      deployment: dep,
+      donor: donor
+    } do
+      {:ok, own} = Releases.plan_release(dep, [%{type: :app_container}])
+      own = finish(own, :running)
+
+      view = open(conn, dep, "releases")
+      assert has_element?(view, "#releases-current #release-#{own.id}-row")
+
+      stack = plan_stack(donor, dep)
+      {:ok, _} = Releases.transition_release(stack, :provisioning, [:planning])
+
+      assert has_element?(view, "#releases-current #release-#{stack.id}-row")
+      assert has_element?(view, "#releases-history #release-#{own.id}-row")
+
+      [first | _] = Enum.sort_by(stack.steps, & &1.position)
+      {:ok, _} = Releases.transition_step(first, :running, [:pending])
+
+      assert has_element?(view, "#release-step-#{first.id}.hl-step-running")
     end
   end
 

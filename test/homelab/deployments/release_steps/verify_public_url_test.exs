@@ -98,14 +98,19 @@ defmodule Homelab.Deployments.ReleaseSteps.VerifyPublicUrlTest do
                VerifyPublicUrl.run(step(%{"deployment_id" => child.id}), ctx(app))
 
       assert handle["url"] == "https://child.example.test/"
+      assert handle["deployment_id"] == child.id
     end
 
     # A race, not a misplan: `verify_steps/1` only plans this for a deployment holding a
     # name, so reaching here without one means the domain was cleared in between.
     test "a deployment with no domain has nothing to verify" do
-      deployment = routed(domain: nil)
+      app = routed()
+      child = routed(domain: nil)
 
-      assert {:ok, %{"verified" => false}} = VerifyPublicUrl.run(step(), ctx(deployment))
+      assert {:ok, %{"verified" => false} = handle} =
+               VerifyPublicUrl.run(step(%{"deployment_id" => child.id}), ctx(app))
+
+      assert handle["deployment_id"] == child.id
     end
   end
 end
