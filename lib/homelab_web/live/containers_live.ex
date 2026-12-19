@@ -139,7 +139,10 @@ defmodule HomelabWeb.ContainersLive do
 
   defp skip_reason(container) do
     if Enum.any?(container.mounts, &(&1.type == "bind")) do
-      "No folder mount under #{AdoptionPolicy.adoption_root()}"
+      case AdoptionPolicy.fetch_adoption_root() do
+        {:ok, root} -> "No folder mount under #{root}"
+        {:error, :adoption_root_unconfigured} -> "The adoption root is not set"
+      end
     else
       "No folder mounts at all — named volumes only"
     end

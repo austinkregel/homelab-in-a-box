@@ -153,6 +153,10 @@ defmodule Homelab.Deployments.AdoptionPolicy do
   @doc """
   True if a service (its name + mounts + container labels) belongs to this homelab
   and is therefore a candidate for adoption. A mount is `%{source:, target:, type:}`.
+
+  With no adoption root configured nothing is in scope. A caller that has to tell that
+  apart from "nothing matched" asks `fetch_adoption_root/0`, as `AdoptionPlanner` and the
+  Containers page do.
   """
   def service_in_scope?(service_name, mounts, labels \\ %{}) when is_list(mounts) do
     not already_managed?(labels) and not own_infrastructure?(service_name, labels) and
@@ -206,9 +210,14 @@ defmodule Homelab.Deployments.AdoptionPolicy do
   end
 
   defp bind_under_root?(%{type: "bind", source: source}) when is_binary(source) do
-    norm = strip_host_mount(source)
-    root = adoption_root()
-    norm == root or String.starts_with?(norm, root <> "/")
+    case fetch_adoption_root() do
+      {:ok, root} ->
+        norm = strip_host_mount(source)
+        norm == root or String.starts_with?(norm, root <> "/")
+
+      {:error, :adoption_root_unconfigured} ->
+        false
+    end
   end
 
   defp bind_under_root?(_), do: false
