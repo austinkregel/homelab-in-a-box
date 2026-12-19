@@ -1521,8 +1521,11 @@ defmodule Homelab.Deployments do
   `DeployContainer` if it is absent. Neither is a case this function can quietly get
   wrong; both surface as a failed step with the reason on it.
 
-  Callers holding a netns group take `redeploy_netns_stack/1` instead — a member cannot
-  converge alone, because re-creating it mints a container id the others are pinned to.
+  A netns donor takes its whole stack round (`redeploy_netns_stack/2`), whatever changed:
+  re-creating it mints a container id its children are pinned to, so replacing it alone
+  leaves every one of them unable to start. A child's env or volumes replace only the
+  child. Its routes live on the donor's labels, so a caller that changes those calls
+  `redeploy_netns_stack/2` itself.
 
   Returns `{:ok, release}`, or `{:error, {:release_in_flight, id}}` when something is
   already driving this deployment. The refusal matters on this path specifically: the
@@ -1530,8 +1533,11 @@ defmodule Homelab.Deployments do
   the running container disagree until a release applies it. Callers say exactly that
   rather than reporting a failed save.
   """
-  def reconverge_release(%Deployment{} = deployment),
-    do: plan_replace_release(deployment, "reconfigure")
+  def reconverge_release(%Deployment{} = deployment) do
+    if Netns.donor?(deployment),
+      do: redeploy_netns_stack(deployment, plan: %{"kind" => "reconfigure"}),
+      else: plan_replace_release(deployment, "reconfigure")
+  end
 
   # One deployment's container replaced from its row, with no companions: what a config
   # save and a Start both plan. `kind` is the Releases tab's badge.

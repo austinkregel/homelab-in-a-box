@@ -1388,7 +1388,10 @@ defmodule HomelabWeb.DeploymentLive do
          |> assign(:env_edit_mode, false)
          |> assign(:env_form, nil)
          |> assign(:env_rows, [])
-         |> put_flash(:info, "Environment updated — #{release_started_flash(false)}")}
+         |> put_flash(
+           :info,
+           "Environment updated — #{release_started_flash(Netns.donor?(updated))}"
+         )}
 
       {:error, message} ->
         {:noreply, put_flash(socket, :error, message)}
@@ -1668,7 +1671,7 @@ defmodule HomelabWeb.DeploymentLive do
          |> assign_applied(updated)
          |> assign(:volumes_edit_mode, false)
          |> assign(:volumes_rows, [])
-         |> put_flash(:info, "Volumes updated — #{release_started_flash(false)}")}
+         |> put_flash(:info, "Volumes updated — #{release_started_flash(Netns.donor?(updated))}")}
 
       {:error, message} ->
         {:noreply, put_flash(socket, :error, message)}
