@@ -10,7 +10,7 @@ defmodule Homelab.Telemetry do
   `bucketed_delta_series/1`.
 
   Not to be confused with `HomelabWeb.Telemetry`, which wires up the framework's
-  `:telemetry` metrics for the Prometheus exporter.
+  `:telemetry` metrics for LiveDashboard and the OTLP export.
   """
 
   import Ecto.Query

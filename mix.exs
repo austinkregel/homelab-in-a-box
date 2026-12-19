@@ -12,6 +12,7 @@ defmodule Homelab.MixProject do
       deps: deps(),
       compilers: [:phoenix_live_view] ++ Mix.compilers(),
       listeners: [Phoenix.CodeReloader],
+      releases: releases(),
       test_coverage: [tool: ExCoveralls],
       preferred_cli_env: [
         coveralls: :test,
@@ -34,6 +35,17 @@ defmodule Homelab.MixProject do
   def cli do
     [
       preferred_envs: [precommit: :test]
+    ]
+  end
+
+  # The OpenTelemetry SDKs are `runtime: false` deps, which a release leaves out unless
+  # they are named here. `:load` puts them in the release without starting them;
+  # `Homelab.Observability.start/0` starts them when an OTLP endpoint is configured.
+  defp releases do
+    [
+      homelab: [
+        applications: [opentelemetry: :load, opentelemetry_experimental: :load]
+      ]
     ]
   end
 
@@ -76,9 +88,20 @@ defmodule Homelab.MixProject do
       {:bandit, "~> 1.5"},
       {:dotenvy, "~> 1.0"},
       # Observability
-      {:telemetry_metrics_prometheus, "~> 1.1"},
       {:logger_json, "~> 7.0"},
-      {:sentry, "~> 13.0"},
+      # The OpenTelemetry SDKs are started by `Homelab.Observability` only when an OTLP
+      # endpoint is configured, so they are loaded but not started with the app. See
+      # `releases/0`.
+      {:opentelemetry, "~> 1.7", runtime: false},
+      {:opentelemetry_experimental, "~> 0.6.0", runtime: false},
+      {:opentelemetry_api, "~> 1.5"},
+      {:opentelemetry_api_experimental, "~> 0.6.0"},
+      {:opentelemetry_exporter, "~> 1.11"},
+      {:opentelemetry_phoenix, "~> 2.0"},
+      {:opentelemetry_bandit, "~> 0.3"},
+      {:opentelemetry_ecto, "~> 1.2"},
+      {:opentelemetry_oban, "~> 1.2"},
+      {:opentelemetry_req, "~> 1.0"},
       {:finch, "~> 0.18"},
       # Testing
       {:mox, "~> 1.1", only: :test},

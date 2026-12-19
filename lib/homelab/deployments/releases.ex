@@ -269,10 +269,25 @@ defmodule Homelab.Deployments.Releases do
 
     if count == 1 do
       broadcast_release_updated(release.deployment_id)
+      emit_finished(release)
       {:ok, release}
     else
       {:noop, release}
     end
+  end
+
+  # `[:homelab, :release, :finished]`, once per release, when the compare-and-set that
+  # moved it into a terminal status is the one that applied.
+  defp emit_finished(%Release{} = release) do
+    if Release.terminal?(release) do
+      :telemetry.execute([:homelab, :release, :finished], %{count: 1}, %{
+        status: release.status,
+        release_id: release.id,
+        deployment_id: release.deployment_id
+      })
+    end
+
+    :ok
   end
 
   @doc """

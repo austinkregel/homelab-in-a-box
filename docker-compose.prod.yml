@@ -50,9 +50,11 @@ services:
       PHX_HOST: ${PHX_HOST:?set PHX_HOST in .env, e.g. homelab.example.com}
       PHX_SCHEME: ${PHX_SCHEME:-https}
       PHX_PORT: ${PHX_PORT:-443}
-      # Error tracking — inert unless set. Point at your stack's Sentry.
-      SENTRY_DSN: ${SENTRY_DSN:-}
-      SENTRY_ENV: ${SENTRY_ENV:-production}
+      # The app's own traces, metrics and logs over OTLP/HTTP. A signal with no
+      # endpoint is not exported. See PRODUCTION.md, "Observability".
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:-}
+      OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: ${OTEL_EXPORTER_OTLP_METRICS_ENDPOINT:-}
+      OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: ${OTEL_EXPORTER_OTLP_LOGS_ENDPOINT:-}
     volumes:
       # Lets the app manage containers and self-provision its database.
       - /var/run/docker.sock:/var/run/docker.sock
@@ -93,10 +95,10 @@ services:
         condition: any
 
     # --- Integrating with your existing homelab stack -----------------------
-    # To let nginx-proxy-manager route to it and Prometheus scrape :9568,
-    # attach the app to the stack's internal network instead of publishing
-    # ports. Uncomment below (and the external network at the bottom), then
-    # drop the `ports:` mapping above.
+    # To let nginx-proxy-manager route to it, and the app reach your OTLP
+    # endpoints by container name, attach the app to the stack's internal
+    # network instead of publishing ports. Uncomment below (and the external
+    # network at the bottom), then drop the `ports:` mapping above.
     #
     #   networks:
     #     - homelab-iab-internal
@@ -136,7 +138,8 @@ networks:
     name: homelab-iab-internal
 
   # Your existing compose stack's internal network (project-prefixed). Uncomment
-  # to let NPM/Prometheus reach this app without publishing ports to the host.
+  # to let NPM reach this app, and this app reach your OTLP endpoints, without
+  # publishing ports to the host.
   # stack-internal:
   #   external: true
   #   name: homelab_internal

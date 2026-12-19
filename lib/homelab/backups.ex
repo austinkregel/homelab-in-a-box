@@ -405,6 +405,7 @@ defmodule Homelab.Backups do
       )
 
     for job <- failed do
+      emit_finished({:ok, job})
       announce_change({:ok, job})
       announce_failure_in_task(job, reason)
     end
@@ -487,6 +488,7 @@ defmodule Homelab.Backups do
     job
     |> BackupJob.complete_changeset(snapshot_id, size_bytes)
     |> Repo.update()
+    |> emit_finished()
     |> announce_change()
   end
 
@@ -494,8 +496,25 @@ defmodule Homelab.Backups do
     job
     |> BackupJob.fail_changeset(error_message)
     |> Repo.update()
+    |> emit_finished()
     |> announce_change()
   end
+
+  # `[:homelab, :backup, :finished]` for a run whose outcome was just written. Called by
+  # the writers of an outcome only: other writes announce a job too (creating one,
+  # deleting one) and are not a run finishing.
+  defp emit_finished({:ok, %BackupJob{status: status} = job} = result)
+       when status in [:completed, :failed] do
+    :telemetry.execute([:homelab, :backup, :finished], %{count: 1}, %{
+      status: status,
+      backup_job_id: job.id,
+      deployment_id: job.deployment_id
+    })
+
+    result
+  end
+
+  defp emit_finished(result), do: result
 
   # A run is written from a scheduler task, not from the page that asked for it, so the
   # page only learns that it started, finished or failed by being told.
@@ -660,6 +679,7 @@ defmodule Homelab.Backups do
     job
     |> BackupJob.archive_changeset(manifest, target_kind)
     |> Repo.update()
+    |> emit_finished()
     |> announce_change()
   end
 

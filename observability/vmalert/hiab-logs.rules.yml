@@ -1,0 +1,26 @@
+# HIAB alerts on its own error logs, evaluated against VictoriaLogs.
+#
+# HIAB exports warning-and-above logs when OTEL_EXPORTER_OTLP_LOGS_ENDPOINT is set.
+# severity_number 17 and up is OpenTelemetry's ERROR and above.
+#
+# One alert per place that logs (the mfa field, "Module.function/arity"). The report of a
+# crashed process has no mfa, so crashes share one alert.
+groups:
+  - name: hiab-logs
+    type: vlogs
+    interval: 1m
+    rules:
+      - alert: HIABErrorLogs
+        expr: >-
+          _time:5m "service.name":="homelab-in-a-box" severity_number:>=17
+          | stats by (mfa) count() as errors
+          | filter errors:>0
+        labels:
+          severity: warning
+        annotations:
+          summary: >-
+            HIAB logged {{ $value }} error(s) in 5 minutes from
+            {{ if $labels.mfa }}{{ $labels.mfa }}{{ else }}crashed processes{{ end }}
+          description: >-
+            Read them in VictoriaLogs with: "service.name":="homelab-in-a-box"
+            severity_number:>=17
