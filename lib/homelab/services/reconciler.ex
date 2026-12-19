@@ -720,16 +720,18 @@ defmodule Homelab.Services.Reconciler do
       case Map.get(service, :health, :none) do
         :healthy -> true
         h when h in [:starting, :unhealthy] -> false
-        # No health reported (a container without a healthcheck of its own): fall
-        # back to stability.
-        :none -> stable?(deployment)
+        :none -> up?(deployment)
       end
     else
-      stable?(deployment)
+      up?(deployment)
     end
   end
 
-  defp stable?(deployment), do: age_ms(deployment.updated_at) >= stable_ms()
+  # For a running container that reports no health. Nothing it reports can say it stopped
+  # being ready, so an app that is already `:running` stays so until its container stops.
+  # One that is starting is ready once it has been starting for `stable_ms/0`.
+  defp up?(%{status: :running}), do: true
+  defp up?(deployment), do: age_ms(deployment.status_changed_at) >= stable_ms()
 
   # Timing windows are overridable via `config :homelab, :reconciler` (used by tests).
   defp deploying_timeout_ms, do: cfg(:deploying_timeout_ms, @deploying_timeout_ms)
@@ -741,11 +743,6 @@ defmodule Homelab.Services.Reconciler do
     |> Application.get_env(:reconciler, [])
     |> Keyword.get(key, default)
   end
-
-  defp age_ms(nil), do: 0
-
-  defp age_ms(%NaiveDateTime{} = t),
-    do: NaiveDateTime.diff(NaiveDateTime.utc_now(), t, :millisecond)
 
   defp age_ms(%DateTime{} = t), do: DateTime.diff(DateTime.utc_now(), t, :millisecond)
 
