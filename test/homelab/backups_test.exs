@@ -2,10 +2,13 @@ defmodule Homelab.BackupsTest do
   # Not async: the local target is configured through Settings, whose cache is global.
   use Homelab.DataCase, async: false
 
+  alias Homelab.BackupDaemon
   alias Homelab.Backups
   alias Homelab.Backups.BackupJob
   alias Homelab.Backups.Failure
+  alias Homelab.Backups.Hold
   alias Homelab.BackupTarget
+  alias Homelab.Deployments.SpecBuilder
   import Homelab.Factory
 
   describe "list_backup_jobs/0" do
@@ -129,9 +132,9 @@ defmodule Homelab.BackupsTest do
       paths = BackupTarget.configure_local()
       template = insert(:app_template, slug: "plex")
       deployment = insert(:deployment, app_template: template)
-      BackupTarget.seed_service!("plex", %{"config/prefs.xml" => "<prefs/>"})
+      dir = BackupTarget.seed_service!("plex", %{"config/prefs.xml" => "<prefs/>"})
 
-      Map.merge(paths, %{deployment: deployment})
+      Map.merge(paths, %{deployment: deployment, dir: dir})
     end
 
     test "archives the volume and records what it takes to restore it", %{
@@ -155,15 +158,46 @@ defmodule Homelab.BackupsTest do
       assert updated.snapshot_id == manifest["id"]
     end
 
-    test "the archive round-trips back to the original bytes", %{deployment: deployment} do
+    test "the manifest lists each mount it holds and what is in it", %{deployment: deployment} do
+      assert {:ok, job} = Backups.execute_backup(insert(:backup_job, deployment: deployment))
+
+      # The folder itself, config/ and prefs.xml.
+      assert [%{"path" => "/data", "kind" => "dir", "type" => "volume", "entries" => 3}] =
+               job.manifest["mounts"]
+
+      assert job.manifest["skipped"] == []
+      assert Backups.restore_paths(job) == ["/data"]
+    end
+
+    test "the archive round-trips back to the original bytes", %{
+      deployment: deployment,
+      dir: dir
+    } do
       job = insert(:backup_job, deployment: deployment)
       {:ok, completed} = Backups.execute_backup(job)
 
-      dir = Homelab.Deployments.PermanentHome.service_dir("plex")
       File.write!(Path.join(dir, "config/prefs.xml"), "clobbered")
+      File.write!(Path.join(dir, "since"), "written after the backup")
 
-      assert :ok = Backups.restore_backup(completed.id)
+      assert {:ok, %{status: :completed}} = restore(completed)
       assert File.read!(Path.join(dir, "config/prefs.xml")) == "<prefs/>"
+      refute File.exists?(Path.join(dir, "since"))
+      assert BackupDaemon.helpers() == []
+    end
+
+    # A Postgres in each of two spaces, both due at the same minute.
+    test "two apps of one template backed up in the same second keep an archive each", %{
+      deployment: deployment
+    } do
+      other = insert(:deployment, app_template: deployment.app_template)
+      [%{source: volume}] = SpecBuilder.volumes(other)
+      File.write!(Path.join(BackupDaemon.put_source(volume), "other"), "another app's")
+
+      jobs = for app <- [deployment, other], do: insert(:backup_job, deployment: app)
+      done = for job <- jobs, do: job |> Backups.execute_backup() |> elem(1)
+
+      assert done |> Enum.uniq_by(& &1.archive_key) |> length() == 2
+      assert Enum.map(done, &Backups.verify_backup/1) == [:ok, :ok]
     end
 
     test "deep verification reads the archive back without writing anything", %{
@@ -199,12 +233,20 @@ defmodule Homelab.BackupsTest do
     end
 
     test "fails the job when the volume does not exist", %{deployment: deployment} do
-      File.rm_rf!(Homelab.Deployments.PermanentHome.service_dir("plex"))
+      [%{source: volume}] =
+        SpecBuilder.volumes(Repo.preload(deployment, [:tenant, :app_template]))
+
+      BackupDaemon.drop_source(volume)
       job = insert(:backup_job, deployment: deployment)
 
       assert {:ok, updated} = Backups.execute_backup(job)
       assert updated.status == :failed
-      assert Failure.from_message(updated.error_message).summary =~ "nothing at"
+
+      assert Failure.from_message(updated.error_message).summary ==
+               "The volume #{volume} does not exist."
+
+      # Mounting it would have made the daemon create it.
+      refute {:post, "/containers/create"} in BackupDaemon.calls()
     end
 
     # A scheduled backup failing has nobody watching a flash, and used to write nothing
@@ -252,30 +294,120 @@ defmodule Homelab.BackupsTest do
              end)
     end
 
-    # An unconfigured managed root raises rather than guessing a path. A raise that
-    # escaped left `status: :running` with a blank error forever.
+    # The local target raises for a root that is not absolute. A raise that escaped would
+    # leave `status: :running` with a blank error forever, and the app held with it.
     test "a raise becomes a failed job rather than a wedged one", %{deployment: deployment} do
-      Application.delete_env(:homelab, :managed_root)
-      Application.put_env(:homelab, :containerized, true)
-      on_exit(fn -> Application.delete_env(:homelab, :containerized) end)
-
+      Homelab.Settings.set("backup_root", "relative/not/absolute", category: "backups")
       job = insert(:backup_job, deployment: deployment)
 
       assert {:ok, updated} = Backups.execute_backup(job)
       assert updated.status == :failed
-      assert updated.completed_at != nil
+      assert updated.error_message =~ "relative/not/absolute"
+      assert Hold.active() == []
     end
   end
 
-  describe "restore_backup/1" do
-    test "refuses a row that has no archive behind it" do
-      job = insert(:backup_job, deployment: insert(:deployment), status: :completed)
+  # As `Homelab.Services.BackupScheduler` runs one.
+  defp restore(job) do
+    {:ok, _restore} = Backups.request_restore(job.id)
+    [restore] = Backups.list_pending_restores()
+    {:ok, restore} = Backups.start_restore(restore)
+    Backups.run_restore(restore)
+  end
 
-      assert {:error, :no_archive_manifest} = Backups.restore_backup(job.id)
+  describe "restoring" do
+    setup do
+      paths = BackupTarget.configure_local()
+      deployment = insert(:deployment, app_template: insert(:app_template, slug: "plex"))
+      dir = BackupTarget.seed_service!("plex", %{"a.txt" => "original"})
+      {:ok, job} = Backups.execute_backup(insert(:backup_job, deployment: deployment))
+
+      Map.merge(paths, %{deployment: deployment, dir: dir, job: job})
     end
 
-    test "rejects an id that is not a number" do
-      assert {:error, {:invalid_backup_id, "abc"}} = Backups.restore_backup("abc")
+    test "refuses a row that has no archive behind it", %{deployment: deployment} do
+      job = insert(:backup_job, deployment: deployment, status: :completed)
+
+      assert {:error, :no_archive_manifest} = Backups.request_restore(job.id)
+    end
+
+    test "refuses a backup that lists no mounts", %{deployment: deployment} do
+      manifest = %{"key" => "plex/old"}
+      job = insert(:backup_job, deployment: deployment, status: :completed, manifest: manifest)
+
+      assert {:error, :no_mounts_recorded} = Backups.request_restore(job.id)
+    end
+
+    test "takes one restore of an app at a time, and another once it has ended", %{job: job} do
+      assert {:ok, _restore} = Backups.request_restore(job.id)
+      assert Backups.being_restored?(job)
+      assert {:error, :restore_in_flight} = Backups.request_restore(job.id)
+
+      [restore] = Backups.list_pending_restores()
+      {:ok, restore} = Backups.start_restore(restore)
+      assert {:error, :not_pending} = Backups.start_restore(restore)
+      assert {:ok, %{status: :completed}} = Backups.run_restore(restore)
+
+      refute Backups.being_restored?(job)
+      assert {:ok, _restore} = Backups.request_restore(job.id)
+    end
+
+    test "a corrupt archive fails before the app is touched, and says so", %{
+      job: job,
+      dir: dir,
+      backup_root: root
+    } do
+      admin = insert(:user, role: :admin)
+      frame = Path.join([root, job.archive_key, "frames", "00000000"])
+      <<head::binary-40, byte, rest::binary>> = File.read!(frame)
+      File.write!(frame, <<head::binary, Bitwise.bxor(byte, 1), rest::binary>>)
+      File.write!(Path.join(dir, "a.txt"), "live data")
+      created = Enum.count(BackupDaemon.calls(), &(&1 == {:post, "/containers/create"}))
+
+      assert {:ok, restore} = restore(job)
+      assert restore.status == :failed
+      assert Failure.from_message(restore.error_message).summary =~ "Chunk 0"
+      assert File.read!(Path.join(dir, "a.txt")) == "live data"
+
+      assert Enum.count(BackupDaemon.calls(), &(&1 == {:post, "/containers/create"})) == created
+
+      assert [%{title: "Restore failed: " <> _, severity: "error"}] =
+               Homelab.Notifications.list_unread(admin.id)
+    end
+
+    test "a mount that is gone from the app fails it", %{job: job, deployment: deployment} do
+      deployment.app_template |> Ecto.Changeset.change(volumes: []) |> Repo.update!()
+
+      assert {:ok, %{status: :failed} = restore} = restore(job)
+      assert Failure.from_message(restore.error_message).detail =~ "no_mounts"
+    end
+
+    test "waits while a deploy or another backup has the app, for up to an hour", %{
+      job: job,
+      deployment: deployment
+    } do
+      {:ok, hold} = Hold.acquire(deployment, :backup)
+
+      assert {:waiting, %{status: :pending} = restore} = restore(job)
+
+      restore
+      |> Ecto.Changeset.change(inserted_at: ~N[2026-01-01 00:00:00])
+      |> Repo.update!()
+
+      [restore] = Backups.list_pending_restores()
+      {:ok, restore} = Backups.start_restore(restore)
+      assert {:ok, %{status: :failed} = restore} = Backups.run_restore(restore)
+      assert Failure.from_message(restore.error_message).summary =~ "over an hour"
+
+      {:ok, []} = Hold.release(hold)
+    end
+
+    test "an archive at another kind of destination names it", %{job: job} do
+      job = job |> Ecto.Changeset.change(target_kind: "s3") |> Repo.update!()
+
+      assert {:error, {:written_elsewhere, name}} = Backups.verify_backup(job)
+      assert {:ok, %{status: :failed} = restore} = restore(job)
+      assert restore.error_message =~ name
     end
   end
 

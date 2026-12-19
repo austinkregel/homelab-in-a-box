@@ -5,6 +5,7 @@ defmodule Homelab.Services.ReconcilerTest do
   import Mox
   import Homelab.Factory
 
+  alias Homelab.Backups.Hold
   alias Homelab.Deployments
   alias Homelab.Deployments.{ReleaseRunner, Releases}
   alias Homelab.Notifications.Notification
@@ -290,6 +291,22 @@ defmodule Homelab.Services.ReconcilerTest do
       start_and_sync!()
 
       assert Deployments.get_deployment!(dep.id).status == :deploying
+    end
+
+    test "leaves a deployment stopped for a backup as it is, and looks again once it is back" do
+      record_orchestrator_io(self())
+      dep = insert(:deployment, status: :running, external_id: "c1")
+
+      Homelab.Mocks.Orchestrator
+      |> stub(:list_services, fn -> {:ok, [svc("c1", %{state: :stopped, health: :none})]} end)
+
+      {:ok, hold} = Hold.acquire(dep, :backup)
+      start_and_sync!()
+      assert Deployments.get_deployment!(dep.id).status == :running
+
+      {:ok, []} = Hold.release(hold)
+      _ = :sys.get_state(Reconciler)
+      refute Deployments.get_deployment!(dep.id).status == :running
     end
 
     test "re-enqueues a release whose lease has expired" do

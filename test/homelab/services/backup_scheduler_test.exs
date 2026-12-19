@@ -2,16 +2,22 @@ defmodule Homelab.Services.BackupSchedulerTest do
   use Homelab.DataCase, async: false
 
   import Homelab.Factory
+  import Mox
 
+  alias Homelab.Backups
+  alias Homelab.Backups.RestoreRun
   alias Homelab.BackupTarget
+  alias Homelab.Mocks.Orchestrator
   alias Homelab.Services.BackupScheduler
   alias Homelab.Services.BackupSupervisor
 
+  @moduletag :capture_log
+
+  setup :set_mox_global
+
   setup do
-    template = insert(:app_template, slug: "scheduled")
     BackupTarget.configure_local()
-    BackupTarget.seed_service!("scheduled", %{"a.txt" => "data"})
-    %{template: template}
+    :ok
   end
 
   describe "init/1" do
@@ -81,6 +87,131 @@ defmodule Homelab.Services.BackupSchedulerTest do
       send(pid, :check_schedules)
       _ = :sys.get_state(pid)
       assert Process.alive?(pid)
+    end
+  end
+
+  describe "the check timer" do
+    # "Back up now" asks for a check. Each one used to start another timer that then
+    # checked every five minutes for as long as HIAB ran.
+    test "a check that was asked for does not repeat itself" do
+      pid = start_supervised!({BackupScheduler, enabled: false, interval: 1})
+      test = self()
+
+      report = fn
+        test, {:in, :check_schedules}, _state -> send(test, :checked) && test
+        test, _event, _state -> test
+      end
+
+      :ok = :sys.install(pid, {report, test})
+      BackupScheduler.check_now()
+      assert_receive :checked, 1_000
+      refute_receive :checked, 50
+    end
+
+    test "the timer checks, and arms itself again" do
+      pid = start_supervised!({BackupScheduler, enabled: false, interval: 1})
+      :erlang.trace(pid, true, [:receive])
+      send(pid, :tick)
+
+      for _ <- 1..3, do: assert_receive({:trace, ^pid, :receive, :tick}, 1_000)
+      assert BackupScheduler.status().last_check_at
+    end
+  end
+
+  describe "running restores and backups" do
+    # A run holds a few frames of its archive in memory, so only so many go at once.
+    test "two at a time, restores first, the rest as places come free" do
+      past = DateTime.utc_now() |> DateTime.add(-60) |> DateTime.truncate(:second)
+      Phoenix.PubSub.subscribe(Homelab.PubSub, Backups.topic())
+      test = self()
+
+      for n <- 1..3 do
+        deployment = insert(:deployment, external_id: "app#{n}", status: :running)
+        BackupTarget.seed_service!(deployment.app_template.slug, %{"a" => "#{n}"})
+
+        insert(:backup_job,
+          deployment: deployment,
+          scheduled_at: past,
+          status: :pending
+        )
+      end
+
+      # Each run waits here, with its app held, until the test lets it go on.
+      stub(Orchestrator, :pause_record, fn id ->
+        send(test, {:paused, id, self()})
+
+        receive do
+          :go_on -> {:error, :stop_here}
+        end
+      end)
+
+      start_supervised!({BackupSupervisor, enabled: false, interval: :timer.hours(1)})
+      BackupScheduler.check_now()
+
+      assert_receive {:paused, first, first_run}, 5_000
+      assert_receive {:paused, second, second_run}, 5_000
+      check_now_and_wait()
+      refute_received {:paused, _id, _run}
+      assert BackupScheduler.status().jobs_dispatched == 2
+
+      send(first_run, :go_on)
+      assert_receive {:paused, third, third_run}, 5_000
+      assert Enum.sort([first, second, third]) == ["app1", "app2", "app3"]
+
+      for run <- [second_run, third_run], do: send(run, :go_on)
+      await_runs()
+    end
+
+    test "a restore that was asked for is run, ahead of a backup due before it" do
+      deployment = insert(:deployment)
+      BackupTarget.seed_service!(deployment.app_template.slug, %{"a" => "b"})
+      {:ok, done} = Backups.execute_backup(insert(:backup_job, deployment: deployment))
+      {:ok, restore} = Backups.request_restore(done.id)
+
+      start_supervised!({BackupSupervisor, enabled: false, interval: :timer.hours(1)})
+      Phoenix.PubSub.subscribe(Homelab.PubSub, Backups.topic())
+      BackupScheduler.check_now()
+
+      assert await_restore(restore.id).status == :completed
+    end
+
+    test "a restore whose process is killed ends failed, and the app is given back" do
+      admin = insert(:user, role: :admin)
+      deployment = insert(:deployment, external_id: "app", status: :running)
+      BackupTarget.seed_service!(deployment.app_template.slug, %{"a" => "b"})
+      {:ok, done} = Backups.execute_backup(insert(:backup_job, deployment: deployment))
+      {:ok, restore} = Backups.request_restore(done.id)
+      test = self()
+
+      stub(Orchestrator, :pause, fn _record ->
+        send(test, {:pausing, self()})
+        Process.sleep(:infinity)
+      end)
+
+      stub(Orchestrator, :resume, fn %{"id" => "app"} -> send(test, :resumed) && :ok end)
+
+      start_supervised!({BackupSupervisor, enabled: false, interval: :timer.hours(1)})
+      Phoenix.PubSub.subscribe(Homelab.PubSub, Backups.topic())
+      Phoenix.PubSub.subscribe(Homelab.PubSub, "notifications:#{admin.id}")
+      BackupScheduler.check_now()
+
+      assert_receive {:pausing, run}, 5_000
+      Process.exit(run, :kill)
+
+      assert await_restore(restore.id).status == :failed
+      assert_receive {:notification, %{title: "Restore failed: " <> _}}, 5_000
+      assert_receive :resumed, 5_000
+    end
+
+    defp await_restore(id) do
+      case Repo.get!(RestoreRun, id) do
+        %{status: status} = restore when status in [:completed, :failed] ->
+          restore
+
+        _ ->
+          assert_receive {:backup_job_changed, _deployment_id}, 5_000
+          await_restore(id)
+      end
     end
   end
 

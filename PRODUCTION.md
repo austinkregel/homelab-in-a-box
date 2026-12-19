@@ -146,6 +146,10 @@ A mismatch here is the most common post-deploy login failure.
 
 ## 6. Backups
 
+Apps are backed up by HIAB, under **Settings → Backups** and the **Backups** page;
+the readme's [Backups](readme.md#backups) section says what is in one. HIAB's own
+database and secrets are not, and are yours to back up.
+
 The database lives in the `homelab-iab-postgres-data` volume. Back it up with a
 logical dump:
 
@@ -226,10 +230,12 @@ both, so a `:ro` mount became writable and a `127.0.0.1:` port was republished o
 deployment's Volumes and Settings tabs, which can now express both. The original
 values are only recoverable while the *original* container still exists.
 
-**Backup jobs may claim `:completed` without a snapshot.** Backups pointed at
-`/data/tenants/...`, a directory nothing creates, and wrote `size_bytes` as `0`
-regardless. Most jobs are expected to be `:failed` already. Treat any pre-upgrade
-`:completed` job as unverified until you can list it in your restic repo.
+**Backups made before v0.1.0-rc.3 do not hold your app's data.** They archived a
+folder named after the app under the managed root, seen from inside HIAB's own
+container, and never the app's volumes or folders. Most failed with "There is
+nothing at … to back up". One that says `completed` holds whatever was in that
+folder, and cannot be restored from the app. Make a new backup of every app after
+upgrading.
 
 **A config save used to strip a container's credentials.** Saving anything on a
 deployment's page recreated its container without the generated or adopted secrets.

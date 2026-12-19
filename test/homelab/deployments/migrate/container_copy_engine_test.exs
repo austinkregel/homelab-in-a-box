@@ -100,7 +100,7 @@ defmodule Homelab.Deployments.Migrate.ContainerCopyEngineTest do
       assert proof["digest"] == "deadbeef"
       assert proof["verified"] == true
 
-      assert_received {:removed, "/containers/helper-1?force=true"}
+      assert_received {:removed, "/containers/helper-1?force=true&v=true"}
       refute_received {:removed, _}
     end
 
@@ -118,7 +118,7 @@ defmodule Homelab.Deployments.Migrate.ContainerCopyEngineTest do
 
       assert {:ok, _proof} = Engine.migrate("/data/src", "/data/dest")
       assert_received {:pulled, "/images/create?fromImage=alpine&tag=3.20"}
-      assert_received {:removed, "/containers/helper-1?force=true"}
+      assert_received {:removed, "/containers/helper-1?force=true&v=true"}
     end
 
     test "exit 3 -> verify mismatch, and helper is still removed" do
@@ -127,7 +127,7 @@ defmodule Homelab.Deployments.Migrate.ContainerCopyEngineTest do
       remove_collector()
 
       assert {:error, {:verify_mismatch, :container}} = Engine.migrate("/data/src", "/data/dest")
-      assert_received {:removed, "/containers/helper-1?force=true"}
+      assert_received {:removed, "/containers/helper-1?force=true&v=true"}
     end
 
     test "other non-zero exit -> helper_failed, and helper is still removed" do
@@ -137,7 +137,7 @@ defmodule Homelab.Deployments.Migrate.ContainerCopyEngineTest do
 
       assert {:error, {:helper_failed, 137, log}} = Engine.migrate("/data/src", "/data/dest")
       assert log =~ "boom"
-      assert_received {:removed, "/containers/helper-1?force=true"}
+      assert_received {:removed, "/containers/helper-1?force=true&v=true"}
     end
 
     test "exit 0 but no RESULT line -> helper_no_result, and helper is still removed" do
@@ -148,7 +148,7 @@ defmodule Homelab.Deployments.Migrate.ContainerCopyEngineTest do
       assert {:error, {:helper_no_result, "no result here\r\n"}} =
                Engine.migrate("/data/src", "/data/dest")
 
-      assert_received {:removed, "/containers/helper-1?force=true"}
+      assert_received {:removed, "/containers/helper-1?force=true&v=true"}
     end
 
     test "a create failure short-circuits (no start, no remove, no wait)" do

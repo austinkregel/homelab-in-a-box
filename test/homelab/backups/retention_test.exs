@@ -13,6 +13,7 @@ defmodule Homelab.Backups.RetentionTest do
 
   alias Homelab.Backups
   alias Homelab.Backups.BackupJob
+  alias Homelab.Backups.RestoreRun
   alias Homelab.Backups.Retention
   alias Homelab.Backups.TargetConfig
   alias Homelab.BackupTarget
@@ -135,6 +136,19 @@ defmodule Homelab.Backups.RetentionTest do
         assert Repo.get(BackupJob, job.id)
         assert File.dir?(Path.join(ctx.backup_root, job.archive_key))
       end
+    end
+
+    test "keeps a surplus backup while it is being restored, and deletes it after", ctx do
+      schedule_on(ctx.deployment)
+      [_, _, third] = for day <- [18, 17, 16], do: archived(ctx, :scheduled, day)
+      restore = Repo.insert!(%RestoreRun{backup_job_id: third.id, status: :running})
+
+      assert Retention.prune(ctx.deployment.id) == []
+      assert File.dir?(Path.join(ctx.backup_root, third.archive_key))
+
+      Repo.update!(Ecto.Changeset.change(restore, status: :completed))
+      assert [{:deleted, %{id: id}}] = Retention.prune(ctx.deployment.id)
+      assert id == third.id
     end
 
     test "touches nothing for an app whose schedule is off", ctx do

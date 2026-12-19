@@ -14,6 +14,13 @@ defmodule Homelab.Services.BackupScheduler do
   `Homelab.Services.BackupSupervisor`) went down is failed when the scheduler starts
   again. Without both failures, the job stayed `:running` forever and "Back up now"
   stayed disabled with it.
+
+  Restores (`Homelab.Backups.request_restore/1`) are run and watched the same way, ahead
+  of backups.
+
+  A run stops the app it is for. When the run dies, or cannot start the app again, the
+  scheduler gives the app back (`Homelab.Backups.recover_holds/1`), and keeps trying until
+  it can.
   """
 
   use GenServer
@@ -22,6 +29,15 @@ defmodule Homelab.Services.BackupScheduler do
   alias Homelab.Backups
 
   @default_interval :timer.minutes(5)
+
+  # How soon to look again at a run that found its app busy, or an app that could not be
+  # given back.
+  @retry_interval :timer.seconds(30)
+
+  # A run holds a frame of the archive three times over (the bytes, their sealed copy, and
+  # the copy being sent), about 200 MB at the default frame size, and HIAB runs under a
+  # 1 GB limit. Apps scheduled for the same minute wait their turn.
+  @max_runs 2
 
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -54,7 +70,7 @@ defmodule Homelab.Services.BackupScheduler do
 
     if enabled do
       jitter = :rand.uniform(:timer.seconds(8))
-      Process.send_after(self(), :check_schedules, jitter)
+      Process.send_after(self(), :tick, jitter)
     end
 
     {:ok,
@@ -63,13 +79,17 @@ defmodule Homelab.Services.BackupScheduler do
        enabled: enabled,
        last_check_at: nil,
        jobs_dispatched: 0,
-       runs: %{}
-     }}
+       runs: %{},
+       recovery: nil
+     }, {:continue, :recover}}
   end
 
   @impl true
+  def handle_continue(:recover, state), do: {:noreply, recover(state)}
+
+  @impl true
   def handle_call(:status, _from, state) do
-    {:reply, Map.delete(state, :runs), state}
+    {:reply, Map.drop(state, [:runs, :recovery]), state}
   end
 
   @impl true
@@ -78,27 +98,41 @@ defmodule Homelab.Services.BackupScheduler do
     {:noreply, state}
   end
 
+  # The one timer that re-arms itself. `:check_schedules` is also sent by everything that
+  # wants a check sooner, so it must not start another.
   @impl true
+  def handle_info(:tick, state) do
+    Process.send_after(self(), :tick, state.interval)
+    handle_info(:check_schedules, state)
+  end
+
   def handle_info(:check_schedules, state) do
     now = DateTime.utc_now()
     # Queues the scheduled runs whose slot has come, so this same check dispatches them.
     _taken = Backups.take_due_schedules(now)
-    due_jobs = Backups.list_due_backups(now)
+    state = recover(state)
+
+    due =
+      Enum.map(Backups.list_pending_restores(), &{:restore, &1}) ++
+        Enum.map(Backups.list_due_backups(now), &{:backup, &1})
+
+    watched = MapSet.new(state.runs, fn {_ref, run} -> {run.kind, run.job.id} end)
 
     runs =
-      Enum.reduce(due_jobs, state.runs, fn job, runs ->
-        task = dispatch(job, self())
-        Map.put(runs, task.ref, %{job: job, pid: task.pid, started?: false})
+      due
+      |> Enum.reject(fn {kind, job} -> MapSet.member?(watched, {kind, job.id}) end)
+      |> Enum.take(@max_runs - map_size(state.runs))
+      |> Map.new(fn {kind, job} ->
+        task = dispatch(kind, job, self())
+        {task.ref, %{kind: kind, job: job, pid: task.pid, started?: false}}
       end)
-
-    Process.send_after(self(), :check_schedules, state.interval)
 
     {:noreply,
      %{
        state
        | last_check_at: DateTime.utc_now(),
-         jobs_dispatched: state.jobs_dispatched + length(due_jobs),
-         runs: runs
+         jobs_dispatched: state.jobs_dispatched + map_size(runs),
+         runs: Map.merge(state.runs, runs)
      }}
   end
 
@@ -111,40 +145,116 @@ defmodule Homelab.Services.BackupScheduler do
   end
 
   # A run that returned recorded its own outcome, or found the job already started by
-  # another run.
-  def handle_info({ref, _result}, state) when is_map_key(state.runs, ref) do
+  # another run. Either way its place is free, and a run may be waiting for it.
+  def handle_info({ref, result}, state) when is_map_key(state.runs, ref) do
     Process.demonitor(ref, [:flush])
+
+    case result do
+      {:waiting, _job} -> Process.send_after(self(), :check_schedules, @retry_interval)
+      _ended -> send(self(), :check_schedules)
+    end
+
     {:noreply, %{state | runs: Map.delete(state.runs, ref)}}
   end
 
-  # A job is dispatched again by every check that reads it while it is still `:pending`,
-  # including one that reads it before the run dispatched by the previous check has
-  # started it. Only the run that started the job may fail it: the job is failed by id,
-  # so a second run that exited before starting would fail the first while it writes.
+  def handle_info({ref, still_held}, %{recovery: ref} = state) do
+    Process.demonitor(ref, [:flush])
+
+    if still_held == [],
+      do: send(self(), :check_schedules),
+      else: Process.send_after(self(), :check_schedules, @retry_interval)
+
+    {:noreply, %{state | recovery: nil}}
+  end
+
+  def handle_info({:DOWN, ref, :process, _pid, reason}, %{recovery: ref} = state) do
+    Logger.error("Giving back an app stopped for a backup crashed: #{inspect(reason)}")
+    Process.send_after(self(), :check_schedules, @retry_interval)
+    {:noreply, %{state | recovery: nil}}
+  end
+
+  # Only the run that started the job may fail it: the job is failed by id, so a run that
+  # exited before starting would fail whichever run did.
   def handle_info({:DOWN, ref, :process, _pid, reason}, state)
       when is_map_key(state.runs, ref) do
     {run, runs} = Map.pop(state.runs, ref)
+    report_dead(run, reason)
 
-    if run.started? do
-      case Backups.fail_abandoned_run(run.job.id, reason) do
-        {:ok, _job} ->
-          Logger.error("Backup job #{run.job.id} stopped before it finished: #{inspect(reason)}")
-
-        {:error, :not_running} ->
-          :ok = Backups.report_run_crash(run.job, :started, reason)
-      end
-    else
-      :ok = Backups.report_run_crash(run.job, :before_start, reason)
-    end
+    # A run that did not start its job left it due, and whatever stopped it is likely
+    # still there.
+    if run.started?,
+      do: send(self(), :check_schedules),
+      else: Process.send_after(self(), :check_schedules, @retry_interval)
 
     {:noreply, %{state | runs: runs}}
   end
 
-  defp dispatch(job, scheduler) do
+  defp report_dead(%{kind: :restore, started?: true, job: restore}, reason) do
+    case Backups.fail_abandoned_restore(restore.id, reason) do
+      {:ok, _restore} ->
+        Logger.error("Restore #{restore.id} stopped before it finished: #{inspect(reason)}")
+
+      {:error, :not_running} ->
+        Logger.error("Restore #{restore.id} ended, but announcing it failed: #{inspect(reason)}")
+    end
+  end
+
+  defp report_dead(%{kind: :restore, job: restore}, reason) do
+    Logger.error("Restore #{restore.id} stopped before it started: #{inspect(reason)}")
+  end
+
+  defp report_dead(%{started?: true, job: job}, reason) do
+    case Backups.fail_abandoned_run(job.id, reason) do
+      {:ok, _job} ->
+        Logger.error("Backup job #{job.id} stopped before it finished: #{inspect(reason)}")
+
+      {:error, :not_running} ->
+        :ok = Backups.report_run_crash(job, :started, reason)
+    end
+  end
+
+  defp report_dead(%{job: job}, reason),
+    do: :ok = Backups.report_run_crash(job, :before_start, reason)
+
+  # Which holds have no run is decided here, in the one process that starts runs: a hold
+  # taken after this reads them belongs to a run that is alive. Giving an app back waits
+  # on Docker, so that part is a task.
+  defp recover(%{recovery: nil} = state) do
+    running = for {_ref, run} <- state.runs, do: deployment_id(run)
+
+    case Backups.orphaned_holds(running) do
+      [] ->
+        state
+
+      holds ->
+        task =
+          Task.Supervisor.async_nolink(Homelab.Backups.RunSupervisor, fn ->
+            Backups.recover_holds(holds)
+          end)
+
+        %{state | recovery: task.ref}
+    end
+  end
+
+  defp recover(state), do: state
+
+  defp deployment_id(%{kind: :restore, job: restore}), do: restore.backup_job.deployment_id
+  defp deployment_id(%{kind: :backup, job: job}), do: job.deployment_id
+
+  defp dispatch(:backup, job, scheduler) do
     Task.Supervisor.async_nolink(Homelab.Backups.RunSupervisor, fn ->
       with {:ok, running_job} <- Backups.start_backup(job) do
         send(scheduler, {:run_started, self()})
         Backups.run_backup(running_job)
+      end
+    end)
+  end
+
+  defp dispatch(:restore, restore, scheduler) do
+    Task.Supervisor.async_nolink(Homelab.Backups.RunSupervisor, fn ->
+      with {:ok, running} <- Backups.start_restore(restore) do
+        send(scheduler, {:run_started, self()})
+        Backups.run_restore(running)
       end
     end)
   end

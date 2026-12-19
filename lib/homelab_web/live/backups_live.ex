@@ -1,13 +1,13 @@
 defmodule HomelabWeb.BackupsLive do
   use HomelabWeb, :live_view
 
+  import HomelabWeb.BackupComponents
   import HomelabWeb.LocalTime
 
   alias Homelab.Accounts
   alias Homelab.Tenants
   alias Homelab.Backups
   alias Homelab.Backups.Failure
-  alias Homelab.Deployments.PermanentHome
   alias Homelab.Services.BackupScheduler
 
   @impl true
@@ -40,7 +40,7 @@ defmodule HomelabWeb.BackupsLive do
       |> assign(:coverage, Backups.coverage())
       |> assign(:snapshots, :loading)
       |> assign(:show_backup_dropdown, false)
-      # The backup a restore is waiting on confirmation for, with the directory it replaces.
+      # The backup a restore is waiting on confirmation for, with the paths it replaces.
       |> assign(:confirm_restore, nil)
 
     {:ok, socket}
@@ -97,20 +97,14 @@ defmodule HomelabWeb.BackupsLive do
     {:noreply, assign(socket, :show_backup_dropdown, false)}
   end
 
-  # A restore replaces the app's data directory, so it asks first and names that
-  # directory. Without a managed root there is no directory, and the restore could not
-  # run either; the page says why instead.
+  # A restore stops the app and replaces what is in its volumes and folders, so it asks
+  # first and names them. A backup that cannot be restored says why instead.
   def handle_event("confirm_restore", %{"backup_id" => backup_id}, socket) do
     with {:ok, job} <- Backups.get_backup_job(backup_id),
-         {:ok, _root} <- PermanentHome.fetch_managed_root() do
-      {:noreply,
-       assign(socket, :confirm_restore, %{job: job, target: Backups.restore_target(job)})}
+         :ok <- Backups.check_restorable(job) do
+      {:noreply, assign(socket, :confirm_restore, %{job: job, paths: Backups.restore_paths(job)})}
     else
-      {:error, :not_found} ->
-        {:noreply, put_flash(socket, :error, "Backup not found.")}
-
-      {:error, :managed_root_unconfigured} ->
-        {:noreply, put_flash(socket, :error, PermanentHome.unconfigured_message())}
+      {:error, reason} -> {:noreply, refuse_restore(socket, reason)}
     end
   end
 
@@ -144,14 +138,14 @@ defmodule HomelabWeb.BackupsLive do
   def handle_event("restore", %{"backup_id" => backup_id}, socket) do
     socket = assign(socket, :confirm_restore, nil)
 
-    case Backups.restore_backup(backup_id) do
-      :ok ->
-        {:noreply,
-         socket
-         |> put_flash(:info, "Backup restore completed successfully!")}
+    case Backups.request_restore(backup_id) do
+      {:ok, _restore} ->
+        # The scheduler runs it; the backup's History row follows it to its end.
+        BackupScheduler.check_now()
+        {:noreply, socket |> reload_jobs() |> put_flash(:info, "Restore started.")}
 
       {:error, reason} ->
-        {:noreply, put_flash(socket, :error, "Restore failed: #{inspect(reason)}")}
+        {:noreply, refuse_restore(socket, reason)}
     end
   end
 
@@ -161,16 +155,28 @@ defmodule HomelabWeb.BackupsLive do
         {:noreply, put_flash(socket, :error, "Can't delete a backup while it's running.")}
 
       {:ok, job} ->
-        Backups.delete_backup_job(job)
+        if Backups.being_restored?(job) do
+          {:noreply,
+           put_flash(socket, :error, "Can't delete a backup while it's being restored.")}
+        else
+          Backups.delete_backup_job(job)
 
-        {:noreply,
-         socket
-         |> assign(:backups, Backups.list_backup_jobs())
-         |> put_flash(:info, "Backup job deleted. The remote snapshot was not removed.")}
+          {:noreply,
+           socket
+           |> assign(:backups, Backups.list_backup_jobs())
+           |> put_flash(:info, "Backup job deleted. The remote snapshot was not removed.")}
+        end
 
       {:error, :not_found} ->
         {:noreply, put_flash(socket, :error, "Backup not found.")}
     end
+  end
+
+  defp refuse_restore(socket, :not_found), do: put_flash(socket, :error, "Backup not found.")
+
+  defp refuse_restore(socket, reason) do
+    %{summary: summary, fix: fix} = Failure.describe(reason)
+    put_flash(socket, :error, [summary, fix] |> Enum.reject(&is_nil/1) |> Enum.join(" "))
   end
 
   defp format_size(nil), do: "—"
@@ -397,6 +403,7 @@ defmodule HomelabWeb.BackupsLive do
               id={"backup-error-#{backup.id}"}
               message={backup.error_message}
             />
+            <.restore_state id={"backup-restore-#{backup.id}"} restores={backup.restores} />
             <p
               :if={backup.prune_blocked}
               id={"backup-kept-#{backup.id}"}
@@ -467,10 +474,12 @@ defmodule HomelabWeb.BackupsLive do
           />
         </p>
         <p class="hl-muted">
-          Everything in
-          <span id="restore-dialog-target" class="hl-mono break-all">{@confirm_restore.target}</span>
-          is replaced with this backup's copy. Files written there since the backup are deleted.
+          The app stops, and everything in these is replaced with this backup's copy. Files
+          written there since the backup are deleted.
         </p>
+        <ul id="restore-dialog-paths" class="hl-mono space-y-1 break-all">
+          <li :for={path <- @confirm_restore.paths}>{path}</li>
+        </ul>
         <:actions>
           <button id="restore-cancel" type="button" class="hl-btn" phx-click="cancel_restore">
             Keep it
@@ -487,26 +496,6 @@ defmodule HomelabWeb.BackupsLive do
         </:actions>
       </.dialog>
     </Layouts.app>
-    """
-  end
-
-  # Why a run failed, as `Backups.execute_backup/1` stored it: the condition, the next
-  # action when there is one, and the original term behind Details.
-  attr :id, :string, required: true
-  attr :message, :string, default: nil
-
-  defp failure_detail(assigns) do
-    assigns = assign(assigns, :failure, Failure.from_message(assigns.message))
-
-    ~H"""
-    <div id={@id} class="mt-1 max-w-md space-y-1 text-xs leading-4">
-      <p class="hl-ink-error">{@failure.summary}</p>
-      <p :if={@failure.fix} class="hl-subtle">{@failure.fix}</p>
-      <details :if={@failure.detail != ""}>
-        <summary class="hl-subtle cursor-pointer">Details</summary>
-        <code class="hl-mono break-all whitespace-pre-wrap">{@failure.detail}</code>
-      </details>
-    </div>
     """
   end
 

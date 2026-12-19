@@ -19,7 +19,7 @@
 | Catalog enrichers | `lib/homelab/catalog/enrichers/` |
 | Orchestrators | `lib/homelab/orchestrators/` |
 | DNS / registrars | `lib/homelab/dns/`, `lib/homelab/registrars/` |
-| Backups | `lib/homelab/backups/`, `lib/homelab/backup_providers/` |
+| Backups | `lib/homelab/backups.ex`, `lib/homelab/backups/`, `lib/homelab/services/backup_scheduler.ex` |
 | Storage (ZFS) | `lib/homelab/storage/` |
 | Settings / encryption | `lib/homelab/settings.ex` |
 | Secrets facade | `lib/homelab/storage/secrets.ex` |

@@ -10,6 +10,7 @@ defmodule Homelab.Deployments.ReleaseRunnerTest do
   # or :error on the way to the state being asserted. The assertions are the record.
   @moduletag :capture_log
 
+  alias Homelab.Backups.Hold
   alias Homelab.Deployments.{Releases, ReleaseRunner}
 
   # A controllable handler that reports each run/compensate to the test process
@@ -98,6 +99,34 @@ defmodule Homelab.Deployments.ReleaseRunnerTest do
        ) do
     {:ok, release} = Releases.plan_release(deployment, Enum.map(types, &%{type: &1}))
     release
+  end
+
+  describe "while a backup has the app" do
+    test "the release waits, and runs once the app is back" do
+      deployment = insert(:deployment)
+      {:ok, hold} = Hold.acquire(deployment, :backup)
+      release = plan(deployment)
+
+      assert {:snooze, _seconds} = ReleaseRunner.run(release.id, owner: "t1")
+      refute_received {:run, _position, _type}
+
+      {:ok, []} = Hold.release(hold)
+      assert :ok = ReleaseRunner.run(release.id, owner: "t1")
+      assert_received {:run, 1, :network}
+    end
+
+    test "so does a release of another app that deploys this one as one of its steps" do
+      child = insert(:deployment)
+      {:ok, _hold} = Hold.acquire(child, :backup)
+
+      {:ok, release} =
+        Releases.plan_release(insert(:deployment), [
+          %{type: :app_container, resource_handle: %{"deployment_id" => to_string(child.id)}}
+        ])
+
+      assert {:snooze, _seconds} = ReleaseRunner.run(release.id, owner: "t1")
+      refute_received {:run, _position, _type}
+    end
   end
 
   describe "happy path" do

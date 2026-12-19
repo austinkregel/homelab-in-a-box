@@ -56,4 +56,11 @@ defmodule Homelab.Docker.PlainEngineClient do
   @impl true
   def upload_archive(container, path, tar),
     do: UnavailableClient.upload_archive(container, path, tar)
+
+  @impl true
+  def get_stream(path, acc, fun, opts \\ []),
+    do: UnavailableClient.get_stream(path, acc, fun, opts)
+
+  @impl true
+  def put_stream(path, chunks, opts \\ []), do: UnavailableClient.put_stream(path, chunks, opts)
 end

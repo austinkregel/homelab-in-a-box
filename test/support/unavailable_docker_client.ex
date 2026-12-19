@@ -40,4 +40,10 @@ defmodule Homelab.Docker.UnavailableClient do
 
   @impl true
   def upload_archive(_container, _path, _tar), do: @err
+
+  @impl true
+  def get_stream(_path, _acc, _fun, _opts \\ []), do: @err
+
+  @impl true
+  def put_stream(_path, _chunks, _opts \\ []), do: @err
 end

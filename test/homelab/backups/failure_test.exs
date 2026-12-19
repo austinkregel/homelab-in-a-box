@@ -28,18 +28,77 @@ defmodule Homelab.Backups.FailureTest do
     end
 
     test "keeps the original term as detail" do
-      described = Failure.describe({:source_missing, "/srv/data/plex"})
+      described = Failure.describe({:volume_missing, "plex-config"})
 
-      assert described.summary =~ "/srv/data/plex"
-      assert described.detail =~ ":source_missing"
+      assert described.summary =~ "plex-config"
+      assert described.detail =~ ":volume_missing"
     end
 
-    test "surfaces tar's own message as the next thing to look at" do
+    test "surfaces the last thing a helper printed as the next thing to look at" do
       described =
-        Failure.describe({:tar_failed, 2, "tar: /srv/x: Cannot open: Permission denied\nmore"})
+        Failure.describe({:helper_failed, 1, "+ mv a b\nmv: can't rename 'a': I/O error\n"})
 
-      assert described.summary =~ "tar exited 2"
-      assert described.fix == "tar: /srv/x: Cannot open: Permission denied"
+      assert described.summary =~ "app's files failed"
+      assert described.fix == "mv: can't rename 'a': I/O error"
+    end
+
+    # Every reason a backup or a restore of an app's files can end with.
+    test "says something of its own for each reason, naming what it is about" do
+      unexplained = Failure.describe({:something_new, 1}).summary
+
+      for {reason, named} <- [
+            {:no_mounts, []},
+            {{:nothing_to_back_up, ["/media", "/tmp"]}, ["/media, /tmp"]},
+            {{:mounts_unreadable, :odd}, []},
+            {{:unsupported_mount, "/x", "npipe"}, ["/x", "npipe"]},
+            {{:mount_holds_docker, "/host", "/"}, ["/host is / on the host"]},
+            {{:mount_inside_volume, "vol", "sub"}, ["vol", "sub"]},
+            {{:file_mounted_inside, "/config", "/srv/a/file"}, ["/config", "/srv/a/file"]},
+            {{:unknown_filesystem, "/m", "/mnt/m", "fuse.mergerfs"}, ["/mnt/m", "fuse.mergerfs"]},
+            {{:share_not_mounted, "/m", "/mnt/m"}, ["/m", "/mnt/m"]},
+            {{:files_missed, "/data", 10, 9}, ["/data had 10", "9 were read"]},
+            {:tar_incomplete, []},
+            {:tar_malformed, []},
+            {{:busy, :release}, ["deploy"]},
+            {{:busy, :backup}, ["backup"]},
+            {{:cannot_pause, {:on_another_node, ["n2"]}}, ["another node"]},
+            {{:cannot_pause, :node_unknown}, ["which node"]},
+            {{:cannot_pause, {:cannot_pause_service_mode, "Global"}}, ["Global"]},
+            {{:cannot_pause, :odd}, []},
+            {{:not_paused, "abc", :odd}, []},
+            {{:image_pull_failed, :odd}, ["alpine"]},
+            {{:create_failed, :odd}, []},
+            {{:written_elsewhere, "S3"}, ["S3"]},
+            {:no_mounts_recorded, []},
+            {:restore_in_flight, []},
+            {{:restore_mount_missing, "/data"}, ["/data"]},
+            {{:restore_mount_skipped, "/data", :network}, ["/data"]},
+            {{:restore_kind_changed, "/a", "file", "dir"}, ["/a is a file", "a folder"]},
+            {{:restore_in_use, ["sonarr", "radarr"]}, ["sonarr, radarr"]},
+            {{:restore_files_missed, "/data", 5, 4}, ["/data has 5", "4 were"]},
+            {{:restore_not_undone, :a, :b}, ["stays"]}
+          ] do
+        %{summary: summary, fix: fix} = Failure.describe(reason)
+        refute summary == unexplained, "nothing is said about #{inspect(reason)}"
+        for name <- named, do: assert("#{summary} #{fix}" =~ name)
+      end
+    end
+
+    test "says Docker is unreachable wherever in a run that happened" do
+      down = {:connection_error, :econnrefused}
+
+      for reason <- [
+            down,
+            {:mounts_unreadable, down},
+            {:cannot_pause, down},
+            {:image_inspect_failed, down},
+            {:create_failed, down},
+            {:start_failed, down},
+            {:wait_failed, down},
+            {:logs_failed, down}
+          ] do
+        assert Failure.describe(reason).summary == "HIAB could not reach Docker."
+      end
     end
 
     test "distinguishes the integrity failures from each other" do
@@ -69,19 +128,19 @@ defmodule Homelab.Backups.FailureTest do
     test "an unrecognised term still produces something sayable" do
       described = Failure.describe({:something_new, %{a: 1}})
 
-      assert described.summary == "The backup failed."
+      assert described.summary == "It stopped on an error HIAB has no explanation for."
       assert described.detail =~ ":something_new"
     end
   end
 
   describe "to_message/1 and from_message/1" do
     test "round-trips summary, fix and detail" do
-      message = Failure.to_message({:source_missing, "/srv/data"})
+      message = Failure.to_message({:volume_missing, "plex-config"})
       parsed = Failure.from_message(message)
 
-      assert parsed.summary =~ "/srv/data"
-      assert parsed.fix =~ "managed root"
-      assert parsed.detail =~ ":source_missing"
+      assert parsed.summary =~ "plex-config"
+      assert parsed.fix =~ "Deploy the app"
+      assert parsed.detail =~ ":volume_missing"
     end
 
     test "round-trips a failure that has no fix" do

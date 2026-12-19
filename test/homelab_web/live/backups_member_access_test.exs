@@ -86,15 +86,19 @@ defmodule HomelabWeb.BackupsMemberAccessTest do
       assert has_element?(view, "#flash-error", @refused)
     end
 
-    test "is refused a restore sent to the server, and none runs", %{conn: conn, backup: backup} do
-      {:ok, view, _html} = live(conn, ~p"/backups")
+    test "is refused a restore sent to the server, and none is queued", %{
+      conn: conn,
+      deployment: deployment
+    } do
+      BackupTarget.seed_service!("nextcloud", %{"a" => "b"})
+      {:ok, backup} = Backups.execute_backup(insert(:backup_job, deployment: deployment))
+      assert Backups.check_restorable(backup) == :ok
 
+      {:ok, view, _html} = live(conn, ~p"/backups")
       render_hook(view, "restore", %{"backup_id" => to_string(backup.id)})
 
-      # The factory's run has no archive manifest, so a restore that ran would report
-      # `no_archive_manifest`; a refused one never reaches it.
-      refute has_element?(view, "#flash-error", "no_archive_manifest")
       assert has_element?(view, "#flash-error", @refused)
+      assert Backups.list_pending_restores() == []
     end
 
     test "is refused the restore dialog", %{conn: conn, backup: backup} do

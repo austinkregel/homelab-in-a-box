@@ -14,6 +14,7 @@ defmodule Homelab.Services.DockerEventListener do
   use GenServer
   require Logger
 
+  alias Homelab.Backups.Hold
   alias Homelab.Docker.Client, as: DockerClient
   alias Homelab.Deployments
   alias Homelab.Services.ActivityLog
@@ -160,16 +161,29 @@ defmodule Homelab.Services.DockerEventListener do
 
     if deployment_id_str do
       case Integer.parse(deployment_id_str) do
-        {deployment_id, _} ->
-          process_container_event(action, deployment_id, container_id, attrs)
-
-        :error ->
-          :ok
+        {deployment_id, _} -> handle_unheld(event, action, deployment_id, container_id, attrs)
+        :error -> :ok
       end
     end
   end
 
   defp handle_docker_event(_event), do: :ok
+
+  # A backup stops the container on purpose and starts it again. The reconciler, asked to
+  # look once the backup is done, says how that went.
+  defp handle_unheld(event, action, deployment_id, container_id, attrs) do
+    if Hold.covers?(deployment_id, event_time(event)),
+      do: :ok,
+      else: process_container_event(action, deployment_id, container_id, attrs)
+  end
+
+  defp event_time(%{"timeNano" => nanoseconds}) when is_integer(nanoseconds),
+    do: nanoseconds |> div(1000) |> DateTime.from_unix!(:microsecond)
+
+  defp event_time(%{"time" => seconds}) when is_integer(seconds),
+    do: DateTime.from_unix!(seconds * 1_000_000, :microsecond)
+
+  defp event_time(_event), do: DateTime.utc_now()
 
   defp process_container_event(action, deployment_id, container_id, attrs) do
     case Deployments.get_deployment(deployment_id) do

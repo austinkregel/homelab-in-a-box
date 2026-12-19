@@ -1,6 +1,8 @@
 defmodule HomelabWeb.Api.V1.FallbackController do
   use HomelabWeb, :controller
 
+  alias Homelab.Backups.Failure
+
   def call(conn, {:error, :not_found}) do
     conn
     |> put_status(:not_found)
@@ -30,6 +32,30 @@ defmodule HomelabWeb.Api.V1.FallbackController do
     |> put_status(:bad_gateway)
     |> put_view(json: HomelabWeb.Api.V1.ErrorJSON)
     |> render(:error, status: 502, message: "Container removal failed: #{inspect(reason)}")
+  end
+
+  def call(conn, {:error, :held_for_backup}) do
+    conn
+    |> put_status(:conflict)
+    |> put_view(json: HomelabWeb.Api.V1.ErrorJSON)
+    |> render(:error,
+      status: 409,
+      message: "A backup or restore of this deployment is running; try again when it is done"
+    )
+  end
+
+  def call(conn, {:error, :restore_in_flight = reason}) do
+    conn
+    |> put_status(:conflict)
+    |> put_view(json: HomelabWeb.Api.V1.ErrorJSON)
+    |> render(:error, status: 409, message: Failure.describe(reason).summary)
+  end
+
+  def call(conn, {:error, reason}) when reason in [:no_archive_manifest, :no_mounts_recorded] do
+    conn
+    |> put_status(:unprocessable_entity)
+    |> put_view(json: HomelabWeb.Api.V1.ErrorJSON)
+    |> render(:error, status: 422, message: Failure.describe(reason).summary)
   end
 
   def call(conn, {:error, reason}) do

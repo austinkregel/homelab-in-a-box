@@ -70,8 +70,8 @@ defmodule Homelab.Deployments.PermanentHome do
 
   Raises when it is unconfigured on a containerized install rather than falling
   back to a container-local path — see `@unconfigured_message`. Everything that
-  WRITES adopted bytes (`backing_dir/2`, `service_dir/1`, the backup restore
-  target) goes through here, so the refusal lands before the first byte moves.
+  WRITES adopted bytes (`backing_dir/2`, `service_dir/1`) goes through here, so the
+  refusal lands before the first byte moves.
   """
   def managed_root do
     case fetch_managed_root() do
@@ -91,9 +91,6 @@ defmodule Homelab.Deployments.PermanentHome do
   @doc """
   The host directory holding ALL of a service's managed mounts — the parent of every
   `backing_dir/2` for it.
-
-  This is what a whole-deployment backup covers. `Backups.execute_backup/1` used to
-  hardcode `/data/tenants/<tenant>/<app>`, which nothing creates.
   """
   def service_dir(service), do: Path.join(managed_root(), slug(service))
 

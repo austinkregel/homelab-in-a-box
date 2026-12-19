@@ -59,6 +59,18 @@ defmodule Homelab.Docker.Client do
   def upload_archive(container, path, tar), do: impl().upload_archive(container, path, tar)
 
   @doc """
+  Folds `fun` over the body of a GET response as it arrives.
+  See `Homelab.Behaviours.DockerClient.get_stream/4`.
+  """
+  def get_stream(path, acc, fun, opts \\ []), do: impl().get_stream(path, acc, fun, opts)
+
+  @doc """
+  PUTs a tar that is produced as it is sent.
+  See `Homelab.Behaviours.DockerClient.put_stream/3`.
+  """
+  def put_stream(path, chunks, opts \\ []), do: impl().put_stream(path, chunks, opts)
+
+  @doc """
   Opens a long-lived streaming GET connection to `/events`. See
   `Homelab.Docker.ReqClient.stream_events/2`.
   """

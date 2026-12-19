@@ -4,8 +4,9 @@ defmodule Homelab.Services.DockerEventListenerTest do
   import Mox
   import Homelab.Factory
 
-  alias Homelab.Services.DockerEventListener
+  alias Homelab.Backups.Hold
   alias Homelab.Deployments
+  alias Homelab.Services.DockerEventListener
 
   @moduletag :capture_log
 
@@ -134,6 +135,41 @@ defmodule Homelab.Services.DockerEventListenerTest do
   defp reload_status(id) do
     {:ok, d} = Deployments.get_deployment(id)
     d.status
+  end
+
+  describe "an app stopped for a backup" do
+    defp at(event, %DateTime{} = time),
+      do: Map.put(event, "timeNano", DateTime.to_unix(time, :nanosecond))
+
+    test "is not marked down by its container stopping, even when told of it afterwards" do
+      deployment = insert_deployment(:running)
+      stub(Homelab.Mocks.Orchestrator, :pause_record, fn _ -> {:error, :not_found} end)
+      pid = start_connected_listener()
+
+      {:ok, hold} = Hold.acquire(deployment, :backup)
+      stopped = DateTime.utc_now()
+
+      push_events(pid, [
+        at(container_event("die", deployment.id, %{"exitCode" => "137"}), stopped)
+      ])
+
+      assert reload_status(deployment.id) == :running
+
+      {:ok, []} = Hold.release(hold)
+
+      push_events(pid, [
+        at(container_event("die", deployment.id, %{"exitCode" => "137"}), stopped)
+      ])
+
+      assert reload_status(deployment.id) == :running
+
+      # One that came after the backup is the app's own.
+      push_events(pid, [
+        at(container_event("die", deployment.id, %{"exitCode" => "137"}), DateTime.utc_now())
+      ])
+
+      assert reload_status(deployment.id) == :failed
+    end
   end
 
   describe "topic/0" do

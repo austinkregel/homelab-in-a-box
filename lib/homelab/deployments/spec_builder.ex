@@ -638,6 +638,14 @@ defmodule Homelab.Deployments.SpecBuilder do
     }
   end
 
+  @doc """
+  The mounts `build/1` gives this deployment's container, each with the volume or folder
+  it resolves to. Read from the struct (with `app_template` and `tenant` loaded), so a
+  deployment whose full spec cannot be built still has an answer.
+  """
+  def volumes(%Deployment{app_template: template, tenant: tenant} = deployment),
+    do: build_volumes(template, tenant, Access.effective_volumes(deployment))
+
   defp build_volumes(template, tenant, volumes) do
     volumes
     |> List.wrap()

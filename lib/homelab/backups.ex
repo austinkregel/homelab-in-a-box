@@ -8,14 +8,19 @@ defmodule Homelab.Backups do
   alias Homelab.Backups.Archive
   alias Homelab.Backups.BackupJob
   alias Homelab.Backups.BackupSchedule
+  alias Homelab.Backups.Contents
   alias Homelab.Backups.Failure
+  alias Homelab.Backups.Hold
+  alias Homelab.Backups.Restore
+  alias Homelab.Backups.RestoreRun
   alias Homelab.Backups.Retention
   alias Homelab.Backups.TargetConfig
   alias Homelab.Deployments.Deployment
-  alias Homelab.Deployments.PermanentHome
   alias Homelab.Notifications
   alias Homelab.Repo
   alias Homelab.Services.ActivityLog
+
+  require Logger
 
   @doc """
   Every deployment paired with the state of its protection.
@@ -122,7 +127,7 @@ defmodule Homelab.Backups do
 
   def list_backup_jobs do
     BackupJob
-    |> preload(deployment: [:tenant, :app_template])
+    |> preload([:restores, deployment: [:tenant, :app_template]])
     |> order_by(desc: :scheduled_at)
     |> Repo.all()
   end
@@ -139,7 +144,7 @@ defmodule Homelab.Backups do
     BackupJob
     |> join(:inner, [b], d in assoc(b, :deployment))
     |> where([_b, d], d.tenant_id == ^tenant_id)
-    |> preload(deployment: [:tenant, :app_template])
+    |> preload([:restores, deployment: [:tenant, :app_template]])
     |> order_by([b], desc: b.scheduled_at)
     |> Repo.all()
   end
@@ -155,7 +160,7 @@ defmodule Homelab.Backups do
     BackupJob
     |> join(:inner, [b], d in assoc(b, :deployment))
     |> where([b, d], b.id == ^id and d.tenant_id == ^tenant_id)
-    |> preload(deployment: [:tenant, :app_template])
+    |> preload([:restores, deployment: [:tenant, :app_template]])
     |> Repo.one()
     |> case do
       nil -> {:error, :not_found}
@@ -166,6 +171,7 @@ defmodule Homelab.Backups do
   def list_backup_jobs_for_deployment(deployment_id) do
     BackupJob
     |> where(deployment_id: ^deployment_id)
+    |> preload(:restores)
     |> order_by(desc: :scheduled_at)
     |> Repo.all()
   end
@@ -385,7 +391,57 @@ defmodule Homelab.Backups do
   `Homelab.Services.BackupScheduler` calls it as it starts, before it dispatches any.
   """
   def fail_interrupted_runs do
+    _restores = fail_running_restores(RestoreRun, :interrupted_by_restart)
     fail_running(BackupJob, :interrupted_by_restart)
+  end
+
+  @doc "`fail_abandoned_run/2` for a restore."
+  def fail_abandoned_restore(restore_id, reason) do
+    case fail_running_restores(
+           from(r in RestoreRun, where: r.id == ^restore_id),
+           {:runner_exited, reason}
+         ) do
+      [restore] -> {:ok, restore}
+      [] -> {:error, :not_running}
+    end
+  end
+
+  defp fail_running_restores(query, reason) do
+    now = DateTime.utc_now() |> DateTime.truncate(:second)
+
+    {_count, failed} =
+      query
+      |> where([r], r.status == :running)
+      |> select([r], r)
+      |> Repo.update_all(
+        set: [
+          status: :failed,
+          completed_at: now,
+          error_message: Failure.to_message(reason),
+          updated_at: naive_now()
+        ]
+      )
+
+    for restore <- Repo.preload(failed, backup_job: [deployment: [:app_template]]) do
+      :ok = announce_job_change(restore.backup_job.deployment_id)
+      announce_restore_failure_in_task(restore.backup_job.deployment, reason)
+      restore
+    end
+  end
+
+  defp announce_restore_failure_in_task(deployment, reason) do
+    {:ok, _pid} =
+      Task.Supervisor.start_child(Homelab.Backups.RunSupervisor, fn ->
+        %{summary: summary} = Failure.describe(reason)
+        label = deployment_label(deployment)
+
+        ActivityLog.error("backups", "Restoring #{label} failed: #{summary}", %{
+          deployment_id: deployment.id,
+          reason: inspect(reason)
+        })
+
+        notify_admins(deployment, "Restore failed: #{label}", summary)
+      end)
   end
 
   defp fail_running(query, reason) do
@@ -539,23 +595,30 @@ defmodule Homelab.Backups do
   end
 
   @doc """
-  Archives a deployment's managed data to the configured destination.
+  Backs up everything a deployment keeps on this host: the files in its volumes and host
+  folders, as `Homelab.Backups.Contents` finds them.
 
-  The whole volume goes into one encrypted archive (`Homelab.Backups.Archive`), written
-  to whichever destination the operator chose (`Homelab.Backups.TargetConfig`). The
-  archive's manifest is stored on the row, because a restore needs the plaintext
-  digest, the wrapped data key and the frame layout — none of which a snapshot id
-  carries.
+  The app is stopped while it is read, and started again however the run ends
+  (`Homelab.Backups.Hold`). Everything goes into one encrypted archive
+  (`Homelab.Backups.Archive`), written to whichever destination the operator chose
+  (`Homelab.Backups.TargetConfig`). The archive's manifest is stored on the row, because a
+  restore needs the plaintext digest, the wrapped data key, the frame layout and the list
+  of mounts — none of which a snapshot id carries.
 
-  `size_bytes` is the volume's real size now that the writer measures it, so the Size
-  column distinguishes a small backup from an empty one.
+  `size_bytes` is the real size of what was read, so the Size column distinguishes a
+  small backup from an empty one.
 
   Returns `{:error, :not_pending}` without running anything when the job is no longer
-  `:pending`, because another run already started it (see `start_backup/1`).
+  `:pending`, because another run already started it (see `start_backup/1`), and
+  `{:waiting, job}` with the job `:pending` again when a deploy or another backup has the
+  app.
   """
   def execute_backup(%BackupJob{} = job) do
     with {:ok, running_job} <- start_backup(job), do: run_backup(running_job)
   end
+
+  # How long a run waits for a deploy or another backup of the app to end.
+  @wait_seconds 60 * 60
 
   @doc """
   The archiving half of `execute_backup/1`, for a job that `start_backup/1` has just
@@ -564,7 +627,7 @@ defmodule Homelab.Backups do
   def run_backup(%BackupJob{status: :running} = running_job) do
     deployment = Repo.preload(running_job, deployment: [:tenant, :app_template]).deployment
 
-    case attempt_backup(deployment) do
+    case attempt_backup(deployment, archive_key(running_job, deployment)) do
       # The outcome is recorded before it is announced, so a notification is only
       # ever raised about a row that has already settled — and an announcement that
       # fails cannot cost the result.
@@ -577,11 +640,33 @@ defmodule Homelab.Backups do
 
         result
 
+      {:error, {:busy, _by} = reason} ->
+        if waited_out?(running_job.scheduled_at),
+          do: record_failure(running_job, deployment, reason),
+          else: wait_again(running_job)
+
       {:error, reason} ->
-        result = fail_backup(running_job, Failure.to_message(reason))
-        announce_failure(deployment, reason)
-        result
+        record_failure(running_job, deployment, reason)
     end
+  end
+
+  defp record_failure(job, deployment, reason) do
+    result = fail_backup(job, Failure.to_message(reason))
+    announce_failure(deployment, reason)
+    result
+  end
+
+  defp waited_out?(%DateTime{} = since),
+    do: DateTime.diff(DateTime.utc_now(), since, :second) >= @wait_seconds
+
+  defp wait_again(job) do
+    {:ok, job} =
+      job
+      |> Ecto.Changeset.change(status: :pending, started_at: nil)
+      |> Repo.update()
+      |> announce_change()
+
+    {:waiting, job}
   end
 
   # A backup that fails on a schedule has nobody watching a flash message, and until
@@ -646,18 +731,16 @@ defmodule Homelab.Backups do
     :ok
   end
 
-  # `managed_root/0` and the local target both raise when unconfigured rather than
-  # guessing a path, so a raise here is an ordinary outcome and has to become a failed
-  # job. A raise that escaped left `status: :running` with a blank error forever.
+  # The local target raises when unconfigured rather than guessing a path, so a raise here
+  # is an ordinary outcome and has to become a failed job. A raise that escaped left
+  # `status: :running` with a blank error forever.
   #
   # Reasons travel as terms rather than strings so `Failure` can recognise them; an
   # `inspect` at this boundary would leave it matching on prose.
-  defp attempt_backup(deployment) do
+  defp attempt_backup(deployment, key) do
     with {:ok, target, config} <- TargetConfig.resolve(),
-         source_path = backup_source_path(deployment),
-         key = archive_key(deployment),
-         opts = [compression: TargetConfig.compression()],
-         {:ok, manifest} <- Archive.create(source_path, target, config, key, opts) do
+         {:ok, manifest} <-
+           held(deployment, :backup, &archive(&1, deployment, target, config, key)) do
       {:ok, manifest, target.kind()}
     end
   rescue
@@ -666,14 +749,135 @@ defmodule Homelab.Backups do
     :exit, reason -> {:error, {:exited, reason}}
   end
 
+  # What can fail without the app having to be down is done before it is stopped.
+  defp archive(hold, deployment, target, config, key) do
+    track = &Hold.track_helper(hold, &1)
+
+    with :ok <- Hold.check_pausable(hold),
+         {:ok, plan} <- Contents.plan(deployment, track),
+         {:ok, _hold} <- Hold.pause(hold),
+         {:ok, %{source: source, entries: entries}} <- Contents.open(plan, track),
+         {:ok, manifest} <-
+           Archive.create(source, target, config, key, compression: TargetConfig.compression()) do
+      {:ok, manifest |> Map.new(&stringify/1) |> Map.merge(Contents.to_manifest(plan, entries))}
+    end
+  end
+
+  # Runs `fun` with the app held, and gives the app back whatever `fun` does. When that
+  # fails the hold stands and `recover_holds/1` tries again: the run's own outcome is not
+  # changed by it, and the operator is told.
+  defp held(deployment, kind, fun) do
+    with {:ok, hold} <- Hold.acquire(deployment, kind) do
+      try do
+        fun.(hold)
+      after
+        give_back(hold, deployment)
+      end
+    end
+  end
+
+  defp give_back(hold, deployment) do
+    case recover_hold(hold) do
+      {:ok, failed} -> announce_not_started(failed)
+      {:error, reason} -> announce_still_held(deployment, reason)
+    end
+  end
+
+  defp announce_not_started(failed),
+    do: Enum.each(failed, fn {app, reason} -> announce_not_started(app, reason) end)
+
+  defp announce_not_started(app, reason) do
+    label = deployment_label(app)
+
+    ActivityLog.error("backups", "#{label} did not start again after a backup or restore", %{
+      deployment_id: app.id,
+      reason: inspect(reason)
+    })
+
+    notify_admins(
+      app,
+      "#{label} did not start again",
+      "It was stopped for a backup or restore, and Docker could not start it: #{inspect(reason)}"
+    )
+  end
+
+  defp announce_still_held(app, reason) do
+    label = deployment_label(app)
+
+    ActivityLog.error("backups", "#{label} is still stopped after a backup or restore", %{
+      deployment_id: app.id,
+      reason: inspect(reason)
+    })
+
+    notify_admins(
+      app,
+      "#{label} is still stopped",
+      "It was stopped for a backup or restore and could not be given back yet. " <>
+        "HIAB keeps trying. The last attempt failed: #{inspect(reason)}"
+    )
+  end
+
+  # Ends a hold: what a restore left half done is put back first, so that an app is never
+  # started on it.
+  defp recover_hold(%Hold{id: id}) do
+    hold = Repo.get!(Hold, id)
+
+    with :ok <- undo_restore(hold), do: Hold.release(hold)
+  end
+
+  defp undo_restore(%Hold{restore: nil}), do: :ok
+  defp undo_restore(%Hold{restore: restore} = hold), do: Restore.undo(hold, restore)
+
+  @doc """
+  The active holds whose run is gone: HIAB stopped while the run had the app, or the run
+  could not give the app back. `running_deployment_ids` are the apps whose runs are alive,
+  which only `Homelab.Services.BackupScheduler` knows.
+  """
+  def orphaned_holds(running_deployment_ids) do
+    Enum.reject(Hold.active(), fn hold ->
+      Enum.any?(running_deployment_ids, &(&1 in hold.deployment_ids))
+    end)
+  end
+
+  @doc "Ends `holds`, giving their apps back. Returns the ones that still stand."
+  def recover_holds(holds) do
+    Enum.filter(holds, fn hold ->
+      case recover_hold(hold) do
+        {:ok, failed} ->
+          announce_recovered(hold)
+          announce_not_started(failed)
+          false
+
+        {:error, reason} ->
+          Logger.error("[backups] hold #{hold.id} still stands: #{inspect(reason)}")
+          true
+      end
+    end)
+  end
+
+  # The apps are gone when they were deleted with their space while the hold stood.
+  defp announce_recovered(%Hold{kind: kind, deployment_ids: ids}) do
+    for {_id, deployment} <- Homelab.Deployments.by_ids(Enum.take(ids, 1)) do
+      ActivityLog.warn(
+        "backups",
+        "#{deployment_label(deployment)} was still stopped by a #{kind} that did not " <>
+          "finish, and has been given back",
+        %{deployment_id: deployment.id}
+      )
+    end
+  end
+
   # One archive per run, under the service it belongs to, named so that listing the
-  # destination is chronological without consulting the database.
-  defp archive_key(deployment) do
+  # destination is chronological without consulting the database. The job's id keeps two apps
+  # deployed from one template, backed up in the same second, out of each other's archive.
+  defp archive_key(job, deployment) do
     stamp =
       DateTime.utc_now() |> DateTime.truncate(:second) |> Calendar.strftime("%Y%m%dT%H%M%SZ")
 
-    Path.join(deployment.app_template.slug, stamp)
+    Path.join(deployment.app_template.slug, "#{stamp}-#{job.id}")
   end
+
+  defp stringify({key, value}), do: {to_string(key), value}
 
   defp record_archive(job, manifest, target_kind) do
     job
@@ -683,15 +887,6 @@ defmodule Homelab.Backups do
     |> announce_change()
   end
 
-  # Where this deployment's managed data actually is.
-  #
-  # Was `/data/tenants/<tenant>/<app>` — a directory nothing in this codebase creates.
-  # `PermanentHome.backing_dir/2` is per-MOUNT, so a whole-deployment backup takes the
-  # service directory that contains every mount's backing dir.
-  defp backup_source_path(deployment) do
-    PermanentHome.service_dir(deployment.app_template.slug)
-  end
-
   def delete_backup_job(%BackupJob{} = job) do
     job
     |> Repo.delete()
@@ -699,25 +894,172 @@ defmodule Homelab.Backups do
   end
 
   @doc """
-  Restores an archive over the deployment's managed data.
+  Asks for a backup to be put back. `Homelab.Services.BackupScheduler` runs it.
 
-  `Archive.extract/5` assembles the tree beside the destination and moves it in only
-  once the plaintext digest matches, so a corrupt or tampered archive leaves the live
-  directory untouched rather than half-overwritten.
+  Refused without asking for anything when the backup has no archive to restore, or
+  lists no mounts because it was made before backups held an app's own volumes and
+  folders, and when a restore of the same app is already waiting or running.
   """
-  def restore_backup(backup_id) when is_binary(backup_id) do
-    case Integer.parse(backup_id) do
-      {id, ""} -> restore_backup(id)
-      _ -> {:error, {:invalid_backup_id, backup_id}}
+  def request_restore(backup_id) do
+    with {:ok, job} <- get_backup_job(backup_id),
+         :ok <- check_restorable(job) do
+      %RestoreRun{backup_job_id: job.id}
+      |> Repo.insert()
+      |> announce_restore(job.deployment_id)
     end
   end
 
-  def restore_backup(backup_id) when is_integer(backup_id) do
-    with {:ok, job} <- get_backup_job(backup_id),
-         {:ok, manifest} <- archive_manifest(job),
-         {:ok, target} <- TargetConfig.module_for(job.target_kind),
-         {:ok, ^target, config} <- TargetConfig.resolve() do
-      Archive.extract(manifest, target, config, restore_target(job))
+  @doc "Whether `request_restore/1` would take this backup now."
+  def check_restorable(%BackupJob{} = job) do
+    with {:ok, manifest} <- archive_manifest(job),
+         :ok <- lists_mounts(manifest),
+         do: no_restore_in_flight(job.deployment_id)
+  end
+
+  @doc "Whether a restore of this backup is waiting or running."
+  def being_restored?(%BackupJob{id: id}),
+    do: RestoreRun.in_flight_backup_ids() |> where([r], r.backup_job_id == ^id) |> Repo.exists?()
+
+  defp lists_mounts(%{"mounts" => [_ | _]}), do: :ok
+  defp lists_mounts(_manifest), do: {:error, :no_mounts_recorded}
+
+  defp no_restore_in_flight(deployment_id) do
+    in_flight? =
+      RestoreRun
+      |> join(:inner, [r], b in assoc(r, :backup_job))
+      |> where([r, b], b.deployment_id == ^deployment_id and r.status in [:pending, :running])
+      |> Repo.exists?()
+
+    if in_flight?, do: {:error, :restore_in_flight}, else: :ok
+  end
+
+  @doc "The paths in the app that restoring `job` replaces."
+  def restore_paths(%BackupJob{manifest: %{"mounts" => mounts}}),
+    do: Enum.map(mounts, & &1["path"])
+
+  def restore_paths(%BackupJob{}), do: []
+
+  def list_pending_restores do
+    RestoreRun
+    |> where(status: :pending)
+    |> order_by(:id)
+    |> preload(backup_job: [deployment: [:tenant, :app_template]])
+    |> Repo.all()
+  end
+
+  @doc "Moves a `:pending` restore to `:running` for one caller, as `start_backup/1` does."
+  def start_restore(%RestoreRun{id: id, backup_job: job}) do
+    now = DateTime.utc_now() |> DateTime.truncate(:second)
+
+    query = from(r in RestoreRun, where: r.id == ^id and r.status == :pending, select: r)
+
+    case Repo.update_all(query, set: [status: :running, started_at: now, updated_at: naive_now()]) do
+      {1, [running]} -> announce_restore({:ok, %{running | backup_job: job}}, job.deployment_id)
+      {0, []} -> {:error, :not_pending}
+    end
+  end
+
+  @doc """
+  Puts a backup back into the app, for a restore `start_restore/1` has just given the
+  caller. See `Homelab.Backups.Restore`.
+  """
+  def run_restore(%RestoreRun{status: :running, backup_job: job} = restore) do
+    case attempt_restore(job) do
+      :ok ->
+        result = end_restore(restore, :completed, nil)
+
+        ActivityLog.info(
+          "backups",
+          "#{deployment_label(job.deployment)} restored from a backup",
+          %{
+            deployment_id: job.deployment_id
+          }
+        )
+
+        result
+
+      {:error, {:busy, _by} = reason} ->
+        if waited_out?(DateTime.from_naive!(restore.inserted_at, "Etc/UTC")),
+          do: fail_restore(restore, reason),
+          else: wait_to_restore(restore)
+
+      {:error, reason} ->
+        fail_restore(restore, reason)
+    end
+  end
+
+  defp wait_to_restore(restore) do
+    {:ok, restore} =
+      restore
+      |> Ecto.Changeset.change(status: :pending, started_at: nil)
+      |> Repo.update()
+      |> announce_restore(restore.backup_job.deployment_id)
+
+    {:waiting, restore}
+  end
+
+  defp fail_restore(%RestoreRun{backup_job: %{deployment: deployment}} = restore, reason) do
+    result = end_restore(restore, :failed, Failure.to_message(reason))
+    %{summary: summary} = Failure.describe(reason)
+    label = deployment_label(deployment)
+
+    ActivityLog.error("backups", "Restoring #{label} failed: #{summary}", %{
+      deployment_id: deployment.id,
+      reason: inspect(reason)
+    })
+
+    notify_admins(deployment, "Restore failed: #{label}", summary)
+    result
+  end
+
+  defp end_restore(restore, status, error_message) do
+    restore
+    |> Ecto.Changeset.change(
+      status: status,
+      completed_at: DateTime.utc_now() |> DateTime.truncate(:second),
+      error_message: error_message
+    )
+    |> Repo.update()
+    |> announce_restore(restore.backup_job.deployment_id)
+  end
+
+  defp announce_restore({:ok, _restore} = result, deployment_id) do
+    :ok = announce_job_change(deployment_id)
+    result
+  end
+
+  defp announce_restore({:error, _changeset} = result, _deployment_id), do: result
+
+  defp attempt_restore(%BackupJob{deployment: deployment} = job) do
+    with {:ok, manifest} <- archive_manifest(job),
+         :ok <- lists_mounts(manifest),
+         {:ok, target, config} <- destination_of(job),
+         {:ok, read} <- Restore.reader(manifest, target, config) do
+      held(deployment, :restore, &replace(&1, deployment, manifest, read))
+    end
+  rescue
+    error -> {:error, error}
+  catch
+    :exit, reason -> {:error, {:exited, reason}}
+  end
+
+  defp replace(hold, deployment, manifest, read) do
+    with :ok <- Hold.check_pausable(hold),
+         {:ok, plan} <- Contents.plan(deployment, &Hold.track_helper(hold, &1)),
+         {:ok, pairs} <- Restore.match(manifest, plan),
+         {:ok, hold} <- Hold.pause(hold),
+         :ok <- Restore.check_not_in_use(pairs) do
+      Restore.replace(hold, pairs, read)
+    end
+  end
+
+  # An archive is read back from the kind of destination it was written to.
+  defp destination_of(%BackupJob{target_kind: kind}) do
+    with {:ok, target} <- TargetConfig.module_for(kind),
+         {:ok, configured, config} <- TargetConfig.resolve() do
+      if configured == target,
+        do: {:ok, target, config},
+        else: {:error, {:written_elsewhere, target.display_name()}}
     end
   end
 
@@ -730,9 +1072,8 @@ defmodule Homelab.Backups do
   """
   def verify_backup(%BackupJob{} = job) do
     with {:ok, manifest} <- archive_manifest(job),
-         {:ok, target} <- TargetConfig.module_for(job.target_kind),
-         {:ok, ^target, config} <- TargetConfig.resolve() do
-      Archive.extract(manifest, target, config, nil, verify_only: true)
+         {:ok, target, config} <- destination_of(job) do
+      Archive.verify(manifest, target, config)
     end
   end
 
@@ -742,18 +1083,4 @@ defmodule Homelab.Backups do
     do: {:ok, manifest}
 
   defp archive_manifest(%BackupJob{}), do: {:error, :no_archive_manifest}
-
-  @doc """
-  The directory `restore_backup/1` replaces with the archive's contents. Whatever is in
-  it when the restore runs is deleted once the restored tree is in place. Raises, as
-  `PermanentHome.managed_root/0` does, when no managed root is configured.
-
-  The deployment's own managed directory, not a hardcoded `/data/restore` scratch path
-  that no container ever mounts — restoring there succeeded and put the data nowhere
-  useful, while the UI flashed "restore completed successfully".
-  """
-  def restore_target(%BackupJob{deployment: %{app_template: %{slug: slug}}}),
-    do: PermanentHome.service_dir(slug)
-
-  def restore_target(%BackupJob{}), do: PermanentHome.managed_root()
 end

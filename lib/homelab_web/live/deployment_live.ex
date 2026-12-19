@@ -912,6 +912,14 @@ defmodule HomelabWeb.DeploymentLive do
            "Could not remove the container, so the deployment was kept. Retry delete once Docker is reachable."
          )}
 
+      {:error, :held_for_backup} ->
+        {:noreply,
+         put_flash(
+           socket,
+           :error,
+           "A backup or restore of this app is running. Delete it when that is done."
+         )}
+
       {:error, _reason} ->
         {:noreply, put_flash(socket, :error, "Failed to delete deployment.")}
     end

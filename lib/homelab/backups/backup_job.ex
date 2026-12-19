@@ -29,6 +29,7 @@ defmodule Homelab.Backups.BackupJob do
     field :prune_blocked, :string
 
     belongs_to :deployment, Homelab.Deployments.Deployment
+    has_many :restores, Homelab.Backups.RestoreRun, preload_order: [desc: :id]
 
     timestamps()
   end

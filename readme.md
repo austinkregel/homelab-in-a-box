@@ -311,7 +311,28 @@ Disks must be bind-mounted read-only to be charted; `df` inside a container only
 
 ### Backups
 
-Backups are Restic — encrypted, deduplicated, and able to target local disk, S3, SFTP, or anything else Restic speaks. Trigger one by hand, schedule it, or restore from the **Backups** page or a deployment's **Backups** tab. A scheduler dispatches due jobs in the background.
+A backup is one encrypted archive of everything an app keeps in its volumes and host folders, written to a local folder or an S3 bucket set under **Settings → Backups**. Back up by hand, on a daily schedule, or restore, from the **Backups** page or a deployment's **Backups** tab.
+
+The app is stopped while it is read, so a database is never copied mid-write, and started again after, along with anything that shares its network. An app that was already stopped stays stopped. The files are streamed through the Docker daemon, so none of an app's folders need mounting into HIAB, and no second copy of the data is made on the way.
+
+What is in it:
+
+| Mount | |
+|---|---|
+| Volumes and host folders on the host's own disks | Backed up, with owners, modes and links |
+| Network shares (CIFS, SMB3, NFS) | Left out, also when mounted inside a folder that is backed up |
+| `tmpfs`, sockets, devices | Left out |
+| A volume borrowed from another app | Left out: it is in that app's backup |
+| A filesystem HIAB does not recognise, such as FUSE | The backup fails and names it |
+| A folder that was a network share last time and is not now | The backup fails: the share is not mounted |
+
+Another app that writes to the same folder is not stopped. If files come or go while the folder is read, the backup fails and names it.
+
+A restore reads and checks the whole archive first. Then it stops the app, moves what is in each folder aside, writes the archive in its place, counts the files, and only then deletes what it moved. If anything fails on the way, or HIAB itself stops, the old files are put back. It refuses while another running container can write to one of the folders.
+
+On Swarm, an app is backed up only when its tasks run on the node HIAB talks to.
+
+Every archive is encrypted under the **recovery key** in Settings → Backups. Keep a copy somewhere else: without it no backup can be read. With a schedule on, the newest backup of each of the last 7 days and 4 weeks is kept, and backups made by hand are never deleted for you. A local folder as the destination has to be mounted into HIAB's container, or the backups go when the container does. HIAB's own database is not included; see [PRODUCTION.md](PRODUCTION.md#6-backups).
 
 ### Workbench
 
@@ -361,16 +382,16 @@ Everything is scoped under its space. Writes are admin-gated because `POST /spac
 
 | Section | Holds |
 |---|---|
-| **General** | Instance name, base domain |
+| **General** | Instance name, base domain, HTTPS enforcement, re-run setup |
 | **Authentication** | OIDC issuer, client ID and secret, auto-provisioning, allowed emails, machine scope |
-| **Infrastructure** | Orchestrator, gateway, adoption and managed roots, daemon facts |
+| **Infrastructure** | Orchestrator, gateway, adoption and managed roots, daemon facts, orphan sweep mode, recorded orphans |
 | **DNS & Domains** | Registrar, public DNS provider, internal DNS provider, credentials, wildcard domains, the ACME email, and the DNS-01 credential in effect for TLS |
 | **Registry** | The self-hosted registry and pull-through mirror |
 | **Registries** | Docker Hub, GHCR, and ECR credentials |
 | **Catalog** | Which catalog sources are enabled |
+| **Backups** | The destination, how many scheduled backups are kept, the recovery key |
 | **Import** | Adoption review and plan |
 | **Users** | Roles |
-| **Danger Zone** | Orphan sweep mode, recorded orphans, HTTPS enforcement, re-run setup |
 
 Credentials are encrypted at rest with `secret_key_base`.
 
@@ -553,7 +574,7 @@ Agent and contributor playbooks live in [docs/agent/](docs/agent/) and [AGENTS.m
 
 ## Built with
 
-Elixir · Phoenix 1.8 · LiveView · Ecto · Oban · TimescaleDB · Bandit · Tailwind CSS v4 · Req · Traefik · Restic · the Docker Engine API
+Elixir · Phoenix 1.8 · LiveView · Ecto · Oban · TimescaleDB · Bandit · Tailwind CSS v4 · Req · Traefik · the Docker Engine API
 
 ## License
 
