@@ -69,6 +69,41 @@ defmodule Homelab.Docker.NetworkTest do
     end
   end
 
+  # Two apps deployed into a new space at once both find its network missing, and the
+  # daemon refuses the second create.
+  describe "a network someone else created first" do
+    defp stub_refused_create(answer_after_create) do
+      stub(Homelab.Mocks.DockerClient, :get, fn
+        "/info", _opts ->
+          {:ok, %{"Swarm" => %{"LocalNodeState" => "inactive"}}}
+
+        "/networks/app_net", _opts ->
+          if Process.get(:create_refused),
+            do: answer_after_create,
+            else: {:error, {:not_found, %{}}}
+      end)
+
+      expect(Homelab.Mocks.DockerClient, :post, fn "/networks/create", _body, _opts ->
+        Process.put(:create_refused, true)
+        {:error, {:conflict, %{"message" => "network with name app_net already exists"}}}
+      end)
+    end
+
+    for fun <- [:ensure, :ensure_for_workload] do
+      test "#{fun}/1 uses it" do
+        stub_refused_create({:ok, %{"Name" => "app_net", "Driver" => "bridge"}})
+        assert apply(Network, unquote(fun), ["app_net"]) == :ok
+      end
+
+      test "#{fun}/1 fails when it is not there after all" do
+        stub_refused_create({:error, {:not_found, %{}}})
+
+        assert {:error, {:network_create_failed, {:conflict, _}}} =
+                 apply(Network, unquote(fun), ["app_net"])
+      end
+    end
+  end
+
   # Docker's built-in networks are neither creatable nor removable. `host` in particular
   # is named by every host-network workload, and its driver ("host") never matches the
   # bridge/overlay this daemon wants — which lands squarely in the driver-mismatch path.

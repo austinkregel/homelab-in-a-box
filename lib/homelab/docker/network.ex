@@ -155,12 +155,17 @@ defmodule Homelab.Docker.Network do
     end
   end
 
+  # Two apps deployed into a new space at once both find its network missing, and the
+  # daemon refuses the second create. A bridge is refused with a conflict, an overlay
+  # with a 500, so a refused create is settled by whether the network is there now.
   defp create(name) do
-    with {:ok, attrs} <- attrs() do
-      case Client.post("/networks/create", Map.put(attrs, "Name", name)) do
-        {:ok, _} -> :ok
-        {:error, reason} -> {:error, {:network_create_failed, reason}}
-      end
+    with {:ok, attrs} <- attrs(),
+         {:error, reason} <- Client.post("/networks/create", Map.put(attrs, "Name", name)),
+         :not_found <- inspect_network(name) do
+      {:error, {:network_create_failed, reason}}
+    else
+      {:ok, _created_or_found} -> :ok
+      {:error, reason} -> {:error, reason}
     end
   end
 
