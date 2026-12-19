@@ -91,6 +91,18 @@ defmodule HomelabWeb.AppShellTest do
     assert has_element?(view, "#notif-button > #notif-count", "1")
   end
 
+  # An ancestor that scrolls on one axis clips on the other, and the panel is wider than the
+  # sidebar it opens from.
+  test "the sidebar's links scroll and nothing in the sidebar clips the notification panel",
+       %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/catalog")
+
+    assert has_element?(view, "#app-sidebar > #sidebar-top.overflow-y-auto #sidebar-nav")
+    assert has_element?(view, "#app-sidebar #notif-dropdown")
+    refute has_element?(view, "#app-sidebar[class*='overflow'] #notif-dropdown")
+    refute has_element?(view, "#app-sidebar [class*='overflow'] #notif-dropdown")
+  end
+
   test "the page renders inside the column of the main area", %{conn: conn} do
     {:ok, view, _html} = live(conn, ~p"/catalog")
 
