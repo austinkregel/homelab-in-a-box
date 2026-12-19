@@ -3,9 +3,11 @@ defmodule Homelab.Networking.TlsProbeTest do
   The probe exists because Traefik's router API has no notAfter to read, and a router
   exists even while Traefik serves its self-signed default because ACME failed.
 
-  These tests hit the real internet, so they are tagged :integration and excluded by
-  default. They are the only thing that proves the parser against certificates we did
-  not construct ourselves.
+  This reads the certificate github.com serves, over the internet, so it is tagged
+  :integration and excluded by default. It is the only test of the parser against a
+  certificate issued by a public authority. The certificates a browser refuses
+  (self-signed, expired, wrong name) are served from loopback in
+  `Homelab.Networking.TlsProbeBadCertificateTest`.
   """
   use ExUnit.Case, async: true
 
@@ -22,25 +24,5 @@ defmodule Homelab.Networking.TlsProbeTest do
     assert cert.issuer != ""
     assert cert.days_remaining > 0
     assert "github.com" in cert.sans
-  end
-
-  # The headline case: Traefik serves this shape when ACME never issued for a custom
-  # domain, and today's code would still call it "active".
-  test "flags a self-signed certificate" do
-    assert {:ok, cert} = TlsProbe.inspect_domain("self-signed.badssl.com")
-    assert cert.status == :self_signed
-    assert cert.self_signed?
-  end
-
-  test "flags an expired certificate with a negative day count" do
-    assert {:ok, cert} = TlsProbe.inspect_domain("expired.badssl.com")
-    assert cert.status == :expired
-    assert cert.days_remaining < 0
-  end
-
-  test "flags a certificate served for a different name" do
-    assert {:ok, cert} = TlsProbe.inspect_domain("wrong.host.badssl.com")
-    assert cert.status == :name_mismatch
-    refute cert.covers_domain?
   end
 end

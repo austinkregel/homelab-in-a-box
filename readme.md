@@ -531,7 +531,7 @@ mix test              # or: mix test --failed
 mix precommit         # warnings-as-errors, unused deps, format, tests
 ```
 
-`mix test` leaves out the tests tagged `:integration`. Most of them drive a real Docker daemon: they create and remove containers, networks and Swarm services on it. Run them against a throwaway `docker:27-dind` made a Swarm manager, never against the host's `/var/run/docker.sock`. `DnsReadinessTest` and `TlsProbeTest` reach the internet (example.com, github.com, badssl.com).
+`mix test` leaves out the tests tagged `:integration`. Most of them drive a real Docker daemon: they create and remove containers, networks and Swarm services on it. Run them against a throwaway `docker:27-dind` made a Swarm manager, never against the host's `/var/run/docker.sock`. `DnsReadinessTest` and `TlsProbeTest` reach the internet (example.com, github.com).
 
 ```bash
 docker run -d --privileged --name hiab-test-dind -p 127.0.0.1:2375:2375 -e DOCKER_TLS_CERTDIR= docker:27-dind
