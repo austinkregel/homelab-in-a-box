@@ -1,6 +1,7 @@
 # HIAB alerts on its own error logs, evaluated against VictoriaLogs.
 #
-# HIAB exports warning-and-above logs when OTEL_EXPORTER_OTLP_LOGS_ENDPOINT is set.
+# HIAB exports warning-and-above logs to the observability stack it installed, or to
+# OTEL_EXPORTER_OTLP_LOGS_ENDPOINT when that is set.
 # severity_number 17 and up is OpenTelemetry's ERROR and above.
 #
 # One alert per place that logs (the mfa field, "Module.function/arity"). The report of a

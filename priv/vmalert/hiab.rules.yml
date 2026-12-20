@@ -1,9 +1,9 @@
 # HIAB alerts on its own metrics, evaluated against VictoriaMetrics.
 #
-# HIAB exports these metrics when OTEL_EXPORTER_OTLP_METRICS_ENDPOINT is set. The names
-# keep their dots, which is VictoriaMetrics' default; with
-# -opentelemetry.usePrometheusNaming they would be underscores and these rules would
-# match nothing.
+# HIAB exports these metrics to the observability stack it installed, or to
+# OTEL_EXPORTER_OTLP_METRICS_ENDPOINT when that is set. The names keep their dots, which is
+# VictoriaMetrics' default; with -opentelemetry.usePrometheusNaming they would be
+# underscores and these rules would match nothing.
 #
 # A release's outcome is its final status: "running" (it worked), "rolled_back" (it
 # failed and HIAB undid it), "rollback_failed" (it failed and undoing it failed too),
@@ -14,7 +14,10 @@ groups:
     interval: 30s
     rules:
       - alert: HIABDown
-        expr: absent_over_time(vm.memory.total{"service.name"="homelab-in-a-box"}[5m])
+        # The rule is loaded when HIAB starts, up to a minute before its first metrics can
+        # be queried.
+        expr: absent_over_time(vm.memory.total{"service.name"="homelab-in-a-box"}[3m])
+        for: 2m
         labels:
           severity: critical
         annotations:

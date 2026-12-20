@@ -21,6 +21,10 @@ defmodule Homelab.Observability.Exporter do
     logs: :otel_exporter_logs_otlp
   }
 
+  # Where each time is in the array `times/2` returns, in seconds since the epoch. 0 is never.
+  @last_sent 1
+  @failing_since 2
+
   @doc false
   # The SDK catches an exporter whose init raises, logs why at debug level only, and
   # stops exporting that signal; the error logged here is what makes that visible. The
@@ -44,6 +48,7 @@ defmodule Homelab.Observability.Exporter do
       )
 
       :persistent_term.put({__MODULE__, signal, url}, :failing)
+      :atomics.put(times(signal, url), @failing_since, now())
       :erlang.raise(kind, reason, __STACKTRACE__)
   end
 
@@ -61,15 +66,43 @@ defmodule Homelab.Observability.Exporter do
   @doc false
   def shutdown(%{inner: inner, inner_state: state}), do: inner.shutdown(state)
 
+  @typedoc """
+    * `status` - `:ok`, `:failing`, or nil before the first export
+    * `last_sent_at` - when an export last succeeded, or nil
+    * `failing_since` - when the failing run began, or nil while it is not failing
+  """
+  @type delivery :: %{
+          status: :ok | :failing | nil,
+          last_sent_at: DateTime.t() | nil,
+          failing_since: DateTime.t() | nil
+        }
+
   @doc """
   The last recorded outcome of `signal`'s exports to `url`: `:ok`, `:failing`, or `nil`
   before the first export.
   """
   def status(signal, url), do: :persistent_term.get({__MODULE__, signal, url}, nil)
 
+  @doc """
+  How `signal`'s exports to `url` are going. The SDK hands an exporter no empty batch of
+  traces or logs, so a success is something that arrived.
+  """
+  @spec delivery(atom(), String.t()) :: delivery()
+  def delivery(signal, url) do
+    status = status(signal, url)
+    times = :persistent_term.get({__MODULE__, :times, signal, url}, nil)
+
+    %{
+      status: status,
+      last_sent_at: time(times, @last_sent),
+      failing_since: if(status == :failing, do: time(times, @failing_since))
+    }
+  end
+
   @doc false
   def reset_status(signal, url) do
     :persistent_term.erase({__MODULE__, signal, url})
+    :persistent_term.erase({__MODULE__, :times, signal, url})
     :ok
   end
 
@@ -77,14 +110,45 @@ defmodule Homelab.Observability.Exporter do
   # expensive to write, and an unchanged outcome is the common case.
   defp record(signal, url, outcome) do
     previous = status(signal, url)
+    times = times(signal, url)
+
+    if outcome == :ok, do: :atomics.put(times, @last_sent, now())
 
     if outcome != previous do
+      if outcome == :failing, do: :atomics.put(times, @failing_since, now())
       :persistent_term.put({__MODULE__, signal, url}, outcome)
       report(signal, url, previous, outcome)
     end
 
     :ok
   end
+
+  # The time of every export is recorded, so it is in an atomics array, whose reference is
+  # put in a persistent term once.
+  defp times(signal, url) do
+    key = {__MODULE__, :times, signal, url}
+
+    case :persistent_term.get(key, nil) do
+      nil ->
+        times = :atomics.new(2, [])
+        :persistent_term.put(key, times)
+        times
+
+      times ->
+        times
+    end
+  end
+
+  defp time(nil, _index), do: nil
+
+  defp time(times, index) do
+    case :atomics.get(times, index) do
+      0 -> nil
+      seconds -> DateTime.from_unix!(seconds)
+    end
+  end
+
+  defp now, do: System.system_time(:second)
 
   defp report(signal, url, _previous, :failing) do
     Logger.error(

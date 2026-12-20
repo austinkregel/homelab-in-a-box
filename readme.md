@@ -32,7 +32,7 @@ Elixir, Phoenix LiveView, and the Docker Engine API. No agent to install, no com
 | **An OIDC provider** | Authentik, Keycloak, Pocket ID, Zitadel — anything with `.well-known` discovery. There is no local password login. |
 | **Ports 80 and 443 free** | Traefik binds them on the host. |
 
-Optional: OTLP endpoints for the app's own traces, metrics and logs (VictoriaTraces, VictoriaMetrics and VictoriaLogs take them directly — see [PRODUCTION.md](PRODUCTION.md#5-observability)), and somewhere off-box for backups to land.
+Optional: somewhere off-box for backups to land, and OTLP endpoints if you already run something that stores traces, metrics and logs. The app can also install an observability stack for itself and every app, from the catalog — see [PRODUCTION.md](PRODUCTION.md#5-observability).
 
 > **Chicken and egg:** if the OIDC provider you want to use is itself going to run on this box, install anyway and use [break-glass](#locked-out) to get in the first time. Adopting or deploying the provider is a normal first task.
 
@@ -450,7 +450,7 @@ Set in `.env`; compose loads the whole file into the container.
 | `HOMELAB_SECRETS_DIR` | `/run/secrets` |
 | `HOMELAB_IMAGE_TAG` | `latest`. Pin a release for reproducible deploys. |
 | `HOMELAB_MEMORY_LIMIT` / `HOMELAB_CPU_LIMIT` | `1g` / `2` |
-| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` / `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` / `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` | Unset: that signal is not exported. Set: the full OTLP/HTTP URL the signal is sent to, used as given. A value that is not an `http://` or `https://` URL stops the boot. |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` / `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` / `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` | Unset: the signal goes to the [observability stack](PRODUCTION.md#5-observability) when one is installed, and is not exported otherwise. Set: the full OTLP/HTTP URL the signal is sent to, used as given. When any `OTEL_EXPORTER_OTLP_*` endpoint is set, nothing is sent to the installed stack. A value that is not an `http://` or `https://` URL stops the boot. |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | Unset. The base URL for every signal without its own endpoint: `/v1/traces`, `/v1/metrics` or `/v1/logs` is appended. |
 | `OTEL_SERVICE_NAME` | `homelab-in-a-box`. The shipped alert rules select on this name. |
 

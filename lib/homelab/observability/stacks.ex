@@ -12,12 +12,24 @@ defmodule Homelab.Observability.Stacks do
   (`scrape_networks/0`).
 
   Each member's configuration is in a volume of its own. HIAB writes it when the stack is
-  installed and again whenever HIAB starts, so a new version of HIAB brings its own.
+  installed and again whenever HIAB starts, so a new version of HIAB brings its own. Its
+  alert rules are only in it while HIAB sends what they are evaluated on.
+
+  `disable/0` and `unlink/0` stop using the stack and leave its apps as they are.
   """
 
   import Ecto.Query
 
-  alias Homelab.{Backups, Deployments, Repo, Tenants}
+  alias Homelab.{
+    Backups,
+    Deployments,
+    Infrastructure,
+    Observability,
+    Repo,
+    SelfContainer,
+    Tenants
+  }
+
   alias Homelab.Catalog.AppTemplate
   alias Homelab.Deployments.{Deployment, SpecBuilder}
   alias Homelab.Docker.{Client, HelperContainer, Network}
@@ -44,7 +56,24 @@ defmodule Homelab.Observability.Stacks do
   def get do
     Stack
     |> Repo.one()
-    |> Repo.preload([:tenant, members: [deployment: [:tenant, :app_template]]])
+    |> Repo.preload([:tenant, :linked_by, members: [deployment: [:tenant, :app_template]]])
+  end
+
+  @doc "The active spaces `install/1` takes."
+  @spec installable_spaces() :: [Tenants.Tenant.t()]
+  def installable_spaces,
+    do: Enum.reject(Tenants.list_active_tenants(), &stack_apps?/1)
+
+  @doc """
+  Whether the configuration last written for `member` is the one this version of HIAB would
+  write now.
+  """
+  @spec config_current?(Stack.t(), StackMember.t()) :: boolean()
+  def config_current?(%Stack{} = stack, %StackMember{role: role} = member) do
+    hosts = hosts(stack)
+
+    sources_present(role, hosts) == :ok and
+      member.config_digest == digest(StackRoles.files(role, hosts, received(stack)))
   end
 
   @doc """
@@ -87,18 +116,123 @@ defmodule Homelab.Observability.Stacks do
     end)
   end
 
-  defp hosts(%Stack{members: members}) do
+  @doc "The name each member answers to on the space's network, by role."
+  @spec hosts(Stack.t()) :: %{atom() => String.t()}
+  def hosts(%Stack{members: members}) do
     Map.new(members, fn %{role: role, deployment: deployment} ->
       {role, SpecBuilder.service_name(deployment.tenant, deployment.app_template)}
     end)
+  end
+
+  # The signals HIAB has been sending to the stack since it started.
+  defp received(stack) do
+    sent = Observability.current()
+    for {signal, url} <- endpoints(stack), is_binary(url), sent[signal] == url, do: signal
+  end
+
+  @doc """
+  Where HIAB sends after its next start: to the endpoints of the environment when it has
+  any, else to `stack` while it is enabled.
+  """
+  @spec next_config(Stack.t() | nil) :: Observability.config()
+  def next_config(stack) do
+    env = Observability.config_from_env()
+
+    case stack do
+      %Stack{enabled: true} -> if Observability.enabled?(env), do: env, else: endpoints(stack)
+      _ -> env
+    end
+  end
+
+  @doc """
+  Has HIAB send to the stack from its next start, and collect the log of every app deployed
+  from now on.
+
+  When HIAB has not restarted since `disable/0` it still sends to the stack, and goes back
+  to it: it joins the network again and its alert rules are put back.
+
+  All of it is tried. Returns `:ok`, or `{:error, reasons}` with what did not work.
+  """
+  @spec enable() :: :ok | {:error, [term()] | :no_stack}
+  def enable do
+    with {:ok, stack} <- fetch() do
+      stack |> Ecto.Changeset.change(enabled: true) |> Repo.update!()
+      ActivityLog.info("observability", "HIAB uses the observability stack from its next start")
+      outcome([Infrastructure.sync_traefik_tenant_networks() | go_back(stack, received(stack))])
+    end
+  end
+
+  defp go_back(_stack, []), do: []
+
+  defp go_back(stack, received) do
+    [
+      SelfContainer.join(SpecBuilder.tenant_network(stack.tenant))
+      | write_rules(stack, hosts(stack), received)
+    ]
+  end
+
+  @doc """
+  Stops using the stack: no app's log is labelled for it from its next deploy on, Traefik
+  and HIAB leave its network, and HIAB's alert rules are taken out of vmalert. HIAB sends
+  to it until it restarts.
+
+  All of it is tried. Returns `:ok`, or `{:error, reasons}` with what did not work.
+  """
+  @spec disable() :: :ok | {:error, [term()] | :no_stack}
+  def disable do
+    with {:ok, stack} <- fetch() do
+      stack |> Ecto.Changeset.change(enabled: false) |> Repo.update!()
+      ActivityLog.info("observability", "HIAB stopped using the observability stack")
+
+      outcome(
+        write_rules(stack, %{}, []) ++
+          [
+            Infrastructure.sync_traefik_tenant_networks(),
+            SelfContainer.leave(SpecBuilder.tenant_network(stack.tenant))
+          ]
+      )
+    end
+  end
+
+  defp write_rules(stack, hosts, received) do
+    for %{role: :rules} = member <- stack.members, do: write_config(member, hosts, received)
+  end
+
+  defp outcome(results) do
+    case for {:error, reason} <- results, do: reason do
+      [] -> :ok
+      reasons -> {:error, reasons}
+    end
+  end
+
+  @doc """
+  Forgets the stack, after `disable/0`. Its apps and their data stay where they are. When
+  disabling fails the stack is kept, disabled, so that unlinking it can be tried again.
+  """
+  @spec unlink() :: :ok | {:error, [term()] | :no_stack}
+  def unlink do
+    with {:ok, stack} <- fetch(),
+         :ok <- disable() do
+      Repo.delete!(stack)
+      ActivityLog.info("observability", "Unlinked the stack in #{stack.tenant.name}")
+      :ok
+    end
+  end
+
+  defp fetch do
+    case get() do
+      nil -> {:error, :no_stack}
+      stack -> {:ok, stack}
+    end
   end
 
   @doc """
   Installs the stack: creates its apps, writes their configuration and deploys them.
 
   Returns the stack and the release deploying it. Refused with `{:error, :stack_exists}`
-  while there is one. When the configuration cannot be written or the release cannot be
-  planned, what was created is removed again and the reason is returned.
+  while there is one, and with `{:error, :stack_apps_in_space}` in a space that has the
+  apps of an unlinked one. When the configuration cannot be written or the release cannot
+  be planned, what was created is removed again and the reason is returned.
   """
   @spec install(install_opts()) ::
           {:ok, %{stack: Stack.t(), release: Homelab.Deployments.Release.t()}} | {:error, term()}
@@ -168,8 +302,12 @@ defmodule Homelab.Observability.Stacks do
 
   defp space!(id) when is_integer(id) do
     case Tenants.get_tenant(id) do
-      {:ok, tenant} -> {tenant, nil}
-      {:error, :not_found} -> Repo.rollback(:space_not_found)
+      {:ok, tenant} ->
+        if stack_apps?(tenant), do: Repo.rollback(:stack_apps_in_space)
+        {tenant, nil}
+
+      {:error, :not_found} ->
+        Repo.rollback(:space_not_found)
     end
   end
 
@@ -178,6 +316,16 @@ defmodule Homelab.Observability.Stacks do
       {:ok, tenant} -> {tenant, tenant}
       {:error, changeset} -> Repo.rollback(changeset)
     end
+  end
+
+  # The apps of an unlinked stack stay in their space, and a second set there would have
+  # the same container names.
+  defp stack_apps?(tenant) do
+    Repo.exists?(
+      from d in Deployment,
+        join: t in assoc(d, :app_template),
+        where: d.tenant_id == ^tenant.id and t.source == ^StackRoles.source()
+    )
   end
 
   # One template per role, reused by a later install.
@@ -248,7 +396,7 @@ defmodule Homelab.Observability.Stacks do
 
   defp write_all(stack) do
     Enum.reduce_while(configured(stack), :ok, fn member, :ok ->
-      case write_config(member, hosts(stack)) do
+      case write_config(member, hosts(stack), received(stack)) do
         {:ok, _change} -> {:cont, :ok}
         {:error, reason} -> {:halt, {:error, reason}}
       end
@@ -294,10 +442,11 @@ defmodule Homelab.Observability.Stacks do
 
   defp refresh(stack) do
     hosts = hosts(stack)
+    received = received(stack)
 
     failures =
       for member <- configured(stack),
-          {:error, reason} <- [refresh_member(member, hosts)],
+          {:error, reason} <- [refresh_member(member, hosts, received)],
           do: {member, reason}
 
     if failures == [], do: :ok, else: {:error, failures}
@@ -310,9 +459,9 @@ defmodule Homelab.Observability.Stacks do
     end
   end
 
-  defp refresh_member(%{role: role, deployment: deployment} = member, hosts) do
+  defp refresh_member(%{role: role, deployment: deployment} = member, hosts, received) do
     with :ok <- sources_present(role, hosts),
-         {:ok, :changed} <- write_config(member, hosts),
+         {:ok, :changed} <- write_config(member, hosts, received),
          true <- StackRoles.restart_on_change?(role) and is_binary(deployment.external_id),
          {:ok, _} <- Deployments.restart_deployment(deployment) do
       :ok
@@ -325,8 +474,8 @@ defmodule Homelab.Observability.Stacks do
 
   # Always written, so a volume that was emptied or recreated is put right. Whether the
   # contents are new is told by their digest, which is recorded only once they are there.
-  defp write_config(%{role: role, deployment: deployment} = member, hosts) do
-    files = StackRoles.files(role, hosts)
+  defp write_config(%{role: role, deployment: deployment} = member, hosts, received) do
+    files = StackRoles.files(role, hosts, received)
     digest = digest(files)
 
     with {:ok, mount} <- config_mount(role, deployment),

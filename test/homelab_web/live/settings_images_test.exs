@@ -135,7 +135,7 @@ defmodule HomelabWeb.SettingsImagesTest do
 
       assert has_element?(view, "#settings-savebar", "Run the docker.io pull-through mirror")
       assert has_element?(view, "#registry-mirror-enabled[checked]")
-      assert has_element?(view, "#registry-self-hosted .hl-switch[aria-checked='true']")
+      assert has_element?(view, "#registry-self-hosted input[checked] + .hl-switch")
 
       view |> form("#settings-form") |> render_submit()
 
@@ -152,7 +152,7 @@ defmodule HomelabWeb.SettingsImagesTest do
       render_change(view, "settings_change", %{"registry" => %{"mirror_enabled" => "false"}})
 
       assert has_element?(view, "#settings-savebar", "Run the docker.io pull-through mirror")
-      assert has_element?(view, "#registry-self-hosted .hl-switch[aria-checked='false']")
+      assert has_element?(view, "#registry-self-hosted input:not([checked]) + .hl-switch")
 
       view |> form("#settings-form") |> render_submit()
 

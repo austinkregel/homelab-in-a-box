@@ -184,32 +184,4 @@ defmodule HomelabWeb.SettingsLive.RegistrySection do
 
   defp state_error({:error, {:connection_error, reason}}), do: "unreachable (#{inspect(reason)})"
   defp state_error({:error, reason}), do: inspect(reason)
-
-  # A switch that posts with the form, so the mirror choice is an unsaved change saved with
-  # the rest. The checkbox carries the value; the span beside it is what shows. The hidden
-  # input before it posts "false" while the box is unchecked, so the save can tell "off"
-  # from "not on screen".
-  attr :id, :string, required: true
-  attr :name, :string, required: true
-  attr :checked, :boolean, required: true
-  attr :label, :string, required: true
-
-  defp form_switch(assigns) do
-    ~H"""
-    <input type="hidden" name={@name} value="false" />
-    <label class="inline-flex cursor-pointer has-[:focus-visible]:outline-2">
-      <input
-        type="checkbox"
-        id={@id}
-        name={@name}
-        value="true"
-        role="switch"
-        checked={@checked}
-        aria-label={@label}
-        class="sr-only"
-      />
-      <span class="hl-switch" aria-checked={to_string(@checked)} aria-hidden="true"></span>
-    </label>
-    """
-  end
 end

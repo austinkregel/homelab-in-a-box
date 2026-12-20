@@ -10,7 +10,10 @@ defmodule HomelabWeb.SettingsLive do
   alias Homelab.Networking.Hostname
   alias Homelab.Deployments.{Adoption, AdoptionPolicy, PermanentHome, Reclaim}
   alias Homelab.Infrastructure.SwarmSettings
+  alias Homelab.Observability
+  alias Homelab.Observability.{Stack, Stacks}
   alias Homelab.Orchestrators.DockerSwarm
+  alias Homelab.SelfRestart
   alias Homelab.Services.Reconciler
   alias Homelab.Backups
   alias Homelab.Backups.Failure
@@ -26,6 +29,7 @@ defmodule HomelabWeb.SettingsLive do
     GeneralSection,
     ImportSection,
     InfrastructureSection,
+    ObservabilitySection,
     PendingChanges,
     RegistriesSection,
     RegistrySection,
@@ -41,11 +45,14 @@ defmodule HomelabWeb.SettingsLive do
        {"dns", "DNS & Domains"}
      ]},
     {"Images", [{"registry", "Registry"}, {"registries", "Registries"}, {"catalog", "Catalog"}]},
-    {"Data", [{"backups", "Backups"}, {"import", "Import"}]},
+    {"Data", [{"backups", "Backups"}, {"import", "Import"}, {"observability", "Observability"}]},
     {"Access", [{"users", "Users"}]}
   ]
 
   @sections for {_group, items} <- @nav, {id, _label} <- items, do: id
+
+  # How often the Observability section reads again what is arriving.
+  @observability_refresh_ms 10_000
 
   @impl true
   def mount(_params, _session, socket) do
@@ -126,6 +133,34 @@ defmodule HomelabWeb.SettingsLive do
 
   def handle_event("discard_settings", _params, socket) do
     {:noreply, socket |> reset_settings_form() |> assign_changes()}
+  end
+
+  def handle_event("restart_hiab", _params, socket), do: {:noreply, restart_hiab(socket)}
+
+  def handle_event("ask_unlink_stack", _params, socket),
+    do: {:noreply, assign(socket, :confirm_unlink?, true)}
+
+  def handle_event("cancel_unlink_stack", _params, socket),
+    do: {:noreply, assign(socket, :confirm_unlink?, false)}
+
+  def handle_event("unlink_stack", _params, socket) do
+    socket = assign(socket, :confirm_unlink?, false)
+
+    with :ok <- restart_possible(),
+         :ok <- Stacks.unlink() do
+      {:noreply,
+       socket
+       |> put_flash(:info, "The observability stack is unlinked. Its apps are still running.")
+       |> reset_settings_form()
+       |> load_section_data("observability")
+       |> restart_if_needed()}
+    else
+      {:error, reason} ->
+        {:noreply,
+         socket
+         |> put_flash(:error, "The stack was not unlinked. " <> stack_error(reason))
+         |> load_section_data("observability")}
+    end
   end
 
   # The kind is a hidden field the form submits, so choosing one is an unsaved change like
@@ -645,6 +680,53 @@ defmodule HomelabWeb.SettingsLive do
   defp put_flash_if(socket, _kind, nil), do: socket
   defp put_flash_if(socket, kind, message), do: put_flash(socket, kind, message)
 
+  @impl true
+  def handle_async(:observability_collected, {:ok, collected}, socket) do
+    {:noreply,
+     socket
+     |> assign(:observability_collected, collected)
+     |> schedule_observability_refresh()}
+  end
+
+  def handle_async(:observability_collected, {:exit, reason}, socket) do
+    {:noreply,
+     socket
+     |> put_flash(:error, "What the stack collects could not be read: #{inspect(reason)}")
+     |> schedule_observability_refresh()}
+  end
+
+  # A restart ends this process with the rest of HIAB, so an answer is a refusal, or the
+  # daemon answering before it stops the container.
+  def handle_async(:restart_hiab, {:ok, :ok}, socket), do: {:noreply, socket}
+
+  def handle_async(:restart_hiab, {:ok, {:error, reason}}, socket) do
+    {:noreply,
+     socket
+     |> assign(:restarting?, false)
+     |> put_flash(:error, SelfRestart.describe(reason))
+     |> load_section_data("observability")}
+  end
+
+  def handle_async(:restart_hiab, {:exit, reason}, socket) do
+    {:noreply,
+     socket
+     |> assign(:restarting?, false)
+     |> put_flash(:error, SelfRestart.describe(reason))}
+  end
+
+  @impl true
+  def handle_info(
+        :refresh_observability,
+        %{assigns: %{active_section: "observability"}} = socket
+      ) do
+    {:noreply,
+     socket
+     |> assign(:observability, ObservabilitySection.load())
+     |> collect_observability()}
+  end
+
+  def handle_info(:refresh_observability, socket), do: {:noreply, socket}
+
   defp settings_groups(%{active_section: section} = assigns), do: groups(section, assigns)
 
   defp groups("general", a) do
@@ -824,6 +906,14 @@ defmodule HomelabWeb.SettingsLive do
     ]
   end
 
+  defp groups("observability", %{observability: %{stack: %Stack{} = stack}}) do
+    [
+      PendingChanges.group(:observability, "observability", [
+        PendingChanges.checkbox("enabled", "Send to the stack", to_string(stack.enabled))
+      ])
+    ]
+  end
+
   defp groups(_section, _assigns), do: []
 
   # One clause per group: the save its own form used to submit to. Each returns
@@ -949,6 +1039,32 @@ defmodule HomelabWeb.SettingsLive do
            :error,
            "Could not update the swarm: #{InfrastructureSection.swarm_error_message(reason)}"
          )}
+    end
+  end
+
+  # Refused while HIAB cannot restart, which is what the change waits for.
+  defp save_group(%{id: :observability}, %{"enabled" => enabled}, socket) do
+    {change, saved} =
+      if enabled == "true",
+        do: {&Stacks.enable/0, "HIAB uses the observability stack."},
+        else: {&Stacks.disable/0, "HIAB stopped using the observability stack."}
+
+    with {:possible, :ok} <- {:possible, restart_possible()},
+         :ok <- change.() do
+      {:ok,
+       socket
+       |> put_flash(:info, saved)
+       |> load_section_data("observability")
+       |> restart_if_needed()}
+    else
+      {:possible, {:error, reason}} ->
+        {:error, put_flash(socket, :error, "Nothing was changed. " <> stack_error(reason))}
+
+      {:error, reason} ->
+        {:ok,
+         socket
+         |> put_flash(:error, "Saved, but not all of it worked. " <> stack_error(reason))
+         |> load_section_data("observability")}
     end
   end
 
@@ -1537,7 +1653,85 @@ defmodule HomelabWeb.SettingsLive do
     |> assign_backup_target()
   end
 
+  defp load_section(socket, "observability") do
+    socket
+    |> assign(:observability, ObservabilitySection.load())
+    |> assign_new(:observability_collected, fn -> nil end)
+    |> assign(:confirm_unlink?, false)
+    |> assign_new(:restarting?, fn -> false end)
+    |> collect_observability()
+  end
+
   defp load_section(socket, _), do: socket
+
+  # -- the observability stack --
+
+  # What the daemon and the stack say is read in a task: either can take seconds to answer,
+  # or not to. It is read again some time after it has answered, while the section is open.
+  defp collect_observability(socket) do
+    case socket.assigns.observability.stack do
+      %Stack{enabled: true} = stack ->
+        start_async(socket, :observability_collected, fn ->
+          ObservabilitySection.collected(stack)
+        end)
+
+      _ ->
+        schedule_observability_refresh(socket)
+    end
+  end
+
+  defp schedule_observability_refresh(socket) do
+    if timer = socket.assigns[:observability_timer], do: Process.cancel_timer(timer)
+
+    timer =
+      if connected?(socket),
+        do: Process.send_after(self(), :refresh_observability, @observability_refresh_ms)
+
+    assign(socket, :observability_timer, timer)
+  end
+
+  # Outside a container a change still applies once somebody restarts HIAB.
+  defp restart_possible do
+    case SelfRestart.check() do
+      {:error, {:busy, _}} = busy -> busy
+      _ -> :ok
+    end
+  end
+
+  defp restart_if_needed(%{assigns: %{observability: %{restart?: true, restart: :ok}}} = socket),
+    do: restart_hiab(socket)
+
+  defp restart_if_needed(socket), do: socket
+
+  defp restart_hiab(socket) do
+    socket
+    |> assign(:restarting?, true)
+    |> start_async(:restart_hiab, &SelfRestart.run/0)
+  end
+
+  defp stack_error(:no_stack), do: "There is no observability stack any more."
+  defp stack_error({:busy, _} = reason), do: SelfRestart.describe(reason)
+  defp stack_error(reasons) when is_list(reasons), do: Enum.map_join(reasons, " ", &inspect/1)
+  defp stack_error(reason), do: inspect(reason)
+
+  # Whether the switch as the form shows it makes HIAB restart once it is saved.
+  defp restarts_hiab?(%{active_section: "observability", observability: state} = assigns) do
+    case state do
+      %{stack: %Stack{} = stack, restart: :ok} ->
+        enabled? = observability_enabled(assigns) == "true"
+        Stacks.next_config(%{stack | enabled: enabled?}) != Observability.current()
+
+      _ ->
+        false
+    end
+  end
+
+  defp restarts_hiab?(_assigns), do: false
+
+  defp observability_enabled(%{observability: %{stack: nil}}), do: "false"
+
+  defp observability_enabled(assigns),
+    do: checkbox_shown(assigns.settings_params, settings_groups(assigns), "enabled")
 
   # A daemon that could not say which deployments are stranded is shown as that, never as
   # an empty list.
@@ -1669,6 +1863,11 @@ defmodule HomelabWeb.SettingsLive do
 
       <:footer>
         <.savebar id="settings-savebar" changes={@settings_changes}>
+          <:consequence>
+            <.pill :if={restarts_hiab?(assigns)} id="settings-restarts-hiab" tone="warning">
+              Restarts HIAB
+            </.pill>
+          </:consequence>
           <:actions>
             <button id="settings-discard" type="button" phx-click="discard_settings" class="hl-btn">
               Discard
@@ -1877,6 +2076,18 @@ defmodule HomelabWeb.SettingsLive do
       import_result={@import_result}
       import_tenant_id={@import_tenant_id}
       tenants={@tenants}
+    />
+    """
+  end
+
+  defp section_content(%{active_section: "observability"} = assigns) do
+    ~H"""
+    <ObservabilitySection.section
+      state={@observability}
+      collected={@observability_collected}
+      enabled={observability_enabled(assigns) == "true"}
+      restarting?={@restarting?}
+      confirm_unlink?={@confirm_unlink?}
     />
     """
   end

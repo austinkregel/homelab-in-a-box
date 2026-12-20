@@ -9,8 +9,11 @@ defmodule HomelabWeb.CatalogLive do
   alias Homelab.Deployments.ConfigForm
   alias Homelab.Deployments.VolumeSpec
   alias Homelab.Catalog.MetadataEnricher
+  alias Homelab.Deployments
+  alias Homelab.Observability.{Stack, StackInstall, Stacks}
 
   alias Homelab.Tenants
+  alias HomelabWeb.CatalogLive.ObservabilityStack
   alias HomelabWeb.SecretReveal
 
   @impl true
@@ -47,6 +50,10 @@ defmodule HomelabWeb.CatalogLive do
       |> assign(:curated_failures, [])
       |> assign(:show_all_registries, false)
       |> assign(:tenants, tenants)
+      |> assign(:stack, installed_stack())
+      # The install dialog's form while it is open, why its last try failed, and whether one
+      # is under way.
+      |> assign(stack_form: nil, stack_error: nil, installing_stack?: false, running_apps: 0)
 
     socket =
       if connected?(socket) do
@@ -86,7 +93,31 @@ defmodule HomelabWeb.CatalogLive do
     end
   end
 
+  # Settings › Observability links here to install the stack.
+  def handle_params(%{"install" => "observability"}, _uri, socket),
+    do: {:noreply, socket |> assign(:tab, "curated") |> open_stack_install()}
+
   def handle_params(_params, _uri, socket), do: {:noreply, socket}
+
+  # A stack whose apps have all been deleted does not keep another from being installed.
+  defp installed_stack do
+    case Stacks.get() do
+      %Stack{members: [_ | _]} = stack -> stack
+      _ -> nil
+    end
+  end
+
+  defp open_stack_install(%{assigns: %{stack: nil}} = socket) do
+    assign(socket,
+      stack_form: stack_form(StackInstall.changeset(StackInstall.new(), %{})),
+      stack_error: nil,
+      running_apps: Deployments.count_by_status().running
+    )
+  end
+
+  defp open_stack_install(socket), do: socket
+
+  defp stack_form(changeset), do: to_form(changeset, as: :stack)
 
   # The sources are browsed in a task, so the page keeps answering events while a slow
   # one is still fetching its index.
@@ -132,6 +163,37 @@ defmodule HomelabWeb.CatalogLive do
   @impl true
   def handle_event("switch_tab", %{"tab" => tab}, socket) do
     {:noreply, assign(socket, :tab, tab)}
+  end
+
+  def handle_event("open_stack_install", _params, socket),
+    do: {:noreply, open_stack_install(socket)}
+
+  def handle_event("close_stack_install", _params, %{assigns: %{installing_stack?: true}} = s),
+    do: {:noreply, s}
+
+  def handle_event("close_stack_install", _params, socket),
+    do: {:noreply, assign(socket, stack_form: nil, stack_error: nil)}
+
+  def handle_event("validate_stack_install", %{"stack" => params}, socket) do
+    changeset = StackInstall.changeset(StackInstall.new(), params)
+    {:noreply, assign(socket, :stack_form, stack_form(Map.put(changeset, :action, :validate)))}
+  end
+
+  def handle_event("install_stack", _params, %{assigns: %{installing_stack?: true}} = socket),
+    do: {:noreply, socket}
+
+  # The install outlives the page: stopped halfway, it would leave apps nothing deploys.
+  def handle_event("install_stack", %{"stack" => params}, socket) do
+    user = socket.assigns.current_user
+
+    {:noreply,
+     socket
+     |> assign(installing_stack?: true, stack_error: nil)
+     |> start_async(:install_stack, fn ->
+       Homelab.Workers.TaskSupervisor
+       |> Task.Supervisor.async_nolink(fn -> StackInstall.run(params, user) end)
+       |> Task.await(:infinity)
+     end)}
   end
 
   def handle_event("search", params, socket) do
@@ -407,6 +469,30 @@ defmodule HomelabWeb.CatalogLive do
   end
 
   @impl true
+  def handle_async(:install_stack, {:ok, {:ok, %{stack: stack, release: release}}}, socket) do
+    {:noreply,
+     socket
+     |> put_flash(
+       :info,
+       "Installing the observability stack in #{stack.tenant.name}. When it is done, " <>
+         "restart HIAB in Settings › Observability to send to it."
+     )
+     |> push_navigate(to: ~p"/deployments/#{release.deployment_id}?tab=releases")}
+  end
+
+  def handle_async(
+        :install_stack,
+        {:ok, {:error, %Ecto.Changeset{data: %StackInstall{}} = changeset}},
+        socket
+      ),
+      do: {:noreply, assign(socket, installing_stack?: false, stack_form: stack_form(changeset))}
+
+  def handle_async(:install_stack, {:ok, {:error, reason}}, socket),
+    do: {:noreply, stack_not_installed(socket, reason)}
+
+  def handle_async(:install_stack, {:exit, reason}, socket),
+    do: {:noreply, stack_not_installed(socket, reason)}
+
   def handle_async(:load_curated, {:ok, results}, socket) do
     {:noreply, assign_curated(socket, Lookup.entries(results), Lookup.failures(results))}
   end
@@ -449,6 +535,9 @@ defmodule HomelabWeb.CatalogLive do
        "Couldn't inspect that image (#{enrichment_failure(reason)}) — configure its ports and volumes by hand below."
      )}
   end
+
+  defp stack_not_installed(socket, reason),
+    do: assign(socket, installing_stack?: false, stack_error: StackInstall.describe(reason))
 
   defp assign_curated(socket, entries, failures) do
     assign(socket,
@@ -527,6 +616,7 @@ defmodule HomelabWeb.CatalogLive do
       </div>
 
       <div :if={@tab == "curated"} id="catalog-curated" class="flex flex-col gap-6">
+        <ObservabilityStack.row stack={@stack} />
         <.empty_state
           :if={@curated_entries == [] && @catalogs == []}
           id="catalog-curated-empty"
@@ -706,6 +796,14 @@ defmodule HomelabWeb.CatalogLive do
           />
         </.form>
       </div>
+
+      <ObservabilityStack.install_dialog
+        :if={@stack_form}
+        form={@stack_form}
+        installing?={@installing_stack?}
+        error={@stack_error}
+        running={@running_apps}
+      />
 
       <div
         :if={@selected_template}

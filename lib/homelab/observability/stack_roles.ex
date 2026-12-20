@@ -36,10 +36,14 @@ defmodule Homelab.Observability.StackRoles do
   @log_labels ~w(homelab.tenant homelab.app homelab.deployment_id)
 
   @rules_dir "priv/vmalert"
-  @rule_files ~w(hiab.rules.yml hiab-logs.rules.yml)
 
-  for file <- @rule_files, do: @external_resource(Path.join(@rules_dir, file))
-  @rules for file <- @rule_files, do: {file, File.read!(Path.join(@rules_dir, file))}
+  # The signal each file of rules is evaluated on.
+  @rule_files [metrics: "hiab.rules.yml", logs: "hiab-logs.rules.yml"]
+
+  for {_signal, file} <- @rule_files, do: @external_resource(Path.join(@rules_dir, file))
+
+  @rules for {signal, file} <- @rule_files,
+             do: {signal, file, File.read!(Path.join(@rules_dir, file))}
 
   @typedoc """
   What an install needs to know:
@@ -81,6 +85,9 @@ defmodule Homelab.Observability.StackRoles do
   def ingest(:metrics), do: {:metrics, "/opentelemetry/v1/metrics"}
   def ingest(:logs), do: {:logs, "/insert/opentelemetry/v1/logs"}
 
+  @doc "The `source` of the stack's app templates."
+  def source, do: "observability"
+
   @doc "The attributes of the role's app template."
   def template(role) do
     {slug, name, image, version, description} = app(role)
@@ -92,7 +99,7 @@ defmodule Homelab.Observability.StackRoles do
       version: version,
       description: description,
       category: "monitoring",
-      source: "observability",
+      source: source(),
       source_id: to_string(role),
       exposure_mode: if(role == :dashboards, do: :private, else: :service),
       auth_integration: false,
@@ -317,9 +324,21 @@ defmodule Homelab.Observability.StackRoles do
 
   @doc """
   The role's configuration files, as `{path under config_path/1, contents}`, given the
-  name each role answers to.
+  name each role answers to and which of HIAB's own signals the stack receives.
+
+  The alert rules on a signal HIAB does not send are left out: the one for HIAB being down
+  would fire for as long as it does not.
   """
-  def files(:query_router, hosts) do
+  def files(role, hosts, received)
+
+  def files(:rules, _hosts, received) do
+    for {signal, file, rules} <- @rules,
+        do: {file, if(signal in received, do: rules, else: "groups: []\n")}
+  end
+
+  def files(role, hosts, _received), do: files(role, hosts)
+
+  defp files(:query_router, hosts) do
     [
       {"auth.yml",
        """
@@ -335,7 +354,7 @@ defmodule Homelab.Observability.StackRoles do
 
   # A receiver with no integration: alerts are grouped and shown by Alertmanager, and sent
   # nowhere. Its built-in configuration posts them to 127.0.0.1.
-  def files(:alerts, _hosts) do
+  defp files(:alerts, _hosts) do
     [
       {"alertmanager.yml",
        """
@@ -348,9 +367,7 @@ defmodule Homelab.Observability.StackRoles do
     ]
   end
 
-  def files(:rules, _hosts), do: @rules
-
-  def files(:scraper, hosts) do
+  defp files(:scraper, hosts) do
     [
       {"scrape.yml",
        """
@@ -367,7 +384,7 @@ defmodule Homelab.Observability.StackRoles do
     ]
   end
 
-  def files(:dashboards, hosts) do
+  defp files(:dashboards, hosts) do
     [
       {"datasources/hiab.yaml",
        """
@@ -393,5 +410,5 @@ defmodule Homelab.Observability.StackRoles do
     ]
   end
 
-  def files(_role, _hosts), do: []
+  defp files(_role, _hosts), do: []
 end

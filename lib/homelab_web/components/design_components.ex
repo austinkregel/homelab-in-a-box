@@ -700,6 +700,55 @@ defmodule HomelabWeb.DesignComponents do
   end
 
   @doc """
+  The `switch` as a field of a form, for a setting saved with the others on its page.
+
+  It is a checkbox, so its value rides the form's change and submit events, and it moves on
+  click. A hidden input of the same name posts `"false"` while it is off, so a save can tell
+  off from not on the page.
+
+  ## Examples
+
+      <.form_switch id="dns-sandbox" name="dns[use_sandbox]" checked={@sandbox == "true"}
+        label="Use sandbox API" />
+  """
+  attr :id, :string, default: nil
+  attr :name, :string, required: true
+  attr :checked, :boolean, required: true
+  attr :label, :string, required: true, doc: "accessible name; the row's label"
+  attr :disabled, :boolean, default: false
+
+  def form_switch(assigns) do
+    ~H"""
+    <label class={["inline-flex", if(@disabled, do: "cursor-default", else: "cursor-pointer")]}>
+      <input type="hidden" name={@name} value="false" disabled={@disabled} />
+      <input
+        type="checkbox"
+        id={@id}
+        name={@name}
+        value="true"
+        role="switch"
+        checked={@checked}
+        disabled={@disabled}
+        aria-label={@label}
+        class="peer sr-only"
+      />
+      <span
+        class={[
+          "hl-switch",
+          "peer-checked:border-primary peer-checked:bg-primary",
+          "peer-checked:after:bg-primary-content peer-checked:after:[transform:translateX(16px)]",
+          "peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2",
+          "peer-focus-visible:outline-primary-text",
+          "peer-disabled:cursor-default peer-disabled:opacity-50"
+        ]}
+        aria-hidden="true"
+      >
+      </span>
+    </label>
+    """
+  end
+
+  @doc """
   The bar at the foot of a settings page while something is unsaved: how many changes and which,
   any consequence as a pill, then Discard and the confirm button.
 
@@ -1036,8 +1085,9 @@ defmodule HomelabWeb.DesignComponents do
   attr :title, :string, required: true
   attr :sub, :string, default: nil, doc: "one line under the title"
   attr :icon, :string, required: true, doc: "shown in the head's tile"
+  attr :size, :string, default: "md", values: ~w(md lg), doc: "`lg` is 32rem wide, for a form"
   attr :on_cancel, :any, required: true, doc: "event or %JS{} for Escape and a click outside"
-  slot :inner_block, required: true, doc: "the body"
+  slot :inner_block, required: true, doc: "the body, which scrolls when the window is short"
   slot :actions, required: true, doc: "the way out, then the confirm button"
 
   def dialog(assigns) do
@@ -1050,7 +1100,7 @@ defmodule HomelabWeb.DesignComponents do
     >
       <div
         id={"#{@id}-panel"}
-        class="hl-dialog"
+        class={["hl-dialog flex max-h-[90vh] flex-col", @size == "lg" && "max-w-lg"]}
         role="dialog"
         aria-modal="true"
         aria-labelledby={"#{@id}-title"}
@@ -1063,7 +1113,7 @@ defmodule HomelabWeb.DesignComponents do
             <p :if={@sub} class="hl-subtle">{@sub}</p>
           </div>
         </div>
-        <div class="hl-dialog-body">{render_slot(@inner_block)}</div>
+        <div class="hl-dialog-body min-h-0 overflow-y-auto">{render_slot(@inner_block)}</div>
         <div class="hl-dialog-foot">{render_slot(@actions)}</div>
       </div>
     </div>

@@ -1862,47 +1862,6 @@ defmodule HomelabWeb.DeployWizardLive do
     """
   end
 
-  # A switch that posts with its form: a checkbox, so its value rides the form's change
-  # event like every other field. The hidden input is what posts "off" — an unchecked box
-  # posts nothing at all. The drawn switch follows the checkbox through `peer-checked`,
-  # so it moves on click rather than after the round trip.
-  attr :id, :string, default: nil
-  attr :name, :string, required: true
-  attr :checked, :boolean, required: true
-  attr :label, :string, required: true
-  attr :disabled, :boolean, default: false
-
-  defp form_switch(assigns) do
-    ~H"""
-    <label class={["inline-flex", if(@disabled, do: "cursor-default", else: "cursor-pointer")]}>
-      <input type="hidden" name={@name} value="false" disabled={@disabled} />
-      <input
-        type="checkbox"
-        id={@id}
-        name={@name}
-        value="true"
-        role="switch"
-        checked={@checked}
-        disabled={@disabled}
-        aria-label={@label}
-        class="peer sr-only"
-      />
-      <span
-        class={[
-          "hl-switch",
-          "peer-checked:border-primary peer-checked:bg-primary",
-          "peer-checked:after:bg-primary-content peer-checked:after:[transform:translateX(16px)]",
-          "peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2",
-          "peer-focus-visible:outline-primary-text",
-          "peer-disabled:cursor-default peer-disabled:opacity-50"
-        ]}
-        aria-hidden="true"
-      >
-      </span>
-    </label>
-    """
-  end
-
   defp selected_mark(assigns) do
     ~H"""
     <span class="hl-pill hl-primary"><span class="hl-dot"></span>Selected</span>

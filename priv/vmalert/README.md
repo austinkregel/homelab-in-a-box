@@ -1,7 +1,10 @@
 # vmalert rules for HIAB
 
-Alerts on HIAB itself, for vmalert with VictoriaMetrics and VictoriaLogs. They read
-the metrics and logs HIAB exports once its OTLP endpoints are set (see
+Alerts on HIAB itself, for vmalert with VictoriaMetrics and VictoriaLogs. The
+observability stack HIAB installs from its catalog has them already. The rest of this
+page is for a vmalert of your own.
+
+They read the metrics and logs HIAB exports once its OTLP endpoints are set (see
 [PRODUCTION.md](../../PRODUCTION.md#5-observability)). They select on
 `service.name="homelab-in-a-box"`, so change that if you set `OTEL_SERVICE_NAME`.
 
