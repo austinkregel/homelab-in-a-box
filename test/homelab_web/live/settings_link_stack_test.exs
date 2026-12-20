@@ -348,6 +348,36 @@ defmodule HomelabWeb.SettingsLinkStackTest do
       assert Repo.get(Deployment, metrics.id)
     end
 
+    test "shows it is reading while the volumes are read", %{conn: conn} do
+      test = self()
+
+      stub(DockerClient, :get, fn
+        "/volumes/" <> _, _ ->
+          send(test, {:reading, self()})
+
+          receive do
+            :read -> {:ok, %{"Options" => nil}}
+          end
+
+        path, _ ->
+          StackDaemon.answer(path)
+      end)
+
+      view = open_link(conn)
+      click(view, "#link-role-metrics-replace")
+      submit(view)
+      assert_receive {:reading, reader}, 5_000
+
+      assert has_element?(view, "#replace-apps-reading[role=status] .hl-spin")
+      assert has_element?(view, "#replace-apps-confirm[disabled]")
+
+      send(reader, :read)
+      _ = render_async(view)
+
+      refute has_element?(view, "#replace-apps-reading")
+      assert has_element?(view, "#replace-volume-vmdata")
+    end
+
     test "says what it knows of a backup, a folder and an address", context do
       %{conn: conn, metrics: metrics, grafana: grafana} = context
 
