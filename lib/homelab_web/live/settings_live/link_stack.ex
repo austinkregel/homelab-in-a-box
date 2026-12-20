@@ -355,7 +355,8 @@ defmodule HomelabWeb.SettingsLive.LinkStack do
       <div class="flex flex-col gap-4">
         <%= case @state.replacing do %>
           <% :reading -> %>
-            <p id="replace-apps-reading" class="hl-muted" role="status">
+            <p id="replace-apps-reading" class="hl-row hl-muted" role="status">
+              <span class="hl-spin"><.icon name="hero-arrow-path" class="hl-icon size-4" /></span>
               Reading what is in {@their} volumes…
             </p>
           <% {:error, reason} -> %>
