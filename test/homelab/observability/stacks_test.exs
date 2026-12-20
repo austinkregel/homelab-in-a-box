@@ -10,7 +10,7 @@ defmodule Homelab.Observability.StacksTest do
   import Homelab.Factory
   import Mox
 
-  alias Homelab.{Backups, Infrastructure, Tenants}
+  alias Homelab.{Backups, Infrastructure, Observability, Tenants}
   alias Homelab.Catalog.AppTemplate
   alias Homelab.Deployments.{Deployment, SpecBuilder}
   alias Homelab.Mocks.DockerClient
@@ -79,6 +79,67 @@ defmodule Homelab.Observability.StacksTest do
       0 -> Enum.sort(acc)
     end
   end
+
+  # How many groups of rules the last write of each file left in vmalert's volume.
+  defp written_rule_groups(acc \\ %{}) do
+    receive do
+      {:written, _volume, "config/" <> file, contents} ->
+        acc =
+          if String.ends_with?(file, ".rules.yml"),
+            do: Map.put(acc, file, length(YamlElixir.read_from_string!(contents)["groups"])),
+            else: acc
+
+        written_rule_groups(acc)
+    after
+      0 -> acc
+    end
+  end
+
+  @no_rules %{"hiab.rules.yml" => 0, "hiab-logs.rules.yml" => 0}
+
+  # What HIAB has been sending since it started.
+  defp sending(config) do
+    previous = Application.get_env(:homelab, Observability)
+    Application.put_env(:homelab, Observability, config)
+
+    on_exit(fn ->
+      if previous,
+        do: Application.put_env(:homelab, Observability, previous),
+        else: Application.delete_env(:homelab, Observability)
+    end)
+  end
+
+  # HIAB in a container on `networks`, with no Traefik. Every request that changes what is
+  # on a network is sent to the test.
+  defp hiab_on(networks) do
+    test_pid = self()
+    hostname = System.get_env("HOSTNAME")
+    System.put_env("HOSTNAME", "a1b2c3d4e5f6")
+
+    on_exit(fn ->
+      if hostname, do: System.put_env("HOSTNAME", hostname), else: System.delete_env("HOSTNAME")
+    end)
+
+    stub(DockerClient, :get, fn
+      "/info", _ -> {:ok, %{"Swarm" => %{"LocalNodeState" => "inactive"}}}
+      "/images/" <> _, _ -> {:ok, %{"Id" => "sha256:helper"}}
+      "/containers/json" <> _, _ -> {:ok, []}
+      "/containers/homelab-traefik/json", _ -> {:error, {:not_found, "homelab-traefik"}}
+      "/containers/a1b2c3d4e5f6/json", _ -> {:ok, on_networks(networks)}
+    end)
+
+    stub(DockerClient, :post, fn
+      "/containers/create", body, _ ->
+        {:ok, %{"Id" => hd(body["HostConfig"]["Mounts"])["Source"]}}
+
+      "/networks/" <> _ = path, _, _ ->
+        send(test_pid, {:posted, path})
+        {:ok, ""}
+    end)
+  end
+
+  defp on_networks(networks),
+    do: %{"NetworkSettings" => %{"Networks" => Map.new(networks, &{&1, %{}})}}
 
   describe "install/1" do
     test "creates the ten apps in a new space, and deploys them in one release" do
@@ -175,6 +236,33 @@ defmodule Homelab.Observability.StacksTest do
                Backups.mount_coverage(member(stack, :metrics).deployment)
     end
 
+    # HIAB sends nothing until it restarts, and its rule for being down would fire.
+    test "leaves HIAB's alert rules out until HIAB sends to the stack" do
+      daemon()
+      assert {:ok, %{stack: stack}} = install!()
+      assert written_rule_groups() == @no_rules
+
+      assert :ok = Stacks.refresh_config()
+      assert written_rule_groups() == @no_rules
+
+      sending(Stacks.endpoints(stack))
+      assert :ok = Stacks.refresh_config()
+      assert written_rule_groups() == %{"hiab.rules.yml" => 1, "hiab-logs.rules.yml" => 1}
+
+      sending(%{traces: nil, metrics: "http://elsewhere:8428/v1/metrics", logs: nil})
+      assert :ok = Stacks.refresh_config()
+      assert written_rule_groups() == @no_rules
+    end
+
+    test "is refused in the space that has the apps of an unlinked stack" do
+      daemon()
+      assert {:ok, %{stack: stack}} = install!()
+      Repo.delete!(stack)
+
+      assert install!(%{space: stack.tenant_id}) == {:error, :stack_apps_in_space}
+      assert {:ok, _} = install!(%{space: insert(:tenant).id})
+    end
+
     test "leaves nothing behind when a configuration cannot be written" do
       daemon(%{upload: fn _, _, _ -> {:error, :enospc} end})
 
@@ -264,6 +352,143 @@ defmodule Homelab.Observability.StacksTest do
 
       Repo.delete!(member(stack, :traces).deployment)
       assert %{traces: nil, metrics: "http" <> _} = Stacks.endpoints(Stacks.get())
+    end
+  end
+
+  describe "turning it off and on" do
+    setup do
+      daemon()
+      {:ok, %{stack: stack}} = install!()
+      sending(Stacks.endpoints(stack))
+      :ok = Stacks.refresh_config()
+      written_rule_groups()
+      hiab_on(["homelab-iab-internal", "homelab_tenant_observability"])
+      %{stack: stack}
+    end
+
+    test "disabling takes out HIAB's rules and takes HIAB off the network, and keeps the apps",
+         %{stack: stack} do
+      assert :ok = Stacks.disable()
+
+      refute Stacks.get().enabled
+      assert written_rule_groups() == @no_rules
+      assert_received {:posted, "/networks/homelab_tenant_observability/disconnect"}
+      assert Stacks.label_log_lines(%{}) == %{}
+      assert Enum.sort(Enum.map(Stacks.get().members, & &1.id)) == Enum.sort(ids(stack.members))
+    end
+
+    test "what does not work when disabling is returned, and the rest is done" do
+      stub(DockerClient, :upload_archive, fn _, _, _ -> {:error, :enospc} end)
+
+      assert Stacks.disable() == {:error, [:enospc]}
+      refute Stacks.get().enabled
+      assert_received {:posted, "/networks/homelab_tenant_observability/disconnect"}
+    end
+
+    test "enabling is for HIAB's next start" do
+      assert :ok = Stacks.disable()
+      sending(%{traces: nil, metrics: nil, logs: nil})
+      hiab_on(["homelab-iab-internal"])
+      written_rule_groups()
+      assert :ok = Stacks.enable()
+
+      assert Stacks.get().enabled
+      assert %{log_labels: [_ | _]} = Stacks.label_log_lines(%{})
+      refute_received {:posted, "/networks/homelab_tenant_observability/connect"}
+      assert written_rule_groups() == %{}
+    end
+
+    # It is still configured to send there, so nothing else would bring it back.
+    test "enabling again before HIAB restarted puts it and its rules back" do
+      assert :ok = Stacks.disable()
+      hiab_on(["homelab-iab-internal"])
+      written_rule_groups()
+      assert :ok = Stacks.enable()
+
+      assert_received {:posted, "/networks/homelab_tenant_observability/connect"}
+      assert written_rule_groups() == %{"hiab.rules.yml" => 1, "hiab-logs.rules.yml" => 1}
+    end
+
+    test "what does not work when enabling is returned" do
+      assert :ok = Stacks.disable()
+      stub(DockerClient, :upload_archive, fn _, _, _ -> {:error, :enospc} end)
+      assert Stacks.enable() == {:error, [:enospc]}
+      assert Stacks.get().enabled
+    end
+
+    test "unlinking forgets the stack and leaves its apps", %{stack: stack} do
+      assert :ok = Stacks.unlink()
+
+      assert Stacks.get() == nil
+      assert Repo.all(StackMember) == []
+      assert written_rule_groups() == @no_rules
+
+      assert Enum.sort(ids(Repo.all(Deployment))) ==
+               Enum.sort(Enum.map(stack.members, & &1.deployment_id))
+    end
+
+    test "a stack that cannot be disabled is not unlinked" do
+      stub(DockerClient, :upload_archive, fn _, _, _ -> {:error, :enospc} end)
+
+      assert Stacks.unlink() == {:error, [:enospc]}
+      refute Stacks.get().enabled
+    end
+
+    test "there is nothing to do without a stack", %{stack: stack} do
+      Repo.delete!(stack)
+
+      for fun <- [&Stacks.enable/0, &Stacks.disable/0, &Stacks.unlink/0],
+          do: assert(fun.() == {:error, :no_stack})
+    end
+
+    defp ids(records), do: Enum.map(records, & &1.id)
+  end
+
+  describe "next_config/1" do
+    @off %{traces: nil, metrics: nil, logs: nil}
+
+    setup do
+      daemon()
+      {:ok, %{stack: stack}} = install!()
+      %{stack: stack}
+    end
+
+    test "is the stack while it is enabled, and nothing without one", %{stack: stack} do
+      assert Stacks.next_config(stack) == Stacks.endpoints(stack)
+      assert Stacks.next_config(%{stack | enabled: false}) == @off
+      assert Stacks.next_config(nil) == @off
+    end
+
+    test "is the environment's whenever it has an endpoint", %{stack: stack} do
+      name = "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT"
+      System.put_env(name, "http://elsewhere:8428/v1/metrics")
+      on_exit(fn -> System.delete_env(name) end)
+
+      config = %{@off | metrics: "http://elsewhere:8428/v1/metrics"}
+      assert Stacks.next_config(stack) == config
+      assert Stacks.next_config(nil) == config
+    end
+  end
+
+  describe "config_current?/2" do
+    test "is whether what was last written is what would be written now" do
+      daemon()
+      {:ok, %{stack: stack}} = install!()
+      current = fn role -> Stacks.config_current?(Stacks.get(), member(Stacks.get(), role)) end
+
+      assert current.(:rules)
+      assert current.(:dashboards)
+
+      # HIAB sends to the stack now, so its rules would be in.
+      sending(Stacks.endpoints(stack))
+      refute current.(:rules)
+      :ok = Stacks.refresh_config()
+      assert current.(:rules)
+
+      # vmagent scrapes cAdvisor.
+      Repo.delete!(member(stack, :containers).deployment)
+      refute current.(:scraper)
+      assert current.(:dashboards)
     end
   end
 

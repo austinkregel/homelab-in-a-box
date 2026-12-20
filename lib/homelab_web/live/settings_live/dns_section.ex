@@ -446,44 +446,6 @@ defmodule HomelabWeb.SettingsLive.DnsSection do
     """
   end
 
-  # A switch that posts with the form. `<.switch>` is a button driven by its own event;
-  # this is the checkbox itself, after a hidden input that posts "false" while it is
-  # unchecked, so the DNS save can tell "off" from "not on screen" (a box inside a hidden
-  # section posts nothing). The drawn switch follows the checkbox through `peer-checked`.
-  attr :id, :string, required: true
-  attr :name, :string, required: true
-  attr :checked, :boolean, required: true
-  attr :label, :string, required: true
-
-  defp form_switch(assigns) do
-    ~H"""
-    <input type="hidden" name={@name} value="false" />
-    <label class="inline-flex cursor-pointer">
-      <input
-        type="checkbox"
-        id={@id}
-        name={@name}
-        value="true"
-        role="switch"
-        checked={@checked}
-        aria-label={@label}
-        class="peer sr-only"
-      />
-      <span
-        class={[
-          "hl-switch",
-          "peer-checked:border-primary peer-checked:bg-primary",
-          "peer-checked:after:bg-primary-content peer-checked:after:[transform:translateX(16px)]",
-          "peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2",
-          "peer-focus-visible:outline-primary-text"
-        ]}
-        aria-hidden="true"
-      >
-      </span>
-    </label>
-    """
-  end
-
   defp stale_publish_address?(assigns) do
     not Enum.any?(assigns.host_addresses, &(&1.address == assigns.dns_publish_address))
   end

@@ -16,10 +16,10 @@ defmodule Homelab.Observability.StackInstallDaemonTest do
 
   import Homelab.Factory
 
-  alias Homelab.{Deployments, Infrastructure, SelfContainer}
+  alias Homelab.{Deployments, Infrastructure, Observability, SelfContainer}
   alias Homelab.Deployments.{ReleaseRunner, Releases}
   alias Homelab.Docker.{Client, HelperContainer}
-  alias Homelab.Observability.{StackRoles, Stacks}
+  alias Homelab.Observability.{Delivery, StackRoles, Stacks}
   alias Homelab.Orchestrators.DockerEngine
   alias Homelab.SwarmTestDaemon
 
@@ -143,6 +143,21 @@ defmodule Homelab.Observability.StackInstallDaemonTest do
              &(&1 =~ "hello from the demo")
            )
 
+    # What Settings › Observability shows, from the stores themselves.
+    asked_from(self)
+    assert eventually(fn -> Delivery.newest_log_line(stack) end, &recent?/1)
+    assert eventually(fn -> Delivery.newest_container_sample(stack) end, &recent?/1)
+
+    for signal <- [:traces, :metrics, :logs],
+        do: assert(Delivery.unreachable(stack, signal) == nil)
+
+    assert Delivery.log_coverage() == {:ok, %{running: 11, collected: 11}}
+
+    # HIAB does not send to the stack yet, so there is no rule that could say it is down.
+    assert rules(self) == %{}
+    send_to(Stacks.endpoints(stack))
+    assert :ok = Stacks.refresh_config()
+
     # Both rule files are loaded and evaluated through the one data source, and an alert
     # that fires reaches Alertmanager: nothing here sends HIAB's metrics, so HIAB is down.
     assert eventually(fn -> rules(self) end, fn rules ->
@@ -152,7 +167,8 @@ defmodule Homelab.Observability.StackInstallDaemonTest do
              Enum.all?(Map.values(rules), &(&1 == "ok"))
            end)
 
-    assert eventually(fn -> get(self, :alerts, "/api/v2/alerts") end, &(&1 =~ "HIABDown"))
+    # It fires once it has held for two minutes.
+    assert eventually(fn -> get(self, :alerts, "/api/v2/alerts") end, &(&1 =~ "HIABDown"), 300)
 
     grafana = Enum.find(stack.members, &(&1.role == :dashboards)).deployment
     password = grafana.env_overrides["GF_SECURITY_ADMIN_PASSWORD"]
@@ -176,7 +192,54 @@ defmodule Homelab.Observability.StackInstallDaemonTest do
     assert :ok = Stacks.refresh_config()
     assert started_at(grafana) != started
 
+    # Turned off, HIAB and Traefik leave the network and vmalert has no rules of HIAB's. The
+    # stand-in joins again to ask it.
+    assert :ok = Stacks.disable()
+    refute @network in networks("hiabtest-self")
+    refute @network in networks("homelab-traefik")
+    assert :ok = SelfContainer.join(@network)
+    assert eventually(fn -> rules(self) end, &(&1 == %{}))
+
+    assert :ok = Stacks.unlink()
+    assert Stacks.get() == nil
+
+    for m <- stack.members, do: assert(started_at(m.deployment))
     assert helpers_left() == []
+  end
+
+  defp networks(container) do
+    assert {:ok, %{"NetworkSettings" => %{"Networks" => networks}}} =
+             Client.get("/containers/#{container}/json")
+
+    Map.keys(networks)
+  end
+
+  defp recent?({:ok, %DateTime{} = at}), do: abs(DateTime.diff(DateTime.utc_now(), at)) < 120
+  defp recent?(_none_or_error), do: false
+
+  # HIAB asks the stack over its network, which the test is not on: its requests are made
+  # from the container standing in for HIAB's.
+  defp asked_from(self) do
+    put_env(Delivery,
+      plug: fn conn ->
+        url = "http://#{conn.host}:#{conn.port}#{conn.request_path}?#{conn.query_string}"
+        body = fetch(self, url)
+        Plug.Conn.resp(conn, if(body =~ ~r/^wget: /m, do: 502, else: 200), body)
+      end
+    )
+  end
+
+  defp send_to(endpoints), do: put_env(Observability, endpoints)
+
+  defp put_env(key, value) do
+    previous = Application.get_env(:homelab, key)
+    Application.put_env(:homelab, key, value)
+
+    on_exit(fn ->
+      if previous,
+        do: Application.put_env(:homelab, key, previous),
+        else: Application.delete_env(:homelab, key)
+    end)
   end
 
   defp failed_steps(release) do
@@ -241,8 +304,10 @@ defmodule Homelab.Observability.StackInstallDaemonTest do
 
   defp get(self, role, path, header \\ "Accept: */*") do
     host = "homelab_#{@space}_#{StackRoles.template(role).slug}"
-    url = "http://#{host}:#{StackRoles.port(role)}#{path}"
+    fetch(self, "http://#{host}:#{StackRoles.port(role)}#{path}", header)
+  end
 
+  defp fetch(self, url, header \\ "Accept: */*") do
     assert {:ok, %{"Id" => exec}} =
              Client.post("/containers/#{self}/exec", %{
                "Cmd" => ["wget", "-qO-", "--header", header, url],

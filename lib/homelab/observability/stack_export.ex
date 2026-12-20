@@ -47,11 +47,16 @@ defmodule Homelab.Observability.StackExport do
       Observability.start(endpoints)
     else
       {:error, reason} ->
-        report(stack, "HIAB is not sending its traces, metrics and logs: #{describe(reason)}")
+        Application.put_env(:homelab, __MODULE__, failure: describe(reason))
+        report("HIAB is not sending its traces, metrics and logs: #{describe(reason)}")
     end
   end
 
   defp start_export(_none_or_disabled), do: :ok
+
+  @doc "Why the export to the stack was not started when HIAB was, or nil."
+  @spec failure() :: String.t() | nil
+  def failure, do: Application.get_env(:homelab, __MODULE__, [])[:failure]
 
   @doc """
   Brings the stack's configuration up to date, and reports what could not be. Run by a
@@ -72,10 +77,7 @@ defmodule Homelab.Observability.StackExport do
   end
 
   defp config_failed(member, reason) do
-    report(
-      Stacks.get(),
-      "The configuration of #{name(member)} could not be updated: #{describe(reason)}"
-    )
+    report("The configuration of #{name(member)} could not be updated: #{describe(reason)}")
   end
 
   defp name(%{deployment: deployment}), do: deployment.app_template.name
@@ -86,7 +88,7 @@ defmodule Homelab.Observability.StackExport do
     :ok
   end
 
-  defp report(stack, message) do
+  defp report(message) do
     log(message)
 
     for user <- Accounts.list_admins() do
@@ -96,7 +98,7 @@ defmodule Homelab.Observability.StackExport do
           title: "Observability stack needs attention",
           body: message,
           severity: "error",
-          link: "/spaces/#{stack.tenant_id}"
+          link: "/settings?section=observability"
         })
     end
 

@@ -116,6 +116,60 @@ defmodule Homelab.Observability.ExporterTest do
     assert Exporter.status(:metrics, url) == :failing
   end
 
+  describe "delivery/2" do
+    @never %{status: nil, last_sent_at: nil, failing_since: nil}
+
+    test "knows nothing before the first export", %{url: url} do
+      assert Exporter.delivery(:metrics, url) == @never
+      exporter!(url, [])
+      assert Exporter.delivery(:metrics, url) == @never
+    end
+
+    test "says when an export last succeeded", %{url: url} do
+      before = DateTime.utc_now(:second)
+      export_all(exporter!(url, [:ok]), 1)
+
+      assert %{status: :ok, last_sent_at: at, failing_since: nil} =
+               Exporter.delivery(:metrics, url)
+
+      assert DateTime.compare(at, before) in [:eq, :gt]
+      assert DateTime.diff(DateTime.utc_now(), at) < 60
+    end
+
+    test "keeps the last success while failing, and forgets the failure once it is over",
+         %{url: url} do
+      state = exporter!(url, [:ok, :error, :error, :ok])
+
+      capture_log(fn ->
+        export_all(state, 3)
+
+        assert %{status: :failing, last_sent_at: %DateTime{}, failing_since: %DateTime{}} =
+                 Exporter.delivery(:metrics, url)
+
+        export_all(state, 1)
+
+        assert %{status: :ok, last_sent_at: %DateTime{}, failing_since: nil} =
+                 Exporter.delivery(:metrics, url)
+      end)
+    end
+
+    test "an exporter that fails to start is failing from then on", %{url: url} do
+      capture_log(fn ->
+        assert_raise RuntimeError, fn ->
+          Exporter.init(%{
+            signal: :metrics,
+            url: url,
+            inner: StubOtlpExporter,
+            init_raises: "no inets"
+          })
+        end
+      end)
+
+      assert %{status: :failing, last_sent_at: nil, failing_since: %DateTime{}} =
+               Exporter.delivery(:metrics, url)
+    end
+  end
+
   test "each signal and URL keeps its own status", %{url: url} do
     other_url = url <> "/other"
     on_exit(fn -> Exporter.reset_status(:metrics, other_url) end)

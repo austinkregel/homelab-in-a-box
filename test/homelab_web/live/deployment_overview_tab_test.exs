@@ -181,6 +181,7 @@ defmodule HomelabWeb.DeploymentOverviewTabTest do
 
       view = open(conn, dep)
       view |> element("#restart-deployment") |> render_click()
+      render_async(view)
 
       assert Deployments.get_deployment!(dep.id).status == :deploying
     end

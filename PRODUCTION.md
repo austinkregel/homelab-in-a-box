@@ -110,8 +110,27 @@ A mismatch here is the most common post-deploy login failure.
 - **Health:** `GET /api/v1/health` returns 200 when the DB is reachable, 503
   otherwise. The container `HEALTHCHECK` uses it.
 - **Logs:** structured JSON on stdout in prod (`docker logs homelab`).
-- **Traces, metrics and logs over OpenTelemetry (OTLP/HTTP):** each signal is
-  sent only when it has an endpoint. With none set, nothing is exported and the
+- **The observability stack:** HIAB can install one, under **Catalog → Curated →
+  Observability**: VictoriaMetrics, VictoriaLogs, VictoriaTraces, vmagent,
+  vmalert, vmauth, vlagent, cAdvisor, Alertmanager and Grafana, in one space.
+  - HIAB sends its own traces, metrics and logs to it from its next start.
+    **Settings → Observability** has the button that restarts it, what is
+    arriving, and the switch to stop using the stack.
+  - cAdvisor measures every container. vlagent reads the log of every container
+    that logs to `json-file`, including ones HIAB did not create. An app's lines
+    carry its space and name from its next deploy.
+  - cAdvisor is given the Docker socket, Docker's data folder, `/sys` and `/proc`;
+    vlagent is given the folder of container logs. All are mounted read-only.
+  - The alert rules in `priv/vmalert/` are installed in vmalert while HIAB sends
+    to the stack. Alertmanager shows the alerts and sends them nowhere.
+  - Grafana has the three stores as data sources. Sign in as `admin` with the
+    `GF_SECURITY_ADMIN_PASSWORD` in its environment.
+  - HIAB writes the stack's configuration again each time it starts, so edits to
+    it are lost.
+- **Traces, metrics and logs to a stack of your own, over OpenTelemetry
+  (OTLP/HTTP):** set the endpoints below. When any of them is set, HIAB sends only
+  where they say, and not to the stack it installed. Each signal is sent only when
+  it has an endpoint; with no endpoint and no stack, nothing is exported and the
   OpenTelemetry SDK is not started. For the VictoriaMetrics stack:
 
   ```bash
@@ -142,7 +161,8 @@ A mismatch here is the most common post-deploy login failure.
     error naming the signal and URL, and one warning when it succeeds again.
 - **Alerts:** `priv/vmalert/` has vmalert rules for these signals:
   failed releases and backups, deployments left failed, the app going silent,
-  and error logs. See its README.
+  and error logs. The stack HIAB installs has them already; for your own, see its
+  README.
 
 ## 6. Backups
 
@@ -276,4 +296,4 @@ When you convert the node to a manager and join others:
 - [ ] OIDC login round-trips (redirect URI registered)
 - [ ] App URL has no `localhost:4000` anywhere
 - [ ] Restarting the container keeps you logged in (stable `secret_key_base`)
-- [ ] If OTLP endpoints are set: `docker logs homelab` shows `OpenTelemetry export:` with each signal's URL, and no `export to … is failing` error
+- [ ] If the observability stack is installed or OTLP endpoints are set: `docker logs homelab` shows `OpenTelemetry export:` with each signal's URL, and no `export to … is failing` error

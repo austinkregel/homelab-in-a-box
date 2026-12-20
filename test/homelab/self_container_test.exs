@@ -53,5 +53,40 @@ defmodule Homelab.SelfContainerTest do
   test "is an error outside a container" do
     System.put_env("HOSTNAME", "workstation.local")
     assert SelfContainer.join("stack") == {:error, :not_in_a_container}
+    assert SelfContainer.restart() == {:error, :not_in_a_container}
+    assert SelfContainer.leave("stack") == :ok
+  end
+
+  test "leaves a network HIAB is on" do
+    on(["homelab-iab-internal", "stack"])
+
+    expect(DockerClient, :post, fn "/networks/stack/disconnect", %{"Container" => @id}, _ ->
+      {:ok, ""}
+    end)
+
+    assert SelfContainer.leave("stack") == :ok
+  end
+
+  test "asks for nothing when HIAB is off it already" do
+    on(["homelab-iab-internal"])
+    assert SelfContainer.leave("stack") == :ok
+  end
+
+  test "a refusal to leave is an error that says which network" do
+    on(["stack"])
+    stub(DockerClient, :post, fn _, _, _ -> {:error, {:http_error, 500, "no"}} end)
+
+    assert SelfContainer.leave("stack") ==
+             {:error, {:network_not_left, "stack", {:http_error, 500, "no"}}}
+  end
+
+  test "restarts the container HIAB runs in" do
+    expect(DockerClient, :post, fn "/containers/" <> @id <> "/restart", nil, _ -> {:ok, ""} end)
+    assert SelfContainer.restart() == :ok
+  end
+
+  test "a refused restart is an error" do
+    expect(DockerClient, :post, fn _, _, _ -> {:error, {:http_error, 500, "no"}} end)
+    assert SelfContainer.restart() == {:error, {:not_restarted, {:http_error, 500, "no"}}}
   end
 end

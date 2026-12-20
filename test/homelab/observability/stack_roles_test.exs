@@ -12,6 +12,10 @@ defmodule Homelab.Observability.StackRolesTest do
     grafana_domain: nil
   }
 
+  @received [:traces, :metrics, :logs]
+
+  defp files(role), do: StackRoles.files(role, @hosts, @received)
+
   defp mounts(role, context \\ @context) do
     for v <- StackRoles.deployment(role, context).volumes_override,
         into: %{},
@@ -22,17 +26,17 @@ defmodule Homelab.Observability.StackRolesTest do
     for role <- StackRoles.all() do
       case StackRoles.config_path(role) do
         nil ->
-          assert StackRoles.files(role, @hosts) == []
+          assert files(role) == []
 
         path ->
           assert %{^path => {"volume", nil, true}} = mounts(role)
-          assert [_ | _] = StackRoles.files(role, @hosts)
+          assert [_ | _] = files(role)
       end
     end
   end
 
   test "every configuration file is YAML, and names only the apps it is said to read from" do
-    for role <- StackRoles.all(), {path, contents} <- StackRoles.files(role, @hosts) do
+    for role <- StackRoles.all(), {path, contents} <- files(role) do
       assert {:ok, %{} = _} = YamlElixir.read_from_string(contents), "#{role}: #{path}"
 
       named = for {other, host} <- @hosts, contents =~ host <> ":", do: other
@@ -41,7 +45,7 @@ defmodule Homelab.Observability.StackRolesTest do
   end
 
   test "vmauth sends log queries to VictoriaLogs and everything else to VictoriaMetrics" do
-    [{"auth.yml", yaml}] = StackRoles.files(:query_router, @hosts)
+    [{"auth.yml", yaml}] = files(:query_router)
 
     assert YamlElixir.read_from_string!(yaml) == %{
              "unauthorized_user" => %{
@@ -61,8 +65,20 @@ defmodule Homelab.Observability.StackRolesTest do
       for path <- Path.wildcard("priv/vmalert/*.rules.yml"),
           do: {Path.basename(path), File.read!(path)}
 
-    assert Enum.sort(StackRoles.files(:rules, @hosts)) == Enum.sort(shipped)
+    assert Enum.sort(files(:rules)) == Enum.sort(shipped)
     assert length(shipped) == 2
+  end
+
+  test "the rules on a signal HIAB does not send are empty, in the same files" do
+    groups = fn received ->
+      for {file, yaml} <- StackRoles.files(:rules, @hosts, received),
+          into: %{},
+          do: {file, length(YamlElixir.read_from_string!(yaml)["groups"])}
+    end
+
+    assert groups.([]) == %{"hiab.rules.yml" => 0, "hiab-logs.rules.yml" => 0}
+    assert groups.([:metrics]) == %{"hiab.rules.yml" => 1, "hiab-logs.rules.yml" => 0}
+    assert groups.([:logs]) == %{"hiab.rules.yml" => 0, "hiab-logs.rules.yml" => 1}
   end
 
   # cAdvisor asks the daemon where its data is, and finds no containers anywhere else.

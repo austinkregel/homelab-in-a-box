@@ -1838,33 +1838,6 @@ defmodule HomelabWeb.DeploymentSettings do
     """
   end
 
-  # A switch that posts with the form. `<.switch>` is a button driven by its own event;
-  # this one is a checkbox, so the value round-trips through `settings_changed` and the
-  # save like every other field. The hidden input is what posts "off".
-  attr :id, :string, required: true
-  attr :name, :string, required: true
-  attr :checked, :boolean, required: true
-  attr :label, :string, required: true
-
-  defp form_switch(assigns) do
-    ~H"""
-    <label class="inline-flex cursor-pointer has-[:focus-visible]:outline-2">
-      <input type="hidden" name={@name} value="false" />
-      <input
-        type="checkbox"
-        id={@id}
-        name={@name}
-        value="true"
-        role="switch"
-        checked={@checked}
-        aria-label={@label}
-        class="sr-only"
-      />
-      <span class="hl-switch" aria-checked={to_string(@checked)} aria-hidden="true"></span>
-    </label>
-    """
-  end
-
   attr :list, :list, required: true
 
   defp findings(assigns) do

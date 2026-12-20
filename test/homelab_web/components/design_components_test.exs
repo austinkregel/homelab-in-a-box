@@ -478,6 +478,63 @@ defmodule HomelabWeb.DesignComponentsTest do
     end
   end
 
+  describe "form_switch" do
+    test "posts true while on and false while off, as a switch named after its row" do
+      assigns = %{}
+
+      on = parse(~H|<.form_switch id="s" name="g[on]" checked label="Send" />|)
+      off = parse(~H|<.form_switch id="s" name="g[on]" checked={false} label="Send" />|)
+
+      for doc <- [on, off] do
+        assert attrs(doc, "input[name='g[on]']", "value") == ["false", "true"]
+        assert attrs(doc, "input[type=checkbox][role=switch]#s", "aria-label") == ["Send"]
+        assert count(doc, "input[disabled]") == 0
+      end
+
+      assert count(on, "#s[checked]") == 1
+      assert count(off, "#s[checked]") == 0
+    end
+
+    test "disabled, posts nothing" do
+      assigns = %{}
+      doc = parse(~H|<.form_switch name="g[on]" checked label="Send" disabled />|)
+      assert count(doc, "input[disabled]") == 2
+    end
+  end
+
+  describe "dialog" do
+    test "keeps its head and buttons in the window and scrolls its body" do
+      assigns = %{}
+
+      doc =
+        parse(~H"""
+        <.dialog id="d" icon="hero-cube" title="Install" size="lg" on_cancel="close">
+          <p id="body">Long</p>
+          <:actions><button id="go">Go</button></:actions>
+        </.dialog>
+        """)
+
+      [panel] = classes(doc, "#d-panel")
+      assert "max-h-[90vh]" in panel and "max-w-lg" in panel
+      assert count(doc, "#d-panel > .hl-dialog-body.overflow-y-auto > #body") == 1
+      assert count(doc, "#d-panel > .hl-dialog-foot > #go") == 1
+    end
+
+    test "is the usual width unless asked" do
+      assigns = %{}
+
+      doc =
+        parse(~H"""
+        <.dialog id="d" icon="hero-cube" title="Delete?" on_cancel="close">
+          Sure?
+          <:actions><button>Go</button></:actions>
+        </.dialog>
+        """)
+
+      refute "max-w-lg" in hd(classes(doc, "#d-panel"))
+    end
+  end
+
   describe "savebar" do
     test "says how many changes and which, the consequence, then the actions" do
       assigns = %{}

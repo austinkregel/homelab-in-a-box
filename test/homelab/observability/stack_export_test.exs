@@ -30,6 +30,8 @@ defmodule Homelab.Observability.StackExportTest do
         do: Application.put_env(:homelab, Observability, previous),
         else: Application.delete_env(:homelab, Observability)
 
+      Application.delete_env(:homelab, StackExport)
+
       if hostname, do: System.put_env("HOSTNAME", hostname), else: System.delete_env("HOSTNAME")
     end)
   end
@@ -62,6 +64,7 @@ defmodule Homelab.Observability.StackExportTest do
   test "without a stack the daemon is asked nothing" do
     assert StackExport.start_link([]) == :ignore
     refute Observability.enabled?(Observability.current())
+    assert StackExport.failure() == nil
   end
 
   test "a stack that is off is left alone" do
@@ -80,7 +83,7 @@ defmodule Homelab.Observability.StackExportTest do
   end
 
   test "HIAB starts without the export when it cannot join, and tells every admin once" do
-    stack = stack!([:metrics, :logs, :traces])
+    stack!([:metrics, :logs, :traces])
     daemon({:error, {:http_error, 500, "refused"}})
 
     log = capture_log(fn -> assert StackExport.start_link([]) == :ignore end)
@@ -90,7 +93,8 @@ defmodule Homelab.Observability.StackExportTest do
     refute Observability.enabled?(Observability.current())
 
     assert [%{title: "Observability stack needs attention", link: link}] = Repo.all(Notification)
-    assert link == "/spaces/#{stack.tenant_id}"
+    assert link == "/settings?section=observability"
+    assert StackExport.failure() =~ "refused"
   end
 
   test "a signal whose app was deleted is logged, and nobody is notified" do

@@ -2,6 +2,8 @@ defmodule Homelab.Tenants.Tenant do
   use Ecto.Schema
   import Ecto.Changeset
 
+  @type t :: %__MODULE__{}
+
   schema "tenants" do
     field :name, :string
     field :slug, :string
