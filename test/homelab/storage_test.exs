@@ -114,6 +114,52 @@ defmodule Homelab.StorageTest do
     end
   end
 
+  # What is deleted with an app that is replaced.
+  describe "own_volumes" do
+    defp app_with(volumes) do
+      insert(:deployment,
+        tenant: insert(:tenant, slug: "obs"),
+        app_template: insert(:app_template, slug: "store", volumes: []),
+        volumes_override: volumes
+      )
+    end
+
+    test "are the named volumes only this app mounts, as the daemon names them" do
+      app =
+        app_with([
+          %{"container_path" => "/storage"},
+          %{"container_path" => "/queue", "type" => "volume", "source" => "a-queue"},
+          %{"container_path" => "/etc/app", "type" => "bind", "source" => "/srv/app"}
+        ])
+
+      assert Storage.own_volumes(app) == ["a-queue", "homelab-obs-store-storage"]
+      assert Storage.own_volumes(app, %{}) == []
+    end
+
+    test "leave out one another app mounts too, and one this app borrowed" do
+      app =
+        app_with([
+          %{"container_path" => "/shared", "type" => "volume", "source" => "shared"},
+          %{
+            "container_path" => "/borrowed",
+            "type" => "volume",
+            "source" => "borrowed",
+            "borrowed" => true
+          },
+          %{"container_path" => "/own", "type" => "volume", "source" => "own"}
+        ])
+
+      insert(:deployment,
+        app_template: insert(:app_template, volumes: []),
+        volumes_override: [
+          %{"container_path" => "/s", "type" => "volume", "source" => "shared"}
+        ]
+      )
+
+      assert Storage.own_volumes(app) == ["own"]
+    end
+  end
+
   describe "mount roots" do
     test "the two built-in roots are always listed and are not deletable metadata" do
       roots = Storage.mount_roots()

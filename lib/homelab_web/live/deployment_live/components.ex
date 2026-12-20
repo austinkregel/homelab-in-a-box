@@ -161,6 +161,7 @@ defmodule HomelabWeb.DeploymentLive.Components do
   def humanize_step(:sync_domain), do: "Domain claimed"
   def humanize_step(:publish_dns), do: "DNS records published"
   def humanize_step(:publish_ingress), do: "Attached to the reverse proxy"
+  def humanize_step(:remove_replaced_app), do: "Replaced app deleted"
   def humanize_step(:verify_public_url), do: "Answering at its URL"
   def humanize_step(:network), do: "Network created"
   def humanize_step(:backup_verify), do: "Backup verified"
@@ -235,6 +236,9 @@ defmodule HomelabWeb.DeploymentLive.Components do
 
   defp subject_of(:verify_public_url, handle, target),
     do: handle["url"] || domain_of(target)
+
+  # The app is gone once the step has run, so its name is on the step from the start.
+  defp subject_of(:remove_replaced_app, handle, _target), do: handle["app"]
 
   defp subject_of(_type, _handle, target), do: app_name(target)
 

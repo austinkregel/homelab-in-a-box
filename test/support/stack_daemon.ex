@@ -8,9 +8,11 @@ defmodule Homelab.StackDaemon do
   import Homelab.Factory, only: [insert: 2]
   import Mox
 
+  alias Homelab.Catalog.AppTemplate
+  alias Homelab.Deployments.SpecBuilder
   alias Homelab.Mocks.DockerClient
   alias Homelab.Observability
-  alias Homelab.Observability.{Delivery, Stack, StackMember, StackRoles, Stacks}
+  alias Homelab.Observability.{Stack, StackHttp, StackMember, StackRoles, Stacks}
   alias Homelab.Repo
 
   @self "a1b2c3d4e5f6"
@@ -22,7 +24,7 @@ defmodule Homelab.StackDaemon do
   def start(upload \\ :ok) do
     test_pid = self()
     put_env(:docker_client, DockerClient)
-    put_env(Delivery, plug: {Req.Test, __MODULE__})
+    put_env(StackHttp, plug: {Req.Test, __MODULE__})
     Req.Test.set_req_test_to_shared()
     Req.Test.stub(__MODULE__, &Plug.Conn.resp(&1, 200, ~s({"data":{"result":[]}})))
     in_container(true)
@@ -45,17 +47,22 @@ defmodule Homelab.StackDaemon do
     :ok
   end
 
-  defp answer("/info"),
+  @doc "What the daemon answers a GET of `path` with, for a test that changes some of it."
+  def answer("/info"),
     do: {:ok, %{"DockerRootDir" => "/data/docker", "Swarm" => %{"LocalNodeState" => "inactive"}}}
 
-  defp answer("/networks/" <> _), do: {:ok, %{"Driver" => "bridge"}}
-  defp answer("/images/" <> _), do: {:ok, %{"Id" => "sha256:helper"}}
+  # Not part of a swarm, as `/info` says: Docker answers 503 there.
+  def answer("/services"),
+    do: {:error, {:http_error, 503, %{"message" => "This node is not a swarm manager."}}}
 
-  defp answer("/containers/#{@self}/json"),
+  def answer("/networks/" <> _), do: {:ok, %{"Driver" => "bridge"}}
+  def answer("/images/" <> _), do: {:ok, %{"Id" => "sha256:helper"}}
+
+  def answer("/containers/#{@self}/json"),
     do: {:ok, %{"NetworkSettings" => %{"Networks" => networks()}}}
 
-  defp answer("/containers/json" <> _), do: {:ok, []}
-  defp answer(path), do: {:error, {:not_found, path}}
+  def answer("/containers/json" <> _), do: {:ok, []}
+  def answer(path), do: {:error, {:not_found, path}}
 
   defp networks do
     if Application.get_env(:homelab, __MODULE__)[:on_network],
@@ -85,7 +92,11 @@ defmodule Homelab.StackDaemon do
     stack = Repo.insert!(struct!(%Stack{tenant_id: tenant.id, retention_days: 30}, attrs))
 
     context = %{
-      hosts: Map.new(StackRoles.all(), &{&1, "host-#{&1}"}),
+      hosts:
+        Map.new(
+          StackRoles.all(),
+          &{&1, SpecBuilder.service_name(tenant, struct!(AppTemplate, StackRoles.template(&1)))}
+        ),
       retention_days: 30,
       docker_root: "/data/docker",
       grafana_domain: "grafana.example.test"

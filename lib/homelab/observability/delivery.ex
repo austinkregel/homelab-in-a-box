@@ -9,7 +9,7 @@ defmodule Homelab.Observability.Delivery do
   alias Homelab.Deployments.SpecBuilder
   alias Homelab.Docker.Client
   alias Homelab.{Observability, SelfContainer}
-  alias Homelab.Observability.{Exporter, Stack, StackRoles, Stacks}
+  alias Homelab.Observability.{Exporter, Stack, StackHttp, StackRoles, Stacks}
 
   # How far back the newest log line and sample are looked for.
   @window "1h"
@@ -153,30 +153,9 @@ defmodule Homelab.Observability.Delivery do
   end
 
   defp ask(stack, role, path, params) do
-    name = StackRoles.template(role).name
-
     case Stacks.hosts(stack)[role] do
-      nil ->
-        {:error, "#{name} was deleted"}
-
-      host ->
-        [
-          url: "http://#{host}:#{StackRoles.port(role)}#{path}",
-          params: params,
-          decode_body: false,
-          retry: false,
-          connect_options: [timeout: 2_000],
-          receive_timeout: 5_000
-        ]
-        |> Keyword.merge(Application.get_env(:homelab, __MODULE__, []))
-        |> Req.get()
-        |> answer(name)
+      nil -> {:error, "#{StackRoles.template(role).name} was deleted"}
+      host -> StackHttp.get(host, role, path, params)
     end
   end
-
-  defp answer({:ok, %{status: 200, body: body}}, _name), do: {:ok, body}
-  defp answer({:ok, %{status: status}}, name), do: {:error, "#{name} answered #{status}"}
-
-  defp answer({:error, reason}, name),
-    do: {:error, "#{name} does not answer: #{Exception.message(reason)}"}
 end

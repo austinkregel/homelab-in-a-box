@@ -11,7 +11,7 @@ defmodule HomelabWeb.SettingsLive do
   alias Homelab.Deployments.{Adoption, AdoptionPolicy, PermanentHome, Reclaim}
   alias Homelab.Infrastructure.SwarmSettings
   alias Homelab.Observability
-  alias Homelab.Observability.{Stack, Stacks}
+  alias Homelab.Observability.{ReplacedApps, Stack, StackLink, Stacks}
   alias Homelab.Orchestrators.DockerSwarm
   alias Homelab.SelfRestart
   alias Homelab.Services.Reconciler
@@ -29,6 +29,7 @@ defmodule HomelabWeb.SettingsLive do
     GeneralSection,
     ImportSection,
     InfrastructureSection,
+    LinkStack,
     ObservabilitySection,
     PendingChanges,
     RegistriesSection,
@@ -162,6 +163,69 @@ defmodule HomelabWeb.SettingsLive do
          |> load_section_data("observability")}
     end
   end
+
+  def handle_event("open_stack_link", _params, socket) do
+    case LinkStack.open(socket.assigns.observability.stack) do
+      nil ->
+        {:noreply,
+         socket
+         |> put_flash(:error, "No space has apps to link any more.")
+         |> load_section_data("observability")}
+
+      link ->
+        {:noreply, assign(socket, :stack_link, link)}
+    end
+  end
+
+  def handle_event(event, _params, %{assigns: %{stack_link: link}} = socket)
+      when event in ~w(close_stack_link change_stack_link set_stack_link_action
+                       submit_stack_link keep_stack_apps replace_stack_apps) and
+             (is_nil(link) or link.linking?),
+      do: {:noreply, socket}
+
+  def handle_event("close_stack_link", _params, socket),
+    do: {:noreply, assign(socket, :stack_link, nil)}
+
+  def handle_event("change_stack_link", %{"link" => params}, socket),
+    do: {:noreply, update(socket, :stack_link, &LinkStack.change(&1, params))}
+
+  def handle_event("set_stack_link_action", %{"role" => role, "action" => action}, socket),
+    do: {:noreply, update(socket, :stack_link, &LinkStack.set_action(&1, role, action))}
+
+  # Replacing is confirmed against what is in the volumes, which takes a while to read.
+  def handle_event("submit_stack_link", %{"link" => params}, socket) do
+    link = LinkStack.change(socket.assigns.stack_link, params)
+
+    case {LinkStack.valid?(link), link.replaced} do
+      {false, _replaced} ->
+        {:noreply, assign(socket, :stack_link, link)}
+
+      {true, []} ->
+        {:noreply, link_stack(socket, link)}
+
+      {true, replaced} ->
+        {:noreply,
+         socket
+         |> assign(:stack_link, %{link | replacing: :reading})
+         |> start_async(:read_replaced_apps, fn -> ReplacedApps.read(replaced) end)}
+    end
+  end
+
+  def handle_event("keep_stack_apps", _params, socket) do
+    {:noreply,
+     socket
+     |> cancel_async(:read_replaced_apps)
+     |> update(:stack_link, &%{&1 | replacing: nil})}
+  end
+
+  def handle_event(
+        "replace_stack_apps",
+        _params,
+        %{assigns: %{stack_link: %{replacing: {:ok, _apps}} = link}} = socket
+      ),
+      do: {:noreply, link_stack(socket, link)}
+
+  def handle_event("replace_stack_apps", _params, socket), do: {:noreply, socket}
 
   # The kind is a hidden field the form submits, so choosing one is an unsaved change like
   # any other.
@@ -694,6 +758,54 @@ defmodule HomelabWeb.SettingsLive do
      |> put_flash(:error, "What the stack collects could not be read: #{inspect(reason)}")
      |> schedule_observability_refresh()}
   end
+
+  def handle_async(:read_replaced_apps, {:exit, {:shutdown, :cancel}}, socket),
+    do: {:noreply, socket}
+
+  def handle_async(:read_replaced_apps, result, socket) do
+    replacing =
+      case result do
+        {:ok, {:ok, apps}} -> {:ok, apps}
+        {:ok, {:error, reason}} -> {:error, StackLink.describe({:docker_unreachable, reason})}
+        {:exit, reason} -> {:error, StackLink.describe(reason)}
+      end
+
+    {:noreply, update(socket, :stack_link, &(&1 && %{&1 | replacing: replacing}))}
+  end
+
+  def handle_async(:link_stack, {:ok, {:ok, linked}}, socket) do
+    %{stack: stack, release: release, problems: problems} = linked
+
+    socket =
+      socket
+      |> assign(:stack_link, nil)
+      |> put_flash(:info, stack_linked(stack, release))
+      |> flash_problems(problems)
+
+    if release do
+      {:noreply,
+       push_navigate(socket, to: ~p"/deployments/#{release.deployment_id}?tab=releases")}
+    else
+      {:noreply,
+       socket
+       |> reset_settings_form()
+       |> load_section_data("observability")
+       |> restart_if_needed()}
+    end
+  end
+
+  def handle_async(
+        :link_stack,
+        {:ok, {:error, %Ecto.Changeset{data: %StackLink{}} = changeset}},
+        socket
+      ),
+      do: {:noreply, assign(socket, :stack_link, LinkStack.from_changeset(changeset))}
+
+  def handle_async(:link_stack, {:ok, {:error, reason}}, socket),
+    do: {:noreply, stack_not_linked(socket, reason)}
+
+  def handle_async(:link_stack, {:exit, reason}, socket),
+    do: {:noreply, stack_not_linked(socket, reason)}
 
   # A restart ends this process with the rest of HIAB, so an answer is a refusal, or the
   # daemon answering before it stops the container.
@@ -1658,6 +1770,7 @@ defmodule HomelabWeb.SettingsLive do
     |> assign(:observability, ObservabilitySection.load())
     |> assign_new(:observability_collected, fn -> nil end)
     |> assign(:confirm_unlink?, false)
+    |> assign_new(:stack_link, fn -> nil end)
     |> assign_new(:restarting?, fn -> false end)
     |> collect_observability()
   end
@@ -1665,6 +1778,48 @@ defmodule HomelabWeb.SettingsLive do
   defp load_section(socket, _), do: socket
 
   # -- the observability stack --
+
+  # It outlives the page: stopped halfway, it would leave apps nothing deploys.
+  defp link_stack(socket, %{link: link, params: params} = state) do
+    user = socket.assigns.current_user
+
+    socket
+    |> assign(:stack_link, %{state | linking?: true, error: nil})
+    |> start_async(:link_stack, fn ->
+      Homelab.Workers.TaskSupervisor
+      |> Task.Supervisor.async_nolink(fn -> StackLink.run(link, params, user) end)
+      |> Task.await(:infinity)
+    end)
+  end
+
+  defp stack_not_linked(socket, reason) do
+    error = StackLink.describe(reason)
+
+    assign(socket, :stack_link, %{
+      socket.assigns.stack_link
+      | linking?: false,
+        replacing: nil,
+        error: error
+    })
+  end
+
+  defp stack_linked(stack, nil), do: "The stack in #{stack.tenant.name} is linked."
+
+  defp stack_linked(stack, _release) do
+    "Linking the stack in #{stack.tenant.name}. When it is done, restart HIAB in " <>
+      "Settings › Observability to send to it."
+  end
+
+  defp flash_problems(socket, []), do: socket
+
+  defp flash_problems(socket, problems) do
+    put_flash(
+      socket,
+      :error,
+      "The stack is linked, but not all of the one before it was let go. " <>
+        stack_error(problems)
+    )
+  end
 
   # What the daemon and the stack say is read in a task: either can take seconds to answer,
   # or not to. It is read again some time after it has answered, while the section is open.
@@ -2088,6 +2243,7 @@ defmodule HomelabWeb.SettingsLive do
       enabled={observability_enabled(assigns) == "true"}
       restarting?={@restarting?}
       confirm_unlink?={@confirm_unlink?}
+      link={@stack_link}
     />
     """
   end

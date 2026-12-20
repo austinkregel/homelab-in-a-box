@@ -291,6 +291,19 @@ defmodule Homelab.Storage do
     |> Enum.group_by(& &1.key, & &1.consumer)
   end
 
+  @doc """
+  The volumes that hold nothing but this deployment's data: the named ones it owns and no
+  other deployment mounts. Its host folders are not among them.
+  """
+  @spec own_volumes(Deployments.Deployment.t(), consumers() | nil) :: [String.t()]
+  def own_volumes(%{id: id}, consumers \\ nil) do
+    Enum.sort(
+      for {{"volume", name}, mounts} <- consumers || consumer_index(),
+          Enum.all?(mounts, &(&1.deployment_id == id and &1.borrowed != true)),
+          do: name
+    )
+  end
+
   defp deployment_mounts(deployment) do
     deployment
     |> Access.effective_volumes()

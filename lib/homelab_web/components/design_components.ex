@@ -703,8 +703,8 @@ defmodule HomelabWeb.DesignComponents do
   The `switch` as a field of a form, for a setting saved with the others on its page.
 
   It is a checkbox, so its value rides the form's change and submit events, and it moves on
-  click. A hidden input of the same name posts `"false"` while it is off, so a save can tell
-  off from not on the page.
+  click. A hidden input of the same name posts the value of `off` while it is off, so a save can
+  tell off from not on the page.
 
   ## Examples
 
@@ -716,16 +716,18 @@ defmodule HomelabWeb.DesignComponents do
   attr :checked, :boolean, required: true
   attr :label, :string, required: true, doc: "accessible name; the row's label"
   attr :disabled, :boolean, default: false
+  attr :on, :string, default: "true", doc: "what it posts while it is on"
+  attr :off, :string, default: "false", doc: "what it posts while it is off"
 
   def form_switch(assigns) do
     ~H"""
     <label class={["inline-flex", if(@disabled, do: "cursor-default", else: "cursor-pointer")]}>
-      <input type="hidden" name={@name} value="false" disabled={@disabled} />
+      <input type="hidden" name={@name} value={@off} disabled={@disabled} />
       <input
         type="checkbox"
         id={@id}
         name={@name}
-        value="true"
+        value={@on}
         role="switch"
         checked={@checked}
         disabled={@disabled}
@@ -1085,7 +1087,12 @@ defmodule HomelabWeb.DesignComponents do
   attr :title, :string, required: true
   attr :sub, :string, default: nil, doc: "one line under the title"
   attr :icon, :string, required: true, doc: "shown in the head's tile"
-  attr :size, :string, default: "md", values: ~w(md lg), doc: "`lg` is 32rem wide, for a form"
+
+  attr :size, :string,
+    default: "md",
+    values: ~w(md lg xl),
+    doc: "`lg` is 32rem wide, for a form, and `xl` 42rem, for a list with controls on each row"
+
   attr :on_cancel, :any, required: true, doc: "event or %JS{} for Escape and a click outside"
   slot :inner_block, required: true, doc: "the body, which scrolls when the window is short"
   slot :actions, required: true, doc: "the way out, then the confirm button"
@@ -1100,7 +1107,11 @@ defmodule HomelabWeb.DesignComponents do
     >
       <div
         id={"#{@id}-panel"}
-        class={["hl-dialog flex max-h-[90vh] flex-col", @size == "lg" && "max-w-lg"]}
+        class={[
+          "hl-dialog flex max-h-[90vh] flex-col",
+          @size == "lg" && "max-w-lg",
+          @size == "xl" && "max-w-2xl"
+        ]}
         role="dialog"
         aria-modal="true"
         aria-labelledby={"#{@id}-title"}

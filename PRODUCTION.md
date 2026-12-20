@@ -127,6 +127,26 @@ A mismatch here is the most common post-deploy login failure.
     `GF_SECURITY_ADMIN_PASSWORD` in its environment.
   - HIAB writes the stack's configuration again each time it starts, so edits to
     it are lost.
+- **A stack made of apps you already run:** **Settings → Observability → link the
+  apps you already run** takes one space, and asks what happens to each app in it
+  that plays a part in the stack. HIAB adds the parts that are missing.
+  - *Keep* leaves the app, its data and its settings. HIAB sends to a kept
+    VictoriaMetrics, VictoriaLogs, VictoriaTraces or Alertmanager as it is. A kept
+    Grafana is deployed again once, with HIAB's data sources beside its own and
+    the VictoriaMetrics and VictoriaLogs plugins; its data has to be on a volume
+    or in a database elsewhere. HIAB's own vmagent, vmalert, vmauth, vlagent and
+    cAdvisor run beside the ones that are kept.
+  - *Replace* deploys HIAB's app, and deletes the old one with the volumes only it
+    uses once the new one is running. A release that fails before then deletes nothing. The
+    new app starts empty, and answers at the old one's name in the space. Files in
+    a host folder stay, also when a volume points at the folder. The dialog lists
+    every app and volume, with its size and last backup, before anything happens;
+    HIAB has no way to restore the backups of an app that was deleted.
+  - Grafana has to be 11.6.11, 12.0.10, 12.1.7, 12.2.5 or newer to be kept, and
+    VictoriaLogs 1.54.0 or newer to be kept beside a Grafana. HIAB asks every kept
+    app before it changes anything, and names the ones it cannot use.
+  - **Change stack** on the same page opens the same choices for the stack that is
+    there.
 - **Traces, metrics and logs to a stack of your own, over OpenTelemetry
   (OTLP/HTTP):** set the endpoints below. When any of them is set, HIAB sends only
   where they say, and not to the stack it installed. Each signal is sent only when

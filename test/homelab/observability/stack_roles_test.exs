@@ -132,4 +132,75 @@ defmodule Homelab.Observability.StackRolesTest do
     assert String.length(one) == 32
     assert one != other
   end
+
+  describe "an app somebody else set up" do
+    test "is known by its image, whichever registry and tag it comes from" do
+      for {image, role} <- %{
+            "victoriametrics/victoria-metrics:v1.151.0" => :metrics,
+            "docker.io/victoriametrics/victoria-logs" => :logs,
+            "quay.io/victoriametrics/victoria-traces:v0.11.1" => :traces,
+            "registry.lan:5000/mirror/victoriametrics/vmauth:latest" => :query_router,
+            "quay.io/prometheus/alertmanager:v0.28.0" => :alerts,
+            "victoriametrics/vmalert:v1.151.0@sha256:abc" => :rules,
+            "victoriametrics/vmagent" => :scraper,
+            "gcr.io/cadvisor/cadvisor:v0.49.1" => :containers,
+            "victoriametrics/vlagent:v1.56.0" => :log_collector,
+            "grafana/grafana:12.4.0" => :dashboards
+          },
+          do: assert(StackRoles.role_of(image) == role, image)
+
+      for image <- [nil, "grafana/loki:3", "notgrafana/grafana-x", "postgres:17"],
+          do: assert(StackRoles.role_of(image) == nil, inspect(image))
+    end
+
+    test "every app of the stack is one it would recognise" do
+      for role <- StackRoles.all(),
+          do: assert(StackRoles.role_of(StackRoles.template(role).image) == role)
+    end
+
+    test "needs at least the roles its configuration names" do
+      for role <- StackRoles.all(),
+          do: assert(StackRoles.reads_from(role) -- StackRoles.needs(role) == [], "#{role}")
+    end
+  end
+
+  test "the versions HIAB installs are ones it would accept" do
+    for role <- StackRoles.all(), {requirement, _words} <- [StackRoles.version_needed(role)] do
+      version = String.trim_leading(StackRoles.template(role).version, "v")
+      assert Version.match?(version, requirement), "#{role} #{version}"
+    end
+  end
+
+  test "Grafana keeps the plugins it has, and the version of one HIAB would add" do
+    ours = StackRoles.grafana_plugins(nil)
+    assert [_metrics, _logs] = String.split(ours, ",")
+    assert StackRoles.grafana_plugins(ours) == ours
+
+    assert StackRoles.grafana_plugins("a-panel, victoriametrics-logs-datasource@9.0.0") ==
+             "a-panel, victoriametrics-logs-datasource@9.0.0," <> hd(String.split(ours, ","))
+  end
+
+  describe "point_at/3" do
+    test "changes the addresses in a command and nothing else" do
+      made = StackRoles.command(:rules, %{hosts: @hosts})
+      edited = ["-evaluationInterval=5s" | List.delete_at(made, 0)] ++ ["-notifier.url.extra=1"]
+      moved = Map.new(@hosts, fn {role, host} -> {role, host <> "-new"} end)
+
+      pointed = StackRoles.point_at(edited, :rules, moved)
+
+      assert "-evaluationInterval=5s" in pointed
+      assert "-notifier.url.extra=1" in pointed
+      assert "-notifier.url=http://homelab_obs_alerts-new:9093" in pointed
+      assert "-datasource.url=http://homelab_obs_query_router-new:8427" in pointed
+      refute Enum.any?(pointed, &(&1 =~ ~r/homelab_obs_\w+:/))
+    end
+
+    test "is the role's own command when the app has none, and leaves other roles alone" do
+      assert StackRoles.point_at(nil, :scraper, @hosts) ==
+               StackRoles.command(:scraper, %{hosts: @hosts})
+
+      assert StackRoles.point_at(["-retentionPeriod=7d"], :metrics, @hosts) ==
+               ["-retentionPeriod=7d"]
+    end
+  end
 end

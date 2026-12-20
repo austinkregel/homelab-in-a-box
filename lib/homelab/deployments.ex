@@ -1002,6 +1002,10 @@ defmodule Homelab.Deployments do
   This is the path that fixes multi-stage deploys: a release can only reach
   `:running` once its `:app_container` step has run, and a failure rolls back the
   companions so nothing is orphaned.
+
+  `opts[:replacing]` are deployments this release puts others in place of. Each is deleted
+  with its volumes once the new ones are up and have their address
+  (`ReleaseSteps.RemoveReplacedApp`).
   """
   def deploy_release(%Deployment{} = app, companions \\ [], opts \\ [])
       when is_list(companions) do
@@ -1014,10 +1018,13 @@ defmodule Homelab.Deployments do
   # The plan, without the enqueue. Split out so `create_and_deploy_release/2` can put
   # the whole create-and-plan inside one transaction and enqueue only after it commits
   # (Oban lives on a different repo — see that function).
-  defp plan_deploy_release(%Deployment{} = app, companions, _opts) do
+  defp plan_deploy_release(%Deployment{} = app, companions, opts) do
+    replaced = Keyword.get(opts, :replacing, [])
+
     case running_netns_donor(app) do
-      nil -> plan_companion_release(app, companions)
-      donor -> plan_stack_with_member(donor, companions)
+      nil -> plan_companion_release(app, companions, replaced)
+      donor when replaced == [] -> plan_stack_with_member(donor, companions)
+      donor -> {:error, {:replacing_behind_running_netns_donor, donor.id}}
     end
   end
 
@@ -1058,7 +1065,7 @@ defmodule Homelab.Deployments do
   # Every image is pulled before the first companion is re-created, so an app whose
   # image cannot be pulled fails the release while its companions still run the
   # containers they had.
-  defp plan_companion_release(%Deployment{} = app, companions) do
+  defp plan_companion_release(%Deployment{} = app, companions, replaced) do
     all_companions = companion_set(app, companions)
 
     steps =
@@ -1066,12 +1073,29 @@ defmodule Homelab.Deployments do
         Enum.map(all_companions ++ [app], &pull_image_step/1) ++
         Enum.flat_map(all_companions, &dependency_steps(app, &1)) ++
         workload_steps() ++
-        ingress_steps()
+        name_steps() ++
+        reachability_steps() ++
+        Enum.map(replaced, &remove_replaced_step/1) ++
+        verify_steps()
 
-    with :ok <- ensure_none_in_flight([app | all_companions]),
+    plan = if replaced == [], do: %{}, else: %{"kind" => "replace"}
+
+    with :ok <- ensure_none_in_flight([app | all_companions] ++ replaced),
          :ok <- refuse_stranded(app, steps) do
-      Releases.plan_release(app, steps)
+      Releases.plan_release(app, steps, plan: plan)
     end
+  end
+
+  # Only the check of the new app's URL comes after these, and that rolls nothing back.
+  defp remove_replaced_step(%Deployment{} = replaced) do
+    %{
+      stage: :removal,
+      type: :remove_replaced_app,
+      resource_handle: %{
+        "deployment_id" => replaced.id,
+        "app" => with_associations(replaced).app_template.name
+      }
+    }
   end
 
   # Refuses to plan while ANY deployment this release would drive is already being
@@ -1476,9 +1500,18 @@ defmodule Homelab.Deployments do
     cond do
       release && not Release.terminal?(release) -> {:error, :release_active}
       netns_member?(deployment) -> redeploy_netns_stack(deployment)
-      is_nil(release) -> deploy_standalone(deployment)
+      is_nil(release) or replaced_by?(release, deployment) -> deploy_standalone(deployment)
       true -> replay(release)
     end
+  end
+
+  # Whether `release` was to put another app in this one's place. Replaying it would delete
+  # the app that is to be redeployed.
+  defp replaced_by?(%Release{steps: steps}, %Deployment{id: id}) do
+    Enum.any?(
+      steps,
+      &(&1.type == :remove_replaced_app and &1.resource_handle["deployment_id"] == id)
+    )
   end
 
   defp netns_member?(%Deployment{} = deployment),
@@ -1486,7 +1519,8 @@ defmodule Homelab.Deployments do
 
   defp deploy_standalone(deployment), do: deploy_release(get_deployment!(deployment.id))
 
-  # The same app and companion set the prior release drove, planned afresh.
+  # The same app and companion set the prior release drove, planned afresh. An app that
+  # release was to replace and that is still there is replaced by this one.
   defp replay(%Release{} = release) do
     app = get_deployment!(release.deployment_id)
 
@@ -1498,7 +1532,13 @@ defmodule Homelab.Deployments do
       |> Enum.uniq()
       |> Enum.map(&get_deployment!/1)
 
-    deploy_release(app, companions)
+    replaced =
+      for %{type: :remove_replaced_app, resource_handle: %{"deployment_id" => id}} <-
+            release.steps,
+          {:ok, deployment} <- [get_deployment(id)],
+          do: deployment
+
+    deploy_release(app, companions, replacing: replaced)
   end
 
   @doc """
@@ -1575,7 +1615,7 @@ defmodule Homelab.Deployments do
     end
   end
 
-  @kinds_never_handed_over ["adoption", "reclaim"]
+  @kinds_never_handed_over ["adoption", "reclaim", "replace"]
 
   # Clears the way for a release anchored on `anchor_id`: the newest plan wins, so an
   # in-flight release for the same anchor is handed over rather than blocking the save.
@@ -1586,7 +1626,7 @@ defmodule Homelab.Deployments do
   # afterwards either: the row and the running container simply disagreed until someone
   # pressed the button again.
   #
-  # Three cases still refuse, and none is a config save racing itself:
+  # Four cases still refuse, and none is a config save racing itself:
   #
   #   * A release anchored on a DIFFERENT deployment that names this one as a companion
   #     — the "app + its datastore" shape. Superseding it would abandon the app's deploy
@@ -1603,6 +1643,9 @@ defmodule Homelab.Deployments do
   #     the deployment's Swarm task may be alive, and a release that took over would deploy a
   #     second container onto the same named volumes beside it, or never remove the
   #     service at all.
+  #
+  #   * A REPLACE (`deploy_release/3` with `:replacing`). Its last steps delete the apps it
+  #     replaced, and a release that took over would leave them running beside the new ones.
   #
   # A release that is `:rolling_back` refuses too: it has to be left alone to finish
   # undoing itself, and `supersede_release/1` does not move it (`Releases.supersedable?/1`).
@@ -1662,8 +1705,8 @@ defmodule Homelab.Deployments do
   defp step_deployment_ids(%{resource_handle: %{"deployment_ids" => ids}}), do: ids
   defp step_deployment_ids(_step), do: []
 
-  # Same anchor: refused for an adoption or a reclaim, or for a release that can no
-  # longer be superseded.
+  # Same anchor: refused for the kinds that are never handed over, and for a release that
+  # can no longer be superseded.
   defp handover_refusal(%{deployment_id: anchor_id} = release, anchor_id) do
     if kind(release) in @kinds_never_handed_over or not Releases.supersedable?(release),
       do: {:error, {:release_in_flight, anchor_id}},
