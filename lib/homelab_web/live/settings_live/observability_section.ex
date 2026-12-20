@@ -12,8 +12,9 @@ defmodule HomelabWeb.SettingsLive.ObservabilitySection do
   import HomelabWeb.LocalTime
 
   alias Homelab.Observability
-  alias Homelab.Observability.{Delivery, Stack, StackExport, StackRoles, Stacks}
+  alias Homelab.Observability.{Delivery, Stack, StackExport, StackLink, StackRoles, Stacks}
   alias Homelab.SelfRestart
+  alias HomelabWeb.SettingsLive.LinkStack
 
   @signals [
     {:traces, "Traces", "Every request, query and job"},
@@ -23,6 +24,7 @@ defmodule HomelabWeb.SettingsLive.ObservabilitySection do
 
   @typedoc """
     * `stack` - the stack, or nil
+    * `linkable?` - whether there is none, and a space has apps to make one of
     * `env?` - whether the environment says where HIAB sends, over the stack
     * `signals` - see `Homelab.Observability.Delivery.signals/0`
     * `restart?` - whether HIAB sends somewhere else once it restarts
@@ -41,6 +43,7 @@ defmodule HomelabWeb.SettingsLive.ObservabilitySection do
 
     %{
       stack: stack,
+      linkable?: is_nil(stack) and StackLink.spaces() != [],
       env?: Observability.enabled?(Observability.config_from_env()),
       signals: Delivery.signals(),
       restart?: Stacks.next_config(stack) != Observability.current(),
@@ -83,6 +86,7 @@ defmodule HomelabWeb.SettingsLive.ObservabilitySection do
   attr :enabled, :boolean, required: true, doc: "the switch as the form shows it"
   attr :restarting?, :boolean, required: true
   attr :confirm_unlink?, :boolean, required: true
+  attr :link, :map, default: nil, doc: "the state of the open `LinkStack` dialog"
 
   def section(assigns) do
     assigns = assign(assigns, stack: assigns.state.stack, signals: @signals)
@@ -101,7 +105,11 @@ defmodule HomelabWeb.SettingsLive.ObservabilitySection do
         <.link id="observability-install" navigate={~p"/catalog?install=observability"}>
           Install one
         </.link>
+        <span :if={@state.linkable?}>
+          or <.link id="observability-link" phx-click="open_stack_link">link the apps you already run</.link>.
+        </span>
       </.empty_state>
+      <LinkStack.dialogs :if={@link} state={@link} changing?={@stack != nil} />
 
       <div :if={@stack || sending?(@state)}>
         <.section_heading id="observability-delivery" title="Delivery">
@@ -171,7 +179,7 @@ defmodule HomelabWeb.SettingsLive.ObservabilitySection do
         on_cancel="cancel_unlink_stack"
       >
         <p class="hl-muted">
-          {unlinking(@state)} To use a stack again, install one in another space.
+          {unlinking(@state)} You can link the stack again here.
         </p>
         <:actions>
           <button
@@ -513,7 +521,18 @@ defmodule HomelabWeb.SettingsLive.ObservabilitySection do
   attr :env?, :boolean, required: true
 
   defp stack_settings(assigns) do
-    assigns = assign(assigns, :grafana, member(assigns.stack, :dashboards))
+    grafana = member(assigns.stack, :dashboards)
+
+    assigns =
+      assign(assigns,
+        grafana: grafana,
+        made_grafana?: grafana != nil and Stacks.own?(grafana.deployment),
+        made:
+          if(Enum.all?(assigns.stack.members, &Stacks.own?(&1.deployment)),
+            do: "Installed",
+            else: "Linked"
+          )
+      )
 
     ~H"""
     <.form
@@ -538,12 +557,24 @@ defmodule HomelabWeb.SettingsLive.ObservabilitySection do
             label="Send to the stack"
           />
         </.setting_row>
-        <.setting_row id="observability-space-row" label="Space">
+        <.setting_row
+          id="observability-space-row"
+          label="Space"
+          help="Change which app does what, or use the apps of another space."
+        >
           <.link navigate={~p"/spaces/#{@stack.tenant_id}"} class="text-primary-text">
             {@stack.tenant.name}
           </.link>
+          <button
+            id="observability-change"
+            type="button"
+            class="hl-btn hl-btn-sm hl-btn-secondary"
+            phx-click="open_stack_link"
+          >
+            Change stack
+          </button>
           <:note>
-            Installed
+            {@made}
             <.local_time id="observability-installed" at={@stack.inserted_at} format="short" />
             <span :if={@stack.linked_by}>by {@stack.linked_by.name || @stack.linked_by.email}</span>
           </:note>
@@ -552,7 +583,12 @@ defmodule HomelabWeb.SettingsLive.ObservabilitySection do
           :if={@grafana}
           id="observability-grafana-row"
           label="Grafana"
-          help="Sign in as admin. The password is GF_SECURITY_ADMIN_PASSWORD in its environment."
+          help={
+            if(@made_grafana?,
+              do: "Sign in as admin. The password is GF_SECURITY_ADMIN_PASSWORD in its environment.",
+              else: "Sign in as you did before it was linked."
+            )
+          }
         >
           <a
             :if={@grafana.deployment.domain}
@@ -565,7 +601,7 @@ defmodule HomelabWeb.SettingsLive.ObservabilitySection do
             {@grafana.deployment.domain}
           </a>
           <span :if={is_nil(@grafana.deployment.domain)} class="hl-subtle">No address</span>
-          <:note>
+          <:note :if={@made_grafana?}>
             <.link
               id="observability-grafana-password"
               navigate={~p"/deployments/#{@grafana.deployment_id}?tab=environment"}
@@ -606,7 +642,7 @@ defmodule HomelabWeb.SettingsLive.ObservabilitySection do
           </:title>
           <:sub>
             <span class="hl-mono">{m.deployment.app_template.slug}</span>
-            · {m.deployment.app_template.description}
+            · {StackRoles.template(m.role).description}
             <span :if={m.deployment.status == :failed && m.deployment.error_message}>
               · {m.deployment.error_message}
             </span>

@@ -82,7 +82,10 @@ defmodule Homelab.Deployments.ReleaseRunner do
   # only clears away the stopped containers it replaced. One it could not remove stays
   # stopped and is named on the failed step; rolling back would take down a stack that
   # is up, in favour of one that may already be partly removed.
-  @advisory_steps [:verify_public_url, :remove_previous_stack]
+  #
+  # `:remove_replaced_app` runs once the app that takes another's place is up and has its
+  # address. One it could not delete keeps running, and is named on the failed step.
+  @advisory_steps [:verify_public_url, :remove_previous_stack, :remove_replaced_app]
 
   @lease_ttl_seconds 120
   @snooze_seconds 15

@@ -8,8 +8,9 @@ defmodule Homelab.Deployments.ReleaseStep do
   the step's compensation can undo it idempotently without re-deriving anything.
 
   `stage` is the lifecycle band the step belongs to, and every release is planned with
-  every stage present. A step that does not apply is skipped at runtime, with its
-  `reason_type` and `reason_message`.
+  every stage present, except `:removal`, which only a release that replaces apps has. A
+  step that does not apply is skipped at runtime, with its `reason_type` and
+  `reason_message`.
   """
   use Ecto.Schema
   import Ecto.Changeset
@@ -68,6 +69,10 @@ defmodule Homelab.Deployments.ReleaseStep do
     :sync_domain,
     :publish_dns,
     :publish_ingress,
+    # Deletes an app this release deployed another in place of, with its volumes. After
+    # everything that can roll the release back, so a release that fails has deleted
+    # nothing. See `ReleaseSteps.RemoveReplacedApp`.
+    :remove_replaced_app,
     # The last step of a routed release, and the only one that asserts the thing the
     # operator actually wants: that `https://<domain>/` answers, and that the app is what
     # answered. `:publish_ingress` proves the workload is ON the ingress network, which
@@ -110,8 +115,8 @@ defmodule Homelab.Deployments.ReleaseStep do
   ]
 
   # The lifecycle backbone, in execution order. `:dependencies` and `:namespace` are as
-  # wide as the deployment is, and so is `:prepare` (one `:pull_image` per container the
-  # release deploys); the rest are singletons.
+  # wide as the deployment is, and so are `:prepare` (one `:pull_image` per container the
+  # release deploys) and `:removal` (one step per app it replaces); the rest are singletons.
   @stages [
     :prepare,
     :dependencies,
@@ -119,6 +124,7 @@ defmodule Homelab.Deployments.ReleaseStep do
     :namespace,
     :naming,
     :reachability,
+    :removal,
     :verification
   ]
 

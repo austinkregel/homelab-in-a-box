@@ -328,6 +328,7 @@ defmodule Homelab.Deployments.ReleaseStepSchemaTest do
                :sync_domain,
                :publish_dns,
                :publish_ingress,
+               :remove_replaced_app,
                :verify_public_url,
                :backup_verify,
                :adopt_credentials,
@@ -363,6 +364,7 @@ defmodule Homelab.Deployments.ReleaseStepSchemaTest do
                :namespace,
                :naming,
                :reachability,
+               :removal,
                :verification
              ]
     end

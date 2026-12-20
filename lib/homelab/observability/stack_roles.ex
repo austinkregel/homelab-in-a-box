@@ -5,7 +5,10 @@ defmodule Homelab.Observability.StackRoles do
 
   Nothing here touches Docker or the database. `template/1` is what every install of a
   role shares, `deployment/2` depends on the install, described by a `t:context/0`, and
-  `files/2` on the names the members answer to.
+  `files/3` on the names the members answer to.
+
+  An app that was there before the stack can play a role too. `role_of/1` recognises one,
+  and `usable?/1` says whether HIAB uses it or runs its own beside it.
 
   The members reach each other by their container names on the space's network. Their
   configuration is mounted read-only from a volume of its own, which
@@ -13,6 +16,7 @@ defmodule Homelab.Observability.StackRoles do
   """
 
   alias Homelab.Catalog.Enrichers.DatabaseDetector
+  alias Homelab.Docker.ReqClient
 
   @roles [
     :metrics,
@@ -27,8 +31,40 @@ defmodule Homelab.Observability.StackRoles do
     :dashboards
   ]
 
+  # The images that play each role, whichever registry they come from.
+  @repositories %{
+    "victoriametrics/victoria-metrics" => :metrics,
+    "victoriametrics/victoria-logs" => :logs,
+    "victoriametrics/victoria-traces" => :traces,
+    "victoriametrics/vmauth" => :query_router,
+    "prom/alertmanager" => :alerts,
+    "prometheus/alertmanager" => :alerts,
+    "victoriametrics/vmalert" => :rules,
+    "victoriametrics/vmagent" => :scraper,
+    "google/cadvisor" => :containers,
+    "cadvisor/cadvisor" => :containers,
+    "victoriametrics/vlagent" => :log_collector,
+    "grafana/grafana" => :dashboards,
+    "grafana/grafana-oss" => :dashboards,
+    "grafana/grafana-enterprise" => :dashboards
+  }
+
   @config_dir "/etc/hiab"
   @grafana_provisioning "/etc/grafana/provisioning"
+
+  # Grafana's data sources for VictoriaMetrics and VictoriaLogs, and the versions of
+  # Grafana and VictoriaLogs that these releases of them work with.
+  @grafana_plugins [
+    {"victoriametrics-metrics-datasource", "1.0.3"},
+    {"victoriametrics-logs-datasource", "0.36.1"}
+  ]
+
+  @version_needed %{
+    dashboards:
+      {">= 11.6.11 and < 12.0.0 or >= 12.0.10 and < 12.1.0 or " <>
+         ">= 12.1.7 and < 12.2.0 or >= 12.2.5", "11.6.11, 12.0.10, 12.1.7, 12.2.5 or newer"},
+    logs: {">= 1.54.0", "1.54.0 or newer"}
+  }
 
   # How often a member looks for a changed configuration file.
   @reload "30s"
@@ -49,19 +85,52 @@ defmodule Homelab.Observability.StackRoles do
   What an install needs to know:
 
     * `hosts` - the name each role answers to on the space's network
-    * `retention_days` - how long metrics, logs and traces are kept
+    * `retention_days` - how long metrics, logs and traces are kept. Only the apps that
+      store them need it
     * `docker_root` - where the daemon keeps its data on the host
     * `grafana_domain` - the address Grafana is opened at, or nil
   """
   @type context :: %{
           hosts: %{atom() => String.t()},
-          retention_days: pos_integer(),
+          retention_days: pos_integer() | nil,
           docker_root: String.t(),
           grafana_domain: String.t() | nil
         }
 
   @doc "Every role, in the order they are deployed. Grafana is last: it reads from the rest."
   def all, do: @roles
+
+  @doc "The role an app running `image` plays, or nil."
+  @spec role_of(String.t() | nil) :: atom() | nil
+  def role_of(nil), do: nil
+
+  def role_of(image) do
+    {repository, _tag} = image |> String.split("@") |> hd() |> ReqClient.split_image_ref()
+
+    Enum.find_value(@repositories, fn {known, role} ->
+      if repository == known or String.ends_with?(repository, "/" <> known), do: role
+    end)
+  end
+
+  @doc """
+  Whether HIAB can use an app of this role that somebody else set up. The others read one
+  configuration file each, so HIAB runs its own beside theirs.
+  """
+  def usable?(role), do: role in [:metrics, :logs, :traces, :alerts, :dashboards]
+
+  @doc "The roles this one sends to or reads from, without which it cannot run."
+  def needs(:query_router), do: [:metrics, :logs]
+  def needs(:rules), do: [:metrics, :query_router, :alerts]
+  def needs(:scraper), do: [:metrics, :containers]
+  def needs(:log_collector), do: [:logs]
+  def needs(:dashboards), do: [:metrics, :logs, :traces]
+  def needs(_role), do: []
+
+  @doc """
+  What HIAB needs of the version of an app somebody else set up, as a requirement and in
+  words, or nil when any will do.
+  """
+  def version_needed(role), do: @version_needed[role]
 
   @doc "The container labels that say which app a metric or a log line belongs to."
   def log_labels, do: @log_labels
@@ -187,8 +256,7 @@ defmodule Homelab.Observability.StackRoles do
 
     env =
       Map.merge(url, %{
-        "GF_PLUGINS_PREINSTALL" =>
-          "victoriametrics-metrics-datasource@1.0.3,victoriametrics-logs-datasource@0.36.1",
+        "GF_PLUGINS_PREINSTALL" => grafana_plugins(nil),
         "GF_SECURITY_ADMIN_PASSWORD" => DatabaseDetector.generate_secret()
       })
 
@@ -197,9 +265,57 @@ defmodule Homelab.Observability.StackRoles do
 
   defp settings(_role, _context), do: %{}
 
+  @doc """
+  `GF_PLUGINS_PREINSTALL` with the plugins of HIAB's data sources added to `installed`, its
+  value so far. One that is named in it already stays as it is.
+  """
+  @spec grafana_plugins(String.t() | nil) :: String.t()
+  def grafana_plugins(installed) do
+    installed = String.split(installed || "", ",", trim: true)
+    named = MapSet.new(installed, &(&1 |> String.split("@") |> hd() |> String.trim()))
+
+    added =
+      for {plugin, version} <- @grafana_plugins,
+          not MapSet.member?(named, plugin),
+          do: "#{plugin}@#{version}"
+
+    Enum.join(installed ++ added, ",")
+  end
+
+  @doc """
+  `command` with the addresses in it those of `hosts`, and the rest of it as it is. For an
+  app HIAB made earlier, whose other flags may have been edited since.
+  """
+  @spec point_at([String.t()] | nil, atom(), %{atom() => String.t()}) :: [String.t()] | nil
+  def point_at(command, role, hosts) when role in [:rules, :scraper, :log_collector] do
+    made = command(role, %{hosts: hosts})
+
+    case command do
+      nil -> made
+      command -> Enum.reduce(made, command, &put_address/2)
+    end
+  end
+
+  def point_at(command, _role, _hosts), do: command
+
+  defp put_address(arg, command) do
+    [flag | _] = String.split(arg, "=", parts: 2)
+
+    cond do
+      not String.ends_with?(flag, ".url") ->
+        command
+
+      index = Enum.find_index(command, &String.starts_with?(&1, flag <> "=")) ->
+        List.replace_at(command, index, arg)
+
+      true ->
+        command ++ [arg]
+    end
+  end
+
   @doc "The role's command line, or nil for the image's own."
   def command(role, %{retention_days: days})
-      when role in [:metrics, :logs, :traces] do
+      when role in [:metrics, :logs, :traces] and is_integer(days) do
     [
       "-storageDataPath=/storage",
       "-retentionPeriod=#{days}d",

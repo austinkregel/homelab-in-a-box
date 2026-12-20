@@ -45,7 +45,9 @@ defmodule Homelab.Test.NetnsDaemon do
         images: %{},
         next_image: 1,
         pulls: [],
-        failing_pulls: %{}
+        failing_pulls: %{},
+        removed_volumes: [],
+        failing_volumes: %{}
       }
     end)
   end
@@ -62,9 +64,13 @@ defmodule Homelab.Test.NetnsDaemon do
       post(daemon, String.split(path, ["/", "?"], trim: true), body)
     end)
 
-    stub(Homelab.Mocks.DockerClient, :delete, fn "/containers/" <> rest, _opts ->
-      [ref | _] = String.split(rest, "?")
-      delete(daemon, ref)
+    stub(Homelab.Mocks.DockerClient, :delete, fn
+      "/containers/" <> rest, _opts ->
+        [ref | _] = String.split(rest, "?")
+        delete(daemon, ref)
+
+      "/volumes/" <> name, _opts ->
+        delete_volume(daemon, name)
     end)
 
     :ok
@@ -209,6 +215,22 @@ defmodule Homelab.Test.NetnsDaemon do
 
   @doc "Moments two containers of one deployment were running at once."
   def overlap(daemon), do: Agent.get(daemon, & &1.overlap)
+
+  @doc "Makes every delete of the volume `name` fail with `error`."
+  def fail_volume_delete(daemon, name, error),
+    do: Agent.update(daemon, &put_in(&1.failing_volumes[name], error))
+
+  @doc "The volumes that were deleted, in order."
+  def removed_volumes(daemon), do: Agent.get(daemon, &Enum.reverse(&1.removed_volumes))
+
+  defp delete_volume(daemon, name) do
+    Agent.get_and_update(daemon, fn s ->
+      case s.failing_volumes do
+        %{^name => error} -> {error, s}
+        _ -> {{:ok, ""}, %{s | removed_volumes: [name | s.removed_volumes]}}
+      end
+    end)
+  end
 
   @doc "Every start, stop and remove, in order, as `{action, id}`."
   def log(daemon), do: Agent.get(daemon, &Enum.reverse(&1.log))

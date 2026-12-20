@@ -86,6 +86,8 @@ config :homelab, :release_step_handlers, %{
   sync_domain: Homelab.Deployments.ReleaseSteps.SyncDomain,
   publish_dns: Homelab.Deployments.ReleaseSteps.PublishDns,
   publish_ingress: Homelab.Deployments.ReleaseSteps.PublishIngress,
+  # An app the release deployed another in place of, deleted with its volumes.
+  remove_replaced_app: Homelab.Deployments.ReleaseSteps.RemoveReplacedApp,
   # Reachability as a browser sees it, after everything that grants it has run.
   verify_public_url: Homelab.Deployments.ReleaseSteps.VerifyPublicUrl,
   # Adoption steps.

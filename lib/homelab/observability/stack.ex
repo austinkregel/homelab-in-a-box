@@ -1,7 +1,10 @@
 defmodule Homelab.Observability.Stack do
   @moduledoc """
   The observability stack HIAB sends to: the space it runs in, whether HIAB uses it, and
-  how long it keeps data. There is one or none.
+  how long HIAB has it keep data. There is one or none.
+
+  `retention_days` is nil when HIAB made none of the apps that store data: each of them has
+  a retention of its own.
 
   Which deployment plays which part is in `Homelab.Observability.StackMember`.
   """
@@ -28,7 +31,7 @@ defmodule Homelab.Observability.Stack do
   def changeset(stack, attrs) do
     stack
     |> cast(attrs, [:enabled, :retention_days])
-    |> validate_required([:enabled, :retention_days, :tenant_id])
+    |> validate_required([:enabled, :tenant_id])
     |> validate_number(:retention_days, greater_than: 0, less_than_or_equal_to: 3650)
     |> unique_constraint(:singleton, message: "there is already an observability stack")
   end

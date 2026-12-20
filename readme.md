@@ -32,7 +32,7 @@ Elixir, Phoenix LiveView, and the Docker Engine API. No agent to install, no com
 | **An OIDC provider** | Authentik, Keycloak, Pocket ID, Zitadel — anything with `.well-known` discovery. There is no local password login. |
 | **Ports 80 and 443 free** | Traefik binds them on the host. |
 
-Optional: somewhere off-box for backups to land, and OTLP endpoints if you already run something that stores traces, metrics and logs. The app can also install an observability stack for itself and every app, from the catalog — see [PRODUCTION.md](PRODUCTION.md#5-observability).
+Optional: somewhere off-box for backups to land, and OTLP endpoints if you already run something that stores traces, metrics and logs. The app can also install an observability stack for itself and every app, from the catalog, or make one of the VictoriaMetrics and Grafana apps it already runs — see [PRODUCTION.md](PRODUCTION.md#5-observability).
 
 > **Chicken and egg:** if the OIDC provider you want to use is itself going to run on this box, install anyway and use [break-glass](#locked-out) to get in the first time. Adopting or deploying the provider is a normal first task.
 

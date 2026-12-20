@@ -10,15 +10,25 @@ defmodule Homelab.Observability.DeliveryTest do
 
   alias Homelab.Mocks.DockerClient
   alias Homelab.Observability
-  alias Homelab.Observability.{Delivery, Exporter, Stack, StackMember, StackRoles, Stacks}
+
+  alias Homelab.Observability.{
+    Delivery,
+    Exporter,
+    Stack,
+    StackHttp,
+    StackMember,
+    StackRoles,
+    Stacks
+  }
+
   alias Homelab.Test.StubOtlpExporter
 
   setup :verify_on_exit!
 
   setup do
     Process.put(:docker_client, DockerClient)
-    Application.put_env(:homelab, Delivery, plug: {Req.Test, __MODULE__})
-    on_exit(fn -> Application.delete_env(:homelab, Delivery) end)
+    Application.put_env(:homelab, StackHttp, plug: {Req.Test, __MODULE__})
+    on_exit(fn -> Application.delete_env(:homelab, StackHttp) end)
   end
 
   defp stack!(roles) do
