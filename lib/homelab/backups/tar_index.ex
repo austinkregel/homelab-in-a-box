@@ -9,7 +9,13 @@ defmodule Homelab.Backups.TarIndex do
   what was in it, to hold against what is on the disk.
 
   Entries are counted under the second part of their path, which in a backup's archive is
-  the mount they came from (`hiab/<index>/…`).
+  the mount they came from (`hiab/<index>/…`). A path too long for the header's 100-byte
+  name field is somewhere else, and the name field alone would put the entry under the
+  wrong mount: in a PAX extended header's `path`, in a GNU long-name entry before the
+  header, or split at a slash between the USTAR prefix field and the name field. The
+  daemon (Go's `archive/tar`, given moby's headers) splits every path it can, which is
+  most of those from 101 to 255 bytes, and writes a PAX `path` for the rest. GNU long
+  names come from GNU tar.
 
   Only headers are read. File contents are skipped without being copied, so this holds at
   most one header, or one extended header, at a time.
@@ -18,10 +24,10 @@ defmodule Homelab.Backups.TarIndex do
   @block 512
   @zero_block :binary.copy(<<0>>, @block)
 
-  # An extended header holds a path and a few attributes of one entry.
+  # An extended header, or a GNU long name, holds a path and a few attributes of one entry.
   @max_extended 1024 * 1024
 
-  defstruct state: :header, buffer: <<>>, entries: %{}, pax_size: nil
+  defstruct state: :header, buffer: <<>>, entries: %{}, pax_size: nil, path: nil
 
   @type t :: %__MODULE__{}
 
@@ -52,7 +58,7 @@ defmodule Homelab.Backups.TarIndex do
     end
   end
 
-  defp needed({:extended, _size, padded}), do: padded
+  defp needed({:extended, _kind, _size, padded}), do: padded
   defp needed(_header_or_end), do: @block
 
   @doc "Confirms the tar ended where a tar ends."
@@ -73,33 +79,46 @@ defmodule Homelab.Backups.TarIndex do
     end
   end
 
-  defp take({:extended, size, _padded}, data, index) do
+  defp take({:extended, :pax, size, _padded}, data, index) do
     <<records::binary-size(size), _padding::binary>> = data
 
-    with {:ok, pax_size} <- pax_size(records),
-         do: {:ok, %{index | state: :header, pax_size: pax_size}}
+    with {:ok, pax} <- pax(records, %{size: nil, path: nil}) do
+      {:ok, %{index | state: :header, pax_size: pax.size, path: pax.path || index.path}}
+    end
   end
 
-  # An extended header describes the entry after it, and only its size matters here. The
-  # others carry a global default, or the long name of the next entry.
-  defp entry("x", size, _block, _index) when size > @max_extended,
+  # A GNU long name is the next entry's path, ended by a NUL or by its size.
+  defp take({:extended, :long_name, size, _padded}, data, index) do
+    <<name::binary-size(size), _padding::binary>> = data
+    {:ok, %{index | state: :header, path: text(name)}}
+  end
+
+  # An extended header, or a GNU long name, describes the entry after it: its size and its
+  # path matter here. A global header carries a default for every entry, and a long link
+  # name is where a link points, so neither says where an entry is.
+  defp entry(type, size, _block, _index) when type in ["x", "L"] and size > @max_extended,
     do: {:error, :tar_malformed}
 
   defp entry("x", size, _block, index),
-    do: {:ok, %{index | state: {:extended, size, padded(size)}}}
+    do: {:ok, %{index | state: {:extended, :pax, size, padded(size)}}}
 
-  defp entry(type, size, _block, index) when type in ["g", "L", "K"],
+  defp entry("L", size, _block, index),
+    do: {:ok, %{index | state: {:extended, :long_name, size, padded(size)}}}
+
+  defp entry(type, size, _block, index) when type in ["g", "K"],
     do: {:ok, %{index | state: {:skip, padded(size)}}}
 
   defp entry(_type, size, block, index) do
     size = index.pax_size || size
+    group = group(index.path || name(block))
 
     {:ok,
      %{
        index
        | state: {:skip, padded(size)},
          pax_size: nil,
-         entries: Map.update(index.entries, group(block), 1, &(&1 + 1))
+         path: nil,
+         entries: Map.update(index.entries, group, 1, &(&1 + 1))
      }}
   end
 
@@ -107,10 +126,21 @@ defmodule Homelab.Backups.TarIndex do
 
   defp type(block), do: binary_part(block, 156, 1)
 
-  defp group(block) do
+  # A USTAR header (magic "ustar\0") can split a long path at a slash, putting what comes
+  # before it in the prefix field. A GNU header ("ustar  \0") keeps other fields there.
+  defp name(block) do
     name = block |> binary_part(0, 100) |> text()
 
-    case String.split(name, "/", parts: 3) do
+    with "ustar\0" <- binary_part(block, 257, 6),
+         prefix when prefix != "" <- block |> binary_part(345, 155) |> text() do
+      prefix <> "/" <> name
+    else
+      _ -> name
+    end
+  end
+
+  defp group(path) do
+    case String.split(path, "/", parts: 3) do
       [_root, group | _rest] when group != "" -> group
       _ -> nil
     end
@@ -146,27 +176,33 @@ defmodule Homelab.Backups.TarIndex do
   defp text(field), do: field |> :binary.split(<<0>>) |> hd()
 
   # Records are `<length> <key>=<value>\n`, where the length counts the whole record.
-  defp pax_size(records, size \\ nil)
-  defp pax_size(<<>>, size), do: {:ok, size}
+  defp pax(<<>>, pax), do: {:ok, pax}
 
-  defp pax_size(records, size) do
+  defp pax(records, pax) do
     with {length, " " <> _} <- Integer.parse(records),
          true <- length > 0 and length <= byte_size(records),
          <<record::binary-size(length), rest::binary>> = records,
          [_length, pair] <- :binary.split(record, " "),
-         {:ok, size} <- record_size(pair, size) do
-      pax_size(rest, size)
+         {:ok, pax} <- record(pair, pax) do
+      pax(rest, pax)
     else
       _ -> {:error, :tar_malformed}
     end
   end
 
-  defp record_size("size=" <> value, _size) do
+  defp record("size=" <> value, pax) do
     case Integer.parse(value) do
-      {size, "\n"} -> {:ok, size}
+      {size, "\n"} -> {:ok, %{pax | size: size}}
       _ -> :error
     end
   end
 
-  defp record_size(_pair, size), do: {:ok, size}
+  # A name can hold a newline, so only the record's own last one ends the path.
+  defp record("path=" <> value, pax) do
+    if String.ends_with?(value, "\n"),
+      do: {:ok, %{pax | path: binary_part(value, 0, byte_size(value) - 1)}},
+      else: :error
+  end
+
+  defp record(_pair, pax), do: {:ok, pax}
 end
