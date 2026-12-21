@@ -71,6 +71,48 @@ defmodule Homelab.Backups.TarIndexTest do
     end
   end
 
+  # The daemon writes USTAR for any path it can split this way: Go's archive/tar, given
+  # moby's headers, prefers it to PAX. The name field then holds only what follows the split.
+  test "a path split between the USTAR prefix and name is one entry, under its mount",
+       %{dir: dir} do
+    long = String.duplicate("1", 60) <> "/" <> String.duplicate("2", 60)
+    files = [{"hiab/3/#{long}/file", "data"}]
+    tar = tar(dir, files, "ustar")
+
+    assert "hiab/3/" <> _ = prefixes(tar) |> Enum.find(&(&1 != ""))
+    assert {:ok, index} = read(tar, 1000)
+    assert {:ok, index} = TarIndex.finish(index)
+    assert TarIndex.entries(index) == %{nil => 1, "3" => 4}
+  end
+
+  test "takes a path from its extended header, not the name field" do
+    tar =
+      extended("x", record("path", "hiab/4/a-long-path")) <>
+        header("0", 0, name: "elsewhere/9/a") <>
+        extended("x", record("path", "hiab/4/a\nname with a newline")) <>
+        header("0", 0, name: "elsewhere/9/b") <> ending()
+
+    assert {:ok, index} = read(tar, 100)
+    assert {:ok, index} = TarIndex.finish(index)
+    assert TarIndex.entries(index) == %{"4" => 2}
+  end
+
+  test "takes a path from a GNU long name, not the name field" do
+    tar = extended("L", "hiab/5/a-long-path" <> <<0>>) <> header("0", 0, name: "x/9/y")
+
+    assert {:ok, index} = read(tar <> ending(), 100)
+    assert {:ok, index} = TarIndex.finish(index)
+    assert TarIndex.entries(index) == %{"5" => 1}
+  end
+
+  test "ignores the prefix field of a header that is not USTAR" do
+    tar = header("0", 0, magic: "ustar  \0", prefix: "x/9") <> ending()
+
+    assert {:ok, index} = read(tar, 512)
+    assert {:ok, index} = TarIndex.finish(index)
+    assert TarIndex.entries(index) == %{"0" => 1}
+  end
+
   test "takes a file's size from its extended header", %{dir: _dir} do
     # What a file over 8 GB has: a size the plain field cannot hold.
     tar =
@@ -110,18 +152,40 @@ defmodule Homelab.Backups.TarIndexTest do
   defp ending, do: :binary.copy(<<0>>, 1024)
   defp pad(data), do: data <> :binary.copy(<<0>>, rem(512 - rem(byte_size(data), 512), 512))
 
-  defp header(type, size) do
+  defp header(type, size, opts \\ []) do
     field = fn text, width -> text <> :binary.copy(<<0>>, width - byte_size(text)) end
     size = size |> Integer.to_string(8) |> String.pad_leading(11, "0")
 
     sum(
-      field.("hiab/0/big", 100) <>
+      field.(Keyword.get(opts, :name, "hiab/0/big"), 100) <>
         field.("0000644", 8) <>
         field.("0000000", 8) <>
         field.("0000000", 8) <>
         field.(size, 12) <>
-        field.("00000000000", 12) <> "        " <> type <> :binary.copy(<<0>>, 355)
+        field.("00000000000", 12) <>
+        "        " <>
+        type <>
+        :binary.copy(<<0>>, 100) <>
+        field.(Keyword.get(opts, :magic, ""), 8) <>
+        :binary.copy(<<0>>, 80) <>
+        field.(Keyword.get(opts, :prefix, ""), 155) <> :binary.copy(<<0>>, 12)
     )
+  end
+
+  # An entry of `type` whose contents are `data`: an extended header, or a GNU long name.
+  defp extended(type, data), do: header(type, byte_size(data)) <> pad(data)
+
+  # `<length> <key>=<value>\n`, where the length counts the whole record, its own digits too.
+  defp record(key, value) do
+    rest = " #{key}=#{value}\n"
+    length = Enum.find(1..10, &(byte_size("#{&1 + byte_size(rest)}") == &1)) + byte_size(rest)
+    "#{length}#{rest}"
+  end
+
+  defp prefixes(tar) do
+    for <<block::binary-size(512) <- tar>>, binary_part(block, 257, 6) == "ustar\0" do
+      block |> binary_part(345, 155) |> :binary.split(<<0>>) |> hd()
+    end
   end
 
   defp sum(<<before::binary-size(148), _sum::binary-size(8), rest::binary>>) do
