@@ -51,7 +51,16 @@ defmodule Homelab.Deployments.ReleaseRunner do
 
   alias Homelab.Backups.Hold
   alias Homelab.Repo
-  alias Homelab.Deployments.{LeaseLostError, Release, ReleaseFacts, Releases, ReleaseSteps}
+
+  alias Homelab.Deployments.{
+    FailedInstall,
+    LeaseLostError,
+    Release,
+    ReleaseFacts,
+    Releases,
+    ReleaseSteps
+  }
+
   alias Homelab.Services.ActivityLog
 
   # Step types that bring a workload into existence. Their completion is the saga's
@@ -1017,7 +1026,11 @@ defmodule Homelab.Deployments.ReleaseRunner do
         stand_down(Releases.get_release(release_id), owner)
 
       :ok ->
-        settle_rolled_back(Releases.get_release(release_id), owner, ctx, reason)
+        release = Releases.get_release(release_id)
+
+        if FailedInstall.install?(release),
+          do: settle_undone_install(release, owner, ctx, reason),
+          else: settle_rolled_back(release, owner, ctx, reason)
 
       {:error, comp_reason} ->
         Logger.error("[release] #{release_id} rollback FAILED: #{format_error(comp_reason)}")
@@ -1047,6 +1060,40 @@ defmodule Homelab.Deployments.ReleaseRunner do
 
       # Settled by someone else after the last compensation: it was not rolled back,
       # so nothing says it was.
+      {:noop, settled} ->
+        stand_down(settled, owner)
+
+      {:lease_lost, holder} ->
+        lost_lease(release.id, owner, holder, :before_rolled_back)
+    end
+  end
+
+  # The release goes with the apps, so the reason is kept in the activity history and the
+  # notification.
+  defp settle_undone_install(release, owner, ctx, reason) do
+    ids = Releases.deployed_ids(release)
+    label = deployment_label(Repo.preload(ctx.deployment, :app_template))
+
+    {:ok, settled} =
+      Repo.transaction(fn ->
+        settled =
+          Releases.transition_release(release, :rolled_back, [:rolling_back], lease: owner)
+
+        with {:ok, _} <- settled, do: FailedInstall.delete_apps!(release)
+        settled
+      end)
+
+    case settled do
+      {:ok, _} ->
+        text =
+          "#{label} was not installed, and its apps and volumes were removed: " <>
+            format_error(reason)
+
+        activity(:error, "deploy", text, release.deployment_id)
+        notify_admins_rollback(nil, "Install failed", text)
+        FailedInstall.announce(ids, text)
+        {:cancel, {:rolled_back, format_error(reason)}}
+
       {:noop, settled} ->
         stand_down(settled, owner)
 
@@ -1211,14 +1258,16 @@ defmodule Homelab.Deployments.ReleaseRunner do
   end
 
   defp walk_completed_steps(release, owner, ctx, settled?) do
-    walk = fn ->
-      compensate_all(Releases.completed_steps_desc(release), ctx, owner, settled?)
-    end
-
-    case with_lease_heartbeat(release.id, owner, walk) do
+    case with_lease_heartbeat(release.id, owner, fn -> undo(release, owner, ctx, settled?) end) do
       {:error, reason} = error -> fail_compensating_steps(release.id, owner, reason, error)
       {:lease_lost, holder} -> {:lease_lost, holder, :compensation}
       other -> other
+    end
+  end
+
+  defp undo(release, owner, ctx, settled?) do
+    with :ok <- compensate_all(Releases.completed_steps_desc(release), ctx, owner, settled?) do
+      if settled?.(), do: :settled, else: FailedInstall.delete_volumes(release)
     end
   end
 

@@ -858,6 +858,62 @@ defmodule HomelabWeb.DesignComponents do
   end
 
   @doc """
+  A value in a `kv_card` that is entered somewhere else, with a button that copies it.
+
+  ## Examples
+
+      <.copy_row label="Redirect address" copy_label="Copy redirect address" value={@url} />
+  """
+  attr :label, :string, required: true
+  attr :copy_label, :string, required: true, doc: "the copy button's accessible name"
+  attr :value, :string, required: true
+
+  def copy_row(assigns) do
+    assigns = assign(assigns, :id, "copy-#{:erlang.phash2(assigns.value)}")
+
+    ~H"""
+    <div class="hl-kv-row">
+      <span class="hl-kv-key">{@label}</span>
+      <span class="hl-kv-value"><span class="hl-mono select-all">{@value}</span></span>
+      <button
+        type="button"
+        id={@id}
+        phx-hook=".CopyButton"
+        phx-update="ignore"
+        data-copy-text={@value}
+        class="hl-btn hl-btn-icon"
+        aria-label={@copy_label}
+        title="Copy to clipboard"
+      >
+        <.icon name="hero-clipboard-document" class="hl-icon size-4" />
+      </button>
+    </div>
+    <script :type={Phoenix.LiveView.ColocatedHook} name=".CopyButton">
+      // The button is phx-update="ignore", so its contents are this hook's alone: a
+      // LiveView patch cannot put the clipboard icon back mid-confirmation. The icon is
+      // read once, at mount, so a second click during the confirmation cannot capture
+      // the check mark as the thing to restore.
+      export default {
+        mounted() {
+          const original = this.el.innerHTML
+          this.el.addEventListener("click", () => {
+            const text = this.el.dataset.copyText
+            navigator.clipboard.writeText(text).then(() => {
+              this.el.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" class="size-4 text-success-text"><path fill-rule="evenodd" d="M16.704 4.153a.75.75 0 0 1 .143 1.052l-8 10.5a.75.75 0 0 1-1.127.075l-4.5-4.5a.75.75 0 0 1 1.06-1.06l3.894 3.893 7.48-9.817a.75.75 0 0 1 1.05-.143Z" clip-rule="evenodd" /></svg>`
+              clearTimeout(this.restore)
+              this.restore = setTimeout(() => { this.el.innerHTML = original }, 1500)
+            })
+          })
+        },
+        destroyed() {
+          clearTimeout(this.restore)
+        }
+      }
+    </script>
+    """
+  end
+
+  @doc """
   One measured series: its title and figures, an optional total, the chart, then what was
   measured. This is the card only; the chart is the caller's (for example `area_chart`).
 

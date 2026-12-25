@@ -184,6 +184,45 @@ A mismatch here is the most common post-deploy login failure.
   and error logs. The stack HIAB installs has them already; for your own, see its
   README.
 
+## 5b. Pluteus
+
+**Catalog → Curated → Pluteus** installs the media library Pluteus as four apps in one
+space: Pluteus, its audio analysis, and two Postgres databases. Only Pluteus has an
+address, and none of them publishes a port.
+
+- **At your identity provider,** make a client for Pluteus first. The dialog shows the
+  two addresses the client has to allow: `https://<address>/auth/callback` after signing in
+  and `https://<address>/auth/signed-out` after signing out. The issuer has to be reachable
+  from the container, where a name that resolves to `127.0.0.1` is the container itself.
+- **Media folders** are folders of the Docker host. They are mounted read-only and never
+  backed up. User 1000 has to be able to read them, and Pluteus reads a folder only while
+  it holds a file at `.pluteus/mount-check`:
+
+  ```bash
+  mkdir -p /srv/music/.pluteus && touch /srv/music/.pluteus/mount-check
+  ```
+
+- **The first administrator** is whoever signs in and enters the one-time secret at
+  `/onboarding`. It is in Pluteus's log, on the line that starts `No Administrator exists`.
+- **Backups** hold the catalogue database, Pluteus's storage and its inbox. The work
+  database and the downloaded reference data are left out. Pluteus stops while its database
+  is backed up and starts again by itself.
+- **An install that fails** removes its apps, the volumes it created and the space it made.
+  The reason is in the notification and on the Activity page.
+- **Removing Pluteus** leaves its volumes. Its databases keep a password HIAB no longer has,
+  so a new install in the same space is refused until you delete them in **Storage**.
+
+The client secret, the database passwords and Pluteus's keys are stored encrypted, and
+the Environment tab does not show them. To replace the client secret, take the number of
+the app **Pluteus** from its address, `/deployments/<number>`, and then redeploy it:
+
+```bash
+docker exec homelab bin/homelab rpc '{:ok, _} = Homelab.Deployments.Releases.put_secret(<number>, "OIDC_CLIENT_SECRET", "<new secret>")'
+```
+
+The new secret stays in your shell's history. Do not replace a database password this way:
+Postgres keeps the one it was first started with.
+
 ## 6. Backups
 
 Apps are backed up by HIAB, under **Settings → Backups** and the **Backups** page;

@@ -20,6 +20,7 @@ defmodule Homelab.Observability.Stacks do
   """
 
   import Ecto.Query
+  import Homelab.Deployments.StackRows, only: [insert!: 1, space!: 2, template!: 1, value!: 1]
 
   alias Homelab.{
     Backups,
@@ -31,8 +32,7 @@ defmodule Homelab.Observability.Stacks do
     Tenants
   }
 
-  alias Homelab.Catalog.AppTemplate
-  alias Homelab.Deployments.{Access, Deployment, SpecBuilder}
+  alias Homelab.Deployments.{Access, Deployment, SpecBuilder, StackRows}
   alias Homelab.Docker.{Client, HelperContainer, Network}
   alias Homelab.Observability.{LinkedGrafana, Stack, StackCheck, StackMember, StackRoles}
   alias Homelab.Services.ActivityLog
@@ -481,7 +481,7 @@ defmodule Homelab.Observability.Stacks do
   # An app HIAB made earlier keeps the image it runs: its template changes for a new one.
   defp own!(role, tenant, replaces) do
     existing = own_app(tenant, role)
-    template = if existing, do: existing.app_template, else: template!(role)
+    template = if existing, do: existing.app_template, else: template!(StackRoles.template(role))
     %{role: role, template: template, deployment: existing, replaces: replaces, own?: true}
   end
 
@@ -579,62 +579,9 @@ defmodule Homelab.Observability.Stacks do
   defp refuse_installed(tenant),
     do: if(stack_apps?(tenant), do: {:error, :stack_apps_in_space}, else: :ok)
 
-  defp space!(id, check) when is_integer(id) do
-    with {:ok, tenant} <- Tenants.get_tenant(id),
-         :ok <- check.(tenant) do
-      {tenant, nil}
-    else
-      {:error, :not_found} -> Repo.rollback(:space_not_found)
-      {:error, reason} -> Repo.rollback(reason)
-    end
-  end
-
-  defp space!(attrs, _check) when is_map(attrs) do
-    case Tenants.create_tenant(attrs) do
-      {:ok, tenant} -> {tenant, tenant}
-      {:error, changeset} -> Repo.rollback(changeset)
-    end
-  end
-
   # The apps of an unlinked stack stay in their space, and a second set there would have
   # the same container names.
-  defp stack_apps?(tenant) do
-    Repo.exists?(
-      from d in Deployment,
-        join: t in assoc(d, :app_template),
-        where: d.tenant_id == ^tenant.id and t.source == ^StackRoles.source()
-    )
-  end
-
-  # One template per role, reused by a later install.
-  defp template!(role) do
-    attrs = StackRoles.template(role)
-
-    case Repo.get_by(AppTemplate, source: attrs.source, source_id: attrs.source_id) do
-      nil ->
-        insert!(AppTemplate.changeset(%AppTemplate{}, %{attrs | slug: free_slug(attrs.slug)}))
-
-      template ->
-        template
-        |> AppTemplate.changeset(Map.delete(attrs, :slug))
-        |> Repo.update()
-        |> value!()
-    end
-  end
-
-  # Slugs are unique across every source, and an app like Grafana may well be there already.
-  defp free_slug(slug) do
-    taken = MapSet.new(Repo.all(from t in AppTemplate, select: t.slug))
-
-    [slug]
-    |> Stream.concat(Stream.map(Stream.iterate(2, &(&1 + 1)), &"#{slug}-#{&1}"))
-    |> Enum.find(&(not MapSet.member?(taken, &1)))
-  end
-
-  defp insert!(changeset), do: changeset |> Repo.insert() |> value!()
-
-  defp value!({:ok, record}), do: record
-  defp value!({:error, changeset}), do: Repo.rollback(changeset)
+  defp stack_apps?(tenant), do: StackRows.apps_from?(tenant, StackRoles.source())
 
   # The network is ensured first because Traefik joins it at the start of the release,
   # before any container has brought it up.

@@ -85,6 +85,8 @@ defmodule Homelab.Test.NetnsDaemon do
   defp get(_daemon, "/version"), do: {:ok, %{"ApiVersion" => "1.47"}}
   defp get(_daemon, "/networks/" <> _), do: {:ok, %{"Driver" => "bridge", "Containers" => %{}}}
 
+  defp get(_daemon, "/volumes"), do: {:ok, %{"Volumes" => []}}
+
   defp get(daemon, "/containers/" <> rest),
     do: inspect_container(daemon, String.trim_trailing(rest, "/json"))
 

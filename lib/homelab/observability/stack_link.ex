@@ -15,8 +15,8 @@ defmodule Homelab.Observability.StackLink do
 
   alias Homelab.{Deployments, Repo, Tenants}
   alias Homelab.Deployments.{Access, Netns}
-  alias Homelab.Networking.Hostname
-  alias Homelab.Observability.{GrafanaAddress, Stack, StackInstall, StackRoles, Stacks}
+  alias Homelab.Networking.{AppAddress, Hostname}
+  alias Homelab.Observability.{Stack, StackInstall, StackRoles, Stacks}
 
   @own "own"
   @none "none"
@@ -136,7 +136,7 @@ defmodule Homelab.Observability.StackLink do
   defp address(link) do
     case chosen(link, :dashboards) do
       {%{domain: domain}, :replace} when is_binary(domain) -> domain
-      _ -> GrafanaAddress.suggest()
+      _ -> AppAddress.suggest("grafana")
     end
   end
 
@@ -250,7 +250,7 @@ defmodule Homelab.Observability.StackLink do
     link = apply_changes(changeset)
 
     if makes_grafana?(link),
-      do: GrafanaAddress.validate(changeset, Enum.map(replaced(link), & &1.id)),
+      do: AppAddress.validate(changeset, :grafana_domain, Enum.map(replaced(link), & &1.id)),
       else: changeset
   end
 
