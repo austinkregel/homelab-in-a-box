@@ -11,26 +11,24 @@ defmodule HomelabWeb.CatalogLive.ObservabilityStack do
 
   def row(assigns) do
     ~H"""
-    <.item_list id="catalog-stacks">
-      <.list_head title="Stacks" sub="1 stack" />
-      <button
-        :if={is_nil(@stack)}
-        id="catalog-stack-observability"
-        type="button"
-        class="hl-item w-full cursor-pointer text-left"
-        phx-click="open_stack_install"
-      >
-        <.row_content sub="Metrics, logs, traces and alerts for HIAB and every app, with Grafana." />
-      </button>
-      <.link
-        :if={@stack}
-        id="catalog-stack-observability"
-        navigate={~p"/settings?section=observability"}
-        class="hl-item w-full text-left"
-      >
-        <.row_content sub={"Installed in #{@stack.tenant.name}"} />
-      </.link>
-    </.item_list>
+    <button
+      :if={is_nil(@stack)}
+      id="catalog-stack-observability"
+      type="button"
+      class="hl-item w-full cursor-pointer text-left"
+      phx-click="open_stack_install"
+      phx-value-stack="observability"
+    >
+      <.row_content sub="Metrics, logs, traces and alerts for HIAB and every app, with Grafana." />
+    </button>
+    <.link
+      :if={@stack}
+      id="catalog-stack-observability"
+      navigate={~p"/settings?section=observability"}
+      class="hl-item w-full text-left"
+    >
+      <.row_content sub={"Installed in #{@stack.tenant.name}"} />
+    </.link>
     """
   end
 

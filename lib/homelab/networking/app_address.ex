@@ -1,6 +1,6 @@
-defmodule Homelab.Observability.GrafanaAddress do
+defmodule Homelab.Networking.AppAddress do
   @moduledoc """
-  The address the observability stack's Grafana is opened at, in the forms that ask for it.
+  The address an app is opened at, in the forms that ask for one before it is installed.
   """
 
   import Ecto.Changeset
@@ -10,13 +10,13 @@ defmodule Homelab.Observability.GrafanaAddress do
   alias Homelab.Deployments.Deployment
   alias Homelab.Networking.Hostname
 
-  @doc "An address under the base domain that no app has."
-  @spec suggest() :: String.t()
-  def suggest do
+  @doc "An address for `name` under the base domain that no app has."
+  @spec suggest(String.t()) :: String.t()
+  def suggest(name) do
     base = Config.base_domain()
     taken = hosts_in_use([])
-    name = Enum.find(numbered("grafana"), &(not is_map_key(taken, "#{&1}.#{base}")))
-    "#{name}.#{base}"
+    free = Enum.find(numbered(name), &(not is_map_key(taken, "#{&1}.#{base}")))
+    "#{free}.#{base}"
   end
 
   @doc "`name`, then `name-2`, `name-3` and so on."
@@ -25,25 +25,25 @@ defmodule Homelab.Observability.GrafanaAddress do
     do: Stream.concat([name], Stream.map(Stream.iterate(2, &(&1 + 1)), &"#{name}-#{&1}"))
 
   @doc """
-  Checks `:grafana_domain`, which may be nil. The addresses of the deployments in `except`
-  are free: they are being deleted.
+  Checks the address in `field`, which may be nil. The addresses of the deployments in
+  `except` are free: they are being deleted.
 
   Two apps at one address are two Traefik routes for one host, and which of them answers is
   not defined.
   """
-  @spec validate(Ecto.Changeset.t(), [integer()]) :: Ecto.Changeset.t()
-  def validate(changeset, except \\ []) do
-    domain = get_field(changeset, :grafana_domain)
+  @spec validate(Ecto.Changeset.t(), atom(), [integer()]) :: Ecto.Changeset.t()
+  def validate(changeset, field, except \\ []) do
+    domain = get_field(changeset, field)
 
     cond do
       is_nil(domain) ->
         changeset
 
       not Hostname.valid?(domain) ->
-        add_error(changeset, :grafana_domain, "is not a valid hostname")
+        add_error(changeset, field, "is not a valid hostname")
 
       app = hosts_in_use(except)[domain] ->
-        add_error(changeset, :grafana_domain, "is in use by %{app}", app: app)
+        add_error(changeset, field, "is in use by %{app}", app: app)
 
       true ->
         changeset

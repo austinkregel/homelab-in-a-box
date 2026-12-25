@@ -238,6 +238,8 @@ Pick an app from the catalog, or name any image. The catalog is assembled from s
 | hotio | The hotio images |
 | OS bases | Plain base images |
 
+**Catalog → Curated** also has stacks, which install several apps in one release: [observability](PRODUCTION.md#5-observability) and the media library [Pluteus](PRODUCTION.md#5b-pluteus).
+
 You can also search Docker Hub, GHCR, and ECR Public directly, or paste a compose file and let the wizard parse it into services.
 
 The wizard detects when an app wants a database and offers to add a companion with credentials wired in and generated — those are stored encrypted, and the databases the app declares are created on every release, not just the first (image entrypoints only initialize an empty data directory, which is where deployments otherwise stall).

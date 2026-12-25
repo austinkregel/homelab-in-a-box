@@ -7,12 +7,10 @@ defmodule Homelab.Observability.StackInstall do
   use Ecto.Schema
 
   import Ecto.Changeset
-  import Ecto.Query
 
-  alias Homelab.Networking.Hostname
-  alias Homelab.Observability.{GrafanaAddress, Stacks}
-  alias Homelab.Repo
-  alias Homelab.Tenants.Tenant
+  alias Homelab.Deployments.StackRows
+  alias Homelab.Networking.{AppAddress, Hostname}
+  alias Homelab.Observability.Stacks
 
   @new_space "new"
   @retention_days [7, 30, 90]
@@ -28,7 +26,7 @@ defmodule Homelab.Observability.StackInstall do
   def retention_days, do: @retention_days
 
   @doc "The install with what HIAB suggests: a new space, and a free address for Grafana."
-  def new, do: %__MODULE__{grafana_domain: GrafanaAddress.suggest()}
+  def new, do: %__MODULE__{grafana_domain: AppAddress.suggest("grafana")}
 
   def changeset(install, attrs) do
     install
@@ -37,7 +35,7 @@ defmodule Homelab.Observability.StackInstall do
     |> validate_required([:space, :retention_days])
     |> validate_inclusion(:retention_days, @retention_days)
     |> validate_change(:space, &validate_space/2)
-    |> GrafanaAddress.validate()
+    |> AppAddress.validate(:grafana_domain)
   end
 
   defp validate_space(:space, @new_space), do: []
@@ -49,16 +47,7 @@ defmodule Homelab.Observability.StackInstall do
   end
 
   @doc "The name and slug of the space a new install creates: Observability, numbered when taken."
-  def new_space do
-    taken = MapSet.new(Repo.all(from t in Tenant, select: t.slug))
-
-    slug =
-      "observability"
-      |> GrafanaAddress.numbered()
-      |> Enum.find(&(not MapSet.member?(taken, &1)))
-
-    %{slug: slug, name: slug |> String.replace("-", " ") |> String.capitalize()}
-  end
+  def new_space, do: StackRows.new_space("observability")
 
   @doc "The spaces to choose from, as `{label, value}`."
   def space_options do
@@ -85,6 +74,12 @@ defmodule Homelab.Observability.StackInstall do
 
   defp space(@new_space), do: new_space()
   defp space(id), do: String.to_integer(id)
+
+  @doc "What to say once the release is under way."
+  def installed(%{stack: stack}),
+    do:
+      "Installing the observability stack in #{stack.tenant.name}. When it is done, " <>
+        "restart HIAB in Settings › Observability to send to it."
 
   @doc "Why the stack was not installed, as a sentence."
   def describe(:stack_exists), do: "There is already an observability stack."

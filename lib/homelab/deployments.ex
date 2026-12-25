@@ -1006,6 +1006,9 @@ defmodule Homelab.Deployments do
   `opts[:replacing]` are deployments this release puts others in place of. Each is deleted
   with its volumes once the new ones are up and have their address
   (`ReleaseSteps.RemoveReplacedApp`).
+
+  `opts[:plan]` is stored on the release: `Homelab.Deployments.FailedInstall.plan/2` for an
+  install that is to leave nothing behind when it fails.
   """
   def deploy_release(%Deployment{} = app, companions \\ [], opts \\ [])
       when is_list(companions) do
@@ -1022,7 +1025,7 @@ defmodule Homelab.Deployments do
     replaced = Keyword.get(opts, :replacing, [])
 
     case running_netns_donor(app) do
-      nil -> plan_companion_release(app, companions, replaced)
+      nil -> plan_companion_release(app, companions, replaced, opts[:plan])
       donor when replaced == [] -> plan_stack_with_member(donor, companions)
       donor -> {:error, {:replacing_behind_running_netns_donor, donor.id}}
     end
@@ -1065,7 +1068,7 @@ defmodule Homelab.Deployments do
   # Every image is pulled before the first companion is re-created, so an app whose
   # image cannot be pulled fails the release while its companions still run the
   # containers they had.
-  defp plan_companion_release(%Deployment{} = app, companions, replaced) do
+  defp plan_companion_release(%Deployment{} = app, companions, replaced, plan) do
     all_companions = companion_set(app, companions)
 
     steps =
@@ -1078,7 +1081,7 @@ defmodule Homelab.Deployments do
         Enum.map(replaced, &remove_replaced_step/1) ++
         verify_steps()
 
-    plan = if replaced == [], do: %{}, else: %{"kind" => "replace"}
+    plan = plan || if(replaced == [], do: %{}, else: %{"kind" => "replace"})
 
     with :ok <- ensure_none_in_flight([app | all_companions] ++ replaced),
          :ok <- refuse_stranded(app, steps) do

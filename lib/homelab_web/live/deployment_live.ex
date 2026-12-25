@@ -292,11 +292,15 @@ defmodule HomelabWeb.DeploymentLive do
 
   def handle_info({:deployment_status, deployment_id, _new_status}, socket) do
     if socket.assigns.deployment && socket.assigns.deployment.id == deployment_id do
-      deployment = Deployments.get_deployment!(deployment_id)
-      {:noreply, socket |> assign(:deployment, deployment) |> assign_derived()}
+      {:noreply, refresh_deployment(socket, &assign_derived/1)}
     else
       {:noreply, socket}
     end
+  end
+
+  # The app was part of an install that failed, and is deleted.
+  def handle_info({:install_undone, reason}, socket) do
+    {:noreply, socket |> put_flash(:error, reason) |> push_navigate(to: ~p"/catalog")}
   end
 
   def handle_info(
@@ -308,13 +312,7 @@ defmodule HomelabWeb.DeploymentLive do
   def handle_info({:release_updated, _release_deployment_id}, socket) do
     # This deployment's topic carries every release that deploys it, so any update is
     # relevant: refresh the deployment row and its releases together.
-    deployment = Deployments.get_deployment!(socket.assigns.deployment.id)
-
-    {:noreply,
-     socket
-     |> assign(:deployment, deployment)
-     |> assign_releases()
-     |> assign_derived()}
+    {:noreply, refresh_deployment(socket, &(&1 |> assign_releases() |> assign_derived()))}
   end
 
   # The topic is this deployment's alone. The runs and the mounts are re-read only while the
@@ -1722,6 +1720,15 @@ defmodule HomelabWeb.DeploymentLive do
 
       {:error, message} ->
         {:noreply, put_flash(socket, :error, message)}
+    end
+  end
+
+  # The deployment as it is now, and what `derive` makes of it. One that is deleted by the
+  # time its update is read stays as it was: a failed install says so in a message of its own.
+  defp refresh_deployment(socket, derive) do
+    case Deployments.get_deployment(socket.assigns.deployment.id) do
+      {:ok, deployment} -> socket |> assign(:deployment, deployment) |> derive.()
+      {:error, :not_found} -> socket
     end
   end
 
