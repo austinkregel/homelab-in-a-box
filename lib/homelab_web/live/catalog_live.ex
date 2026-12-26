@@ -9,16 +9,21 @@ defmodule HomelabWeb.CatalogLive do
   alias Homelab.Deployments.ConfigForm
   alias Homelab.Deployments.VolumeSpec
   alias Homelab.Catalog.MetadataEnricher
+  alias Homelab.ComputeAgent
   alias Homelab.Deployments
   alias Homelab.Observability.{Stack, StackInstall, Stacks}
   alias Homelab.Pluteus
 
   alias Homelab.Tenants
-  alias HomelabWeb.CatalogLive.{ObservabilityStack, PluteusStack}
+  alias HomelabWeb.CatalogLive.{ComputeAgentStack, ObservabilityStack, PluteusStack}
   alias HomelabWeb.SecretReveal
 
   # What each stack asks for before it is installed.
-  @stack_installs %{"observability" => StackInstall, "pluteus" => Pluteus.Install}
+  @stack_installs %{
+    "observability" => StackInstall,
+    "pluteus" => Pluteus.Install,
+    "compute-agent" => ComputeAgent.Install
+  }
 
   @impl true
   def mount(_params, _session, socket) do
@@ -56,6 +61,7 @@ defmodule HomelabWeb.CatalogLive do
       |> assign(:tenants, tenants)
       |> assign(:stack, installed_stack())
       |> assign(:pluteus_spaces, Pluteus.spaces())
+      |> assign(:compute_agent_spaces, ComputeAgent.spaces())
       # The install dialog's stack and form while it is open, why its last try failed, and
       # whether one is under way.
       |> assign(stack_install: nil, stack_form: nil, stack_error: nil)
@@ -626,9 +632,10 @@ defmodule HomelabWeb.CatalogLive do
 
       <div :if={@tab == "curated"} id="catalog-curated" class="flex flex-col gap-6">
         <.item_list id="catalog-stacks">
-          <.list_head title="Stacks" sub="2 stacks" />
+          <.list_head title="Stacks" sub="3 stacks" />
           <ObservabilityStack.row stack={@stack} />
           <PluteusStack.row spaces={@pluteus_spaces} />
+          <ComputeAgentStack.row spaces={@compute_agent_spaces} />
         </.item_list>
         <.empty_state
           :if={@curated_entries == [] && @catalogs == []}
@@ -820,6 +827,13 @@ defmodule HomelabWeb.CatalogLive do
 
       <PluteusStack.install_dialog
         :if={@stack_install == Pluteus.Install}
+        form={@stack_form}
+        installing?={@installing_stack?}
+        error={@stack_error}
+      />
+
+      <ComputeAgentStack.install_dialog
+        :if={@stack_install == ComputeAgent.Install}
         form={@stack_form}
         installing?={@installing_stack?}
         error={@stack_error}

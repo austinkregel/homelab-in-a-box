@@ -223,6 +223,33 @@ docker exec homelab bin/homelab rpc '{:ok, _} = Homelab.Deployments.Releases.put
 The new secret stays in your shell's history. Do not replace a database password this way:
 Postgres keeps the one it was first started with.
 
+## 5c. compute-agent-server
+
+**Catalog → Curated → compute-agent-server** installs the dashboard that watches and
+controls the machines running compute-agent. It is one app with an address and no published
+port, and all its settings are environment variables.
+
+- **At your identity provider,** make a client for it first, and allow the redirect address
+  the dialog shows: `https://<address>/auth/callback`. The issuer has to be reachable from
+  the container, where a name that resolves to `127.0.0.1` is the container itself.
+- **Administrators** are the people who have the permission you enter at that client. They
+  can open a shell on every machine. The server asks for the permissions at
+  `<issuer>/api/client-permissions`, which is where aut.hair has them, and people who may not
+  use the client cannot sign in. With another provider, set `OIDC_ADMIN_GROUP` to a group in
+  its `groups` claim in the Environment tab.
+- **Machines** connect to `wss://<address>` with the token in `AUTH_TOKEN`, which the
+  Environment tab shows. Enter the token of an earlier server in the dialog to keep its
+  machines connected without changing them.
+- **Backups** hold everything the server writes: its database and the key to it, the audit
+  log, the command allowlist, the device reports and its own log.
+- **An install that fails** removes the app, the volumes it created and the space it made.
+- **Removing it** leaves its volumes, and a new install in the same space is refused until
+  you delete them in **Storage**.
+
+The client secret is stored encrypted, and the Environment tab does not show it. Replace it
+as [Pluteus's](#5b-pluteus), with the number of the app **compute-agent-server**. Everyone
+has to sign in again after that. The agents' token is not encrypted.
+
 ## 6. Backups
 
 Apps are backed up by HIAB, under **Settings → Backups** and the **Backups** page;

@@ -192,7 +192,7 @@ defmodule Homelab.PluteusTest do
     {first, _} = install!()
 
     assert install(%{space: first.app.tenant_id, domain: "b.example.test"}) ==
-             {:error, :pluteus_in_space}
+             {:error, :stack_in_space}
 
     other = insert(:tenant, slug: "other")
     {second, _} = install!(%{space: other.id, domain: "b.example.test"})

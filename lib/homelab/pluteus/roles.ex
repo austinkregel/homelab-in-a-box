@@ -6,6 +6,10 @@ defmodule Homelab.Pluteus.Roles do
   install, described by a `t:context/0`.
   """
 
+  @behaviour Homelab.CuratedStack
+
+  alias Homelab.Deployments.SpecBuilder
+
   @roles [:db, :work_db, :sidecar, :app]
 
   # The app and the sidecar are released together.
@@ -23,7 +27,7 @@ defmodule Homelab.Pluteus.Roles do
       provider
     * `folders` - the host folders to read, each with a `name`, a `host_path` and the `days`
       between full checks
-    * `generated` - `generate/0`
+    * `generated` - the passwords and keys made for the install
   """
   @type context :: %{
           hosts: %{atom() => String.t()},
@@ -36,16 +40,25 @@ defmodule Homelab.Pluteus.Roles do
           generated: %{atom() => String.t()}
         }
 
-  @doc "Every role, in the order they are deployed."
+  @impl true
+  def name, do: "Pluteus"
+
+  @impl true
   def all, do: @roles
 
-  @doc "The `source` of the apps' templates."
+  @impl true
   def source, do: "pluteus"
 
-  @doc "Where the app keeps its files."
-  def storage_path, do: @storage
+  @impl true
+  def context(opts, space, templates) do
+    Map.merge(opts, %{
+      hosts: Map.new(templates, fn {role, t} -> {role, SpecBuilder.service_name(space, t)} end),
+      storage_volume: SpecBuilder.volume_name(space.slug, templates.app.slug, @storage),
+      generated: generate()
+    })
+  end
 
-  @doc "The attributes of the role's app template."
+  @impl true
   def template(role) do
     {slug, name, image, version, description} = app(role)
 
@@ -127,8 +140,8 @@ defmodule Homelab.Pluteus.Roles do
   defp health_command(:app),
     do: "curl -fsS http://127.0.0.1:4000/auth/signed-out > /dev/null"
 
-  @doc "The secrets an install makes once. The database passwords go in URLs, so they are hex."
-  def generate do
+  # Made once for an install. The database passwords go in URLs, so they are hex.
+  defp generate do
     %{
       db_password: hex(24),
       work_db_password: hex(24),
@@ -140,8 +153,7 @@ defmodule Homelab.Pluteus.Roles do
 
   defp hex(bytes), do: bytes |> :crypto.strong_rand_bytes() |> Base.encode16(case: :lower)
 
-  @doc "The attributes of the role's deployment, besides its space and template."
-  @spec deployment(atom(), context()) :: map()
+  @impl true
   def deployment(role, context) do
     # Pluteus exits when its database stops, as it does for a backup, and has to come back.
     role
@@ -198,8 +210,7 @@ defmodule Homelab.Pluteus.Roles do
 
   defp folder_path(%{name: name}), do: "/library/#{name}"
 
-  @doc "The role's variables that are stored encrypted."
-  @spec secrets(atom(), context()) :: %{String.t() => String.t()}
+  @impl true
   def secrets(:db, %{generated: generated}), do: %{"POSTGRES_PASSWORD" => generated.db_password}
 
   def secrets(:work_db, %{generated: generated}),
@@ -220,11 +231,9 @@ defmodule Homelab.Pluteus.Roles do
     }
   end
 
-  @doc """
-  The role's mounts that are left out of backups: what can be downloaded again, and the
-  operator's own folders. A borrowed volume is left out by itself.
-  """
-  @spec not_backed_up(atom(), context()) :: [String.t()]
+  # What can be downloaded again, and the operator's own folders. A borrowed volume is left
+  # out by itself.
+  @impl true
   def not_backed_up(:db, _context), do: []
   def not_backed_up(:work_db, _context), do: [@postgres_data]
   def not_backed_up(:sidecar, %{folders: folders}), do: Enum.map(folders, &folder_path/1)

@@ -238,7 +238,7 @@ Pick an app from the catalog, or name any image. The catalog is assembled from s
 | hotio | The hotio images |
 | OS bases | Plain base images |
 
-**Catalog → Curated** also has stacks, which install several apps in one release: [observability](PRODUCTION.md#5-observability) and the media library [Pluteus](PRODUCTION.md#5b-pluteus).
+**Catalog → Curated** also has stacks, which HIAB installs and sets up in one go: [observability](PRODUCTION.md#5-observability), the media library [Pluteus](PRODUCTION.md#5b-pluteus), and [compute-agent-server](PRODUCTION.md#5c-compute-agent-server), the dashboard for machines that run compute-agent.
 
 You can also search Docker Hub, GHCR, and ECR Public directly, or paste a compose file and let the wizard parse it into services.
 

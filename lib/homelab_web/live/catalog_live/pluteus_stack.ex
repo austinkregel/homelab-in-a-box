@@ -5,6 +5,8 @@ defmodule HomelabWeb.CatalogLive.PluteusStack do
   """
   use HomelabWeb, :html
 
+  import HomelabWeb.CatalogLive.StackFields
+
   alias Homelab.Pluteus.{Install, Roles}
 
   attr :spaces, :list, required: true, doc: "the spaces that have Pluteus"
@@ -39,8 +41,6 @@ defmodule HomelabWeb.CatalogLive.PluteusStack do
   attr :error, :string, default: nil, doc: "why the last try did not install it"
 
   def install_dialog(assigns) do
-    assigns = assign(assigns, :addresses, Install.redirect_addresses(assigns.form[:domain].value))
-
     ~H"""
     <.dialog
       id="install-pluteus-dialog"
@@ -66,66 +66,14 @@ defmodule HomelabWeb.CatalogLive.PluteusStack do
         >
           {@error}
         </.notice>
-        <.input
-          field={@form[:space]}
-          id="install-pluteus-space"
-          type="select"
-          label="Space"
-          options={Install.space_options()}
+        <.address_fields id="install-pluteus" form={@form} spaces={Install.space_options()}>
+          Reachable by anyone who can reach Traefik. Pluteus asks for sign-in itself.
+        </.address_fields>
+        <.client_fields
+          id="install-pluteus"
+          form={@form}
+          addresses={Install.redirect_addresses(@form[:domain].value)}
         />
-        <div>
-          <.input
-            field={@form[:domain]}
-            id="install-pluteus-domain"
-            type="text"
-            label="Address"
-            class="hl-input hl-mono"
-            phx-debounce="300"
-          />
-          <p class="hl-help text-xs">
-            Reachable by anyone who can reach Traefik. Pluteus asks for sign-in itself.
-          </p>
-        </div>
-        <.kv_card
-          :if={@addresses != []}
-          id="install-pluteus-addresses"
-          title="Client at your identity provider"
-          aside="Allow these addresses"
-        >
-          <.copy_row
-            :for={{label, url} <- @addresses}
-            label={label}
-            copy_label={"Copy #{String.downcase(label)}"}
-            value={url}
-          />
-        </.kv_card>
-        <.input
-          field={@form[:oidc_issuer]}
-          id="install-pluteus-issuer"
-          type="text"
-          label="OIDC issuer"
-          class="hl-input hl-mono"
-          phx-debounce="300"
-        />
-        <div class="grid gap-4 sm:grid-cols-2">
-          <.input
-            field={@form[:oidc_client_id]}
-            id="install-pluteus-client-id"
-            type="text"
-            label="Client ID"
-            class="hl-input hl-mono"
-            phx-debounce="300"
-          />
-          <.input
-            field={@form[:oidc_client_secret]}
-            id="install-pluteus-client-secret"
-            type="password"
-            label="Client secret"
-            class="hl-input hl-mono"
-            autocomplete="new-password"
-            phx-debounce="300"
-          />
-        </div>
         <div class="hl-field">
           Media folders
           <div id="install-pluteus-folders" class="flex flex-col gap-2">
@@ -185,24 +133,7 @@ defmodule HomelabWeb.CatalogLive.PluteusStack do
         </div>
       </.form>
       <:actions>
-        <button
-          id="install-pluteus-cancel"
-          type="button"
-          class="hl-btn"
-          phx-click="close_stack_install"
-          disabled={@installing?}
-        >
-          Cancel
-        </button>
-        <button
-          id="install-pluteus-submit"
-          type="submit"
-          form="install-pluteus-form"
-          class="hl-btn hl-btn-primary"
-          disabled={@installing?}
-        >
-          {if @installing?, do: "Installing…", else: "Install Pluteus"}
-        </button>
+        <.install_actions id="install-pluteus" installing?={@installing?} label="Install Pluteus" />
       </:actions>
     </.dialog>
     """
