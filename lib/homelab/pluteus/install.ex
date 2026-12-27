@@ -8,16 +8,16 @@ defmodule Homelab.Pluteus.Install do
 
   import Ecto.Changeset
 
-  alias Homelab.Deployments.StackRows
-  alias Homelab.Networking.{AppAddress, Hostname}
-  alias Homelab.{Pluteus, Storage}
-  alias Homelab.Pluteus.Folder
+  alias Homelab.CuratedStack.Answers
+  alias Homelab.Networking.AppAddress
+  alias Homelab.Pluteus
+  alias Homelab.Pluteus.{Folder, Roles}
 
-  @new_space "new"
+  @slug "pluteus"
 
   @primary_key false
   embedded_schema do
-    field :space, :string, default: @new_space
+    field :space, :string, default: Answers.new_space()
     field :domain, :string
     field :oidc_issuer, :string, default: "https://aut.hair"
     field :oidc_client_id, :string
@@ -26,39 +26,13 @@ defmodule Homelab.Pluteus.Install do
   end
 
   @doc "The install with what HIAB suggests: a new space, and a free address."
-  def new, do: %__MODULE__{domain: AppAddress.suggest("pluteus")}
+  def new, do: %__MODULE__{domain: AppAddress.suggest(@slug)}
 
   def changeset(install, attrs) do
-    fields = [:space, :domain, :oidc_issuer, :oidc_client_id, :oidc_client_secret]
-
     install
-    |> cast(attrs, fields)
-    |> update_change(:domain, &Hostname.normalize/1)
-    |> validate_required(fields)
-    |> validate_change(:space, &validate_space/2)
-    |> validate_change(:oidc_issuer, &validate_issuer/2)
-    |> AppAddress.validate(:domain)
+    |> Answers.changeset(attrs, Roles)
     |> cast_embed(:folders, sort_param: :folders_sort, drop_param: :folders_drop)
     |> validate_folder_names()
-  end
-
-  defp validate_space(:space, @new_space), do: []
-
-  defp validate_space(:space, id) do
-    if Enum.any?(Pluteus.installable_spaces(), &(to_string(&1.id) == id)),
-      do: [],
-      else: [space: "is not a space Pluteus can go into"]
-  end
-
-  defp validate_issuer(:oidc_issuer, issuer) do
-    case URI.new(issuer) do
-      {:ok, %URI{scheme: "https", host: host}}
-      when is_binary(host) and host != "" ->
-        []
-
-      _ ->
-        [oidc_issuer: "is not an https:// address"]
-    end
   end
 
   # Each folder is mounted at a path made of its name.
@@ -80,29 +54,17 @@ defmodule Homelab.Pluteus.Install do
 
   defp validate_folder_names(changeset), do: changeset
 
-  @doc """
-  The addresses the client at the identity provider has to allow for `domain`, as
-  `{label, url}`. None while the domain is not a hostname.
-  """
+  @doc "The addresses the client at the identity provider has to allow for `domain`."
   @spec redirect_addresses(String.t() | nil) :: [{String.t(), String.t()}]
   def redirect_addresses(domain) do
-    if Hostname.valid?(domain) do
-      base = "https://#{Hostname.normalize(domain)}/auth"
-      [{"Redirect address", base <> "/callback"}, {"Post-logout address", base <> "/signed-out"}]
-    else
-      []
-    end
+    Answers.addresses(domain, [
+      {"Redirect address", "/auth/callback"},
+      {"Post-logout address", "/auth/signed-out"}
+    ])
   end
 
   @doc "The spaces to choose from, as `{label, value}`."
-  def space_options do
-    [
-      {"New space: #{new_space().name}", @new_space}
-      | Enum.map(Pluteus.installable_spaces(), &{&1.name, to_string(&1.id)})
-    ]
-  end
-
-  defp new_space, do: StackRows.new_space("pluteus")
+  def space_options, do: Answers.space_options(Roles, @slug)
 
   @doc """
   Installs Pluteus as `attrs` say. Returns what `Homelab.Pluteus.install/1` does, or
@@ -111,17 +73,11 @@ defmodule Homelab.Pluteus.Install do
   def run(attrs, _user) do
     with {:ok, install} <- new() |> changeset(attrs) |> apply_action(:insert) do
       install
-      |> Map.take([:domain, :oidc_issuer, :oidc_client_id, :oidc_client_secret])
-      |> Map.merge(%{
-        space: space(install.space),
-        folders: Enum.map(install.folders, &Map.take(&1, [:name, :host_path, :days]))
-      })
+      |> Answers.opts(@slug)
+      |> Map.put(:folders, Enum.map(install.folders, &Map.take(&1, [:name, :host_path, :days])))
       |> Pluteus.install()
     end
   end
-
-  defp space(@new_space), do: new_space()
-  defp space(id), do: String.to_integer(id)
 
   @doc "What to say once the release is under way."
   def installed(%{space: space}) do
@@ -130,15 +86,11 @@ defmodule Homelab.Pluteus.Install do
   end
 
   @doc "Why Pluteus was not installed, as a sentence."
-  def describe(:pluteus_in_space), do: "That space already has Pluteus."
-  def describe(:space_not_found), do: "That space no longer exists."
-
   def describe({:volumes_exist, names}) do
     "An earlier Pluteus left volumes in that space, and its databases have a password HIAB no " <>
       "longer has. Choose another space, or delete them in Storage if you do not need what " <>
       "is in them: #{Enum.join(names, ", ")}."
   end
 
-  def describe({:connection_error, _} = reason), do: Storage.volume_names_error(reason)
-  def describe(reason), do: "It stopped with #{inspect(reason)}."
+  def describe(reason), do: Answers.describe(reason, Roles)
 end

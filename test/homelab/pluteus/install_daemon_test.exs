@@ -10,21 +10,19 @@ defmodule Homelab.Pluteus.InstallDaemonTest do
   @moduletag :capture_log
   @moduletag timeout: 600_000
 
+  import Homelab.LiveApp
   import Homelab.LiveStack
-  import Mox, only: [set_mox_global: 1, stub: 3]
+  import Mox, only: [set_mox_global: 1]
 
-  alias Homelab.{Backups, BackupTarget, Deployments, Infrastructure, Pluteus, Repo}
+  alias Homelab.{Backups, BackupTarget, Deployments, Pluteus, Repo}
   alias Homelab.Deployments.{Deployment, ReleaseRunner, Releases}
-  alias Homelab.Docker.{Client, HelperContainer}
+  alias Homelab.Docker.HelperContainer
   alias Homelab.Pluteus.Roles
   alias Homelab.{StackDaemon, SwarmTestDaemon}
 
   @space "pluteustest"
   @network "homelab_tenant_#{@space}"
   @domain "media.example.test"
-  @traefik "traefik:v3.6"
-  @idp "hiabtest-idp"
-  @issuer "http://#{@idp}:8080"
   @music "/srv/hiabtest-music"
 
   setup :set_mox_global
@@ -32,15 +30,7 @@ defmodule Homelab.Pluteus.InstallDaemonTest do
   setup do
     start!(@space)
     for role <- Roles.all(), do: SwarmTestDaemon.pull!(Roles.template(role).image)
-    StackDaemon.put_env(:ingress_proxy_ensurer, fn -> {:ok, :already_running} end)
-    stub(Homelab.Mocks.DnsProvider, :list_records, fn _zone -> {:ok, []} end)
-    stub(Homelab.Mocks.DnsProvider, :create_record, fn _zone, _record -> {:ok, %{id: "1"}} end)
-
-    stub(Homelab.Mocks.DnsProvider, :update_record, fn _zone, _id, _record ->
-      {:ok, %{id: "1"}}
-    end)
-
-    stub(Homelab.Mocks.DnsProvider, :delete_record, fn _zone, _id -> :ok end)
+    without_ingress_or_dns!()
     :ok
   end
 
@@ -48,7 +38,7 @@ defmodule Homelab.Pluteus.InstallDaemonTest do
     Pluteus.install(%{
       space: %{name: "Pluteus test", slug: @space},
       domain: @domain,
-      oidc_issuer: @issuer,
+      oidc_issuer: issuer(),
       oidc_client_id: "pluteus",
       oidc_client_secret: "shh",
       folders: folders
@@ -62,7 +52,7 @@ defmodule Homelab.Pluteus.InstallDaemonTest do
     assert {:ok, %{space: space, release: release}} =
              install([%{name: "music", host_path: @music, days: 180}])
 
-    start_idp!()
+    start_idp!(@network)
     run!(release)
     apps = Map.new(Deployments.list_deployments(), &{role(&1), &1})
     assert apps.app.tenant_id == space.id
@@ -79,7 +69,7 @@ defmodule Homelab.Pluteus.InstallDaemonTest do
     assert ping =~ "subsonic-response"
 
     assert eventually(fn -> through_traefik(apps.app, "/") end, &(&1 =~ ~r/\A30\d /))
-    assert eventually(fn -> sign_in(apps.app) end, &(&1 =~ "#{@issuer}/authorize"))
+    assert eventually(fn -> sign_in(apps.app) end, &(&1 =~ "#{issuer()}/authorize"))
     assert log(apps.app) =~ "No Administrator exists"
 
     read_only!(apps)
@@ -161,8 +151,6 @@ defmodule Homelab.Pluteus.InstallDaemonTest do
 
   # -- around Pluteus --
 
-  defp ingress, do: Infrastructure.internal_network()
-
   # A folder on the daemon's host with the file Pluteus looks for before it reads one.
   defp music_folder! do
     on_host!("mkdir -p #{@music}/.pluteus && touch #{@music}/.pluteus/mount-check")
@@ -184,101 +172,9 @@ defmodule Homelab.Pluteus.InstallDaemonTest do
     assert status == 0, output
   end
 
-  # Traefik reads the daemon over its TCP port, at the address the daemon has on its bridge.
-  defp start_traefik! do
-    SwarmTestDaemon.pull!(@traefik)
-    assert :ok = Infrastructure.ensure_internal_network()
-
-    assert {:ok, %{"IPAM" => %{"Config" => [%{"Gateway" => host} | _]}}} =
-             Client.get("/networks/bridge")
-
-    start_container!("homelab-traefik", %{
-      "Image" => @traefik,
-      "Cmd" => [
-        "--entrypoints.web.address=:80",
-        "--entrypoints.websecure.address=:443",
-        "--providers.docker=true",
-        "--providers.docker.endpoint=tcp://#{host}:2375",
-        "--providers.docker.exposedbydefault=false",
-        "--providers.docker.network=#{ingress()}"
-      ],
-      "HostConfig" => %{"NetworkMode" => ingress()}
-    })
-  end
-
-  # What an OIDC client reads before it sends anyone to sign in, served from the space's
-  # network. The sidecar's image has Python.
-  defp start_idp! do
-    document =
-      Jason.encode!(%{
-        issuer: @issuer,
-        authorization_endpoint: "#{@issuer}/authorize",
-        token_endpoint: "#{@issuer}/token",
-        jwks_uri: "#{@issuer}/jwks",
-        scopes_supported: ["openid", "profile", "email"],
-        response_types_supported: ["code"],
-        subject_types_supported: ["public"],
-        id_token_signing_alg_values_supported: ["RS256"],
-        code_challenge_methods_supported: ["S256"]
-      })
-
-    script = """
-    import http.server, os
-
-    class Provider(http.server.BaseHTTPRequestHandler):
-        def do_GET(self):
-            known = self.path == "/.well-known/openid-configuration"
-            body = os.environ["DOCUMENT"] if known else '{"keys": []}'
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            self.wfile.write(body.encode())
-
-    http.server.HTTPServer(("", 8080), Provider).serve_forever()
-    """
-
-    start_container!(@idp, %{
-      "Image" => Roles.template(:sidecar).image,
-      "Entrypoint" => ["python", "-c", script],
-      "Env" => ["DOCUMENT=#{document}"],
-      "HostConfig" => %{"NetworkMode" => @network}
-    })
-  end
-
   # -- asking the apps --
 
   defp role(deployment), do: String.to_existing_atom(deployment.app_template.source_id)
-
-  defp inspect!(deployment) do
-    %{external_id: id} = Deployments.get_deployment!(deployment.id)
-    assert {:ok, container} = Client.get("/containers/#{id}/json")
-    container
-  end
-
-  defp health(deployment), do: inspect!(deployment)["State"]["Health"]["Status"]
-  defp networks(app), do: Map.keys(inspect!(app)["NetworkSettings"]["Networks"])
-
-  defp published_ports(deployment) do
-    for {port, [_ | _] = bindings} <- inspect!(deployment)["NetworkSettings"]["Ports"] || %{},
-        do: {port, bindings}
-  end
-
-  defp exec!(deployment, command) do
-    %{external_id: container} = Deployments.get_deployment!(deployment.id)
-
-    assert {:ok, %{"Id" => exec}} =
-             Client.post("/containers/#{container}/exec", %{
-               "Cmd" => command,
-               "Tty" => true,
-               "AttachStdout" => true,
-               "AttachStderr" => true
-             })
-
-    assert {:ok, output} = Client.post("/exec/#{exec}/start", %{"Tty" => true, "Detach" => false})
-    assert {:ok, %{"ExitCode" => code}} = Client.get("/exec/#{exec}/json")
-    output = if is_binary(output), do: output, else: Jason.encode!(output)
-    {code, String.trim(output)}
-  end
 
   # The status and the redirect of `https://<domain><path>`, asked of Traefik.
   defp through_traefik(app, path) do
@@ -310,17 +206,5 @@ defmodule Homelab.Pluteus.InstallDaemonTest do
       %URI{host: @domain, path: next} when hops > 0 -> sign_in(app, next, seen, hops - 1)
       _ -> seen
     end
-  end
-
-  defp log(deployment) do
-    %{external_id: id} = Deployments.get_deployment!(deployment.id)
-    assert {:ok, log} = Client.get("/containers/#{id}/logs?stdout=true&stderr=true")
-    log
-  end
-
-  defp named(path, name) do
-    filters = URI.encode(Jason.encode!(%{"name" => [name]}))
-    assert {:ok, found} = Client.get("#{path}filters=#{filters}")
-    found
   end
 end

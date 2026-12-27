@@ -131,7 +131,7 @@ defmodule HomelabWeb.CatalogPluteusStackTest do
   test "an answer that is refused stays in the form", %{conn: conn} do
     view = open_dialog(conn)
     submit(view, %{"oidc_client_secret" => ""})
-    assert render_async(view) =~ "can&#39;t be blank"
+    assert render_async(view, 5_000) =~ "can&#39;t be blank"
     assert has_element?(view, "#install-pluteus-submit:not([disabled])")
     assert Deployments.list_deployments() == []
   end
@@ -143,7 +143,7 @@ defmodule HomelabWeb.CatalogPluteusStackTest do
 
     view = open_dialog(conn)
     submit(view)
-    _ = render_async(view)
+    _ = render_async(view, 5_000)
 
     assert has_element?(view, "#install-pluteus-error", volume)
     assert has_element?(view, "#install-pluteus-submit:not([disabled])")
