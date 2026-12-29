@@ -41,10 +41,26 @@ defmodule Homelab.Networking.HostAddressingTest do
 
     offered = Networking.host_networks()
 
-    for docker_ip <- docker_networks do
-      [a, b | _] = String.split(docker_ip, ".")
-      refute Enum.any?(offered, &String.starts_with?(&1, "#{a}.#{b}."))
+    for docker_ip <- docker_networks, cidr <- offered do
+      refute cidr_contains?(cidr, docker_ip), "#{cidr} contains the bridge address #{docker_ip}"
     end
+  end
+
+  defp cidr_contains?(cidr, address) do
+    [network, bits] = String.split(cidr, "/")
+    bits = String.to_integer(bits)
+    shift = 32 - bits
+
+    Bitwise.bsr(ipv4_integer(network), shift) == Bitwise.bsr(ipv4_integer(address), shift)
+  end
+
+  defp ipv4_integer(address) do
+    {:ok, {a, b, c, d}} = :inet.parse_address(String.to_charlist(address))
+
+    Bitwise.bor(
+      Bitwise.bsl(a, 24),
+      Bitwise.bor(Bitwise.bsl(b, 16), Bitwise.bor(Bitwise.bsl(c, 8), d))
+    )
   end
 
   test "loopback is never offered" do
