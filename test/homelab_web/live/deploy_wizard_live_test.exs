@@ -1755,6 +1755,35 @@ defmodule HomelabWeb.DeployWizardLiveTest do
         assert is_binary(html)
       end
     end
+
+    test "applying suggestions never copies HIAB's own OIDC client into the app", %{
+      conn: conn,
+      template: template
+    } do
+      Homelab.Settings.set("oidc_issuer", "https://auth.example.com")
+      Homelab.Settings.set("oidc_client_id", "hiab-client")
+      Homelab.Settings.set("oidc_client_secret", "hiab-secret", encrypt: true)
+
+      stage_inspection(
+        {:ok,
+         ImageInspectorStub.metadata(%{
+           env: [
+             %{"key" => "OIDC_ISSUER", "value" => ""},
+             %{"key" => "OIDC_CLIENT_ID", "value" => ""},
+             %{"key" => "OIDC_CLIENT_SECRET", "value" => ""}
+           ]
+         })}
+      )
+
+      {:ok, view, _html} = live(conn, ~p"/deploy/new?step=config&template_id=#{template.id}")
+      settle_enrichment(view)
+
+      render_click(view, "apply_all_infra", %{})
+
+      assert has_element?(view, ~s(#wizard-env-rows input[value="https://auth.example.com"]))
+      refute has_element?(view, ~s(#wizard-env-rows input[value="hiab-client"]))
+      refute has_element?(view, ~s(#wizard-env-rows input[value="hiab-secret"]))
+    end
   end
 
   describe "add_companion_entry event" do

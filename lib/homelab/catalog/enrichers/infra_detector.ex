@@ -150,10 +150,11 @@ defmodule Homelab.Catalog.Enrichers.InfraDetector do
     end)
   end
 
+  # HIAB's own client ID and secret are never offered: an app needs its own client at
+  # the provider, and the secret would sign in as HIAB.
   @doc false
   def resolve_oidc(matched_keys, _env_map, _domain) do
     issuer = Homelab.Settings.get("oidc_issuer", "")
-    client_id = Homelab.Settings.get("oidc_client_id", "")
 
     well_known =
       if issuer != "",
@@ -168,12 +169,6 @@ defmodule Homelab.Catalog.Enrichers.InfraDetector do
           String.contains?(ukey, "ISSUER") or String.contains?(ukey, "PROVIDER_URL") or
             String.contains?(ukey, "DISCOVERY") or String.contains?(ukey, "WELL_KNOWN") ->
             issuer
-
-          String.contains?(ukey, "CLIENT_ID") or String.contains?(ukey, "KEY") ->
-            client_id
-
-          String.contains?(ukey, "CLIENT_SECRET") or String.contains?(ukey, "SECRET") ->
-            Homelab.Settings.get("oidc_client_secret", "")
 
           String.contains?(ukey, "REDIRECT") or String.contains?(ukey, "CALLBACK") ->
             ""

@@ -74,6 +74,25 @@ defmodule Homelab.Catalog.Enrichers.InfraDetectorTest do
       assert oidc != nil
     end
 
+    test "never suggests HIAB's own OIDC client for an app" do
+      Homelab.Settings.set("oidc_issuer", "https://auth.example.com")
+      Homelab.Settings.set("oidc_client_id", "hiab-client")
+      Homelab.Settings.set("oidc_client_secret", "hiab-secret", encrypt: true)
+
+      env = [
+        %{"key" => "OIDC_ISSUER", "value" => ""},
+        %{"key" => "OIDC_CLIENT_ID", "value" => ""},
+        %{"key" => "OIDC_CLIENT_SECRET", "value" => ""},
+        %{"key" => "OAUTH_SECRET", "value" => ""},
+        %{"key" => "SSO_SIGNING_KEY", "value" => ""}
+      ]
+
+      oidc = env |> InfraDetector.detect() |> Enum.find(&(&1.id == :oidc))
+
+      assert oidc.all_fills == %{"OIDC_ISSUER" => "https://auth.example.com"}
+      refute oidc.all_fills |> Map.values() |> Enum.any?(&(&1 in ["hiab-client", "hiab-secret"]))
+    end
+
     test "detects mail env vars" do
       env = [
         %{"key" => "MAIL_HOST", "value" => ""},
