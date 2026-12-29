@@ -93,6 +93,56 @@ defmodule Homelab.Catalog.Enrichers.InfraDetectorTest do
       refute oidc.all_fills |> Map.values() |> Enum.any?(&(&1 in ["hiab-client", "hiab-secret"]))
     end
 
+    test "fills discovery keys with the discovery document's URL" do
+      Homelab.Settings.set("oidc_issuer", "https://auth.example.com/")
+
+      env = [
+        %{"key" => "OIDC_DISCOVERY_URL", "value" => ""},
+        %{"key" => "OIDC_WELL_KNOWN", "value" => ""}
+      ]
+
+      oidc = env |> InfraDetector.detect() |> Enum.find(&(&1.id == :oidc))
+      url = "https://auth.example.com/.well-known/openid-configuration"
+
+      assert oidc.all_fills == %{"OIDC_DISCOVERY_URL" => url, "OIDC_WELL_KNOWN" => url}
+    end
+
+    test "fills authorize keys with the authorization endpoint from discovery" do
+      Homelab.Settings.set("oidc_issuer", "https://auth.example.com")
+
+      discovery = %Homelab.Auth.OidcDiscovery{
+        authorization_endpoint: "https://auth.example.com/application/o/authorize/"
+      }
+
+      env = [%{"key" => "OAUTH_AUTHORIZE_URL", "value" => ""}]
+
+      oidc =
+        env
+        |> InfraDetector.detect(oidc_discovery: {:ok, discovery})
+        |> Enum.find(&(&1.id == :oidc))
+
+      assert oidc.all_fills == %{
+               "OAUTH_AUTHORIZE_URL" => "https://auth.example.com/application/o/authorize/"
+             }
+    end
+
+    test "says why an authorize key is unfilled when discovery failed" do
+      Homelab.Settings.set("oidc_issuer", "https://auth.example.com")
+
+      env = [
+        %{"key" => "OIDC_ISSUER", "value" => ""},
+        %{"key" => "OAUTH_AUTHORIZE_URL", "value" => ""}
+      ]
+
+      oidc =
+        env
+        |> InfraDetector.detect(oidc_discovery: {:error, {:http_error, 404}})
+        |> Enum.find(&(&1.id == :oidc))
+
+      assert oidc.all_fills == %{"OIDC_ISSUER" => "https://auth.example.com"}
+      assert oidc.description =~ "HTTP 404"
+    end
+
     test "detects mail env vars" do
       env = [
         %{"key" => "MAIL_HOST", "value" => ""},

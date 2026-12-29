@@ -67,16 +67,23 @@ defmodule Homelab.Catalog.Enrichers.InfraDetector do
   - `:fills` — map of env key => suggested value (only for keys that are empty)
   - `:all_fills` — map of env key => suggested value (for all matched keys)
   - `:description` — what this category is about
+
+  Options:
+  - `:domain` — the app's primary domain
+  - `:oidc_discovery` — the configured issuer's discovery document: `{:ok, %OidcDiscovery{}}`,
+    `{:error, reason}`, `:loading`, or nil when there is no issuer. Authorize keys are
+    filled only from a fetched document.
   """
   def detect(env_vars, opts \\ []) when is_list(env_vars) do
     env_map = Map.new(env_vars, fn e -> {e["key"], e["value"]} end)
     domain = Keyword.get(opts, :domain, "")
+    discovery = Keyword.get(opts, :oidc_discovery)
 
     @profiles
     |> Enum.map(fn profile -> {profile, match_keys(env_map, profile)} end)
     |> Enum.filter(fn {_, matched} -> matched != [] end)
     |> Enum.map(fn {profile, matched} ->
-      all_fills = apply(__MODULE__, profile.resolver, [matched, env_map, domain])
+      all_fills = resolve(profile, matched, env_map, domain, discovery)
       fills = Map.filter(all_fills, fn {k, _v} -> blank?(env_map[k]) end)
 
       %{
@@ -84,7 +91,7 @@ defmodule Homelab.Catalog.Enrichers.InfraDetector do
         label: profile.label,
         icon: profile.icon,
         color: profile.color,
-        description: profile.description,
+        description: describe(profile, matched, discovery),
         matched_keys: matched,
         fills: fills,
         all_fills: all_fills
@@ -92,6 +99,38 @@ defmodule Homelab.Catalog.Enrichers.InfraDetector do
     end)
     |> Enum.filter(fn s -> s.fills != %{} end)
   end
+
+  defp resolve(%{id: :oidc}, matched, env_map, _domain, discovery),
+    do: resolve_oidc(matched, env_map, discovery)
+
+  defp resolve(profile, matched, env_map, domain, _discovery),
+    do: apply(__MODULE__, profile.resolver, [matched, env_map, domain])
+
+  defp describe(%{id: :oidc} = profile, matched, discovery) do
+    if Enum.any?(matched, &authorize_key?/1) do
+      case discovery do
+        {:error, reason} ->
+          profile.description <>
+            " · authorize URL unknown: the issuer's discovery document #{discovery_error(reason)}"
+
+        :loading ->
+          profile.description <> " · reading the issuer's discovery document"
+
+        _ ->
+          profile.description
+      end
+    else
+      profile.description
+    end
+  end
+
+  defp describe(profile, _matched, _discovery), do: profile.description
+
+  defp discovery_error({:http_error, status}), do: "returned HTTP #{status}"
+  defp discovery_error({:connection_error, _}), do: "could not be reached"
+  defp discovery_error(_), do: "could not be read"
+
+  defp authorize_key?(key), do: String.contains?(String.upcase(key), "AUTHORIZE")
 
   defp match_keys(env_map, profile) do
     keys = Map.keys(env_map)
@@ -153,7 +192,7 @@ defmodule Homelab.Catalog.Enrichers.InfraDetector do
   # HIAB's own client ID and secret are never offered: an app needs its own client at
   # the provider, and the secret would sign in as HIAB.
   @doc false
-  def resolve_oidc(matched_keys, _env_map, _domain) do
+  def resolve_oidc(matched_keys, _env_map, discovery) do
     issuer = Homelab.Settings.get("oidc_issuer", "")
 
     well_known =
@@ -161,20 +200,28 @@ defmodule Homelab.Catalog.Enrichers.InfraDetector do
         do: String.trim_trailing(issuer, "/") <> "/.well-known/openid-configuration",
         else: ""
 
+    authorize =
+      case discovery do
+        {:ok, %{authorization_endpoint: endpoint}} when is_binary(endpoint) -> endpoint
+        _ -> ""
+      end
+
     Map.new(matched_keys, fn key ->
       ukey = String.upcase(key)
 
       value =
         cond do
-          String.contains?(ukey, "ISSUER") or String.contains?(ukey, "PROVIDER_URL") or
-            String.contains?(ukey, "DISCOVERY") or String.contains?(ukey, "WELL_KNOWN") ->
+          String.contains?(ukey, "DISCOVERY") or String.contains?(ukey, "WELL_KNOWN") ->
+            well_known
+
+          String.contains?(ukey, "ISSUER") or String.contains?(ukey, "PROVIDER_URL") ->
             issuer
 
           String.contains?(ukey, "REDIRECT") or String.contains?(ukey, "CALLBACK") ->
             ""
 
-          String.contains?(ukey, "AUTHORIZE") ->
-            well_known
+          authorize_key?(ukey) ->
+            authorize
 
           true ->
             ""
