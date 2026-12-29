@@ -25,42 +25,54 @@ defmodule Homelab.Networking.HostAddressingTest do
 
   # The whole point of the list: a range covering this host's own bridges would admit
   # every container on the box, which is the opposite of what an allowlist is for.
-  test "no Docker bridge address is offered" do
-    docker_networks =
+  test "no Docker bridge subnet is offered" do
+    bridge_subnets =
       case :inet.getifaddrs() do
         {:ok, interfaces} ->
           for {name, opts} <- interfaces,
-              to_string(name) == "docker0" or String.starts_with?(to_string(name), "br-"),
-              addr = Keyword.get(opts, :addr),
-              tuple_size(addr) == 4,
-              do: addr |> :inet.ntoa() |> to_string()
+              bridge_interface?(to_string(name)),
+              {addr, mask} <-
+                Enum.zip(Keyword.get_values(opts, :addr), Keyword.get_values(opts, :netmask)),
+              tuple_size(addr) == 4 and tuple_size(mask) == 4,
+              do: {"#{name}", {ipv4_integer(addr), mask_bits(mask)}}
 
         _ ->
           []
       end
 
-    offered = Networking.host_networks()
-
-    for docker_ip <- docker_networks, cidr <- offered do
-      refute cidr_contains?(cidr, docker_ip), "#{cidr} contains the bridge address #{docker_ip}"
+    for {name, bridge} <- bridge_subnets, cidr <- Networking.host_networks() do
+      refute overlap?(parse_cidr(cidr), bridge),
+             "#{cidr} overlaps #{name}'s subnet #{format_subnet(bridge)}"
     end
   end
 
-  defp cidr_contains?(cidr, address) do
-    [network, bits] = String.split(cidr, "/")
-    bits = String.to_integer(bits)
-    shift = 32 - bits
+  defp bridge_interface?(name),
+    do: name in ["docker0", "docker_gwbridge"] or String.starts_with?(name, "br-")
 
-    Bitwise.bsr(ipv4_integer(network), shift) == Bitwise.bsr(ipv4_integer(address), shift)
+  # Two aligned ranges overlap exactly when one contains the other's first address.
+  defp overlap?({net_a, bits_a}, {net_b, bits_b}),
+    do: contains?({net_a, bits_a}, net_b) or contains?({net_b, bits_b}, net_a)
+
+  defp contains?({network, bits}, address),
+    do: Bitwise.bsr(network, 32 - bits) == Bitwise.bsr(address, 32 - bits)
+
+  defp parse_cidr(cidr) do
+    [network, bits] = String.split(cidr, "/")
+    {:ok, addr} = :inet.parse_address(String.to_charlist(network))
+    {ipv4_integer(addr), String.to_integer(bits)}
   end
 
-  defp ipv4_integer(address) do
-    {:ok, {a, b, c, d}} = :inet.parse_address(String.to_charlist(address))
+  defp format_subnet({address, bits}) do
+    network = Bitwise.bsl(Bitwise.bsr(address, 32 - bits), 32 - bits)
+    <<a, b, c, d>> = <<network::32>>
+    "#{a}.#{b}.#{c}.#{d}/#{bits}"
+  end
 
-    Bitwise.bor(
-      Bitwise.bsl(a, 24),
-      Bitwise.bor(Bitwise.bsl(b, 16), Bitwise.bor(Bitwise.bsl(c, 8), d))
-    )
+  defp mask_bits(mask), do: mask |> ipv4_integer() |> Integer.digits(2) |> Enum.count(&(&1 == 1))
+
+  defp ipv4_integer({a, b, c, d}) do
+    <<value::32>> = <<a, b, c, d>>
+    value
   end
 
   test "loopback is never offered" do
