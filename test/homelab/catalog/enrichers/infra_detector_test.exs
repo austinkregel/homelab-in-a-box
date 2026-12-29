@@ -114,7 +114,11 @@ defmodule Homelab.Catalog.Enrichers.InfraDetectorTest do
         authorization_endpoint: "https://auth.example.com/application/o/authorize/"
       }
 
-      env = [%{"key" => "OAUTH_AUTHORIZE_URL", "value" => ""}]
+      env = [
+        %{"key" => "OAUTH_AUTHORIZE_URL", "value" => ""},
+        %{"key" => "OIDC_AUTHORIZATION_ENDPOINT", "value" => ""},
+        %{"key" => "OIDC_AUTHORIZED_GROUPS", "value" => ""}
+      ]
 
       oidc =
         env
@@ -122,8 +126,21 @@ defmodule Homelab.Catalog.Enrichers.InfraDetectorTest do
         |> Enum.find(&(&1.id == :oidc))
 
       assert oidc.all_fills == %{
-               "OAUTH_AUTHORIZE_URL" => "https://auth.example.com/application/o/authorize/"
+               "OAUTH_AUTHORIZE_URL" => "https://auth.example.com/application/o/authorize/",
+               "OIDC_AUTHORIZATION_ENDPOINT" =>
+                 "https://auth.example.com/application/o/authorize/"
              }
+    end
+
+    test "a blank issuer offers no OIDC suggestion" do
+      Homelab.Settings.set("oidc_issuer", "")
+
+      env = [
+        %{"key" => "OIDC_ISSUER", "value" => ""},
+        %{"key" => "OIDC_DISCOVERY_URL", "value" => ""}
+      ]
+
+      refute env |> InfraDetector.detect() |> Enum.any?(&(&1.id == :oidc))
     end
 
     test "says why an authorize key is unfilled when discovery failed" do

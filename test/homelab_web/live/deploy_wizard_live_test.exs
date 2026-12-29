@@ -1852,6 +1852,15 @@ defmodule HomelabWeb.DeployWizardLiveTest do
 
       assert render(view) =~ "discovery document returned HTTP 404"
     end
+
+    test "a blank issuer starts no discovery request", %{conn: conn, template: template} do
+      Homelab.Settings.set("oidc_issuer", "")
+
+      {:ok, view, _html} = live(conn, ~p"/deploy/new?step=config&template_id=#{template.id}")
+      settle_enrichment(view)
+
+      assert :sys.get_state(view.pid).socket.assigns.oidc_discovery == nil
+    end
   end
 
   defp serve_discovery(fields) do

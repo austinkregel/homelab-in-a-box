@@ -130,7 +130,7 @@ defmodule Homelab.Catalog.Enrichers.InfraDetector do
   defp discovery_error({:connection_error, _}), do: "could not be reached"
   defp discovery_error(_), do: "could not be read"
 
-  defp authorize_key?(key), do: String.contains?(String.upcase(key), "AUTHORIZE")
+  defp authorize_key?(key), do: Regex.match?(~r/AUTHORIZ(E|ATION)(_|$)/, String.upcase(key))
 
   defp match_keys(env_map, profile) do
     keys = Map.keys(env_map)
@@ -193,7 +193,7 @@ defmodule Homelab.Catalog.Enrichers.InfraDetector do
   # the provider, and the secret would sign in as HIAB.
   @doc false
   def resolve_oidc(matched_keys, _env_map, discovery) do
-    issuer = Homelab.Settings.get("oidc_issuer", "")
+    issuer = Homelab.Settings.get("oidc_issuer") || ""
 
     well_known =
       if issuer != "",

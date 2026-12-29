@@ -125,7 +125,7 @@ defmodule HomelabWeb.DeployWizardLive do
   # The OIDC suggestion fills authorize-URL variables from the issuer's discovery
   # document, so it is read once per wizard, in a task.
   defp load_oidc_discovery(socket) do
-    issuer = Homelab.Settings.get("oidc_issuer", "")
+    issuer = Homelab.Settings.get("oidc_issuer") || ""
 
     if connected?(socket) and issuer != "" do
       socket
