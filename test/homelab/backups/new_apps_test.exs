@@ -120,26 +120,47 @@ defmodule Homelab.Backups.NewAppsTest do
     assert Instance.list_pending() == []
   end
 
-  # Its dump was made before the app was there.
-  test "one that is backed up while HIAB is queues the next" do
-    DumpDaemon.use!("a dump")
-    {:ok, backup} = Instance.request_backup()
-    {:ok, running} = Instance.start_run(backup)
-    app = app!("notes", NaiveDateTime.add(NaiveDateTime.utc_now(:second), 1, :hour))
+  # An app's own run needs the other stand-in for Docker.
+  defp backed_up_app!(added) do
+    app = app!("notes", added)
 
-    # The app's own run needs the other stand-in for Docker.
     insert(:backup_job,
       deployment: app,
       status: :completed,
       archive_key: "notes/20261231T000000Z-1-0a0b0c0d"
     )
+  end
 
-    {:ok, %{status: :completed}} = Instance.run(running)
-    assert [%{trigger: :scheduled} = next] = Instance.list_pending()
-
-    app |> Ecto.Changeset.change(inserted_at: @before) |> Repo.update!()
+  defp run_next! do
+    [next] = Instance.list_pending()
     {:ok, running} = Instance.start_run(next)
     {:ok, %{status: :completed}} = Instance.run(running)
+  end
+
+  test "one that is added and backed up while HIAB is dumped queues the next" do
+    DumpDaemon.use!("a dump")
+    DumpDaemon.put(during: fn -> backed_up_app!(NaiveDateTime.utc_now(:second)) end)
+    {:ok, _} = Instance.request_backup()
+
+    run_next!()
+    DumpDaemon.put(during: fn -> :ok end)
+    assert [%{trigger: :scheduled}] = Instance.list_pending()
+
+    run_next!()
+    assert Instance.list_pending() == []
+  end
+
+  test "one that was added while the clock was ahead queues one" do
+    DumpDaemon.use!("a dump")
+    hiab_backed_up!()
+    backed_up_app!(NaiveDateTime.add(NaiveDateTime.utc_now(:second), 1, :hour))
+
+    :ok = Instance.queue_for_new_apps()
+    assert [%{trigger: :scheduled}] = Instance.list_pending()
+
+    run_next!()
+    assert Instance.list_pending() == []
+    :ok = Instance.queue_for_new_apps()
     assert Instance.list_pending() == []
   end
 end

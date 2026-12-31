@@ -51,6 +51,9 @@ defmodule Homelab.Backups.Instance do
 
   @settings_path "/settings?section=backups"
 
+  # The field of a manifest with the id of the newest app the dump has, 0 without any.
+  @newest_app "newest_app"
+
   # -- what is at the destination --
 
   @doc "Whether the object `key` at a destination is part of a backup of HIAB itself."
@@ -330,7 +333,8 @@ defmodule Homelab.Backups.Instance do
     :ok
   end
 
-  # A dump has what was there when its run began.
+  # Which apps a dump has is told by their ids, which grow whatever the clock says. The time an
+  # app was added can be ahead of now, and every backup would then seem to be from before it.
   defp apps_not_in_newest do
     backed_up =
       from d in Deployment,
@@ -346,6 +350,8 @@ defmodule Homelab.Backups.Instance do
 
     case newest_to_restore() do
       nil -> Repo.all(backed_up)
+      %Backup{manifest: %{@newest_app => id}} -> backed_up |> where([d], d.id > ^id) |> Repo.all()
+      # One from before the manifest said it.
       %Backup{started_at: at} -> backed_up |> where([d], d.inserted_at >= ^at) |> Repo.all()
     end
   end
@@ -459,9 +465,12 @@ defmodule Homelab.Backups.Instance do
            PostgresTools.create(Database.connection(), server.major, "instance-backup") do
       try do
         :ok = track_helper(backup, helper)
+        # Before the dump, which has at least the apps up to this one.
+        newest_app = Repo.aggregate(Deployment, :max, :id) || 0
 
         with :ok <- PostgresTools.dump(helper, Database.own_tables()),
-             {:ok, manifest} <- archive(backup, server, helper, target, config, recovery_key) do
+             about = Map.put(about(server), @newest_app, newest_app),
+             {:ok, manifest} <- archive(backup, about, helper, target, config, recovery_key) do
           {:ok, manifest, target_kind: target.kind(), destination: TargetConfig.place(config)}
         end
       after
@@ -474,8 +483,7 @@ defmodule Homelab.Backups.Instance do
     :exit, reason -> {:error, {:exited, reason}}
   end
 
-  defp archive(backup, server, helper, target, config, recovery_key) do
-    about = about(server)
+  defp archive(backup, about, helper, target, config, recovery_key) do
     key = Archive.new_key(@prefix, backup.id)
     source = Bundle.source(about, secret_key_base(), PostgresTools.source(helper))
 
@@ -490,7 +498,8 @@ defmodule Homelab.Backups.Instance do
     :ok = Unfinished.note(backup, target, config, [StoredManifest.key(key), key])
 
     with {:ok, archive} <- Archive.create(source, target, config, key, options),
-         manifest = StoredManifest.new(archive, Map.take(about, ["created_at", "hiab_version"])),
+         said = Map.take(about, ["created_at", "hiab_version", @newest_app]),
+         manifest = StoredManifest.new(archive, said),
          :ok <- StoredManifest.write(target, config, manifest, recovery_key) do
       {:ok, manifest}
     end

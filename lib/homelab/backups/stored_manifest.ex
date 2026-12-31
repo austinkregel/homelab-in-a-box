@@ -9,8 +9,8 @@ defmodule Homelab.Backups.StoredManifest do
 
   It is written last, when the archive is whole, and removed first. It is JSON and not
   encrypted, so it says nothing that is secret: besides what `Homelab.Backups.Archive` puts
-  in it, when it was made and by which HIAB, and for an app which one it is and what it
-  mounts.
+  in it, when it was made and by which HIAB, for an app which one it is and what it
+  mounts, and for HIAB the id of its newest app.
 
   ## Who can write one
 
