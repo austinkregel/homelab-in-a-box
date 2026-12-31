@@ -131,17 +131,18 @@ defmodule Homelab.Stalwart.ExemptionsTest do
     end
 
     test "a refusal is on the server and once in Activity, until it works again",
-         %{daemon: daemon} do
+         %{daemon: daemon, deployment: %{id: id}} do
       MailDaemon.answer_cli(daemon, fn _, _ -> {1, "error: Unauthorized"} end)
-      before = length(ActivityLog.recent(100))
 
       for _try <- 1..2,
           do: assert({:error, {:stalwart_cli_failed, _}} = Exemptions.follow(nil))
 
       assert Stalwart.server().exemption_error =~ "Unauthorized"
-      assert [%{level: :error, message: message}] = ActivityLog.recent(1)
+
+      assert [%{level: :error, message: message}] =
+               Enum.filter(ActivityLog.all(), &match?(%{metadata: %{deployment_id: ^id}}, &1))
+
       assert message =~ "Stalwart was not told to let the apps on this machine in"
-      assert length(ActivityLog.recent(100)) == before + 1
 
       MailDaemon.answer_cli(daemon, fn _, _ -> {0, ""} end)
       assert {:ok, _} = Exemptions.follow(nil)
