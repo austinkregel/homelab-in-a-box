@@ -19,7 +19,7 @@ docker compose -f docker-compose.prod.yml pull
 docker compose -f docker-compose.prod.yml up -d
 ```
 
-[Back up HIAB](#hiabs-own-backup) first. Every start runs the database migrations. If one fails, HIAB stops and says so in `docker logs homelab`.
+First press **Back up now** under **Settings → Backups → Homelab data**: [HIAB's own backup](#hiabs-own-backup) is the way back. If you have 0.1.0-rc.7 or earlier, [copy it by hand](#from-010-rc7-or-earlier). Every start runs the database migrations. If one fails, HIAB stops and says so in `docker logs homelab`.
 
 If you use `latest`, the same two commands move you to the newest full release. Pre-releases always have to be named.
 
@@ -27,7 +27,16 @@ If you use `latest`, the same two commands move you to the newest full release. 
 
 ### From 0.1.0-rc.7 or earlier
 
-The first start encrypts the environment variables of every app. **There is no way back:** the older version cannot use the database afterwards. Before you upgrade, [back up the app database and the secrets volume](#hiabs-own-backup). To return to the older version, restore both.
+The first start encrypts the environment variables of every app. **There is no way back:** the older version cannot use the database afterwards. Those versions do not back themselves up, so copy the app database and the secrets volume by hand before you upgrade. To return to the older version, restore both.
+
+```bash
+docker exec homelab-iab-postgres pg_dump -U homelab homelab_prod | gzip > homelab-$(date +%F).sql.gz
+
+docker run --rm -v homelab-iab-secrets:/secrets:ro -v "$PWD":/out alpine \
+  tar czf /out/homelab-secrets-$(date +%F).tar.gz -C /secrets .
+```
+
+`pg_dump` warns about circular foreign keys in three TimescaleDB tables. The dump is still written. The second file holds the keys to everything. Store it like a password.
 
 - Apps keep running, and get the same environment as before the next time they are deployed.
 - If a value cannot be moved, HIAB stops before it changes anything, and names the variable and the app. The usual cause is a password that was encrypted with another key. The message says how to encrypt it again, or remove it.
@@ -58,24 +67,87 @@ and open <http://localhost:4000/auth/break-glass>. The whole UI works there.
 
 ## HIAB's own backup
 
-HIAB backs up your apps, not itself. Keep these three things somewhere else:
+HIAB backs itself up every day, once it has [a destination](using.md#backups) and you have confirmed that the recovery key is stored somewhere else. **Settings → Backups → Homelab data** says whether it is protected, and is where you change the time, turn it off, or back up now. When a backup fails you get a notification.
 
-| What | Why |
+It works the same with the database HIAB runs and with one [you run yourself](configuration.md#your-own-databases). HIAB keeps running while it is backed up.
+
+| In the backup | Not in it |
 |---|---|
-| The app database | Every space, app and setting, with the environment variables of the apps |
-| The `homelab-iab-secrets` volume, or your own `SECRET_KEY_BASE` | Without it, the passwords and environment variables in the database cannot be read |
-| The recovery key, from Settings → Backups | Without it, no app backup can be read |
+| Every space, app, setting and user | What your apps keep: that is in [their own backups](using.md#backups) |
+| The passwords and tokens HIAB stores, and the environment variables of your apps | The metric history behind the charts |
+| The [key](#the-encryption-key) that opens those (`secret_key_base`) | The recovery key |
+| | The job queue, and a break-glass token |
+
+The archive is encrypted with the recovery key, like the backups of your apps. **Without the recovery key, none of them can be read.** Keep it somewhere else, with a copy of your `.env`.
+
+Scheduled backups are deleted by the same [two numbers](using.md#how-long-they-are-kept) as those of your apps. The destination has them under `_homelab/`.
+
+A folder on this machine is lost with the machine. Use an S3 bucket, or copy the folder somewhere else.
+
+### Restoring HIAB on a new machine
+
+You need the recovery key, your `.env`, and the backups: the bucket, or a copy of the folder.
+
+1. Follow the first two steps of [the install guide](install.md#1-get-the-files), with the `.env` you had. Then create the secrets volume, and **do not start HIAB**:
+
+   ```bash
+   docker volume create homelab-iab-secrets
+   ```
+
+   Leave `SECRET_KEY_BASE` out unless you had set it: the backup has the key.
+2. If the backups are in a folder, put it where it was, at `/srv/homelab/backups` unless you had changed it.
+3. Restore:
+
+   ```bash
+   docker compose -f docker-compose.prod.yml run --rm homelab eval 'Homelab.Release.Restore.run()'
+   ```
+
+   It asks for the recovery key and where the backups are, lists them, and restores the one you pick. Both the recovery key and the S3 secret are shown as you type them. Nothing is changed until the whole backup has been read and checked. If the restore fails after that, the database is left empty, and you can run it again.
+4. Start HIAB, and sign in as before:
+
+   ```bash
+   docker compose -f docker-compose.prod.yml up -d
+   ```
+
+HIAB now knows your apps, and none of them runs. For each app:
+
+1. If it uses folders of the host, create them, or mount the disk they are on.
+2. **Deploy it again.** That makes its volumes, empty.
+3. Restore it, from the **Backups** page. When HIAB asks about a folder that used to be on another disk, answer on the app's **Volumes** tab.
+4. Turn its daily backups on again.
+
+A restore changes three things from how they were:
+
+- **The daily backups of every app are off,** so that empty volumes are not backed up over the good backups. The command lists the apps. HIAB's own schedule stays as it was.
+- Deploys, backups and restores that were going when the backup was made are marked as failed.
+- An [orphan sweep](#orphans) set to `armed` goes back to `sever_only`. Containers made after the backup are orphans to the restored HIAB, and `armed` would remove them.
+
+Backups of HIAB made after the one you restored stay at the destination. HIAB does not know them, so it does not delete them.
+
+### When it refuses
+
+The command says why, and has changed nothing.
+
+| It says | |
+|---|---|
+| This HIAB is in use | It only restores into an empty database. See below. |
+| Something else is connected to HIAB's database | Stop HIAB: `docker compose -f docker-compose.prod.yml stop` |
+| `SECRET_KEY_BASE` is set, and is not the key this backup's passwords need | Take it out of `.env`, or set it to the one you had. |
+| The backup was made by a newer HIAB | Set `HOMELAB_IMAGE_TAG` to the release that made it, or a newer one. |
+| The backup is from a newer PostgreSQL | Only with your own database. Use the same major version or a newer one. |
+| The backup needs TimescaleDB | Your own server has to offer the version it names, and only a superuser can restore it. |
+
+**To empty the database HIAB runs,** which deletes every space, app and setting in it:
 
 ```bash
-docker exec homelab-iab-postgres pg_dump -U homelab homelab_prod | gzip > homelab-$(date +%F).sql.gz
-
-docker run --rm -v homelab-iab-secrets:/secrets:ro -v "$PWD":/out alpine \
-  tar czf /out/homelab-secrets-$(date +%F).tar.gz -C /secrets .
+docker compose -f docker-compose.prod.yml down
+docker rm -f homelab-iab-postgres homelab-iab-oban-postgres
+docker volume rm homelab-iab-postgres-data homelab-iab-oban-postgres-data
 ```
 
-`pg_dump` warns about circular foreign keys in three TimescaleDB tables. The dump is still written.
+With your own database, make a new empty one and put it in `DATABASE_URL`.
 
-The second file holds the keys to everything. Store it like a password.
+A key that is already in the secrets volume is not lost: the restore renames it to `secret_key_base.before-restore-…` or `recovery_key.before-restore-…`.
 
 ## The encryption key
 
@@ -101,10 +173,12 @@ It moves every value or none. If it names values that neither key opens, start H
 
 ### If the old key is gone
 
-Restore the secrets volume from your backup. Without one, nobody can read what the key encrypted, and the only way to start HIAB is to delete it:
+HIAB's own backup has the key. [Restore it](#restoring-hiab-on-a-new-machine), and HIAB is as it was when the backup was made. A copy of the secrets volume that you made yourself works too, and keeps what changed since.
+
+Without either, nobody can read what the key encrypted, and the only way to start HIAB is to delete it:
 
 1. **Save what the running apps still have.** A container keeps its environment as readable text. For each app, keep the output of `docker inspect --format '{{json .Config.Env}}' <container>`. A database password you do not keep here is lost, and its app cannot open its data.
-2. Back up the app database, as above.
+2. Copy the app database, [as before an upgrade](#from-010-rc7-or-earlier).
 3. Run the `DELETE` statements that `docker logs homelab` shows, in HIAB's database:
 
    ```bash

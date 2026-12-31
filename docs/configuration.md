@@ -18,7 +18,7 @@
 | **Registry** | Your own registry and the Docker Hub cache |
 | **Registries** | Credentials for Docker Hub, GHCR and ECR |
 | **Catalog** | Which catalog sources are on |
-| **Backups** | Destination, how many are kept, recovery key |
+| **Backups** | HIAB's own backup, destination, how many are kept, recovery key |
 | **Import** | Taking over containers you already run |
 | **Observability** | Where HIAB's own metrics, logs and traces go |
 | **Users** | Roles |

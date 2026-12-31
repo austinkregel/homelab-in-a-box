@@ -115,7 +115,7 @@ If another app writes to the same folder during a backup, and files come or go, 
 
 ### How long they are kept
 
-With the daily schedule on, HIAB keeps the newest backup of each of the last 7 days and 4 weeks. You can change both numbers. Backups you make by hand are kept until you delete them.
+With its daily schedule on, HIAB keeps the newest backup of each of the last 7 days and 4 weeks. You can change both numbers. Backups you make by hand are kept until you delete them.
 
 ### Restoring
 
@@ -123,7 +123,7 @@ HIAB reads and checks the whole archive first. It then stops the app, moves the 
 
 A restore puts back everything the archive holds, also a mount that you leave out now. It refuses while another running container can write to one of the folders.
 
-HIAB's own database is not in any of these. See [HIAB's own backup](operations.md#hiabs-own-backup).
+HIAB's spaces, settings and passwords are in none of these. HIAB backs those up itself, and restoring them is a command: see [HIAB's own backup](operations.md#hiabs-own-backup).
 
 ## Importing what you already run
 

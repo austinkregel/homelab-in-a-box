@@ -20,6 +20,7 @@
 | Orchestrators | `lib/homelab/orchestrators/` |
 | DNS / registrars | `lib/homelab/networking.ex`, `lib/homelab/networking/`, `lib/homelab/dns_providers/`, `lib/homelab/registrars/` |
 | Backups | `lib/homelab/backups.ex`, `lib/homelab/backups/`, `lib/homelab/services/backup_scheduler.ex` |
+| HIAB's own backup | `lib/homelab/backups/instance.ex`, `lib/homelab/backups/instance/`, `lib/homelab/release/restore.ex` |
 | Storage (ZFS) | `lib/homelab/storage/` |
 | Settings | `lib/homelab/settings.ex` |
 | Encryption, its key check and re-keying | `lib/homelab/crypto.ex`, `lib/homelab/crypto/` |
