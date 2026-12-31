@@ -1,0 +1,205 @@
+defmodule Homelab.Backups.RecoveryKeyLostTest do
+  @moduledoc """
+  A recovery key that is gone, damaged or another one than was confirmed. HIAB never makes
+  itself a new one then: it would go on writing backups that the key the operator stored
+  does not open.
+  """
+  use Homelab.DataCase, async: false
+
+  import Homelab.Factory
+
+  alias Homelab.Backups
+  alias Homelab.Backups.{BackupJob, Failure, Instance, Keys}
+  alias Homelab.Backups.Instance.{Backup, Schedule}
+  alias Homelab.BackupTarget
+  alias Homelab.DumpDaemon
+  alias Homelab.Notifications.Notification
+  alias Homelab.Settings
+
+  @moduletag :capture_log
+
+  setup do
+    target = BackupTarget.configure_local()
+    start_supervised!({Task.Supervisor, name: Homelab.Backups.RunSupervisor})
+    on_exit(fn -> Settings.evict("backup_recovery_key_escrowed") end)
+
+    template = insert(:app_template, slug: "photos", name: "Photos")
+    deployment = insert(:deployment, app_template: template)
+    BackupTarget.seed_service!("photos", %{"a.txt" => "data"})
+
+    Map.put(target, :deployment, deployment)
+  end
+
+  defp back_up_app!(deployment) do
+    {:ok, job} = Backups.execute_backup(insert(:backup_job, deployment: deployment))
+    {job.status, job.error_message}
+  end
+
+  defp stored(root), do: root |> Path.join("*/*") |> Path.wildcard()
+
+  defp another_key! do
+    File.rm!(Keys.key_path())
+    Keys.ensure!()
+  end
+
+  describe "an app's backup" do
+    test "makes the key when there never was one", ctx do
+      File.rm!(Keys.key_path())
+
+      assert {:completed, nil} = back_up_app!(ctx.deployment)
+      assert Keys.provisioned?()
+      refute Keys.escrowed?()
+    end
+
+    test "fails once a confirmed key is gone, and makes no other", ctx do
+      :ok = Keys.mark_escrowed()
+      File.rm!(Keys.key_path())
+
+      assert {:failed, message} = back_up_app!(ctx.deployment)
+      assert message =~ "The recovery key is not on this machine any more"
+      refute Keys.provisioned?()
+      assert stored(ctx.backup_root) == []
+    end
+
+    test "fails once the key of an earlier backup is gone, confirmed or not", ctx do
+      assert {:completed, nil} = back_up_app!(ctx.deployment)
+      File.rm!(Keys.key_path())
+
+      assert {:failed, message} = back_up_app!(ctx.deployment)
+      assert message =~ "The recovery key is not on this machine any more"
+      refute Keys.provisioned?()
+      assert [_the_first] = stored(ctx.backup_root)
+    end
+
+    test "fails on a key file that is damaged, which it leaves alone", ctx do
+      File.write!(Keys.key_path(), "half a k")
+
+      assert {:failed, message} = back_up_app!(ctx.deployment)
+      assert message =~ "HIAB cannot read a key from it"
+      assert File.read!(Keys.key_path()) == "half a k"
+    end
+
+    test "cannot be read back without its key, and says so", ctx do
+      {:ok, job} = Backups.execute_backup(insert(:backup_job, deployment: ctx.deployment))
+      File.rm!(Keys.key_path())
+
+      assert Backups.verify_backup(job) == {:error, :recovery_key_missing}
+      refute Keys.provisioned?()
+    end
+  end
+
+  describe "the confirmation" do
+    test "is of the key that was there, not of one that took its place" do
+      :ok = Keys.mark_escrowed()
+      assert Keys.escrowed?()
+
+      another_key!()
+      refute Keys.escrowed?()
+      assert Instance.ready() == {:error, :recovery_key_not_stored}
+
+      :ok = Keys.mark_escrowed()
+      assert Keys.escrowed?()
+    end
+
+    test "ends with the key, and with a file that cannot be read" do
+      :ok = Keys.mark_escrowed()
+
+      File.write!(Keys.key_path(), "half a k")
+      refute Keys.escrowed?()
+      assert Instance.ready() == {:error, {:recovery_key_unreadable, :malformed}}
+
+      File.rm!(Keys.key_path())
+      File.mkdir!(Keys.key_path())
+      assert Instance.ready() == {:error, {:recovery_key_unreadable, :eisdir}}
+
+      File.rmdir!(Keys.key_path())
+      refute Keys.escrowed?()
+      assert Instance.ready() == {:error, :recovery_key_missing}
+    end
+
+    test "comes back with the key" do
+      :ok = Keys.mark_escrowed()
+      kept = File.read!(Keys.key_path())
+      another_key!()
+
+      File.write!(Keys.key_path(), kept)
+      assert Keys.escrowed?()
+    end
+  end
+
+  # The backup of HIAB that a schedule would have made fails, so somebody is told. One that
+  # was quietly not made would be found out about on the day it was needed.
+  describe "HIAB's scheduled backup" do
+    setup do
+      DumpDaemon.use!("a dump")
+      insert(:user, role: :admin)
+      :ok = Keys.mark_escrowed()
+      Repo.update_all(Schedule, set: [next_run_at: ~U[2026-12-18 04:00:00Z]])
+      :ok
+    end
+
+    for {what, lose, says} <- [
+          {"gone", quote(do: File.rm!(Keys.key_path())), "not on this machine any more"},
+          {"damaged", quote(do: File.write!(Keys.key_path(), "x")), "cannot read a key from it"},
+          {"another one", quote(do: another_key!()), "not confirmed as stored"}
+        ] do
+      test "fails and tells the administrators when the key is #{what}", ctx do
+        unquote(lose)
+
+        assert %Backup{} = due = Instance.take_due_slot(~U[2026-12-18 04:00:00Z])
+        {:ok, running} = Instance.start_run(due)
+        {:ok, failed} = Instance.run(running)
+
+        assert failed.status == :failed
+        assert Failure.from_message(failed.error_message).summary =~ unquote(says)
+        assert [%{title: "Backup failed: HIAB"}] = Repo.all(Notification)
+        assert stored(ctx.backup_root) == []
+      end
+    end
+  end
+
+  describe "a key the operator asks for" do
+    test "is made where the old one is missing, and has to be confirmed", ctx do
+      :ok = Keys.mark_escrowed()
+      old = Keys.fingerprint()
+      File.rm!(Keys.key_path())
+
+      new = Keys.generate!()
+      assert Keys.fingerprint_of(new) != old
+      refute Keys.escrowed?()
+      assert {:completed, nil} = back_up_app!(ctx.deployment)
+    end
+
+    test "takes the place of a damaged file, which is kept" do
+      File.write!(Keys.key_path(), "half a k")
+
+      key = Keys.generate!()
+      assert Keys.read() == {:ok, key}
+      assert [aside] = Path.wildcard(Keys.key_path() <> ".unreadable-*")
+      assert File.read!(aside) == "half a k"
+    end
+
+    test "is the one there is, when there is one" do
+      assert {:ok, key} = Keys.read()
+      assert Keys.generate!() == key
+    end
+  end
+
+  test "two first backups at once make one key" do
+    File.rm!(Keys.key_path())
+    keys = 1..20 |> Task.async_stream(fn _ -> Keys.ensure!() end) |> Enum.uniq()
+    assert [{:ok, key}] = keys
+    assert Keys.read() == {:ok, key}
+  end
+
+  test "nothing that only reads makes a key" do
+    File.rm!(Keys.key_path())
+
+    for read <- [&Keys.bundle_key/0, &Keys.backup_master_key/0, &Keys.fingerprint/0],
+        do: assert_raise(RuntimeError, ~r/There is no recovery key/, read)
+
+    assert Keys.mark_escrowed() == {:error, :absent}
+    refute Keys.provisioned?()
+    assert Repo.aggregate(BackupJob, :count) == 0
+  end
+end

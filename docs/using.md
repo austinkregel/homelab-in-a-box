@@ -88,7 +88,7 @@ A backup is one encrypted archive of everything an app keeps in its volumes and 
 
 ![The Backups page, with three of four apps protected](images/backups.png)
 
-**Store the recovery key somewhere else.** It is in Settings → Backups. Without it, no backup can be read.
+**Store the recovery key somewhere else.** It is in Settings → Backups. Without it, no backup can be read. If it goes missing from this machine, backups fail until you [put it back](operations.md#hiabs-own-backup).
 
 A local folder has to be mounted into HIAB's container at the same path. The compose file does that for `/srv/homelab/backups`. HIAB refuses any folder that would disappear with its container.
 

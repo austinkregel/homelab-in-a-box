@@ -283,8 +283,19 @@ defmodule Homelab.Backups.Failure do
 
   defp classify(:recovery_key_missing) do
     %{
-      summary: "The recovery key is not on this machine any more, and HIAB's backup needs it.",
-      fix: "Put it back as the file recovery_key in HIAB's secrets directory."
+      summary: "The recovery key is not on this machine any more, and backups need it.",
+      fix:
+        "Put it back as the file recovery_key in HIAB's secrets directory, or generate a new " <>
+          "one under Settings → Backups."
+    }
+  end
+
+  defp classify({:recovery_key_unreadable, _reason}) do
+    %{
+      summary: "The file with the recovery key is there, and HIAB cannot read a key from it.",
+      fix:
+        "Put the key back as the file recovery_key in HIAB's secrets directory, or generate a " <>
+          "new one under Settings → Backups."
     }
   end
 

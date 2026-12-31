@@ -127,10 +127,10 @@ defmodule Homelab.Backups.KeysTest do
     end
 
     test "a different recovery key derives different subkeys", %{dir: dir} do
-      first = Keys.bundle_key()
+      first = Keys.bundle_key(Keys.ensure!())
 
       File.rm!(Path.join(dir, "recovery_key"))
-      second = Keys.bundle_key()
+      second = Keys.bundle_key(Keys.ensure!())
 
       assert first != second
     end
@@ -200,6 +200,7 @@ defmodule Homelab.Backups.KeysTest do
 
   describe "escrow" do
     test "is not escrowed until the operator confirms" do
+      Keys.ensure!()
       refute Keys.escrowed?()
 
       assert :ok = Keys.mark_escrowed()

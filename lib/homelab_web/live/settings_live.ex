@@ -249,25 +249,24 @@ defmodule HomelabWeb.SettingsLive do
   def handle_event("generate_recovery_key", _params, socket) do
     # Revealed straight away: a key the operator never saw is a key they cannot escrow,
     # and escrow is the only thing standing between a dead machine and unreadable backups.
-    key = BackupKeys.ensure!()
+    key = BackupKeys.generate!()
 
     {:noreply,
      socket
-     |> assign(:recovery_key_fingerprint, BackupKeys.fingerprint_of(key))
-     |> assign(:recovery_key_escrowed?, BackupKeys.escrowed?())
-     |> assign(:revealed_recovery_key, BackupKeys.format(key))}
+     |> assign_recovery_key()
+     |> assign(:revealed_recovery_key, BackupKeys.format(key))
+     |> assign(:homelab_data, HomelabData.load())}
   end
 
   def handle_event("reveal_recovery_key", _params, socket) do
+    socket = assign_recovery_key(socket)
+
     case BackupKeys.read() do
       {:ok, key} ->
         {:noreply, assign(socket, :revealed_recovery_key, BackupKeys.format(key))}
 
-      {:error, :absent} ->
-        {:noreply,
-         socket
-         |> assign(:recovery_key_fingerprint, nil)
-         |> put_flash(:error, "No recovery key is stored on this instance.")}
+      {:error, _reason} ->
+        {:noreply, put_flash(socket, :error, "There is no recovery key to show any more.")}
     end
   end
 
@@ -275,18 +274,27 @@ defmodule HomelabWeb.SettingsLive do
     {:noreply, assign(socket, :revealed_recovery_key, nil)}
   end
 
+  # What is confirmed is the key on the page: the one in use can be another by now.
   def handle_event("confirm_recovery_key_escrow", _params, socket) do
-    case BackupKeys.mark_escrowed() do
-      :ok ->
+    shown = socket.assigns.revealed_recovery_key
+
+    with {:ok, key} <- BackupKeys.read(),
+         ^shown <- BackupKeys.format(key),
+         :ok <- BackupKeys.mark_escrowed() do
+      {:noreply,
+       socket
+       |> assign_recovery_key()
+       |> assign(:homelab_data, HomelabData.load())
+       |> put_flash(:info, "Recovery key marked as stored.")}
+    else
+      {:error, %Ecto.Changeset{} = changeset} ->
+        {:noreply, put_flash(socket, :error, Settings.describe_refusal(changeset))}
+
+      _another_or_none ->
         {:noreply,
          socket
-         |> assign(:recovery_key_escrowed?, true)
-         |> assign(:revealed_recovery_key, nil)
-         |> assign(:homelab_data, HomelabData.load())
-         |> put_flash(:info, "Recovery key marked as stored.")}
-
-      {:error, changeset} ->
-        {:noreply, put_flash(socket, :error, Settings.describe_refusal(changeset))}
+         |> assign_recovery_key()
+         |> put_flash(:error, "That is not the recovery key in use any more. Reveal it again.")}
     end
   end
 
@@ -1819,9 +1827,7 @@ defmodule HomelabWeb.SettingsLive do
   # reset on every visit, so it takes a deliberate click each time.
   defp load_section(socket, "backups") do
     socket
-    |> assign(:recovery_key_fingerprint, recovery_key_fingerprint())
-    |> assign(:recovery_key_escrowed?, BackupKeys.escrowed?())
-    |> assign(:revealed_recovery_key, nil)
+    |> assign_recovery_key()
     |> assign(:backup_keep, Retention.keep_counts())
     |> assign(:homelab_data, HomelabData.load())
     |> assign_backup_target()
@@ -2029,12 +2035,20 @@ defmodule HomelabWeb.SettingsLive do
   defp target_error_message(other), do: "Destination is not usable: #{inspect(other)}"
 
   # Read-only: opening Settings must not mint a key as a side effect, and must not take
-  # the page down when the secrets directory is unwritable.
-  defp recovery_key_fingerprint do
-    case BackupKeys.read() do
-      {:ok, key} -> BackupKeys.fingerprint_of(key)
-      {:error, :absent} -> nil
-    end
+  # the page down when the secrets directory is unwritable. The key itself is put away.
+  defp assign_recovery_key(socket) do
+    {fingerprint, problem} =
+      case BackupKeys.current() do
+        {:ok, key} -> {BackupKeys.fingerprint_of(key), nil}
+        {:error, :absent} -> {nil, nil}
+        {:error, reason} -> {nil, Failure.describe(reason).summary}
+      end
+
+    socket
+    |> assign(:recovery_key_fingerprint, fingerprint)
+    |> assign(:recovery_key_problem, problem)
+    |> assign(:recovery_key_escrowed?, BackupKeys.escrowed?())
+    |> assign(:revealed_recovery_key, nil)
   end
 
   @impl true
@@ -2184,6 +2198,7 @@ defmodule HomelabWeb.SettingsLive do
         shown(@settings_params, "target", "kind", @backup_target_form.params["kind"])
       }
       recovery_key_fingerprint={@recovery_key_fingerprint}
+      recovery_key_problem={@recovery_key_problem}
       recovery_key_escrowed?={@recovery_key_escrowed?}
       revealed_recovery_key={@revealed_recovery_key}
       keep_daily={shown(@settings_params, "retention", "keep_daily", to_string(@backup_keep.daily))}

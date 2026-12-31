@@ -62,7 +62,7 @@ defmodule Homelab.Backups.InstanceRestoreDaemonTest do
     for {key, value} <- [
           {keys.kind, Settings.get(keys.kind)},
           {keys.root, Settings.get(keys.root)},
-          {"backup_recovery_key_escrowed", "true"},
+          {"backup_recovery_key_escrowed", Keys.fingerprint()},
           {"reconciler_sweep_mode", "armed"},
           {"setup_completed", "true"}
         ],

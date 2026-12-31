@@ -164,6 +164,12 @@ defmodule HomelabWeb.SettingsLive.HomelabData do
   defp protection(%{ready: {:error, :recovery_key_not_stored}}),
     do: {"warning", "Recovery key not stored"}
 
+  defp protection(%{ready: {:error, :recovery_key_missing}}),
+    do: {"error", "Recovery key missing"}
+
+  defp protection(%{ready: {:error, {:recovery_key_unreadable, _reason}}}),
+    do: {"error", "Recovery key unreadable"}
+
   defp protection(%{failed: %{}}), do: {"error", "Last backup failed"}
   defp protection(%{last_completed: nil}), do: {"warning", "Not backed up yet"}
   defp protection(%{enabled?: false}), do: {"warning", "Schedule off"}
@@ -174,6 +180,9 @@ defmodule HomelabWeb.SettingsLive.HomelabData do
 
   defp run_help(%{ready: {:error, :recovery_key_not_stored}}),
     do: "Needs the recovery key stored off this machine, or nothing could read the backup."
+
+  defp run_help(%{ready: {:error, _missing_or_unreadable}}),
+    do: "Needs the recovery key, which is missing or cannot be read."
 
   defp run_help(%{destination: nil}), do: "The destination above is not complete."
   defp run_help(%{destination: place}), do: "Writes the database and secrets to #{place}."

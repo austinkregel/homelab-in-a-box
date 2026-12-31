@@ -80,6 +80,14 @@ It works the same with the database HIAB runs and with one [you run yourself](co
 
 The archive is encrypted with the recovery key, like the backups of your apps. **Without the recovery key, none of them can be read.** Keep it somewhere else, with a copy of your `.env`.
 
+HIAB remembers which key you confirmed. When that key goes missing or its file is damaged, every backup fails and says so, and HIAB does not make itself another. Put the key back:
+
+```bash
+docker exec -i homelab sh -c 'cat > /run/secrets/recovery_key' <<< 'ABCD-EFGH-…'
+```
+
+If you no longer have it, use **Generate a new key** in **Settings → Backups**, then store and confirm that one. Backups made with the old key cannot be read without the old key.
+
 Scheduled backups are deleted by the same [two numbers](using.md#how-long-they-are-kept) as those of your apps. The destination has them under `_homelab/`.
 
 A folder on this machine is lost with the machine. Use an S3 bucket, or copy the folder somewhere else.

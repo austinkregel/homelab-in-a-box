@@ -83,12 +83,13 @@ defmodule Homelab.Backups.Archive do
   key, so rotating the master key rewrites a few hundred bytes per artifact rather
   than re-encrypting the data.
 
-  Options: `:frame_size`, `:compression` (`:gzip` | `:none`), `:master_key`.
+  Options: `:master_key`, which is required, `:frame_size` and `:compression` (`:gzip` |
+  `:none`).
   """
   @spec create(source(), module(), Target.config(), String.t(), keyword()) ::
           {:ok, manifest()} | {:error, term()}
-  def create(source, target, config, key, opts \\ []) when is_function(source, 2) do
-    master_key = Keyword.get_lazy(opts, :master_key, &Keys.backup_master_key/0)
+  def create(source, target, config, key, opts) when is_function(source, 2) do
+    master_key = Keyword.fetch!(opts, :master_key)
 
     archive = %__MODULE__{
       id: generate_id(),
@@ -342,16 +343,28 @@ defmodule Homelab.Backups.Archive do
   @spec read(manifest(), module(), Target.config(), keyword()) ::
           {:ok, Enumerable.t()} | {:error, term()}
   def read(manifest, target, config, opts \\ []) do
-    master_key = Keyword.get_lazy(opts, :master_key, &Keys.backup_master_key/0)
     id = fetch(manifest, :id)
 
-    with {:ok, data_key} <- unwrap_data_key(fetch(manifest, :wrapped_data_key), id, master_key),
+    with {:ok, master_key} <- master_key(opts),
+         {:ok, data_key} <- unwrap_data_key(fetch(manifest, :wrapped_data_key), id, master_key),
          {:ok, frames} <- open_read(target, config, manifest, opts) do
       {:ok,
        frames
        |> decrypted(id, data_key, fetch(manifest, :frames))
        |> decompressed(manifest |> fetch(:compression) |> normalize_compression())
        |> digested(fetch(manifest, :plaintext_sha256))}
+    end
+  end
+
+  # The backups of apps, unless the caller has the key of something else.
+  defp master_key(opts) do
+    with :error <- Keyword.fetch(opts, :master_key),
+         {:ok, key} <- Keys.current() do
+      {:ok, Keys.backup_master_key(key)}
+    else
+      {:ok, master_key} -> {:ok, master_key}
+      {:error, :absent} -> {:error, :recovery_key_missing}
+      {:error, reason} -> {:error, reason}
     end
   end
 

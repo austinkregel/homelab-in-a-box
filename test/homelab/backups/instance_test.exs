@@ -272,15 +272,6 @@ defmodule Homelab.Backups.InstanceTest do
       assert FakeS3.keys(s3) == []
     end
 
-    test "because the recovery key is gone does not make another", ctx do
-      File.rm!(Keys.key_path())
-
-      assert %{status: :failed, error_message: message} = run!()
-      assert message =~ "recovery key is not on this machine any more"
-      refute Keys.provisioned?()
-      assert stored_files(ctx.backup_root) == []
-    end
-
     test "because the image cannot be pulled names the image" do
       DumpDaemon.put(image: {:error, {:http_error, 500, %{}}})
 
@@ -291,7 +282,7 @@ defmodule Homelab.Backups.InstanceTest do
 
   describe "asking for a backup" do
     test "is refused until there is a destination and a stored recovery key" do
-      Settings.set("backup_recovery_key_escrowed", "false")
+      :ok = Settings.delete("backup_recovery_key_escrowed")
       assert Instance.ready() == {:error, :recovery_key_not_stored}
       assert Instance.request_backup() == {:error, :recovery_key_not_stored}
 

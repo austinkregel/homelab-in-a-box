@@ -119,6 +119,58 @@ defmodule HomelabWeb.SettingsHomelabDataTest do
     end
   end
 
+  describe "a recovery key that was confirmed" do
+    setup do
+      :ok = Keys.mark_escrowed()
+    end
+
+    test "and is gone is an error, and a new one has to be confirmed too", %{conn: conn} do
+      run!()
+      File.rm!(Keys.key_path())
+      view = open(conn)
+
+      assert_state(view, "error", "Recovery key missing")
+      assert has_element?(view, "#back-up-hiab[disabled]")
+      # A scheduled run still comes, and fails, which tells the administrators.
+      assert has_element?(view, "#homelab-data-next-at")
+      assert has_element?(view, "#recovery-key-problem", "not on this machine any more")
+
+      view |> element("#generate-recovery-key", "Generate a new key") |> render_click()
+      refute has_element?(view, "#recovery-key-problem")
+      assert has_element?(view, "#recovery-key-escrow", "Not yet stored")
+      assert_state(view, "warning", "Recovery key not stored")
+
+      view |> element("#confirm-recovery-key-escrow") |> render_click()
+      assert has_element?(view, "#recovery-key-escrow", "Stored off this machine")
+      assert has_element?(view, "#back-up-hiab:not([disabled])")
+      assert Keys.escrowed?()
+    end
+
+    test "and is damaged is another error", %{conn: conn} do
+      File.write!(Keys.key_path(), "half a k")
+      view = open(conn)
+
+      assert_state(view, "error", "Recovery key unreadable")
+      assert has_element?(view, "#recovery-key-problem", "HIAB cannot read a key from it")
+      assert has_element?(view, "#generate-recovery-key", "Generate a new key")
+    end
+
+    # Another page, or somebody with a shell, can have put another key there since.
+    test "is the one that was shown", %{conn: conn} do
+      File.rm!(Keys.key_path())
+      Keys.ensure!()
+      view = open(conn)
+      view |> element("#reveal-recovery-key") |> render_click()
+      File.rm!(Keys.key_path())
+      Keys.ensure!()
+
+      view |> element("#confirm-recovery-key-escrow") |> render_click()
+      assert has_element?(view, "#flash-error", "not the recovery key in use any more")
+      refute has_element?(view, "#recovery-key-value")
+      refute Keys.escrowed?()
+    end
+  end
+
   describe "once it can run" do
     setup do
       :ok = Keys.mark_escrowed()

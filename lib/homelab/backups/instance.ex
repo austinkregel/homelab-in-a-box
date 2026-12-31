@@ -88,28 +88,47 @@ defmodule Homelab.Backups.Instance do
   # -- the schedule --
 
   @doc """
-  Whether HIAB can back itself up: a destination is chosen, and the operator has confirmed
-  that the recovery key is stored off this machine. Without the key no backup can be read.
+  Whether HIAB can back itself up: a destination is chosen, and the recovery key in use is
+  the one the operator has confirmed is stored off this machine (`Keys.confirmed/0`).
+  Without the key no backup can be read.
   """
-  @spec ready() :: :ok | {:error, :no_target_configured | :recovery_key_not_stored}
+  @spec ready() ::
+          :ok
+          | {:error,
+             :no_target_configured
+             | :recovery_key_not_stored
+             | :recovery_key_missing
+             | {:recovery_key_unreadable, atom()}}
   def ready do
-    cond do
-      TargetConfig.resolve() == {:error, :no_target_configured} -> {:error, :no_target_configured}
-      not Keys.escrowed?() -> {:error, :recovery_key_not_stored}
-      true -> :ok
+    with :ok <- destination_chosen(),
+         {:ok, _key} <- Keys.confirmed(),
+         do: :ok
+  end
+
+  defp destination_chosen do
+    case TargetConfig.resolve() do
+      {:error, :no_target_configured} = error -> error
+      _chosen -> :ok
     end
   end
+
+  # Whether the schedule applies. A key that was confirmed and is gone, or is another one
+  # now, has to fail the scheduled run, which tells the administrators, and not end the
+  # schedule without a word.
+  defp in_effect?(%Schedule{enabled: enabled?}),
+    do: enabled? and destination_chosen() == :ok and Keys.ever_confirmed?()
 
   @doc "The daily schedule."
   @spec schedule() :: Schedule.t()
   def schedule, do: Repo.one!(Schedule)
 
-  @doc "When the schedule next runs, or nil while it is off or HIAB is not `ready/0`."
+  @doc """
+  When the schedule next runs, or nil while it is off, has no destination, or no recovery
+  key was ever confirmed.
+  """
   @spec next_run_at(Schedule.t(), DateTime.t()) :: DateTime.t() | nil
-  def next_run_at(%Schedule{enabled: false}, _now), do: nil
-
   def next_run_at(%Schedule{next_run_at: next} = schedule, now),
-    do: if(ready() == :ok, do: next || Schedule.next_slot(schedule, now))
+    do: if(in_effect?(schedule), do: next || Schedule.next_slot(schedule, now))
 
   @doc "Turns the schedule on or off, and sets its UTC time of day."
   def put_schedule(attrs) do
@@ -130,10 +149,10 @@ defmodule Homelab.Backups.Instance do
   """
   @spec take_due_slot(DateTime.t()) :: Backup.t() | nil
   def take_due_slot(%DateTime{} = now) do
-    %Schedule{enabled: enabled?, next_run_at: slot} = schedule = schedule()
+    %Schedule{next_run_at: slot} = schedule = schedule()
 
     cond do
-      not enabled? or ready() != :ok ->
+      not in_effect?(schedule) ->
         if slot, do: move_slot(schedule, nil)
         nil
 
@@ -179,10 +198,11 @@ defmodule Homelab.Backups.Instance do
 
   # -- runs --
 
-  @doc "Asks for a backup now. `Homelab.Services.BackupScheduler` runs it."
-  @spec request_backup() ::
-          {:ok, Backup.t()}
-          | {:error, :in_flight | :no_target_configured | :recovery_key_not_stored}
+  @doc """
+  Asks for a backup now. `Homelab.Services.BackupScheduler` runs it. Refused while HIAB is
+  not `ready/0`, for that reason, and with `:in_flight` while one is waiting or running.
+  """
+  @spec request_backup() :: {:ok, Backup.t()} | {:error, term()}
   def request_backup do
     with :ok <- ready(), do: queue(%Backup{trigger: :manual, scheduled_at: now()})
   end
@@ -272,7 +292,7 @@ defmodule Homelab.Backups.Instance do
 
   defp attempt(backup) do
     with {:ok, target, config} <- TargetConfig.resolve_for_writing(),
-         {:ok, recovery_key} <- recovery_key(),
+         {:ok, recovery_key} <- Keys.confirmed(),
          {:ok, server} <- Database.server(),
          {:ok, helper} <-
            PostgresTools.create(Database.connection(), server.major, "instance-backup") do
@@ -291,11 +311,6 @@ defmodule Homelab.Backups.Instance do
     error -> {:error, error}
   catch
     :exit, reason -> {:error, {:exited, reason}}
-  end
-
-  # A key made here would be one the operator has not stored.
-  defp recovery_key do
-    with {:error, :absent} <- Keys.read(), do: {:error, :recovery_key_missing}
   end
 
   defp archive(backup, server, helper, target, config, recovery_key) do

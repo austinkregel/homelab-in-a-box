@@ -39,7 +39,7 @@ defmodule Homelab.Backups.InstanceScheduleTest do
     end
 
     test "waits for a destination and a stored recovery key, then for its next slot" do
-      Settings.set("backup_recovery_key_escrowed", "false")
+      :ok = Settings.delete("backup_recovery_key_escrowed")
       assert Instance.take_due_slot(@before_slot) == nil
       assert next_slot() == nil
       assert Instance.next_run_at(Instance.schedule(), @before_slot) == nil

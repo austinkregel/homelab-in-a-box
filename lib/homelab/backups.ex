@@ -13,6 +13,7 @@ defmodule Homelab.Backups do
   alias Homelab.Backups.Failure
   alias Homelab.Backups.Hold
   alias Homelab.Backups.Instance
+  alias Homelab.Backups.Keys
   alias Homelab.Backups.Mount
   alias Homelab.Backups.Restore
   alias Homelab.Backups.RestoreRun
@@ -873,8 +874,13 @@ defmodule Homelab.Backups do
   # `inspect` at this boundary would leave it matching on prose.
   defp attempt_backup(deployment, key) do
     with {:ok, target, config} <- TargetConfig.resolve_for_writing(),
+         {:ok, recovery_key} <- Keys.for_backup(),
+         options = [
+           master_key: Keys.backup_master_key(recovery_key),
+           compression: TargetConfig.compression()
+         ],
          {:ok, manifest} <-
-           held(deployment, :backup, &archive(&1, deployment, target, config, key)) do
+           held(deployment, :backup, &archive(&1, deployment, target, config, key, options)) do
       {:ok, manifest, target.kind()}
     end
   rescue
@@ -884,15 +890,14 @@ defmodule Homelab.Backups do
   end
 
   # What can fail without the app having to be down is done before it is stopped.
-  defp archive(hold, deployment, target, config, key) do
+  defp archive(hold, deployment, target, config, key, options) do
     track = &Hold.track_helper(hold, &1)
 
     with :ok <- Hold.check_pausable(hold),
          {:ok, plan} <- Contents.plan(deployment, track),
          {:ok, _hold} <- Hold.pause(hold),
          {:ok, %{source: source, entries: entries}} <- Contents.open(plan, track),
-         {:ok, manifest} <-
-           Archive.create(source, target, config, key, compression: TargetConfig.compression()) do
+         {:ok, manifest} <- Archive.create(source, target, config, key, options) do
       {:ok, manifest |> Map.new(&stringify/1) |> Map.merge(Contents.to_manifest(plan, entries))}
     end
   end

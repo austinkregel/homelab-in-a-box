@@ -11,6 +11,7 @@ defmodule HomelabWeb.SettingsLive.BackupsSection do
   attr :backup_target_form, :map, required: true
   attr :backup_target_kind, :string, required: true
   attr :recovery_key_fingerprint, :string, required: true
+  attr :recovery_key_problem, :string, required: true, doc: "why a key there was is no use now"
   attr :recovery_key_escrowed?, :boolean, required: true
   attr :revealed_recovery_key, :string, required: true
   attr :keep_daily, :string, required: true, doc: "the daily count as the form shows it"
@@ -222,12 +223,19 @@ defmodule HomelabWeb.SettingsLive.BackupsSection do
               phx-click="generate_recovery_key"
               class="hl-btn hl-btn-sm hl-btn-primary"
             >
-              Generate recovery key
+              {if @recovery_key_problem, do: "Generate a new key", else: "Generate recovery key"}
             </button>
-            <:note :if={is_nil(@recovery_key_fingerprint)}>
+            <:note :if={is_nil(@recovery_key_fingerprint) && is_nil(@recovery_key_problem)}>
               None yet. Generating one does not touch existing data.
             </:note>
           </.setting_row>
+          <div :if={@recovery_key_problem} class="px-6 pb-4">
+            <.notice id="recovery-key-problem" tone="error" title={@recovery_key_problem}>
+              Nothing is backed up until there is a key. Put it back as the file recovery_key in
+              HIAB's secrets directory, or generate a new one and store that. Backups made with
+              the old key still need the old key.
+            </.notice>
+          </div>
 
           <.setting_row
             :if={@recovery_key_fingerprint}
