@@ -157,19 +157,35 @@ defmodule Homelab.Backups.Retention do
     end
   end
 
-  defp delete_archive(%BackupJob{archive_key: nil}),
+  @doc """
+  Deletes a backup's archive from the configured destination, and before it whatever is
+  stored `beside` it, given as keys. `{:blocked, message}` when the destination does not
+  hold the archive.
+  """
+  @spec delete_archive(%{archive_key: String.t() | nil, target_kind: String.t() | nil}, [
+          String.t()
+        ]) :: :ok | {:blocked, String.t()} | {:error, term()}
+  def delete_archive(backup, beside \\ [])
+
+  def delete_archive(%{archive_key: nil}, _beside),
     do: {:blocked, "This backup recorded no archive, so there is nothing to delete."}
 
-  defp delete_archive(%BackupJob{archive_key: key, target_kind: kind}) do
+  def delete_archive(%{archive_key: key, target_kind: kind}, beside) do
     with {:ok, target, config} <- TargetConfig.resolve(),
          :ok <- same_kind(target.kind(), kind, target),
          :ok <- present(target, config, key) do
-      target.delete(config, key)
+      delete_objects(target, config, beside ++ [key])
     end
   rescue
     error -> {:error, error}
   catch
     :exit, reason -> {:error, {:exited, reason}}
+  end
+
+  defp delete_objects(_target, _config, []), do: :ok
+
+  defp delete_objects(target, config, [key | rest]) do
+    with :ok <- target.delete(config, key), do: delete_objects(target, config, rest)
   end
 
   defp same_kind(kind, kind, _target), do: :ok

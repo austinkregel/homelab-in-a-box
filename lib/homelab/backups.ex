@@ -12,6 +12,7 @@ defmodule Homelab.Backups do
   alias Homelab.Backups.Coverage
   alias Homelab.Backups.Failure
   alias Homelab.Backups.Hold
+  alias Homelab.Backups.Instance
   alias Homelab.Backups.Mount
   alias Homelab.Backups.Restore
   alias Homelab.Backups.RestoreRun
@@ -196,6 +197,9 @@ defmodule Homelab.Backups do
   the `backup_jobs` rows by cascade and never touches the repository. `:orphaned`
   snapshots are what that leaves behind — real data, still costing real space, that no
   deployment in the app can restore.
+
+  A backup of HIAB itself (`Homelab.Backups.Instance`) belongs to no deployment and is
+  `:instance`. The manifest stored beside it is part of it, and is not listed.
   """
   def repo_snapshots do
     # Reading the destination touches storage that may be absent, unmounted, or
@@ -204,7 +208,14 @@ defmodule Homelab.Backups do
     try do
       with {:ok, target, config} <- TargetConfig.resolve(),
            {:ok, objects} <- target.list(config, "") do
-        {:ok, mark_orphans(objects)}
+        {instance, others} = Enum.split_with(objects, &Instance.object?(&1.key))
+
+        archives =
+          for object <- instance, not Instance.manifest?(object.key) do
+            Map.merge(object, %{id: object.key, state: :instance})
+          end
+
+        {:ok, archives ++ mark_orphans(others)}
       end
     rescue
       error -> {:error, Exception.message(error)}
@@ -809,7 +820,11 @@ defmodule Homelab.Backups do
   Raises an error notification for every administrator, linking to the deployment's
   Backups tab. Raises when one can't be stored.
   """
-  def notify_admins(%{id: deployment_id}, title, body) do
+  def notify_admins(%{id: deployment_id}, title, body),
+    do: notify_admins_at("/deployments/#{deployment_id}?tab=backups", title, body)
+
+  @doc "`notify_admins/3` with the path to link to."
+  def notify_admins_at("/" <> _ = link, title, body) do
     for user <- Accounts.list_admins() do
       {:ok, _notification} =
         Notifications.create(%{
@@ -817,7 +832,7 @@ defmodule Homelab.Backups do
           title: title,
           body: body,
           severity: "error",
-          link: "/deployments/#{deployment_id}?tab=backups"
+          link: link
         })
     end
 

@@ -1,0 +1,510 @@
+defmodule Homelab.Backups.Instance do
+  @moduledoc """
+  Backups of HIAB itself: its database and the key that opens the passwords in it.
+
+  With the recovery key and the destination, one of these is enough to bring every space,
+  app and setting back on another machine (`Homelab.Backups.Instance.Restore`). What the
+  apps themselves keep is in their own backups (`Homelab.Backups`).
+
+  A run dumps the database with HIAB up (`Homelab.Backups.Instance.PostgresTools`), and
+  writes it to the destination the operator chose as one encrypted archive
+  (`Homelab.Backups.Archive`, `Homelab.Backups.Instance.Bundle`) under the bundle key.
+  An app's manifest is only in the database. Here the database is what is lost, so the
+  manifest is also stored beside the archive.
+
+  Not in it:
+
+    * the metric samples behind the charts, which are most of the database's size;
+    * the recovery key, which opens the archive;
+    * the password of the Postgres HIAB runs, which a new install makes for itself, and
+      the break-glass token, which works once;
+    * Oban's database, which holds queued jobs.
+
+  Runs go through `Homelab.Services.BackupScheduler` beside the apps'.
+  """
+
+  import Ecto.Query
+
+  alias Homelab.Backups
+  alias Homelab.Backups.Archive
+  alias Homelab.Backups.Failure
+  alias Homelab.Backups.Instance.{Backup, Bundle, Database, PostgresTools, Schedule}
+  alias Homelab.Backups.Keys
+  alias Homelab.Backups.Retention
+  alias Homelab.Backups.TargetConfig
+  alias Homelab.Docker.HelperContainer
+  alias Homelab.Repo
+  alias Homelab.Services.ActivityLog
+
+  # Archives are named `<service>/<timestamp>`, and no service's name starts with `_`.
+  @prefix "_homelab/"
+  @manifest ".manifest"
+
+  # The dump is small, so its frames are: a run then holds about 25 MB beside whatever an
+  # app's backup holds. S3 takes no part smaller than 5 MiB but the last.
+  @frame_size 8 * 1024 * 1024
+
+  @settings_path "/settings?section=backups"
+
+  # -- what is at the destination --
+
+  @doc "Whether the object `key` at a destination is part of a backup of HIAB itself."
+  def object?(key), do: String.starts_with?(key, @prefix)
+
+  @doc "Whether the object `key` is the manifest stored beside an archive."
+  def manifest?(key), do: object?(key) and String.ends_with?(key, @manifest)
+
+  @doc """
+  The backups at a destination, newest first: each one's manifest, or
+  `{:unreadable, key, reason}` for a manifest that cannot be read. An archive without its
+  manifest cannot be opened, so it is not one of them.
+  """
+  @spec stored(module(), map()) ::
+          {:ok, [map() | {:unreadable, String.t(), term()}]} | {:error, term()}
+  def stored(target, config) do
+    with {:ok, objects} <- target.list(config, @prefix) do
+      {:ok,
+       objects
+       |> Enum.map(& &1.key)
+       |> Enum.filter(&manifest?/1)
+       |> Enum.sort(:desc)
+       |> Enum.map(&read_manifest(target, config, &1))}
+    end
+  end
+
+  defp read_manifest(target, config, key) do
+    with {:ok, chunks} <- target.read_stream(config, key, frame_size: @frame_size),
+         {:ok, %{"key" => _, "wrapped_data_key" => _} = manifest} <-
+           chunks |> Enum.to_list() |> IO.iodata_to_binary() |> Jason.decode() do
+      manifest
+    else
+      {:ok, _other} -> {:unreadable, key, :not_a_manifest}
+      {:error, reason} -> {:unreadable, key, reason}
+    end
+  rescue
+    error -> {:unreadable, key, Exception.message(error)}
+  end
+
+  # -- the schedule --
+
+  @doc """
+  Whether HIAB can back itself up: a destination is chosen, and the operator has confirmed
+  that the recovery key is stored off this machine. Without the key no backup can be read.
+  """
+  @spec ready() :: :ok | {:error, :no_target_configured | :recovery_key_not_stored}
+  def ready do
+    cond do
+      TargetConfig.resolve() == {:error, :no_target_configured} -> {:error, :no_target_configured}
+      not Keys.escrowed?() -> {:error, :recovery_key_not_stored}
+      true -> :ok
+    end
+  end
+
+  @doc "The daily schedule."
+  @spec schedule() :: Schedule.t()
+  def schedule, do: Repo.one!(Schedule)
+
+  @doc "When the schedule next runs, or nil while it is off or HIAB is not `ready/0`."
+  @spec next_run_at(Schedule.t(), DateTime.t()) :: DateTime.t() | nil
+  def next_run_at(%Schedule{enabled: false}, _now), do: nil
+
+  def next_run_at(%Schedule{next_run_at: next} = schedule, now),
+    do: if(ready() == :ok, do: next || Schedule.next_slot(schedule, now))
+
+  @doc "Turns the schedule on or off, and sets its UTC time of day."
+  def put_schedule(attrs) do
+    with {:ok, schedule} <- schedule() |> Schedule.changeset(attrs) |> Repo.update() do
+      :ok = announce_change()
+      {:ok, schedule}
+    end
+  end
+
+  @doc """
+  Queues the scheduled run whose slot has come, and moves the schedule to its next slot.
+  A schedule whose slots passed while HIAB was down is taken once.
+
+  A schedule that has only just come into effect gets its first slot here, and one that no
+  longer is loses the slot it had.
+
+  Returns the queued backup, or nil.
+  """
+  @spec take_due_slot(DateTime.t()) :: Backup.t() | nil
+  def take_due_slot(%DateTime{} = now) do
+    %Schedule{enabled: enabled?, next_run_at: slot} = schedule = schedule()
+
+    cond do
+      not enabled? or ready() != :ok ->
+        if slot, do: move_slot(schedule, nil)
+        nil
+
+      is_nil(slot) ->
+        move_slot(schedule, Schedule.next_slot(schedule, now))
+        nil
+
+      DateTime.compare(slot, now) == :gt ->
+        nil
+
+      move_slot(schedule, Schedule.next_slot(schedule, now)) ->
+        queue_scheduled(slot)
+
+      true ->
+        nil
+    end
+  end
+
+  # Whether the slot was still the one read: a save can have changed the schedule since.
+  defp move_slot(%Schedule{id: id, next_run_at: from}, to) do
+    {count, _} =
+      Schedule
+      |> where([s], s.id == ^id and fragment("? IS NOT DISTINCT FROM ?", s.next_run_at, ^from))
+      |> Repo.update_all(set: [next_run_at: to, updated_at: naive_now()])
+
+    count == 1
+  end
+
+  defp queue_scheduled(slot) do
+    case queue(%Backup{trigger: :scheduled, scheduled_at: slot}) do
+      {:ok, backup} ->
+        backup
+
+      {:error, :in_flight} ->
+        ActivityLog.warn(
+          "backups",
+          "Scheduled backup of HIAB skipped: one was already queued or running"
+        )
+
+        nil
+    end
+  end
+
+  # -- runs --
+
+  @doc "Asks for a backup now. `Homelab.Services.BackupScheduler` runs it."
+  @spec request_backup() ::
+          {:ok, Backup.t()}
+          | {:error, :in_flight | :no_target_configured | :recovery_key_not_stored}
+  def request_backup do
+    with :ok <- ready(), do: queue(%Backup{trigger: :manual, scheduled_at: now()})
+  end
+
+  # The table takes one waiting or running backup.
+  defp queue(backup) do
+    case Repo.insert!(backup, on_conflict: :nothing) do
+      %Backup{id: nil} ->
+        {:error, :in_flight}
+
+      queued ->
+        :ok = announce_change()
+        {:ok, queued}
+    end
+  end
+
+  @doc "The newest run, whatever became of it, or nil."
+  def last_run, do: newest(Backup)
+
+  @doc "The newest backup that completed, or nil."
+  def last_completed, do: Backup |> where(status: :completed) |> newest()
+
+  defp newest(query), do: query |> order_by(desc: :id) |> limit(1) |> Repo.one()
+
+  @doc "The backups waiting to run."
+  def list_pending, do: Backup |> where(status: :pending) |> Repo.all()
+
+  @doc """
+  Every change to a backup of HIAB or to its schedule is announced here as
+  `:instance_backup_changed`.
+  """
+  def topic, do: "backups:instance"
+
+  defp announce_change,
+    do: Phoenix.PubSub.broadcast(Homelab.PubSub, topic(), :instance_backup_changed)
+
+  @doc "Moves a `:pending` backup to `:running` for one caller, as `Backups.start_backup/1` does."
+  def start_run(%Backup{id: id}) do
+    query = from(b in Backup, where: b.id == ^id and b.status == :pending, select: b)
+
+    case Repo.update_all(query,
+           set: [status: :running, started_at: now(), updated_at: naive_now()]
+         ) do
+      {1, [running]} ->
+        :ok = announce_change()
+        {:ok, running}
+
+      {0, []} ->
+        {:error, :not_pending}
+    end
+  end
+
+  @doc "Runs a backup `start_run/1` has just given the caller, and records how it ended."
+  def run(%Backup{status: :running} = backup) do
+    :ok = remove_left_helpers()
+
+    case attempt(backup) do
+      {:ok, manifest, target_kind} ->
+        {:ok, completed} = complete(backup, manifest, target_kind)
+        ActivityLog.info("backups", "Backup of HIAB completed", %{instance_backup_id: backup.id})
+        if completed.trigger == :scheduled, do: prune()
+        {:ok, completed}
+
+      {:error, reason} ->
+        {:ok, failed} = finish(backup, status: :failed, error_message: Failure.to_message(reason))
+        announce_failure(backup, reason)
+        {:ok, failed}
+    end
+  end
+
+  defp attempt(backup) do
+    with {:ok, target, config} <- TargetConfig.resolve_for_writing(),
+         {:ok, recovery_key} <- recovery_key(),
+         {:ok, server} <- Database.server(),
+         {:ok, helper} <-
+           PostgresTools.create(Database.connection(), server.major, "instance-backup") do
+      try do
+        :ok = track_helper(backup, helper)
+
+        with :ok <- PostgresTools.dump(helper),
+             {:ok, manifest} <- archive(backup, server, helper, target, config, recovery_key) do
+          {:ok, manifest, target.kind()}
+        end
+      after
+        remove_helper(%{backup | helper_id: helper})
+      end
+    end
+  rescue
+    error -> {:error, error}
+  catch
+    :exit, reason -> {:error, {:exited, reason}}
+  end
+
+  # A key made here would be one the operator has not stored.
+  defp recovery_key do
+    with {:error, :absent} <- Keys.read(), do: {:error, :recovery_key_missing}
+  end
+
+  defp archive(backup, server, helper, target, config, recovery_key) do
+    about = about(backup, server)
+    key = @prefix <> Calendar.strftime(now(), "%Y%m%dT%H%M%SZ") <> "-#{backup.id}"
+    source = Bundle.source(about, secret_key_base(), PostgresTools.source(helper))
+
+    options = [
+      master_key: Keys.bundle_key(recovery_key),
+      frame_size: @frame_size,
+      compression: :gzip
+    ]
+
+    with {:ok, manifest} <- Archive.create(source, target, config, key, options) do
+      manifest =
+        manifest
+        |> Map.new(fn {name, value} -> {to_string(name), value} end)
+        |> Map.merge(Map.take(about, ["created_at", "hiab_version"]))
+
+      with {:error, reason} <- store_manifest(target, config, key, manifest) do
+        _ = target.delete(config, key)
+        {:error, reason}
+      end
+    end
+  end
+
+  defp about(backup, server) do
+    %{
+      "backup_id" => backup.id,
+      "created_at" => DateTime.to_iso8601(now()),
+      "hiab_version" => to_string(Application.spec(:homelab, :vsn)),
+      "newest_migration" => Database.newest_migration(),
+      "postgres_major" => server.major,
+      "timescaledb" => server.timescaledb
+    }
+  end
+
+  defp secret_key_base,
+    do: Application.fetch_env!(:homelab, HomelabWeb.Endpoint)[:secret_key_base]
+
+  defp store_manifest(target, config, key, manifest) do
+    case target.open(config, manifest_key(key), []) do
+      {:ok, handle} ->
+        with {:ok, handle} <- target.write(handle, Jason.encode!(manifest)),
+             {:ok, _stored} <- target.close(handle) do
+          {:ok, manifest}
+        else
+          {:error, reason} ->
+            target.abort(handle)
+            {:error, {:target_write_failed, reason}}
+        end
+
+      {:error, reason} ->
+        {:error, {:target_unavailable, reason}}
+    end
+  end
+
+  defp manifest_key(key), do: key <> @manifest
+
+  defp complete(backup, manifest, target_kind) do
+    finish(backup,
+      status: :completed,
+      size_bytes: manifest["plaintext_bytes"],
+      archive_key: manifest["key"],
+      manifest: manifest,
+      target_kind: target_kind
+    )
+  end
+
+  defp finish(%Backup{id: id}, changes) do
+    changes = changes ++ [completed_at: now(), updated_at: naive_now()]
+    query = from(b in Backup, where: b.id == ^id and b.status == :running, select: b)
+    {1, [finished]} = Repo.update_all(query, set: changes)
+    announce_finished(finished)
+    {:ok, finished}
+  end
+
+  defp announce_finished(%Backup{} = backup) do
+    :telemetry.execute([:homelab, :backup, :finished], %{count: 1}, %{
+      status: backup.status,
+      instance_backup_id: backup.id
+    })
+
+    :ok = announce_change()
+  end
+
+  defp announce_failure(backup, reason) do
+    %{summary: summary} = Failure.describe(reason)
+
+    ActivityLog.error("backups", "Backup of HIAB failed: #{summary}", %{
+      instance_backup_id: backup.id,
+      reason: inspect(reason)
+    })
+
+    :ok = Backups.notify_admins_at(@settings_path, "Backup failed: HIAB", summary)
+  end
+
+  # -- runs that ended without saying how --
+
+  @doc "`Backups.fail_abandoned_run/2` for a backup of HIAB."
+  def fail_abandoned_run(id, reason) do
+    case fail_running(where(Backup, id: ^id), {:runner_exited, reason}) do
+      [backup] -> {:ok, backup}
+      [] -> {:error, :not_running}
+    end
+  end
+
+  @doc "`Backups.fail_interrupted_runs/0` for backups of HIAB."
+  def fail_interrupted_runs, do: fail_running(Backup, :interrupted_by_restart)
+
+  # Called by the scheduler, which a raise here would take down with every run in flight,
+  # so what can fail is done in a task.
+  defp fail_running(query, reason) do
+    {_count, failed} =
+      query
+      |> where(status: :running)
+      |> select([b], b)
+      |> Repo.update_all(
+        set: [
+          status: :failed,
+          completed_at: now(),
+          error_message: Failure.to_message(reason),
+          updated_at: naive_now()
+        ]
+      )
+
+    for backup <- failed do
+      announce_finished(backup)
+
+      {:ok, _pid} =
+        Task.Supervisor.start_child(Homelab.Backups.RunSupervisor, fn ->
+          announce_failure(backup, reason)
+          remove_helper(backup)
+        end)
+    end
+
+    failed
+  end
+
+  defp track_helper(%Backup{id: id}, helper) do
+    {1, _} = Backup |> where(id: ^id) |> Repo.update_all(set: [helper_id: helper])
+    :ok
+  end
+
+  # The container holds a copy of the database, so one that could not be removed is tried
+  # again before the next run.
+  defp remove_left_helpers do
+    Backup
+    |> where([b], not is_nil(b.helper_id) and b.status in [:completed, :failed])
+    |> Repo.all()
+    |> Enum.each(&remove_helper/1)
+  end
+
+  defp remove_helper(%Backup{helper_id: nil}), do: :ok
+
+  defp remove_helper(%Backup{id: id, helper_id: helper}) do
+    case HelperContainer.remove(helper) do
+      :ok ->
+        Backup |> where(id: ^id) |> Repo.update_all(set: [helper_id: nil])
+        :ok
+
+      {:error, reason} ->
+        ActivityLog.error(
+          "backups",
+          "A container with a copy of HIAB's database could not be removed. " <>
+            "The next backup of HIAB tries again.",
+          %{container: helper, reason: inspect(reason)}
+        )
+
+        :ok
+    end
+  end
+
+  # -- retention --
+
+  @doc """
+  Deletes surplus scheduled backups, by the counts and rules apps' are kept by
+  (`Homelab.Backups.Retention`). Returns each deletion's outcome.
+  """
+  def prune do
+    {_keep, surplus} =
+      Backup
+      |> where([b], b.trigger == :scheduled and b.status == :completed)
+      |> where([b], is_nil(b.prune_blocked))
+      |> Repo.all()
+      |> Retention.partition(Retention.keep_counts())
+
+    Enum.map(surplus, &delete/1)
+  end
+
+  defp delete(%Backup{archive_key: key} = backup) do
+    case Retention.delete_archive(backup, [manifest_key(key)]) do
+      :ok ->
+        Repo.delete!(backup)
+        :ok = announce_change()
+        {:deleted, backup}
+
+      {:blocked, message} ->
+        Backup |> where(id: ^backup.id) |> Repo.update_all(set: [prune_blocked: message])
+
+        announce_kept(
+          backup,
+          "Backup kept: HIAB",
+          "Retention can't delete the backup of HIAB from #{stamp(backup)}. #{message}"
+        )
+
+        {:blocked, backup}
+
+      {:error, reason} ->
+        announce_kept(
+          backup,
+          "Backup not deleted: HIAB",
+          "Deleting the backup of HIAB from #{stamp(backup)} failed: #{inspect(reason)}"
+        )
+
+        {:failed, backup, reason}
+    end
+  end
+
+  defp announce_kept(backup, title, summary) do
+    ActivityLog.error("backups", summary, %{instance_backup_id: backup.id})
+    :ok = Backups.notify_admins_at(@settings_path, title, summary)
+  end
+
+  defp stamp(backup), do: Calendar.strftime(backup.completed_at, "%Y-%m-%d %H:%M UTC")
+
+  defp now, do: DateTime.utc_now() |> DateTime.truncate(:second)
+  defp naive_now, do: NaiveDateTime.utc_now() |> NaiveDateTime.truncate(:second)
+end

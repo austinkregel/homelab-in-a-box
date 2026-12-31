@@ -279,6 +279,65 @@ defmodule Homelab.Backups.Failure do
 
   defp classify({:connection_error, _reason}), do: docker_unreachable()
 
+  # -- HIAB's own backup (`Homelab.Backups.Instance`) --
+
+  defp classify(:recovery_key_missing) do
+    %{
+      summary: "The recovery key is not on this machine any more, and HIAB's backup needs it.",
+      fix: "Put it back as the file recovery_key in HIAB's secrets directory."
+    }
+  end
+
+  defp classify(:recovery_key_not_stored) do
+    %{
+      summary: "The recovery key is not confirmed as stored off this machine.",
+      fix: "Store it, then confirm that under Settings → Backups."
+    }
+  end
+
+  defp classify({:database_unanswered, message}) do
+    %{summary: "HIAB's database did not answer.", fix: first_line(message)}
+  end
+
+  defp classify(:own_container_unknown) do
+    %{
+      summary: "HIAB could not tell which container it runs in, so it cannot dump its database.",
+      fix: "Leave the hostname of HIAB's container as Docker sets it."
+    }
+  end
+
+  defp classify({:postgres_image_unavailable, _image, {_step, {:connection_error, _}}}),
+    do: docker_unreachable()
+
+  defp classify({:postgres_image_unavailable, image, _reason}) do
+    %{
+      summary: "Docker could not pull #{image}, which HIAB's database is dumped with.",
+      fix: "Check that this host can reach the image's registry."
+    }
+  end
+
+  defp classify({step, {_step, {:connection_error, _}}})
+       when step in [:postgres_tools_unavailable, :dump_failed],
+       do: docker_unreachable()
+
+  defp classify({:postgres_tools_unavailable, {:connection_error, _}}), do: docker_unreachable()
+
+  defp classify({:postgres_tools_unavailable, _reason}) do
+    %{summary: "Docker could not make the container HIAB's database is dumped in.", fix: nil}
+  end
+
+  defp classify({:dump_failed, {:helper_failed, _status, output}}) do
+    %{summary: "Dumping HIAB's database failed.", fix: last_line(output)}
+  end
+
+  defp classify({:dump_failed, _reason}) do
+    %{summary: "Dumping HIAB's database failed.", fix: nil}
+  end
+
+  defp classify({:dump_unreadable, _reason}) do
+    %{summary: "Docker stopped sending the database dump part way through.", fix: nil}
+  end
+
   # -- restoring (`Homelab.Backups.Restore`) --
 
   defp classify(:no_mounts_recorded) do

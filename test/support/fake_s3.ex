@@ -1,0 +1,137 @@
+defmodule Homelab.FakeS3 do
+  @moduledoc """
+  An object store that speaks as much of S3 as `Homelab.Backups.Targets.S3` uses: multipart
+  uploads, ranges, HEAD, listing and deletion. Objects are kept in memory.
+
+  `Homelab.Backups.Targets.S3Test` holds the target's requests to S3's rules. This is for
+  tests that need somewhere for whole backups to be.
+  """
+
+  import ExUnit.Callbacks, only: [start_supervised!: 1]
+
+  alias Homelab.Backups.TargetConfig
+  alias Homelab.Settings
+
+  @bucket "backups"
+
+  @doc """
+  Starts one and returns the target's configuration for it, with the store under `:store`.
+  """
+  def start!(opts \\ []) do
+    bypass = Bypass.open()
+
+    store =
+      start_supervised!(
+        {Agent, fn -> %{objects: %{}, uploads: %{}, refuse: fn _method, _key -> false end} end}
+      )
+
+    Bypass.stub(bypass, :any, :any, &handle(&1, store))
+
+    %{
+      endpoint: "http://localhost:#{bypass.port}",
+      bucket: @bucket,
+      region: "us-east-1",
+      access_key_id: "AKIAEXAMPLE",
+      secret_access_key: "secret",
+      prefix: Keyword.get(opts, :prefix, "hiab"),
+      retry: false,
+      store: store
+    }
+  end
+
+  @doc "Makes `config` the destination in Settings."
+  def configure!(config) do
+    keys = TargetConfig.settings_keys()
+
+    {:ok, _} = Settings.set(keys.kind, "s3", category: "backups")
+
+    for field <- ~w(endpoint bucket region prefix access_key_id secret_access_key)a,
+        do: {:ok, _} = Settings.set(keys.s3[field], config[field], category: "backups")
+
+    :ok
+  end
+
+  @doc "The stored objects' keys, with the configured prefix, in order."
+  def keys(%{store: store}), do: Agent.get(store, &(&1.objects |> Map.keys() |> Enum.sort()))
+
+  @doc "Answers 403 to every request `refuse` is true for, given its method and key."
+  def refuse(%{store: store}, refuse), do: Agent.update(store, &%{&1 | refuse: refuse})
+
+  defp handle(conn, store) do
+    {:ok, body, conn} = Plug.Conn.read_body(conn, length: 50_000_000)
+    [@bucket | path] = Enum.map(conn.path_info, &URI.decode/1)
+    key = Enum.join(path, "/")
+    query = URI.decode_query(conn.query_string)
+
+    if Agent.get(store, & &1.refuse).(conn.method, key),
+      do: Plug.Conn.resp(conn, 403, "<Error><Code>AccessDenied</Code></Error>"),
+      else: answer(conn.method, conn, key, query, body, store)
+  end
+
+  defp answer("POST", conn, _key, %{"uploads" => _}, _body, store) do
+    id = "upload-#{System.unique_integer([:positive])}"
+    Agent.update(store, &put_in(&1.uploads[id], %{}))
+    Plug.Conn.resp(conn, 200, "<UploadId>#{id}</UploadId>")
+  end
+
+  defp answer("PUT", conn, _key, %{"uploadId" => id, "partNumber" => number}, body, store) do
+    Agent.update(store, &put_in(&1.uploads[id][String.to_integer(number)], body))
+
+    conn
+    |> Plug.Conn.put_resp_header("etag", ~s("part-#{number}"))
+    |> Plug.Conn.resp(200, "")
+  end
+
+  defp answer("PUT", conn, key, _query, body, store) do
+    Agent.update(store, &put_in(&1.objects[key], body))
+    Plug.Conn.resp(conn, 200, "")
+  end
+
+  defp answer("POST", conn, key, %{"uploadId" => id}, _body, store) do
+    Agent.update(store, fn state ->
+      {parts, state} = pop_in(state.uploads[id])
+      object = parts |> Enum.sort() |> Enum.map_join("", &elem(&1, 1))
+      put_in(state.objects[key], object)
+    end)
+
+    Plug.Conn.resp(conn, 200, ~s(<ETag>"done"</ETag>))
+  end
+
+  defp answer("DELETE", conn, _key, %{"uploadId" => id}, _body, store) do
+    Agent.update(store, fn state -> state |> pop_in([:uploads, id]) |> elem(1) end)
+    Plug.Conn.resp(conn, 204, "")
+  end
+
+  defp answer("DELETE", conn, key, _query, _body, store) do
+    Agent.update(store, fn state -> state |> pop_in([:objects, key]) |> elem(1) end)
+    Plug.Conn.resp(conn, 204, "")
+  end
+
+  defp answer("GET", conn, _bucket, %{"list-type" => "2", "prefix" => prefix}, _body, store) do
+    listing =
+      for {key, object} <- Agent.get(store, & &1.objects),
+          String.starts_with?(key, prefix),
+          into: "",
+          do: "<Contents><Key>#{key}</Key><Size>#{byte_size(object)}</Size></Contents>"
+
+    Plug.Conn.resp(conn, 200, "<ListBucketResult>#{listing}</ListBucketResult>")
+  end
+
+  defp answer(method, conn, key, _query, _body, store) when method in ["GET", "HEAD"] do
+    case Agent.get(store, & &1.objects[key]) do
+      nil -> Plug.Conn.resp(conn, 404, "")
+      object -> give(conn, object, Plug.Conn.get_req_header(conn, "range"))
+    end
+  end
+
+  defp give(conn, object, []), do: Plug.Conn.resp(conn, 200, object)
+
+  defp give(conn, object, ["bytes=" <> range]) do
+    [from, to] = range |> String.split("-") |> Enum.map(&String.to_integer/1)
+    size = byte_size(object)
+
+    if from >= size,
+      do: Plug.Conn.resp(conn, 416, ""),
+      else: Plug.Conn.resp(conn, 206, binary_part(object, from, min(to, size - 1) - from + 1))
+  end
+end
