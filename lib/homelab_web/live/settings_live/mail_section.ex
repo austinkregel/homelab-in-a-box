@@ -112,6 +112,7 @@ defmodule HomelabWeb.SettingsLive.MailSection do
         <.link
           id="mail-release"
           navigate={~p"/deployments/#{@state.server.deployment_id}?tab=releases"}
+          class="underline"
         >
           Open its release
         </.link>
@@ -162,7 +163,7 @@ defmodule HomelabWeb.SettingsLive.MailSection do
         tone="error"
         title="The certificate was not renewed"
       >
-        {@server.certificate_error} HIAB tries again every day.
+        HIAB tries again every day. {@server.certificate_error}
       </.notice>
       <.notice
         :if={other_name?(@server) and not @state.releasing?}
@@ -172,7 +173,11 @@ defmodule HomelabWeb.SettingsLive.MailSection do
       >
         Stalwart has the one for {@server.certificate_name}, and its address is {@host}. Mail apps
         refuse that. Redeploy Stalwart to give it the right one.
-        <.link id="mail-open-app" navigate={~p"/deployments/#{@server.deployment_id}"}>
+        <.link
+          id="mail-open-app"
+          navigate={~p"/deployments/#{@server.deployment_id}"}
+          class="underline"
+        >
           Open its page
         </.link>
       </.notice>
@@ -180,7 +185,7 @@ defmodule HomelabWeb.SettingsLive.MailSection do
         :if={@server.exemption_error}
         id="mail-exemption-error"
         tone="warning"
-        title="One app can get all of them blocked"
+        title="One app can get every app blocked"
       >
         Stalwart sees the apps on this machine at one address, and HIAB could not tell it to never
         block that one. After too many wrong passwords or refused recipients from one app, it
@@ -507,6 +512,9 @@ defmodule HomelabWeb.SettingsLive.MailSection do
 
       [one] ->
         [tone: "warning", status: "One missing", sub: "#{count} The one for #{one} is missing."]
+
+      all when length(all) == length(records) ->
+        [tone: "warning", status: "All missing", sub: count]
 
       many ->
         [

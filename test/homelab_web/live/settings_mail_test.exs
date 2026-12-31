@@ -267,6 +267,7 @@ defmodule HomelabWeb.SettingsMailTest do
     assert has_element?(view, "#mail-certificate-row [aria-label='For another address']")
     assert has_element?(view, "#mail-certificate-other", "its address is post.example.test")
     assert has_element?(view, "#mail-open-app[href='/deployments/#{deployment.id}']")
+    assert has_element?(view, "#mail-records-row [aria-label='All missing']")
 
     # The release that brings it the right one runs.
     release!(deployment, :provisioning)
