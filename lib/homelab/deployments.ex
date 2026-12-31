@@ -2240,6 +2240,8 @@ defmodule Homelab.Deployments do
 
     case built do
       {:ok, spec} ->
+        spec = Map.put(spec, :replaces, deployment.external_id)
+
         case Homelab.Config.orchestrator().deploy(Stacks.label_log_lines(spec)) do
           {:ok, external_id} ->
             ActivityLog.info("deploy", "#{deployment.app_template.name} deployed", %{

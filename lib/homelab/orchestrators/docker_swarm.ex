@@ -787,12 +787,33 @@ defmodule Homelab.Orchestrators.DockerSwarm do
   @impl true
   def reinstate(%{"id" => id} = record) do
     with {:ok, service} <- read_service(id),
+         :ok <- remove_created(Map.get(record, "created", []), service),
          :ok <- restore(service, runs_or_replaced(service, record)) do
       :ok
     else
       {:error, reason} -> {:error, {:not_reinstated, id, reason}}
     end
   end
+
+  # A service cannot be renamed, so a deploy after the slug its name is made of was changed
+  # creates another one beside it.
+  defp remove_created(refs, %{"ID" => id} = service) do
+    Enum.reduce_while(refs, :ok, fn ref, :ok ->
+      with {:ok, %{"ID" => created} = other} when created != id <- read_service(ref),
+           true <- service_deployment(other) == service_deployment(service),
+           :ok <- undeploy(created) do
+        {:cont, :ok}
+      else
+        {:ok, _itself} -> {:cont, :ok}
+        false -> {:cont, :ok}
+        {:error, {:not_found, _}} -> {:cont, :ok}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+  end
+
+  defp service_deployment(service),
+    do: get_in(service, ["Spec", "Labels", "homelab.deployment_id"])
 
   defp restore(_service, :runs), do: :ok
   defp restore(_service, :neither), do: {:error, :previous_spec_gone}

@@ -230,7 +230,7 @@ defmodule Homelab.Deployments.ReleaseSteps.SetAsideStack do
   # A container that could not be brought back still exists, set aside or part way back,
   # and its replacement may already be gone. The row names it and says why.
   defp reinstate(%{"deployment_id" => id} = record, rows) do
-    case orchestrator().reinstate(record) do
+    case orchestrator().reinstate(Map.put(record, "created", created(record))) do
       :ok ->
         restore_row(id, rows)
 
@@ -249,6 +249,20 @@ defmodule Homelab.Deployments.ReleaseSteps.SetAsideStack do
           :ok -> {:error, reason}
           {:error, row_reason} -> {:error, {reason, row_reason}}
         end
+    end
+  end
+
+  # What the release created in the member's place: what its row names by now, or what is
+  # under the name it is deployed with, when HIAB stopped before the row was written.
+  defp created(%{"deployment_id" => id, "id" => previous}) do
+    case Deployments.get_deployment(id) do
+      {:ok, member} ->
+        member = Deployments.with_associations(member)
+        name = SpecBuilder.service_name(member.tenant, member.app_template)
+        Enum.reject([member.external_id, name], &(&1 in [nil, previous]))
+
+      {:error, :not_found} ->
+        []
     end
   end
 

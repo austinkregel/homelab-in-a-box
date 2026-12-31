@@ -37,6 +37,10 @@ defmodule Homelab.Behaviours.Orchestrator do
           optional(:command) => [String.t()] | nil,
           optional(:entrypoint) => [String.t()] | nil,
           optional(:user) => String.t() | nil,
+          # The id of the workload the deployment has now. Docker Engine replaces it even
+          # when it runs under another name, which it does once the slug of its space was
+          # changed. Docker Swarm cannot rename a service and does not read it.
+          optional(:replaces) => String.t() | nil,
           # The record of this deployment's previous version, set aside (`set_aside/1`).
           # The deploy leaves that version for the caller to remove or reinstate: Docker
           # Engine creates the new container on the free name, and Docker Swarm posts the
@@ -200,6 +204,10 @@ defmodule Homelab.Behaviours.Orchestrator do
   deployment holding the container's name, gives the container back its name and restart
   policy, and starts it if it was running. Docker Swarm rolls the service back to the
   spec the record names, and fails when it no longer holds that spec.
+
+  `"created"` in the record are ids and names of what the deploy may have created besides.
+  Each that belongs to the same deployment, and is not the version to bring back, is
+  removed first.
   """
   @callback reinstate(set_aside_record()) :: :ok | {:error, term()}
 

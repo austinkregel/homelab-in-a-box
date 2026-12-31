@@ -58,6 +58,7 @@ defmodule Homelab.Orchestrators.DockerEngine do
   def deploy(spec) do
     with {:ok, spec} <- image_on_host(spec),
          :ok <- recover_interrupted_replace(spec),
+         :ok <- give_current_name(spec),
          {:ok, spec} <- LogConfig.put(spec),
          :ok <- ensure_network(spec.network) do
       body = build_container_payload(spec)
@@ -109,6 +110,30 @@ defmodule Homelab.Orchestrators.DockerEngine do
         ContainerReplace.recover_interrupted(spec.service_name, owner(deployment_id))
     end
   end
+
+  # The name is what finds the container to replace. It is made of the space's slug, and one
+  # that was changed since would leave this deployment's container running under the old name
+  # beside the new one, on the same data. A container that HIAB did not make for this
+  # deployment keeps its name.
+  defp give_current_name(%{replaces: id, service_name: name} = spec) when is_binary(id) do
+    case Client.get("/containers/#{id}/json") do
+      {:ok, %{"Id" => id} = container} ->
+        if container_deployment(container) == deployment_label(spec),
+          do: ContainerReplace.ensure_named(id, name),
+          else: :ok
+
+      {:ok, other} ->
+        {:error, {:unexpected_inspect_body, other}}
+
+      {:error, {:not_found, _}} ->
+        :ok
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp give_current_name(_spec), do: :ok
 
   defp owner(deployment_id), do: {"homelab.deployment_id", deployment_id}
 
@@ -176,12 +201,15 @@ defmodule Homelab.Orchestrators.DockerEngine do
   end
 
   # Whatever now holds the name is the replacement the stack is not keeping: it carries
-  # the same deployment label and is not the container being brought back. It is removed
-  # before the previous container gets its name back, and the previous container is
-  # started only if it was running when it was set aside.
+  # the same deployment label and is not the container being brought back. So is one the
+  # caller says the deploy may have created (`"created"`), which has another name when the
+  # slug the name is made of was changed since. Both are removed before the previous
+  # container gets its name back, and the previous container is started only if it was
+  # running when it was set aside.
   @impl true
   def reinstate(%{"id" => id, "name" => name, "restart_policy" => %{} = restart_policy} = record) do
-    with :ok <- remove_unproven_holder(name, record),
+    with :ok <- remove_created(Map.get(record, "created", []), record),
+         :ok <- remove_unproven_holder(name, record),
          :ok <- ContainerReplace.ensure_named(id, name),
          :ok <- ContainerReplace.put_restart_policy(id, restart_policy),
          :ok <- start_if_was_running(id, record["running"]) do
@@ -200,6 +228,23 @@ defmodule Homelab.Orchestrators.DockerEngine do
       {:error, {:not_found, _}} -> :ok
       {:error, reason} -> {:error, {:previous_container_not_removed, id, reason}}
     end
+  end
+
+  defp remove_created(refs, %{"id" => id, "deployment_label" => label}) do
+    Enum.reduce_while(refs, :ok, fn ref, :ok ->
+      with {:ok, %{"Id" => created} = container} when created != id <-
+             Client.get("/containers/#{ref}/json"),
+           true <- container_deployment(container) == label,
+           :ok <- ContainerReplace.remove_new(created) do
+        {:cont, :ok}
+      else
+        {:ok, %{"Id" => ^id}} -> {:cont, :ok}
+        false -> {:cont, :ok}
+        {:error, {:not_found, _}} -> {:cont, :ok}
+        {:ok, other} -> {:halt, {:error, {:unexpected_inspect_body, other}}}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
   end
 
   defp remove_unproven_holder(name, %{"id" => id, "deployment_label" => label}) do

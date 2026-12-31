@@ -111,7 +111,7 @@ defmodule Homelab.Deployments.ReleaseSteps.DeployContainer do
     # shares, not here.
     spec =
       case SetAsideStack.record_of(Map.get(ctx, :release), deployment.id) do
-        nil -> spec
+        nil -> Map.put(spec, :replaces, previous["previous_external_id"])
         record -> Map.put(spec, :set_aside, record)
       end
 

@@ -121,6 +121,39 @@ defmodule Homelab.Orchestrators.DockerEngineSetAsideTest do
     assert NetnsDaemon.overlap(ctx.daemon) == []
   end
 
+  # What a deploy created after the slug that is part of the name was changed.
+  test "reinstating removes what the deploy created under another name first", ctx do
+    :ok = DockerEngine.set_aside(ctx.record)
+    {:ok, new_id} = DockerEngine.deploy(beside(%{service_name: "renamed"}))
+
+    {:ok, other} =
+      DockerEngine.deploy(
+        spec(%{service_name: "other", labels: %{"homelab.deployment_id" => "99"}})
+      )
+
+    record = Map.put(ctx.record, "created", ["renamed", "other", "gone", ctx.id])
+    assert DockerEngine.reinstate(record) == :ok
+
+    assert Enum.map(NetnsDaemon.containers(ctx.daemon), & &1.id) == [ctx.id, other]
+    assert NetnsDaemon.log(ctx.daemon) |> Enum.take(-2) == [{:remove, new_id}, {:start, ctx.id}]
+    assert NetnsDaemon.overlap(ctx.daemon) == []
+  end
+
+  describe "a deploy under another name" do
+    test "replaces the container the deployment has", ctx do
+      assert {:ok, new_id} = DockerEngine.deploy(spec(%{service_name: "new", replaces: ctx.id}))
+      assert [%{id: ^new_id, name: "new"}] = NetnsDaemon.containers(ctx.daemon)
+      assert NetnsDaemon.overlap(ctx.daemon) == []
+    end
+
+    test "leaves one that HIAB did not make for this deployment", ctx do
+      labels = %{"homelab.deployment_id" => "99"}
+      spec = spec(%{service_name: "new", replaces: ctx.id, labels: labels})
+      assert {:ok, _} = DockerEngine.deploy(spec)
+      assert NetnsDaemon.named(ctx.daemon, "myapp") == ctx.before
+    end
+  end
+
   test "reinstating refuses a name held by another deployment's container", ctx do
     :ok = DockerEngine.set_aside(ctx.record)
 
