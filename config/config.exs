@@ -93,6 +93,7 @@ config :homelab, :release_step_handlers, %{
   # A mail server's first release.
   set_up_mail_server: Homelab.Deployments.ReleaseSteps.SetUpMailServer,
   copy_mail_certificate: Homelab.Deployments.ReleaseSteps.CopyMailCertificate,
+  publish_mail_records: Homelab.Deployments.ReleaseSteps.PublishMailRecords,
   # An app the release deployed another in place of, deleted with its volumes.
   remove_replaced_app: Homelab.Deployments.ReleaseSteps.RemoveReplacedApp,
   # Reachability as a browser sees it, after everything that grants it has run.

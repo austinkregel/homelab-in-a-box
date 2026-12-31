@@ -4,20 +4,15 @@ defmodule Homelab.FakeDns do
   Needs Mox in global mode when code under test runs in another process.
   """
 
-  import ExUnit.Callbacks, only: [start_supervised!: 1]
+  import ExUnit.Callbacks, only: [start_supervised!: 2]
   import Mox, only: [stub: 3]
 
   alias Homelab.Mocks.DnsProvider
 
   @doc "Starts it with `records`, maps of a full `:name`, a `:type` and a `:value`."
   def start(records \\ []) do
-    held =
-      for record <- records, into: %{} do
-        id = "held_#{System.unique_integer([:positive])}"
-        {id, Map.merge(%{id: id, priority: nil, weight: nil, port: nil}, record)}
-      end
-
-    dns = start_supervised!({Agent, fn -> held end})
+    dns = start_supervised!({Agent, fn -> %{} end}, id: __MODULE__)
+    for record <- records, do: add(dns, record)
 
     stub(DnsProvider, :list_records, fn _zone -> {:ok, records(dns)} end)
 
@@ -28,6 +23,13 @@ defmodule Homelab.FakeDns do
     stub(DnsProvider, :update_record, fn zone, id, attrs -> {:ok, put(dns, id, zone, attrs)} end)
     stub(DnsProvider, :delete_record, fn _zone, id -> Agent.update(dns, &Map.delete(&1, id)) end)
     dns
+  end
+
+  @doc "Adds a record, as somebody would at the provider."
+  def add(dns, record) do
+    id = "held_#{System.unique_integer([:positive])}"
+    record = Map.merge(%{id: id, priority: nil, weight: nil, port: nil}, record)
+    Agent.update(dns, &Map.put(&1, id, record))
   end
 
   @doc "Every record it holds."

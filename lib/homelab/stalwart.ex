@@ -9,7 +9,7 @@ defmodule Homelab.Stalwart do
   alias Homelab.CuratedStack
   alias Homelab.Deployments.Release
   alias Homelab.Repo
-  alias Homelab.Stalwart.{Roles, Server}
+  alias Homelab.Stalwart.{Preflight, Records, Roles, Server}
   alias Homelab.Tenants.Tenant
 
   @typedoc """
@@ -31,10 +31,15 @@ defmodule Homelab.Stalwart do
   @spec server!(integer()) :: Server.t()
   def server!(deployment_id), do: Repo.get_by!(Server, deployment_id: deployment_id)
 
-  @doc "Installs it. See `Homelab.CuratedStack.install/2` for when it is refused."
+  @doc """
+  Installs it. Refused as `Homelab.CuratedStack.install/2` and `Homelab.Stalwart.Preflight`
+  say, before anything is created.
+  """
   @spec install(install_opts()) ::
           {:ok, %{space: Tenant.t(), release: Release.t()}} | {:error, term()}
-  def install(opts), do: CuratedStack.install(Roles, opts)
+  def install(opts) do
+    with :ok <- Preflight.check(opts), do: CuratedStack.install(Roles, opts)
+  end
 
   @doc "What went wrong with the mail server, as a sentence."
   @spec describe(term()) :: String.t()
@@ -65,5 +70,8 @@ defmodule Homelab.Stalwart do
   def describe({:mail_password_unreadable, account}),
     do: "The password of #{account} cannot be read with the key HIAB has now."
 
-  def describe(reason), do: "It stopped with #{inspect(reason)}."
+  def describe(reason) do
+    Preflight.describe(reason) || Records.describe(reason) ||
+      "It stopped with #{inspect(reason)}."
+  end
 end

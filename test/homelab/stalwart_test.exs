@@ -10,16 +10,18 @@ defmodule Homelab.StalwartTest do
   import Homelab.Factory
   import Mox
 
-  alias Homelab.{Backups, Crypto, Deployments, MailDaemon, Stalwart}
+  alias Homelab.{Backups, Crypto, CuratedStack, Deployments, MailDaemon, Stalwart}
   alias Homelab.Deployments.{Deployment, Releases, SpecBuilder}
   alias Homelab.Mocks.Orchestrator
-  alias Homelab.Stalwart.{Password, Server}
+  alias Homelab.Stalwart.{Password, Roles, Server}
 
   setup :verify_on_exit!
 
   setup do
     volumes([])
-    %{daemon: MailDaemon.start()}
+    daemon = MailDaemon.start()
+    MailDaemon.ready_for_mail!("example.test")
+    %{daemon: daemon}
   end
 
   defp volumes(names),
@@ -102,6 +104,8 @@ defmodule Homelab.StalwartTest do
 
     assert position(types, :pull_image) < position(types, :set_up_mail_server)
     assert position(types, :set_up_mail_server) < position(types, :app_container)
+    assert position(types, :publish_ingress) < position(types, :copy_mail_certificate)
+    assert position(types, :copy_mail_certificate) < position(types, :publish_mail_records)
   end
 
   defp position(types, type), do: Enum.find_index(types, &(&1 == type))
@@ -112,12 +116,21 @@ defmodule Homelab.StalwartTest do
     assert Deployments.reconverge_release(app) == {:error, {:release_in_flight, app.id}}
   end
 
-  test "a second one is refused, and leaves nothing" do
+  test "backs up every day" do
+    {app, _release} = install!()
+
+    assert %{enabled: true, time_of_day: ~T[03:00:00], next_run_at: %DateTime{}} =
+             Backups.get_schedule(app.id)
+  end
+
+  test "two at once leave one" do
     install!()
     other = insert(:tenant, slug: "other")
+    opts = Map.put(@opts, :space, other.id)
 
+    # Both were found free to install.
     assert {:error, %Ecto.Changeset{errors: [singleton: {message, _}]}} =
-             install(%{space: other.id})
+             CuratedStack.install(Roles, opts)
 
     assert message =~ "already a mail server"
     assert [_] = Deployments.list_deployments()

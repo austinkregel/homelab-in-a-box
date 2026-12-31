@@ -7,11 +7,12 @@ defmodule Homelab.MailDaemon do
   returns its exit status and what it prints.
   """
 
-  import ExUnit.Callbacks, only: [start_supervised!: 1]
+  import ExUnit.Callbacks, only: [on_exit: 1, start_supervised!: 1]
+  import Homelab.Factory, only: [insert: 2]
   import Mox, only: [stub: 3]
 
-  alias Homelab.AcmeStore
-  alias Homelab.Mocks.DockerClient
+  alias Homelab.{AcmeStore, FakeDns}
+  alias Homelab.Mocks.{DnsProvider, DockerClient}
   alias Homelab.Stalwart.Cli
 
   @doc "Starts it, and routes the calling process's Docker client to it."
@@ -57,6 +58,28 @@ defmodule Homelab.MailDaemon do
     end)
 
     daemon
+  end
+
+  @doc """
+  Sets up the rest of what `Homelab.Stalwart.Preflight` asks for: certificates that are
+  ordered, a zone for `domain`, and an internal DNS provider. Returns that provider, a
+  `Homelab.FakeDns`.
+  """
+  def ready_for_mail!(domain) do
+    for {key, value} <- [{"acme_email", "ops@example.com"}, {"acme_dns_api_token", "token"}],
+        do: setting(key, value)
+
+    insert(:dns_zone, name: domain)
+    stub(DnsProvider, :display_name, fn -> "UniFi Network" end)
+    FakeDns.start()
+  end
+
+  @doc "Has the setting `key` be `value`, or unset when it is nil, for this test."
+  def setting(key, nil), do: :ets.delete(:homelab_settings_cache, key)
+
+  def setting(key, value) do
+    :ets.insert(:homelab_settings_cache, {key, value})
+    on_exit(fn -> :ets.delete(:homelab_settings_cache, key) end)
   end
 
   @doc "Has the CLI answer with `fun`, given its arguments and its plan."

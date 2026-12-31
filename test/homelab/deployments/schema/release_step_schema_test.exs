@@ -332,6 +332,7 @@ defmodule Homelab.Deployments.ReleaseStepSchemaTest do
                :publish_ingress,
                :set_up_mail_server,
                :copy_mail_certificate,
+               :publish_mail_records,
                :remove_replaced_app,
                :verify_public_url,
                :verify_route,

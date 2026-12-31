@@ -6,14 +6,16 @@ defmodule Homelab.Stalwart.Roles do
 
   @behaviour Homelab.CuratedStack
 
-  alias Homelab.Stalwart.{Password, Server}
+  alias Homelab.Backups
   alias Homelab.Deployments.StackRows
+  alias Homelab.Stalwart.{Password, Server}
 
   @version "v1.3.1"
   @http 8080
   @config "/etc/stalwart"
   @data "/var/lib/stalwart"
   @certificate "/etc/stalwart-certificate"
+  @backup_at ~T[03:00:00]
 
   @mail_ports [
     {25, "smtp", "SMTP"},
@@ -133,6 +135,9 @@ defmodule Homelab.Stalwart.Roles do
     for account <- [context.inbox, Server.admin()],
         do: Password.create!(deployment.id, account)
 
+    {:ok, _schedule} =
+      Backups.put_schedule(deployment.id, %{enabled: true, time_of_day: @backup_at})
+
     :ok
   end
 
@@ -140,7 +145,8 @@ defmodule Homelab.Stalwart.Roles do
   def steps(_context) do
     [
       %{stage: :prepare, type: :set_up_mail_server, resource_handle: %{}},
-      %{stage: :reachability, type: :copy_mail_certificate, resource_handle: %{}}
+      %{stage: :reachability, type: :copy_mail_certificate, resource_handle: %{}},
+      %{stage: :reachability, type: :publish_mail_records, resource_handle: %{}}
     ]
   end
 end
