@@ -2,7 +2,9 @@
 
 **Catalog → Curated → Stalwart** installs a mail server for your own network. Apps on your network can send to it and people can read it with any mail app. It also keeps calendars and contacts.
 
-**No mail leaves your network.** Stalwart refuses a recipient at any other domain while the app is still sending. Its spam filter and its checks of the sender are off, because they look senders up on the internet. It asks no DNS server and downloads nothing.
+**No mail leaves your network.** Stalwart refuses a recipient at any other domain while the app is still sending. Its spam filter and its checks of the sender are off, because they look senders up on the internet. It downloads nothing, and no account can have it send notices of new mail to an address on the internet.
+
+That is how HIAB sets it up. An administrator can still have it connect elsewhere in the web admin, for example with a webhook.
 
 ## Before you start
 
@@ -12,10 +14,12 @@ HIAB checks these first, and creates nothing when one is missing:
 - **Certificates.** An ACME email and a Cloudflare token are set, and the base domain resolves. See [Certificates](networking.md#certificates).
 - **UniFi as the internal DNS provider,** on Network 10.1 or later. Mail is found by MX and SRV records, and Pi-hole does not take those.
 - **A DNS zone** in HIAB for the mail domain.
-- **No MX or SRV records for mail** at that domain on your network yet. HIAB names the ones it finds and leaves them alone.
+- **No MX or SRV records for mail** at that domain on your network yet, and **no A, AAAA or CNAME record** at the server's address. HIAB names the ones it finds and leaves them alone.
 - **An address without a wildcard certificate.** Stalwart gets a certificate for its own name only. Under `*.example.com` choose a name two levels down, such as `server.mail.example.com`.
 
 The ports 25, 465, 587 and 993 have to be free on the host.
+
+If the install fails, HIAB takes everything back. When it cannot, **Settings → Mail** says so and offers **Remove**. A redeploy of the app goes on with the install, and starts Stalwart only once it has HIAB's settings.
 
 ## What it changes on your network
 
@@ -39,11 +43,27 @@ An app that only sends can also use port 25 without signing in, for recipients a
 
 HIAB makes two accounts: the catch-all inbox, and `admin` for the web admin at the server's address. Add more in the web admin. Choose which account is the catch-all in **Settings → Mail**.
 
-HIAB knows the passwords it made. If you change the administrator's in the web admin, HIAB cannot list or change the catch-all any more. Mail, the certificate and backups go on.
+**Settings → Mail** shows the passwords HIAB made. If you change one in the web admin, it still shows the old one.
+
+HIAB itself signs in with an API key, called HIAB in the web admin. It can read no mail and change no account. Without it HIAB cannot list or change the catch-all, give Stalwart a new certificate for another address, or keep it from blocking the apps on this machine.
+
+## Blocked addresses
+
+Stalwart blocks an address for an hour after about 100 wrong passwords or 35 refused recipients in a day.
+
+It sees all apps on the machine that runs Docker at one address, so HIAB keeps that one from being blocked. HIAB looks every minute whether it has changed. A device that connects over IPv6 is seen at the same address when Docker's networks have only IPv4. HIAB's DNS record for Stalwart is an IPv4 one.
+
+The apps also share a limit of five new SMTP connections a second. Stalwart hangs up on the ones above it, and takes them again a second later.
+
+An app on a Docker network that Stalwart is on can reach its web port, 8080, without Traefik. Those are the apps in the same space, and every app that has a domain. There an app can pretend to be any address, and so have a device blocked for an hour.
 
 ## Certificate
 
-Traefik orders and renews it. HIAB looks once a day and copies a renewed one to Stalwart, which keeps its connections. A copy that fails is on the Activity page and in **Settings → Mail**.
+Traefik orders and renews it. HIAB looks once a day and copies a renewed one to Stalwart, which keeps its connections. Traefik renews a certificate 30 days before it expires. When it is a day late, or a copy fails, that is on the Activity page and in **Settings → Mail**.
+
+## Another address
+
+Change the address on the app's **Settings** tab. HIAB checks the new one as it does for an install, and refuses it with the reason. The release then gets a certificate for it, and moves the DNS records. Mail apps that have the old address have to be given the new one.
 
 ## DNS records
 

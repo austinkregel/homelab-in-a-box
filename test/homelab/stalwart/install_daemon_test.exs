@@ -22,10 +22,23 @@ defmodule Homelab.Stalwart.InstallDaemonTest do
   alias Homelab.Deployments.{Deployment, ReleaseRunner}
   alias Homelab.Docker.{Client, HelperContainer}
   alias Homelab.Infrastructure.AcmeCertificates
-  alias Homelab.Stalwart.{Accounts, Certificate, Install, Password, Records}
+
+  alias Homelab.Stalwart.{
+    Accounts,
+    Certificate,
+    Cli,
+    Exemptions,
+    Install,
+    Password,
+    Plan,
+    Records
+  }
 
   @space "mail"
   @host "mail.example.test"
+  @moved "post.example.test"
+  @other_app "hiabtest-other-app"
+  @first_network "aaa-hiabtest"
   @answers %{
     "space" => "new",
     "mail_domain" => "example.test",
@@ -36,6 +49,13 @@ defmodule Homelab.Stalwart.InstallDaemonTest do
   setup :set_mox_global
 
   setup do
+    # The last to run, once the app is off the network.
+    on_exit(fn ->
+      url = System.fetch_env!("HOMELAB_TEST_DOCKER_URL")
+      assert %{status: status} = Req.delete!("#{url}/networks/#{@first_network}")
+      assert status in [204, 404]
+    end)
+
     start!(@space)
     without_ingress_or_dns!()
     StackDaemon.put_env(:mail_certificate_poll_ms, 1_000)
@@ -48,7 +68,9 @@ defmodule Homelab.Stalwart.InstallDaemonTest do
     fails_without_a_certificate!(dns)
     authority = start_authority!()
     traefik = start_traefik!(authority, [@host])
-    start_app!(@host)
+    start_app!([@host, @moved])
+    start_app!([@host], @other_app, ingress())
+    machine = machine!()
 
     assert {:ok, %{space: space, release: release}} = Install.run(@answers, nil)
     run!(release)
@@ -66,13 +88,17 @@ defmodule Homelab.Stalwart.InstallDaemonTest do
 
     refuses_other_domains!(inbox)
     delivers_to_the_catch_all!(inbox)
-    logs_who_connects!(app)
+    logs_who_connects!(app, machine)
+    lets_every_app_in_after_one_failed!(app, inbox)
+    blocks_a_device_for_a_while!(app, inbox, machine)
+    sends_no_notices!(app, inbox)
     serves_its_own_certificate!()
     serves_its_web_admin!(traefik)
     another_catch_all!(inbox)
     comes_back_from_a_backup!(app)
     follows_a_renewal!(authority)
     downloads_nothing!(app)
+    moves_to_another_address!(app, dns, inbox, machine)
     removes_it!(app, dns)
   end
 
@@ -119,8 +145,8 @@ defmodule Homelab.Stalwart.InstallDaemonTest do
     assert eventually(fn -> subjects!(@host, inbox) end, received)
   end
 
-  defp logs_who_connects!(app) do
-    address = greet_from_outside!()
+  defp logs_who_connects!(app, machine) do
+    {_greeting, address} = greet_from_outside!(machine)
     line = ~r/smtp\.ehlo.*remoteIp = #{Regex.escape(address)},.*outside\.example\.net/
     assert eventually(fn -> log(app) end, &(&1 =~ line))
   end
@@ -215,6 +241,89 @@ defmodule Homelab.Stalwart.InstallDaemonTest do
     assert Certificate.refresh() == :ok
     assert eventually(fn -> certificate!(@host, 993) end, &(&1 != before))
     serves_its_own_certificate!()
+  end
+
+  # Every app is seen at the gateway of one network of the server.
+  defp lets_every_app_in_after_one_failed!(app, inbox) do
+    assert %{"hung up" => _} = many_refused!(@host, 50)
+
+    assert {:ok, done} = Exemptions.follow(nil)
+    assert is_list(subjects!(@host, inbox, @other_app))
+    assert many_refused!(@host, 50) == %{"550" => 50}
+    assert is_list(subjects!(@host, inbox, @other_app))
+
+    # Docker takes the first network by name, so this one is the gateway from here on.
+    before = seen_from(app)
+    assert {:ok, _} = Client.post("/networks/create", %{"Name" => @first_network})
+    id = inspect!(app)["Id"]
+    assert {:ok, _} = Client.post("/networks/#{@first_network}/connect", %{"Container" => id})
+
+    assert {:ok, moved} = Exemptions.follow(done)
+    assert moved != done
+    assert many_refused!(@host, 50) == %{"550" => 50}
+    assert seen_from(app) != before
+    assert is_list(subjects!(@host, inbox, @other_app))
+  end
+
+  defp seen_from(app) do
+    line = ~r/smtp\.ehlo.*remoteIp = ([\d.]+),.*app\.example\.net/
+    assert [_, address] = line |> Regex.scan(log(app)) |> List.last()
+    address
+  end
+
+  defp blocks_a_device_for_a_while!(app, {user, _} = inbox, machine) do
+    {:ok, password} = Password.fetch(app.id, "admin")
+    admin = {"admin@example.test", password}
+
+    limits = %{
+      "authBanRate" => %{"count" => 3, "period" => 86_400_000},
+      "authBanPeriod" => 20_000
+    }
+
+    plan = Jason.encode!(%{"@type" => "update", "object" => "Security", "value" => limits})
+    assert :ok = Cli.apply(inspect!(app)["Id"], admin, plan)
+    assert :ok = Cli.apply(inspect!(app)["Id"], admin, Plan.reload())
+
+    assert sign_in_from_outside(machine, inbox) == :signed_in
+    assert eventually(fn -> sign_in_from_outside(machine, {user, "wrong"}) end, &(&1 == :hung_up))
+    assert sign_in_from_outside(machine, inbox) == :hung_up
+    assert is_list(subjects!(@host, inbox))
+    assert eventually(fn -> sign_in_from_outside(machine, inbox) end, &(&1 == :signed_in))
+  end
+
+  defp sends_no_notices!(app, inbox) do
+    {:ok, password} = Password.fetch(app.id, "admin")
+
+    for login <- [inbox, {"admin@example.test", password}] do
+      url = "http://#{container_name(app)}:8080"
+      answer = ask_for_push!(url, login, "https://push.example.net/hook", @other_app)
+      assert ["error", %{"type" => "forbidden"}, _] = answer
+    end
+  end
+
+  defp container_name(app), do: String.trim_leading(inspect!(app)["Name"], "/")
+
+  defp moves_to_another_address!(app, dns, inbox, machine) do
+    kept = subjects!(@host, inbox)
+    assert kept != []
+    old = certificate!(@host, 993)
+    app = Deployments.get_deployment!(app.id)
+    assert {:ok, app} = Deployments.update_deployment(app, %{"domain" => @moved})
+    assert {:ok, release} = Deployments.reconverge_release(app)
+    run!(release)
+
+    assert {:ok, certificates} = AcmeCertificates.list()
+    assert %{certificate: certificate} = AcmeCertificates.only_for(certificates, @moved)
+    assert plain(certificate) != old
+    for port <- [465, 993], do: assert(certificate!(@moved, port) == plain(certificate))
+    assert Stalwart.server().certificate_name == @moved
+
+    assert {greeting, _address} = greet_from_outside!(machine)
+    assert greeting =~ @moved
+
+    values = for {_type, _name, value, _port} <- FakeDns.listing(dns, ~w(MX SRV)), do: value
+    assert values == List.duplicate(@moved, 6)
+    assert subjects!(@moved, inbox) == kept
   end
 
   defp removes_it!(app, dns) do

@@ -59,27 +59,27 @@ defmodule Homelab.LiveMail do
   end
 
   @doc """
-  Starts the mail app, on a network the server is not on. `host` is the address of the
-  machine the server's ports are published on.
+  Starts a mail app on `network`, which is one the server is not on by default. `hosts` are
+  names of the machine the server's ports are published on.
   """
-  def start_app!(host) do
+  def start_app!(hosts, name \\ @app, network \\ "bridge") do
     SwarmTestDaemon.pull!(@python)
 
     assert {:ok, %{"IPAM" => %{"Config" => [%{"Gateway" => gateway} | _]}}} =
              Client.get("/networks/bridge")
 
-    start_container!(@app, %{
+    start_container!(name, %{
       "Image" => @python,
       "Cmd" => ["sleep", "100000"],
-      "HostConfig" => %{"ExtraHosts" => ["#{host}:#{gateway}"]}
+      "HostConfig" => %{
+        "NetworkMode" => network,
+        "ExtraHosts" => for(host <- hosts, do: "#{host}:#{gateway}")
+      }
     })
   end
 
-  @doc """
-  Greets the server at port 25 from here, outside the daemon, as a machine on the network
-  does. Returns the address it was greeted from.
-  """
-  def greet_from_outside! do
+  @doc "The address of the daemon's machine, as it is outside of it."
+  def machine! do
     id =
       start_container!("hiabtest-host", %{
         "Image" => HelperContainer.image(),
@@ -90,22 +90,103 @@ defmodule Homelab.LiveMail do
     assert {0, addresses} = LiveApp.exec!(id, ["ip", "-4", "-o", "addr", "show", "eth0"])
     assert [_, daemon] = Regex.run(~r/inet ([\d.]+)/, addresses)
     {:ok, address} = :inet.parse_address(String.to_charlist(daemon))
+    address
+  end
 
-    assert {:ok, socket} = :gen_tcp.connect(address, 25, [:binary, active: false], 10_000)
+  @doc """
+  Greets the server at port 25 of `machine` from here, outside the daemon, as a device on the
+  network does. Returns its greeting and the address it was greeted from.
+  """
+  def greet_from_outside!(machine) do
+    assert {:ok, socket} = :gen_tcp.connect(machine, 25, [:binary, active: false], 10_000)
     assert {:ok, {own, _port}} = :inet.sockname(socket)
-    assert {:ok, "220 " <> _} = :gen_tcp.recv(socket, 0, 30_000)
+    assert {:ok, "220 " <> greeting} = :gen_tcp.recv(socket, 0, 30_000)
     :ok = :gen_tcp.send(socket, "EHLO outside.example.net\r\n")
     assert {:ok, "250" <> _} = :gen_tcp.recv(socket, 0, 30_000)
     :ok = :gen_tcp.close(socket)
-    own |> :inet.ntoa() |> to_string()
+    {greeting, own |> :inet.ntoa() |> to_string()}
   end
 
-  @doc "Runs a Python script in the mail app, with `arguments`, and returns what it printed."
-  def app!(script, arguments) do
-    assert :ok = HelperContainer.put_files(@app, [{"script.py", script}])
-    assert {0, output} = LiveApp.exec!(@app, ["python", "/script.py" | arguments])
+  @doc "Signs in at port 465 of `machine` from here. An address that is blocked is hung up on."
+  def sign_in_from_outside(machine, {user, password}) do
+    auth = Base.encode64("\0#{user}\0#{password}")
+
+    with {:ok, socket} <-
+           :ssl.connect(machine, 465, [:binary, active: false, verify: :verify_none], 10_000),
+         {:ok, _greeting} <- :ssl.recv(socket, 0, 30_000),
+         :ok <- :ssl.send(socket, "EHLO outside.example.net\r\n"),
+         {:ok, _offers} <- :ssl.recv(socket, 0, 30_000),
+         :ok <- :ssl.send(socket, "AUTH PLAIN #{auth}\r\n"),
+         {:ok, answer} <- :ssl.recv(socket, 0, 30_000) do
+      :ssl.close(socket)
+      if String.starts_with?(answer, "235"), do: :signed_in, else: :refused
+    else
+      {:error, _reason} -> :hung_up
+    end
+  end
+
+  @doc "Runs a Python script in a mail app, with `arguments`, and returns what it printed."
+  def app!(script, arguments, app \\ @app) do
+    assert :ok = HelperContainer.put_files(app, [{"script.py", script}])
+    assert {0, output} = LiveApp.exec!(app, ["python", "/script.py" | arguments])
     output
   end
+
+  @many """
+  import smtplib, sys, time
+  from concurrent.futures import ThreadPoolExecutor
+
+  host, count = sys.argv[1], int(sys.argv[2])
+  started = time.time()
+
+  def one(number):
+      time.sleep(max(0, started + number * 0.3 - time.time()))
+      try:
+          server = smtplib.SMTP(host, 25, timeout=30)
+          server.ehlo("app.example.net")
+          server.mail("news@example.net")
+          return server.rcpt("sam@example.org")[0]
+      except (OSError, smtplib.SMTPException):
+          return "hung up"
+
+  with ThreadPoolExecutor(count) as pool:
+      print(*pool.map(one, range(count)), sep=",")
+  """
+
+  @doc """
+  Sends to `count` recipients at another domain, each in a session, and returns how often
+  there was each answer. The server hangs up on more than five sessions a second, and takes
+  five seconds to refuse one.
+  """
+  def many_refused!(host, count) do
+    # Ten at a time, which is done before the daemon's answer is given up on.
+    for(_ten <- 1..div(count, 10), do: app!(@many, [host, "10"]))
+    |> Enum.flat_map(&String.split(&1, ","))
+    |> Enum.frequencies()
+  end
+
+  @push """
+  import base64, json, sys, urllib.error, urllib.request
+
+  url, user, password, to = sys.argv[1:5]
+  create = {"deviceClientId": "device", "url": to, "types": ["Email"]}
+  request = urllib.request.Request(
+      url + "/jmap/",
+      json.dumps({
+          "using": ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"],
+          "methodCalls": [["PushSubscription/set", {"create": {"a": create}}, "0"]],
+      }).encode(),
+      {
+          "Content-Type": "application/json",
+          "Authorization": "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode(),
+      },
+  )
+  print(json.dumps(json.load(urllib.request.urlopen(request, timeout=30))["methodResponses"][0]))
+  """
+
+  @doc "Asks the server at `url` to tell `to` of new mail. Returns its answer."
+  def ask_for_push!(url, {user, password}, to, app),
+    do: @push |> app!([url, user, password, to], app) |> Jason.decode!()
 
   @smtp """
   import smtplib, ssl, sys
@@ -151,8 +232,8 @@ defmodule Homelab.LiveMail do
   """
 
   @doc "The subjects in the inbox of an account."
-  def subjects!(host, {user, password}) do
-    for "Subject: " <> subject <- String.split(app!(@imap, [host, user, password]), "\r\n"),
+  def subjects!(host, {user, password}, app \\ @app) do
+    for "Subject: " <> subject <- String.split(app!(@imap, [host, user, password], app), "\r\n"),
         do: subject
   end
 
