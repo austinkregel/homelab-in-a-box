@@ -74,6 +74,35 @@ defmodule Homelab.Networking.OwnedRecords do
     end
   end
 
+  @doc """
+  The A, AAAA and CNAME records the internal provider holds at `host`, besides the ones HIAB
+  published for an app. An address HIAB publishes there would replace them.
+  """
+  @spec addresses_of_others(String.t()) :: {:ok, [map()]} | {:error, term()}
+  def addresses_of_others(host) do
+    host = canonical(host)
+
+    with {:ok, provider} <- internal_provider(),
+         {:ok, zone} <- zone_for(host),
+         {:ok, held} <- list(provider, zone) do
+      at_host =
+        for %{type: type, name: name} = record when is_binary(name) <- held,
+            type in ~w(A AAAA CNAME) and canonical(name) == host,
+            do: record
+
+      ids = Enum.map(at_host, &to_string(&1.id))
+
+      of_apps =
+        Repo.all(
+          from r in DnsRecord,
+            where: r.provider_record_id in ^ids and not is_nil(r.deployment_id),
+            select: r.provider_record_id
+        )
+
+      {:ok, Enum.reject(at_host, &(to_string(&1.id) in of_apps))}
+    end
+  end
+
   defp in_the_way(held, rows, zone) do
     for record <- held,
         Enum.any?(rows, &Networking.same_name_and_type?(record, &1, zone)),

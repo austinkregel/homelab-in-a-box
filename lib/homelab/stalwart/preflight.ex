@@ -15,6 +15,7 @@ defmodule Homelab.Stalwart.Preflight do
          :ok <- none_installed(),
          :ok <- certificates_ordered(),
          :ok <- own_certificate(host),
+         :ok <- Records.check_address_free(host),
          do: Records.check_free(domain, host)
   end
 

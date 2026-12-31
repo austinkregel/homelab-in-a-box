@@ -42,6 +42,16 @@ defmodule Homelab.Stalwart.Records do
     end
   end
 
+  @doc "Whether no record at `host` would be replaced by the address HIAB publishes there."
+  @spec check_address_free(String.t()) :: :ok | {:error, term()}
+  def check_address_free(host) do
+    case Networking.addresses_of_others(host) do
+      {:ok, []} -> :ok
+      {:ok, others} -> {:error, {:address_record_exists, provider(), host, others}}
+      {:error, _reason} = error -> error
+    end
+  end
+
   @doc "Publishes them for `server`, unless somebody else's are there."
   @spec publish(Server.t()) :: :ok | {:error, term()}
   def publish(%Server{domain: domain, deployment: deployment} = server) do
@@ -90,6 +100,12 @@ defmodule Homelab.Stalwart.Records do
     "#{provider} already has records for mail at this domain, and HIAB did not make them: " <>
       "#{Enum.map_join(records, ", ", &label/1)}. HIAB leaves them as they are. Delete them " <>
       "there first if nothing uses them."
+  end
+
+  def describe({:address_record_exists, provider, host, records}) do
+    "#{provider} already has a record at #{host}, and HIAB did not make it for an app: " <>
+      "#{Enum.map_join(records, ", ", &label/1)}. HIAB leaves it as it is. Choose another " <>
+      "address, or delete the record there first if nothing uses it."
   end
 
   def describe({:internal_dns_records_failed, failures}) do

@@ -482,6 +482,9 @@ defmodule Homelab.Networking do
              | {:no_dns_zone_for, String.t()}}
   defdelegate inspect_internal_records(owner, domain, specs), to: OwnedRecords, as: :inspect
 
+  @doc "See `Homelab.Networking.OwnedRecords.addresses_of_others/1`."
+  defdelegate addresses_of_others(host), to: OwnedRecords
+
   @doc """
   Removes a deployment's managed DNS records, and the internal ones that
   `deployment_owner/1` has for it, at the providers first.

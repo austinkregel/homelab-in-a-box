@@ -103,6 +103,37 @@ defmodule Homelab.Stalwart.PreflightTest do
     refute message =~ "other.example.test"
   end
 
+  test "at an address that has a record already, which it names and leaves", context do
+    for {type, value} <- [
+          {"A", "192.0.2.9"},
+          {"AAAA", "2001:db8::9"},
+          {"CNAME", "nas.example.test"}
+        ] do
+      FakeDns.add(context.dns, %{type: type, name: "mail.example.test", value: value})
+      FakeDns.add(context.dns, %{type: type, name: "nas.example.test", value: value})
+
+      message = refused(context)
+      assert message =~ "UniFi Network already has a record at mail.example.test"
+      assert message =~ "#{type} mail.example.test → #{value}"
+      refute message =~ "#{type} nas.example.test"
+      FakeDns.drop(context.dns, type, "mail.example.test")
+    end
+  end
+
+  test "at an address whose record was made by hand in HIAB, and not one of an app", context do
+    zone = Homelab.Repo.get_by!(Homelab.Networking.DnsZone, name: "example.test")
+    FakeDns.add(context.dns, %{type: "A", name: "mail.example.test", value: "192.0.2.9"})
+    [%{id: id}] = FakeDns.records(context.dns)
+    attrs = [name: "mail", type: "A", value: "192.0.2.9", dns_zone: zone, provider_record_id: id]
+
+    record = insert(:dns_record, attrs)
+    assert refused(context) =~ "A mail.example.test → 192.0.2.9"
+
+    app = insert(:deployment, domain: "moved.example.test")
+    record |> Ecto.Changeset.change(deployment_id: app.id) |> Homelab.Repo.update!()
+    assert {:ok, _} = Stalwart.install(@opts)
+  end
+
   test "when there is one" do
     assert {:ok, _} = Stalwart.install(@opts)
     space = insert(:tenant, slug: "other")
