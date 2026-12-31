@@ -19,14 +19,20 @@ defmodule Homelab.FakeS3 do
 
     * `:prefix` - the prefix in the configuration
     * `:bypass` - the server to answer on, of a test that answers some requests itself
+    * `:page` - how many keys a listing gives at once
   """
   def start!(opts \\ []) do
     bypass = opts[:bypass] || Bypass.open()
 
-    store =
-      start_supervised!(
-        {Agent, fn -> %{objects: %{}, uploads: %{}, refuse: fn _method, _key -> false end} end}
-      )
+    state = %{
+      objects: %{},
+      uploads: %{},
+      classes: %{},
+      page: Keyword.get(opts, :page, 1000),
+      refuse: fn _method, _key -> false end
+    }
+
+    store = start_supervised!({Agent, fn -> state end})
 
     Bypass.stub(bypass, :any, :any, &handle(&1, store))
 
@@ -57,6 +63,9 @@ defmodule Homelab.FakeS3 do
   @doc "The stored objects' keys, with the configured prefix, in order."
   def keys(%{store: store}), do: Agent.get(store, &(&1.objects |> Map.keys() |> Enum.sort()))
 
+  @doc "The storage class each object was written with, by key: nil for the bucket's own."
+  def classes(%{store: store}), do: Agent.get(store, & &1.classes)
+
   @doc "The keys of the multipart uploads that were neither completed nor ended, in order."
   def uploads(%{store: store}),
     do: Agent.get(store, fn %{uploads: uploads} -> uploads |> Map.values() |> keys_of() end)
@@ -79,7 +88,13 @@ defmodule Homelab.FakeS3 do
 
   defp answer("POST", conn, key, %{"uploads" => _}, _body, store) do
     id = "upload-#{System.unique_integer([:positive])}"
-    Agent.update(store, &put_in(&1.uploads[id], %{key: key, parts: %{}}))
+    class = conn |> Plug.Conn.get_req_header("x-amz-storage-class") |> List.first()
+
+    Agent.update(store, fn state ->
+      state = put_in(state.uploads[id], %{key: key, parts: %{}})
+      put_in(state.classes[key], class)
+    end)
+
     Plug.Conn.resp(conn, 200, "<UploadId>#{id}</UploadId>")
   end
 
@@ -130,14 +145,33 @@ defmodule Homelab.FakeS3 do
     Plug.Conn.resp(conn, 204, "")
   end
 
-  defp answer("GET", conn, _bucket, %{"list-type" => "2", "prefix" => prefix}, _body, store) do
+  # The token is the last key given, in a form that has to be encoded in a query.
+  defp answer("GET", conn, _bucket, %{"list-type" => "2", "prefix" => prefix} = query, _, store) do
+    %{objects: objects, page: page} = Agent.get(store, & &1)
+    given = String.trim_trailing(query["continuation-token"] || "", "+/=")
+
+    {listed, rest} =
+      objects
+      |> Enum.filter(fn {key, _} -> String.starts_with?(key, prefix) and key > given end)
+      |> Enum.sort()
+      |> Enum.split(page)
+
     listing =
-      for {key, object} <- Agent.get(store, & &1.objects),
-          String.starts_with?(key, prefix),
+      for {key, object} <- listed,
           into: "",
           do: "<Contents><Key>#{key}</Key><Size>#{byte_size(object)}</Size></Contents>"
 
-    Plug.Conn.resp(conn, 200, "<ListBucketResult>#{listing}</ListBucketResult>")
+    next =
+      if rest != [] do
+        {last, _} = List.last(listed)
+        "<NextContinuationToken>#{last}+/=</NextContinuationToken>"
+      end
+
+    Plug.Conn.resp(
+      conn,
+      200,
+      "<ListBucketResult><IsTruncated>#{rest != []}</IsTruncated>#{next}#{listing}</ListBucketResult>"
+    )
   end
 
   defp answer(method, conn, key, _query, _body, store) when method in ["GET", "HEAD"] do

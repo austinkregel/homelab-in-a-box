@@ -186,18 +186,38 @@ defmodule Homelab.Backups.Targets.S3 do
 
   @impl true
   def list(config, prefix) do
-    full = Path.join(prefix_of(config), prefix)
-    url = "#{base_url(config)}?list-type=2&prefix=#{URI.encode_www_form(full)}"
+    root = config |> prefix_of() |> String.trim("/")
+    # With its slash, or another prefix that starts the same would be listed too.
+    root = if root == "", do: "", else: root <> "/"
+    query = "list-type=2&prefix=#{URI.encode_www_form(root <> prefix)}"
 
+    list_pages("#{base_url(config)}?#{query}", config, root, "", [])
+  end
+
+  # A page has at most a thousand keys, and the token that asks for the next one.
+  defp list_pages(url, config, root, continued, pages) do
+    with {:ok, body} <- list_page(url <> continued, config) do
+      pages = [parse_listing(body, root) | pages]
+
+      case {extract(body, "IsTruncated"), extract(body, "NextContinuationToken")} do
+        {"true", nil} ->
+          {:error, {:list_failed, 200, "The listing goes on, and does not say where."}}
+
+        {"true", token} ->
+          next = "&continuation-token=" <> URI.encode_www_form(token)
+          list_pages(url, config, root, next, pages)
+
+        _whole ->
+          {:ok, pages |> Enum.reverse() |> Enum.concat()}
+      end
+    end
+  end
+
+  defp list_page(url, config) do
     case request(config, :get, url, "") do
-      {:ok, %{status: 200, body: body}} ->
-        {:ok, parse_listing(to_string(body), prefix_of(config))}
-
-      {:ok, %{status: status, body: body}} ->
-        {:error, {:list_failed, status, body}}
-
-      {:error, reason} ->
-        {:error, {:unreachable, reason}}
+      {:ok, %{status: 200, body: body}} -> {:ok, to_string(body)}
+      {:ok, %{status: status, body: body}} -> {:error, {:list_failed, status, body}}
+      {:error, reason} -> {:error, {:unreachable, reason}}
     end
   end
 
@@ -341,11 +361,11 @@ defmodule Homelab.Backups.Targets.S3 do
       body <> "</CompleteMultipartUpload>"
   end
 
-  defp parse_listing(body, prefix) do
+  defp parse_listing(body, root) do
     ~r/<Contents>.*?<Key>([^<]*)<\/Key>.*?<Size>(\d+)<\/Size>.*?<\/Contents>/s
     |> Regex.scan(body)
     |> Enum.map(fn [_, key, size] ->
-      %{key: strip_prefix(key, prefix), bytes: String.to_integer(size)}
+      %{key: String.replace_prefix(key, root, ""), bytes: String.to_integer(size)}
     end)
   end
 
@@ -354,17 +374,6 @@ defmodule Homelab.Backups.Targets.S3 do
     for [upload] <- Regex.scan(~r/<Upload>.*?<\/Upload>/s, body),
         String.ends_with?("/#{extract(upload, "Key")}", "/" <> key),
         do: extract(upload, "UploadId")
-  end
-
-  defp strip_prefix(key, ""), do: key
-
-  defp strip_prefix(key, prefix) do
-    trimmed = String.trim_trailing(prefix, "/") <> "/"
-
-    case String.starts_with?(key, trimmed) do
-      true -> String.replace_prefix(key, trimmed, "")
-      false -> key
-    end
   end
 
   # -- headers --
