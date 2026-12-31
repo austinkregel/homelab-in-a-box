@@ -152,6 +152,10 @@ defmodule Homelab.BaseDomainBootTest do
       Application.put_env(:homelab, :self_service_url, "http://homelab-iab:4000")
       test_pid = self()
 
+      stub(Homelab.Mocks.DockerClient, :get, fn "/containers/homelab-traefik/archive" <> _, _ ->
+        {:error, {:not_found, %{"message" => "Could not find the file"}}}
+      end)
+
       stub(Homelab.Mocks.DockerClient, :upload_archive, fn container, path, tar ->
         send(test_pid, {:upload, container, path, tar})
         :ok

@@ -279,9 +279,10 @@ defmodule Homelab.Infrastructure do
 
       :ok
     else
-      tar = dynamic_config_tar(@self_ingress_file, self_ingress_yaml(base, url))
+      case put_dynamic_config(@self_ingress_file, self_ingress_yaml(base, url)) do
+        :unchanged ->
+          :ok
 
-      case Client.upload_archive("homelab-traefik", @traefik_dynamic_dir, tar) do
         :ok ->
           Logger.info("Infrastructure: registered self-ingress #{base} -> #{url}")
           :ok
@@ -428,10 +429,8 @@ defmodule Homelab.Infrastructure do
   best-effort.
   """
   def ensure_internal_tls_transport do
-    tar = dynamic_config_tar(@internal_tls_file, internal_tls_yaml())
-
-    case Client.upload_archive("homelab-traefik", @traefik_dynamic_dir, tar) do
-      :ok ->
+    case put_dynamic_config(@internal_tls_file, internal_tls_yaml()) do
+      written when written in [:ok, :unchanged] ->
         :ok
 
       {:error, reason} ->
@@ -491,10 +490,8 @@ defmodule Homelab.Infrastructure do
   Idempotent (same file each time) and best-effort.
   """
   def ensure_postgres_tls_options do
-    tar = dynamic_config_tar(@postgres_tls_file, postgres_tls_yaml())
-
-    case Client.upload_archive("homelab-traefik", @traefik_dynamic_dir, tar) do
-      :ok ->
+    case put_dynamic_config(@postgres_tls_file, postgres_tls_yaml()) do
+      written when written in [:ok, :unchanged] ->
         :ok
 
       {:error, reason} ->
@@ -540,9 +537,10 @@ defmodule Homelab.Infrastructure do
 
       :ok
     else
-      tar = dynamic_config_tar(@hold_file, hold_ingress_yaml(base, url))
+      case put_dynamic_config(@hold_file, hold_ingress_yaml(base, url)) do
+        :unchanged ->
+          :ok
 
-      case Client.upload_archive("homelab-traefik", @traefik_dynamic_dir, tar) do
         :ok ->
           Logger.info("Infrastructure: registered hold-page ingress for *.#{base}")
           :ok
@@ -648,6 +646,38 @@ defmodule Homelab.Infrastructure do
     else
       _ -> nil
     end
+  end
+
+  # Writes `filename` into Traefik's dynamic-config dir unless it has this content already.
+  #
+  # Docker unpacks an archive over a file by deleting it and creating it again, and Traefik
+  # reads the whole dir at the first change it sees. Read between the two, the file is not
+  # there: without `hold.yml` every app's router names a middleware that does not exist and
+  # answers 404 until Traefik's next reload about two seconds later. HIAB makes sure of these
+  # files every few minutes, so writing one that has not changed would do that all day.
+  defp put_dynamic_config(filename, content) do
+    path = URI.encode_www_form(Path.join(@traefik_dynamic_dir, filename))
+
+    case Client.get("/containers/homelab-traefik/archive?path=#{path}") do
+      {:ok, tar} when is_binary(tar) ->
+        if untar_one(tar) == {:ok, content},
+          do: :unchanged,
+          else: upload_dynamic_config(filename, content)
+
+      {:error, {:not_found, _body}} ->
+        upload_dynamic_config(filename, content)
+
+      {:ok, other} ->
+        {:error, {:dynamic_config_unreadable, filename, other}}
+
+      {:error, reason} ->
+        {:error, {:dynamic_config_unreadable, filename, reason}}
+    end
+  end
+
+  defp upload_dynamic_config(filename, content) do
+    tar = dynamic_config_tar(filename, content)
+    Client.upload_archive("homelab-traefik", @traefik_dynamic_dir, tar)
   end
 
   # A single-file uncompressed tar for the container archive endpoint (mirrors the
