@@ -33,8 +33,12 @@ defmodule Homelab.OrchestratorIdTest do
   end
 
   defp swarm_manager do
-    stub(Homelab.Mocks.DockerClient, :get, fn "/info", _opts ->
-      {:ok, %{"Swarm" => %{"LocalNodeState" => "active", "ControlAvailable" => true}}}
+    stub(Homelab.Mocks.DockerClient, :get, fn
+      "/info", _opts ->
+        {:ok, %{"Swarm" => %{"LocalNodeState" => "active", "ControlAvailable" => true}}}
+
+      "/containers/json?" <> _query, _opts ->
+        {:ok, []}
     end)
   end
 

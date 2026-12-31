@@ -112,7 +112,7 @@ You need the recovery key, your `.env`, and the backups: the bucket, or a copy o
    docker compose -f docker-compose.prod.yml run --rm homelab eval 'Homelab.Release.Restore.run()'
    ```
 
-   It asks for the recovery key and where the backups are, lists them, and restores the one you pick. Both the recovery key and the S3 secret are shown as you type them. Nothing is changed until the whole backup has been read and checked. If the restore fails after that, the database is left empty, and you can run it again.
+   It asks for the recovery key and where the backups are, lists them, and restores the one you pick. Both the recovery key and the S3 secret are shown as you type them. Nothing is changed until the whole backup has been read and checked. If the restore fails or is cut off after that, the database is empty: [run it again](#when-a-restore-was-cut-off).
 4. Start HIAB, and sign in as before:
 
    ```bash
@@ -144,6 +144,14 @@ A restored HIAB has the settings of the one it is a copy of. Do not let both wor
 
 The two do not overwrite or delete each other's backups in a shared destination, but there you cannot tell whose is whose.
 
+### When a restore was cut off
+
+A restore that was killed, or that failed after it had emptied the database, leaves a database that is not usable. HIAB does not start on it, and `docker logs homelab` says that a restore was not finished.
+
+Run the same command again. It ends what is left of the first one and starts from the beginning, with the same backup or another. To give up and start with an empty HIAB instead, [empty the database](#when-it-refuses).
+
+While a restore is still running, a second one and a start of HIAB both refuse. A restore that was only just cut off can count as running for up to a minute.
+
 ### When it refuses
 
 The command says why, and has changed nothing.
@@ -153,6 +161,7 @@ The command says why, and has changed nothing.
 | This HIAB is in use | It only restores into an empty database. See below. |
 | There is more in the database than HIAB's own tables | Something else uses it too, in any schema. Give HIAB a database of its own. |
 | Something else is connected to HIAB's database | Stop HIAB: `docker compose -f docker-compose.prod.yml stop` |
+| Another restore of HIAB into this database is running | Wait for it, or stop its container, which `docker ps` shows with `homelab-run` in its name. |
 | `SECRET_KEY_BASE` is set, and is not the key this backup's passwords need | Take it out of `.env`, or set it to the one you had. |
 | The backup was made by a newer HIAB | Set `HOMELAB_IMAGE_TAG` to the release that made it, or a newer one. |
 | The backup is from a newer PostgreSQL | Only with your own database. Use the same major version or a newer one. |

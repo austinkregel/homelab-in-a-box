@@ -11,9 +11,10 @@ defmodule Homelab.Backups.Instance.Restore do
       none of the operator's records, nobody else is using it, and its secrets are kept.
     * `prepare/5` - the backup is whole and opens with the recovery key, this HIAB and this
       server can take it, and its dump has been turned into SQL.
-    * `finish/1` - the keys are put in the secrets directory and then the database is
-      filled, in one transaction. One that fails leaves the database empty, so the command
-      can be run again.
+    * `finish/1` - the database is emptied, the keys are put in the secrets directory, and
+      then the database is filled, in one transaction. One that fails or is cut off leaves
+      the database empty and marked as such, so the command can be run again and HIAB does
+      not start on it (`Homelab.Backups.Instance.Interrupted`).
 
   The SQL ends by setting right what a copy of a running HIAB says that is no longer so.
   Every app's schedule is turned off: an app that is deployed again before its data is
@@ -29,14 +30,12 @@ defmodule Homelab.Backups.Instance.Restore do
   """
 
   alias Homelab.Backups.{Archive, Failure, Keys, ReadError, TargetConfig}
-  alias Homelab.Backups.Instance.{Bundle, Database, PostgresTools}
+  alias Homelab.Backups.Instance.{Bundle, Database, Interrupted, PostgresTools}
   alias Homelab.Backups.Targets.LocalDisk
   alias Homelab.Crypto.KeyCheck
   alias Homelab.Docker.HelperContainer
   alias Homelab.Infrastructure
   alias Homelab.Repo
-
-  @purpose "instance-restore"
 
   # A HIAB that was last started before a table was renamed still has it.
   @former_tables ["deployment_secrets"]
@@ -68,11 +67,15 @@ defmodule Homelab.Backups.Instance.Restore do
 
   # -- is this install one to restore into --
 
-  @doc "Whether this install can take a backup. Changes nothing."
+  @doc """
+  Whether this install can take a backup. Changes nothing, but ends a restore into it that
+  was cut off, which holds the locks this has to look past.
+  """
   @spec check() :: {:ok, Database.server()} | {:error, term()}
   def check do
     with :ok <- secrets_kept(),
          {:ok, server} <- Database.server(),
+         :ok <- Interrupted.end_restore(),
          :ok <- empty(),
          :ok <- not_in_use() do
       {:ok, server}
@@ -99,7 +102,7 @@ defmodule Homelab.Backups.Instance.Restore do
   # setup before anyone has seen it. So an empty database is one with no records an
   # operator made, and nothing in any schema that is not HIAB's.
   defp empty do
-    case {Database.others(hiab_tables()), Database.tables()} do
+    case {Database.others(hiab_tables()), Database.tables() -- [Database.restore_marker()]} do
       {[_ | _] = others, _tables} -> {:error, {:database_not_hiabs, others}}
       {[], []} -> :ok
       {[], _tables} -> no_records()
@@ -115,7 +118,7 @@ defmodule Homelab.Backups.Instance.Restore do
           table = module.__schema__(:source),
           do: table
 
-    ["schema_migrations" | @former_tables] ++ schemas
+    ["schema_migrations", Database.restore_marker() | @former_tables] ++ schemas
   end
 
   defp no_records do
@@ -161,8 +164,8 @@ defmodule Homelab.Backups.Instance.Restore do
          :ok <- known_version(about),
          :ok <- same_secret(secret),
          :ok <- server_fits(about, server),
-         :ok <- PostgresTools.remove_left(@purpose),
-         {:ok, helper} <- PostgresTools.create(Database.connection(), server.major, @purpose) do
+         {:ok, helper} <-
+           PostgresTools.create(Database.connection(), server.major, "instance-restore") do
       plan = %__MODULE__{
         about: about,
         secret_key_base: secret,

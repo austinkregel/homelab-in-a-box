@@ -10,6 +10,7 @@ defmodule Homelab.Bootstrap do
 
   require Logger
 
+  alias Homelab.Backups.Instance.Interrupted
   alias Homelab.Crypto.KeyCheck
   alias Homelab.Docker.Client
 
@@ -82,12 +83,17 @@ defmodule Homelab.Bootstrap do
   Checks the encryption key, runs Ecto migrations on both repos, then the seed. Called
   after the Repos are started. Returns what `maybe_seed_from_env/0` returns.
 
-  The check comes first because migrations and the seed encrypt with that key. A key that
-  is missing or is not the database's (`Homelab.Crypto.KeyCheck`), and a migration that
-  fails, each raise a `RuntimeError`, so the boot stops there.
+  Before that, a restore of HIAB that was cut off is settled
+  (`Homelab.Backups.Instance.Interrupted.settle!/0`), whose locks everything here would
+  wait for, and which raises on a database that is only half restored.
+
+  The check comes before the rest because migrations and the seed encrypt with that key.
+  A key that is missing or is not the database's (`Homelab.Crypto.KeyCheck`), and a
+  migration that fails, each raise a `RuntimeError`, so the boot stops there.
   """
   @spec run_migrations() :: :ok | {:error, term()}
   def run_migrations do
+    :ok = Interrupted.settle!()
     :ok = KeyCheck.verify!()
 
     Logger.info("Bootstrap: running migrations...")

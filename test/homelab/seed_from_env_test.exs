@@ -34,8 +34,12 @@ defmodule Homelab.SeedFromEnvTest do
     Settings.reset_cache()
     Config.reset_inferred_orchestrator()
 
-    stub(Homelab.Mocks.DockerClient, :get, fn "/info", _opts ->
-      {:ok, %{"Swarm" => %{"LocalNodeState" => "inactive", "ControlAvailable" => false}}}
+    stub(Homelab.Mocks.DockerClient, :get, fn
+      "/info", _opts ->
+        {:ok, %{"Swarm" => %{"LocalNodeState" => "inactive", "ControlAvailable" => false}}}
+
+      "/containers/json?" <> _query, _opts ->
+        {:ok, []}
     end)
 
     on_exit(fn ->

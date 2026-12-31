@@ -133,6 +133,53 @@ defmodule Homelab.Backups.Instance.Database do
   end
 
   @doc """
+  The server processes of the other connections to the database, as the user HIAB connects
+  as, that call themselves `application_name`.
+  """
+  @spec sessions(String.t()) :: [integer()]
+  def sessions(application_name) do
+    query = """
+    SELECT pid FROM pg_stat_activity
+    WHERE datname = current_database() AND usename = current_user
+      AND application_name = $1 AND pid <> pg_backend_pid()
+    """
+
+    %{rows: rows} = Repo.query!(query, [application_name])
+    List.flatten(rows)
+  end
+
+  @doc "Ends `sessions/1`, and waits until they have let go of what they held."
+  @spec end_sessions(String.t(), non_neg_integer()) ::
+          :ok | {:error, {:sessions_left, [integer()]}}
+  def end_sessions(application_name, attempts \\ 100) do
+    case sessions(application_name) do
+      [] ->
+        :ok
+
+      left when attempts == 0 ->
+        {:error, {:sessions_left, left}}
+
+      pids ->
+        Repo.query!("SELECT pg_terminate_backend(pid) FROM unnest($1::int[]) AS pid", [pids])
+
+        receive do
+        after
+          100 -> end_sessions(application_name, attempts - 1)
+        end
+    end
+  end
+
+  @doc """
+  The table that is in a database while a restore has emptied it and not filled it yet.
+  """
+  @spec restore_marker() :: String.t()
+  def restore_marker, do: "homelab_restore_unfinished"
+
+  @doc "Whether a restore emptied the database and did not fill it."
+  @spec restore_unfinished?() :: boolean()
+  def restore_unfinished?, do: restore_marker() in tables()
+
+  @doc """
   Calls `fun` with the Repo on a connection of its own, for reading a database that was
   just restored: one that was open before has the tables and the extension that were there
   in its caches, and fails on the new ones.

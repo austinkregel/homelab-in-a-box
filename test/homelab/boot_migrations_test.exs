@@ -92,6 +92,72 @@ defmodule Homelab.BootMigrationsTest do
     refute table?(Repo, "schema_migrations")
   end
 
+  # `Homelab.Backups.Instance.Interrupted`: a restore that was killed after it emptied the
+  # database. A boot that went on would make a new, empty HIAB of it.
+  test "a database that is only half restored stops the boot, and stays as it is" do
+    Repo.query!("CREATE TABLE homelab_restore_unfinished (emptied_at timestamptz)")
+
+    assert_raise RuntimeError, ~r/A restore of HIAB was not finished/, fn ->
+      MigrationRunner.start_link([])
+    end
+
+    refute table?(Repo, "schema_migrations")
+  end
+
+  test "a boot does not wait for the locks of a restore or a dump that was cut off" do
+    assert MigrationRunner.start_link([]) == :ignore
+
+    for name <- ["homelab-instance-restore", "homelab-instance-backup"] do
+      backend = hold_locks!(name)
+      assert backend in holders()
+
+      assert MigrationRunner.start_link([]) == :ignore
+      refute backend in holders()
+    end
+  end
+
+  defp holders do
+    %{rows: rows} =
+      Repo.query!("SELECT pid FROM pg_locks WHERE relation = 'schema_migrations'::regclass")
+
+    List.flatten(rows)
+  end
+
+  # A session of its own on the test's database, in a transaction that has locked what a
+  # restore drops and a dump reads. Returns the server's process.
+  defp hold_locks!(application_name) do
+    %{rows: [[database]]} = Repo.query!("SELECT current_database()")
+
+    config =
+      :homelab
+      |> Application.fetch_env!(Repo)
+      |> Keyword.take([:username, :password, :hostname, :port])
+      |> Keyword.merge(database: database, parameters: [application_name: application_name])
+
+    session = start_supervised!({Postgrex, config}, id: application_name)
+    test = self()
+
+    start_supervised!(
+      {Task,
+       fn ->
+         Postgrex.transaction(
+           session,
+           fn conn ->
+             Postgrex.query!(conn, "LOCK TABLE system_settings, schema_migrations", [])
+             %{rows: [[backend]]} = Postgrex.query!(conn, "SELECT pg_backend_pid()", [])
+             send(test, {:locked, backend})
+             Process.sleep(:infinity)
+           end,
+           timeout: :infinity
+         )
+       end},
+      id: {:holder, application_name}
+    )
+
+    assert_receive {:locked, backend}, 5_000
+    backend
+  end
+
   defp table?(repo, name) do
     %{rows: [[found]]} = repo.query!("SELECT to_regclass($1) IS NOT NULL", ["public." <> name])
     found

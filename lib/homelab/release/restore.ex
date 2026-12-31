@@ -11,9 +11,8 @@ defmodule Homelab.Release.Restore do
   """
 
   alias Homelab.Backups.{Failure, Instance, Keys, TargetConfig}
-  alias Homelab.Backups.Instance.Restore
+  alias Homelab.Backups.Instance.{Interrupted, Restore}
   alias Homelab.Bootstrap
-  alias Homelab.Repo
   alias HomelabWeb.DeploymentLive.Components
 
   @applications [:logger, :ssl, :ecto_sql, :postgrex, :req]
@@ -31,8 +30,7 @@ defmodule Homelab.Release.Restore do
   end
 
   # What HIAB has up by the time it answers, that a restore needs: its database, which it
-  # makes and starts when it runs its own, and one connection to it. One, because any other
-  # is somebody using the database.
+  # makes and starts when it runs its own, and one connection to it.
   defp start! do
     :ok = Application.ensure_loaded(:homelab)
     Logger.configure(level: :error)
@@ -45,7 +43,7 @@ defmodule Homelab.Release.Restore do
       exit({:shutdown, 1})
     end
 
-    {:ok, _} = Repo.start_link(pool_size: 1, log: false)
+    {:ok, _} = Interrupted.start_command_repo()
   end
 
   @doc "Asks what to restore and restores it, saying how it went. `run/0` without the start."

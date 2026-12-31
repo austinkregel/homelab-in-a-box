@@ -431,7 +431,8 @@ defmodule Homelab.Backups.Failure do
   defp classify(:backup_key_does_not_fit) do
     %{
       summary: "The key in the backup does not open the passwords in it.",
-      fix: "HIAB could not start on it, so the database was left empty. Restore another backup."
+      fix:
+        "HIAB could not start on it, so the database was emptied again. Restore another backup."
     }
   end
 
@@ -463,8 +464,31 @@ defmodule Homelab.Backups.Failure do
 
   defp classify({:database_not_restored, {:helper_failed, _status, output}}) do
     %{
-      summary: "Restoring the database failed, and it was left empty.",
+      summary:
+        "Restoring the database failed. It is empty now, and HIAB does not start on it " <>
+          "until a restore has worked.",
       fix: last_line(output)
+    }
+  end
+
+  defp classify({:database_not_emptied, {:helper_failed, _status, output}}) do
+    %{
+      summary: "The database could not be emptied for the restore, and nothing was changed.",
+      fix: last_line(output)
+    }
+  end
+
+  defp classify(:restore_running) do
+    %{
+      summary: "Another restore of HIAB into this database is running.",
+      fix: "Wait until it has ended. If it was only just cut off, that takes a minute."
+    }
+  end
+
+  defp classify({:sessions_left, _pids}) do
+    %{
+      summary: "An earlier restore was cut off, and the database server does not let go of it.",
+      fix: "Restart the database server, then run this again."
     }
   end
 

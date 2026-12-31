@@ -36,7 +36,13 @@ defmodule Homelab.Backups.Instance.PostgresTools do
   @doc "The image that has the client programs for a server of `major`."
   def image(major), do: "postgres:#{major}-alpine"
 
-  @doc "Creates the container, ready for `dump/1` or `load/2`. `purpose` is its label's value."
+  @doc "What the sessions of a container made for `purpose` call themselves at the server."
+  def application_name(purpose), do: "homelab-" <> purpose
+
+  @doc """
+  Creates the container, ready for `dump/1` or `load/2`. `purpose` and the database are in
+  its labels, for `remove_left/1`.
+  """
   @spec create(Database.connection(), pos_integer(), String.t()) ::
           {:ok, String.t()} | {:error, term()}
   def create(connection, major, purpose) do
@@ -78,8 +84,8 @@ defmodule Homelab.Backups.Instance.PostgresTools do
       "Entrypoint" => ["/bin/sh", "/hiab-step.sh"],
       "Cmd" => [],
       "Tty" => true,
-      "Env" => env(connection),
-      "Labels" => %{"homelab.helper" => purpose},
+      "Env" => ["PGAPPNAME=#{application_name(purpose)}" | env(connection)],
+      "Labels" => labels(connection, purpose),
       "HostConfig" => %{
         "NetworkMode" => network,
         "LogConfig" => %{"Type" => "json-file", "Config" => %{}}
@@ -89,6 +95,13 @@ defmodule Homelab.Backups.Instance.PostgresTools do
     with {:error, reason} <- HelperContainer.create_from(body),
          do: {:error, {:postgres_tools_unavailable, reason}}
   end
+
+  # Another HIAB can use the same daemon, with a database of its own.
+  defp labels(%{host: host, port: port, database: database}, purpose),
+    do: %{
+      "homelab.helper" => purpose,
+      "homelab.helper.database" => "#{host}:#{port}/#{database}"
+    }
 
   defp env(connection) do
     tls =
@@ -196,30 +209,34 @@ defmodule Homelab.Backups.Instance.PostgresTools do
   Dropping the extension drops the rows of every table that uses it, in any schema. So the
   same transaction first looks whether the database has anything else in it, and changes
   nothing when it has: `{:database_not_hiabs, others}`.
+
+  It also puts `Homelab.Backups.Instance.Database.restore_marker/0` in the database, which
+  `restore/3` takes out.
   """
   @spec clear(String.t(), [String.t()], String.t() | nil) :: :ok | {:error, term()}
   def clear(id, tables, timescaledb) do
     drop = [
       only(tables),
-      for(table <- tables, do: "DROP TABLE public.#{quoted(table)} CASCADE;\n")
+      for(table <- tables, do: "DROP TABLE public.#{quoted(table)} CASCADE;\n"),
+      if(timescaledb, do: "DROP EXTENSION IF EXISTS timescaledb CASCADE;\n", else: ""),
+      "CREATE TABLE #{marker()} (emptied_at timestamptz NOT NULL DEFAULT now());\n"
     ]
 
-    # A session that has had one version of the extension cannot create another.
-    steps =
-      if timescaledb,
-        do: [
-          drop ++ ["DROP EXTENSION IF EXISTS timescaledb CASCADE;\n"],
-          ["CREATE EXTENSION timescaledb VERSION '#{timescaledb}';\n"]
-        ],
-        else: [drop]
-
-    Enum.reduce_while(steps, :ok, fn step, :ok ->
-      case psql(id, [{"clear.sql", step}], ["clear.sql"]) do
-        {:ok, _output} -> {:cont, :ok}
-        error -> {:halt, others_found(error)}
-      end
-    end)
+    case psql(id, [{"clear.sql", drop}], ["clear.sql"]) do
+      {:ok, _output} -> create_extension(id, timescaledb)
+      {:error, reason} -> {:error, not_cleared(reason)}
+    end
   end
+
+  defp create_extension(_id, nil), do: :ok
+
+  # A session that has had one version of the extension cannot create another.
+  defp create_extension(id, version) do
+    create = "CREATE EXTENSION timescaledb VERSION '#{version}';\n"
+    with {:ok, _output} <- psql(id, [{"extension.sql", create}], ["extension.sql"]), do: :ok
+  end
+
+  defp marker, do: "public.#{Database.restore_marker()}"
 
   @others "others="
 
@@ -237,21 +254,22 @@ defmodule Homelab.Backups.Instance.PostgresTools do
     """
   end
 
-  defp others_found({:error, {:database_not_restored, {:helper_failed, _, output}}} = error) do
+  defp not_cleared({:database_not_restored, {:helper_failed, _status, output} = reason}) do
     case Regex.run(~r/#{@others}(\[.*\])/, output) do
-      [_, others] -> {:error, {:database_not_hiabs, Jason.decode!(others)}}
-      nil -> error
+      [_, others] -> {:database_not_hiabs, Jason.decode!(others)}
+      nil -> {:database_not_emptied, reason}
     end
   end
 
-  defp others_found(error), do: error
+  defp not_cleared(reason), do: reason
 
   defp quoted(name), do: ~s("#{String.replace(name, ~s("), ~s(""))}")
 
   @doc """
-  Runs the SQL `load/2` made and then `after_sql`, as one transaction: either both are in
-  the database afterwards, or neither. Returns what `after_sql` printed: nothing, unless it
-  says `\\o` first, because what the dump's own statements return is discarded.
+  Runs the SQL `load/2` made and then `after_sql`, as one transaction, in a database
+  `clear/3` emptied: either both are in the database afterwards, or neither. Returns what
+  `after_sql` printed: nothing, unless it says `\\o` first, because what the dump's own
+  statements return is discarded.
   """
   @spec restore(String.t(), String.t() | nil, String.t()) :: {:ok, String.t()} | {:error, term()}
   def restore(id, timescaledb, after_sql) do
@@ -259,7 +277,7 @@ defmodule Homelab.Backups.Instance.PostgresTools do
     finish = if timescaledb, do: "SELECT timescaledb_post_restore();\n", else: ""
 
     # The dump's SQL empties the search path, and these name nothing by its schema.
-    after_sql = "RESET search_path;\n" <> finish <> after_sql
+    after_sql = "RESET search_path;\n#{finish}#{after_sql}DROP TABLE #{marker()};\n"
     files = [{"before.sql", before}, {"after.sql", after_sql}]
     psql(id, files, ["before.sql", @restore, "after.sql"])
   end
@@ -284,14 +302,21 @@ defmodule Homelab.Backups.Instance.PostgresTools do
     end
   end
 
-  @doc "Removes the containers `create/3` made for `purpose` that are still there."
+  @doc """
+  Removes the containers `create/3` made for `purpose` and this database that are still
+  there, running or not.
+  """
   @spec remove_left(String.t()) :: :ok | {:error, term()}
   def remove_left(purpose) do
-    filters = Jason.encode!(%{"label" => ["homelab.helper=#{purpose}"]})
+    labels = for {name, value} <- labels(Database.connection(), purpose), do: "#{name}=#{value}"
+    filters = Jason.encode!(%{"label" => labels})
 
-    with {:ok, left} <-
-           Client.get("/containers/json?all=true&filters=#{URI.encode_www_form(filters)}") do
-      left |> Enum.map(&HelperContainer.remove(&1["Id"])) |> Enum.find(:ok, &(&1 != :ok))
+    case Client.get("/containers/json?all=true&filters=#{URI.encode_www_form(filters)}") do
+      {:ok, left} ->
+        left |> Enum.map(&HelperContainer.remove(&1["Id"])) |> Enum.find(:ok, &(&1 != :ok))
+
+      {:error, reason} ->
+        {:error, {:postgres_tools_unavailable, reason}}
     end
   end
 

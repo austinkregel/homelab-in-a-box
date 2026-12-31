@@ -357,7 +357,7 @@ defmodule Homelab.Backups.InstanceRestoreDaemonTest do
     assert restore(backup.manifest, LocalDisk, ctx.config, key) ==
              {:error, :backup_key_does_not_fit}
 
-    assert Database.tables() == []
+    assert Database.tables() == [Database.restore_marker()]
     assert helpers!() == []
   end
 
@@ -460,7 +460,7 @@ defmodule Homelab.Backups.InstanceRestoreDaemonTest do
              restore(broken.manifest, LocalDisk, ctx.config, key)
 
     assert output =~ "division by zero"
-    assert Database.tables() == []
+    assert Database.tables() == [Database.restore_marker()]
     assert helpers!() == []
 
     assert {:ok, %{spaces: 1}} =

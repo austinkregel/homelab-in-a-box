@@ -83,6 +83,8 @@ defmodule Homelab.DumpDaemon do
     {:ok, String.replace("#{marker}\n#{output}", "\n", "\r\n")}
   end
 
+  # No helper is left from before.
+  def get("/containers/json?" <> _, _opts), do: {:ok, []}
   def get(path, opts), do: PlainEngineClient.get(path, opts)
 
   @impl true
