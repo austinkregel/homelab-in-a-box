@@ -3044,7 +3044,7 @@ defmodule HomelabWeb.CatalogLiveTest do
   end
 
   describe "exposure pill variants" do
-    setup %{conn: conn} do
+    test "a new app is private, and the access select opens on it", %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/catalog")
       render_click(view, "switch_tab", %{"tab" => "custom"})
 
@@ -3056,17 +3056,17 @@ defmodule HomelabWeb.CatalogLiveTest do
       })
       |> render_submit()
 
-      {:ok, view: view}
+      assert has_element?(view, "#deploy-exposure", "Private")
+      assert has_element?(view, "#deploy-exposure .hero-lock-closed-mini")
+      assert has_element?(view, "#deploy-access option[value=private][selected]")
     end
 
-    test "renders SSO pill for default sso_protected mode", %{view: view} do
-      html = render(view)
-      assert html =~ "SSO"
-      assert html =~ "hero-shield-check-mini"
-    end
+    test "an SSO app has the SSO pill with the success class", %{conn: conn} do
+      template = insert(:app_template, exposure_mode: :sso_protected)
+      {:ok, view, _html} = live(conn, ~p"/catalog?template=#{template.id}")
 
-    test "renders exposure pill with success class for sso mode", %{view: view} do
       assert has_element?(view, "#deploy-exposure.hl-success", "SSO")
+      assert has_element?(view, "#deploy-exposure .hero-shield-check-mini")
     end
   end
 
