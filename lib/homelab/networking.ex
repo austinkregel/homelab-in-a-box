@@ -7,7 +7,7 @@ defmodule Homelab.Networking do
   require Logger
   alias Homelab.Repo
   alias Homelab.Deployments.Deployment
-  alias Homelab.Networking.{Domain, DnsRecord, DnsZone, ProviderError}
+  alias Homelab.Networking.{Domain, DnsRecord, DnsZone, OwnedRecords, ProviderError}
   alias Homelab.Services.ActivityLog
 
   # --- Domains ---
@@ -392,6 +392,53 @@ defmodule Homelab.Networking do
         {:error, reason}
     end
   end
+
+  @typedoc """
+  A record for `ensure_internal_records/3`. `:name` is relative to the domain, `"@"` for the
+  domain itself. MX needs a `:priority`, and SRV a `:priority`, `:weight` and `:port`.
+  """
+  @type internal_record_spec :: %{
+          required(:type) => String.t(),
+          required(:name) => String.t(),
+          required(:value) => String.t(),
+          optional(:priority) => non_neg_integer(),
+          optional(:weight) => non_neg_integer(),
+          optional(:port) => non_neg_integer(),
+          optional(:ttl) => pos_integer()
+        }
+
+  @doc """
+  Makes `owner`'s internal records for `domain` the ones in `specs`: creates what is missing,
+  publishes again what is there, and deletes what is no longer listed, at the provider first.
+
+  `owner` names what the records belong to, such as `"mail_domain:7"`, in at most 120
+  characters. Each record goes into the longest zone that `domain` is in.
+
+  Nothing is written when there is no internal DNS provider, when it can't hold one of the
+  types, when no zone fits, or when a spec is invalid. Otherwise every record is attempted,
+  and one that fails keeps its row, so calling this again retries it and
+  `remove_internal_records/1` cleans it up. See `Homelab.Networking.OwnedRecords`.
+  """
+  @spec ensure_internal_records(String.t(), String.t(), [internal_record_spec()]) ::
+          {:ok, [DnsRecord.t()]}
+          | {:error,
+             {:internal_dns_records_failed, [{internal_record_spec() | DnsRecord.t(), term()}]}
+             | :no_internal_dns_provider
+             | {:unsupported_record_types, String.t(), [String.t()]}
+             | {:no_dns_zone_for, String.t()}
+             | {:internal_records_busy, String.t()}}
+  defdelegate ensure_internal_records(owner, domain, specs), to: OwnedRecords, as: :ensure
+
+  @doc """
+  Deletes every internal record of `owner`, at the provider first. A record the provider
+  refuses to delete keeps its row.
+  """
+  @spec remove_internal_records(String.t()) ::
+          :ok
+          | {:error,
+             {:dns_deletion_failed, [{String.t(), String.t()}]}
+             | {:internal_records_busy, String.t()}}
+  defdelegate remove_internal_records(owner), to: OwnedRecords, as: :remove
 
   @doc """
   Removes a deployment's managed DNS records, at the providers first.
