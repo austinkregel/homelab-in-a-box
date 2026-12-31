@@ -637,6 +637,41 @@ defmodule Homelab.DeploymentsTest do
       assert {:ok, _} = Deployments.delete_deployment(deployment)
       assert {:error, :not_found} = Deployments.get_deployment(deployment.id)
     end
+
+    test "deletes its DNS records first, and is refused when the provider refuses" do
+      {deployment, record} = deployment_with_record()
+
+      expect(Homelab.Mocks.DnsProvider, :delete_record, fn _zone, "rec_app" ->
+        {:error, {:api_error, 403, "read only"}}
+      end)
+
+      assert Deployments.delete_deployment(deployment) ==
+               {:error,
+                {:dns_deletion_failed, [{"app.example.com", "Mock DNS answered 403: read only"}]}}
+
+      assert {:ok, _} = Deployments.get_deployment(deployment.id)
+
+      expect(Homelab.Mocks.DnsProvider, :delete_record, fn _zone, "rec_app" -> :ok end)
+      assert {:ok, _} = Deployments.delete_deployment(deployment)
+      assert {:error, :not_found} = Homelab.Networking.get_dns_record(record.id)
+    end
+  end
+
+  # A running app with one record at the internal provider.
+  defp deployment_with_record do
+    deployment =
+      insert(:deployment, status: :running, external_id: "ext_123", domain: "app.example.com")
+
+    record =
+      insert(:dns_record,
+        dns_zone: insert(:dns_zone, name: "example.com"),
+        deployment: deployment,
+        name: "app",
+        scope: :internal,
+        provider_record_id: "rec_app"
+      )
+
+    {deployment, record}
   end
 
   describe "stop_deployment/1" do
@@ -774,6 +809,44 @@ defmodule Homelab.DeploymentsTest do
 
       assert {:ok, _} = Deployments.destroy_deployment(deployment)
       assert {:error, :not_found} = Deployments.get_deployment(deployment.id)
+    end
+
+    test "deletes the DNS records while the app is still running" do
+      {deployment, record} = deployment_with_record()
+      test = self()
+
+      expect(Homelab.Mocks.DnsProvider, :delete_record, fn zone, "rec_app" ->
+        send(test, {:record_deleted, zone.name})
+        :ok
+      end)
+
+      expect(Homelab.Mocks.Orchestrator, :undeploy, fn "ext_123" ->
+        assert_received {:record_deleted, "example.com"}
+        :ok
+      end)
+
+      assert {:ok, _} = Deployments.destroy_deployment(deployment)
+      assert {:error, :not_found} = Homelab.Networking.get_dns_record(record.id)
+    end
+
+    test "stops nothing and keeps everything when the DNS provider refuses" do
+      # No undeploy expectation => the container may not be touched.
+      {deployment, record} = deployment_with_record()
+
+      expect(Homelab.Mocks.DnsProvider, :delete_record, fn _zone, "rec_app" ->
+        {:error, {:connection_error, %Req.TransportError{reason: :timeout}}}
+      end)
+
+      assert {:error, {:dns_deletion_failed, [{"app.example.com", reason}]}} =
+               Deployments.destroy_deployment(deployment)
+
+      assert reason == "Mock DNS could not be reached: timeout"
+
+      assert {:ok, %{status: :running, external_id: "ext_123", error_message: nil}} =
+               Deployments.get_deployment(deployment.id)
+
+      assert {:ok, %{provider_record_id: "rec_app"}} =
+               Homelab.Networking.get_dns_record(record.id)
     end
 
     test "keeps the row and marks it failed when undeploy fails" do

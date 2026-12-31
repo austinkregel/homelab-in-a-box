@@ -176,5 +176,28 @@ defmodule HomelabWeb.Api.V1.DeploymentControllerTest do
 
       assert Homelab.Repo.get(Homelab.Deployments.Deployment, deployment.id) != nil
     end
+
+    test "returns 502 with the DNS provider's reason and keeps the app", context do
+      %{conn: conn, tenant: tenant} = context
+      deployment = insert(:deployment, tenant: tenant, status: :running, external_id: "running")
+
+      insert(:dns_record,
+        dns_zone: insert(:dns_zone, name: "example.com"),
+        deployment: deployment,
+        name: "app",
+        scope: :internal,
+        provider_record_id: "rec_app"
+      )
+
+      expect(Homelab.Mocks.DnsProvider, :delete_record, fn _zone, "rec_app" ->
+        {:error, {:api_error, 403, "read only"}}
+      end)
+
+      conn = delete(conn, ~p"/api/v1/spaces/#{tenant.id}/deployments/#{deployment.id}")
+
+      assert %{"errors" => %{"detail" => message}} = json_response(conn, 502)
+      assert message =~ "app.example.com: Mock DNS answered 403: read only"
+      assert Homelab.Repo.get(Homelab.Deployments.Deployment, deployment.id).status == :running
+    end
   end
 end
