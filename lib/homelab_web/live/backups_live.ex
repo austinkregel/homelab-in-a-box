@@ -25,6 +25,9 @@ defmodule HomelabWeb.BackupsLive do
       # including one created after the page opened. Deployments created or deleted
       # since, and a destination changed in Settings, are announced on the same topic.
       Phoenix.PubSub.subscribe(Homelab.PubSub, Backups.topic())
+
+      # HIAB's own backups are in the repository beside the apps'.
+      Phoenix.PubSub.subscribe(Homelab.PubSub, Backups.Instance.topic())
     end
 
     socket =
@@ -67,7 +70,8 @@ defmodule HomelabWeb.BackupsLive do
     {:noreply, assign(socket, :coverage, Backups.coverage())}
   end
 
-  def handle_info(:destination_changed, socket) do
+  def handle_info(changed, socket)
+      when changed in [:destination_changed, :instance_backup_changed] do
     {:noreply, reload_snapshots(socket)}
   end
 
@@ -378,7 +382,8 @@ defmodule HomelabWeb.BackupsLive do
           </:col>
           <:col :let={snapshot} label="Status">
             <.pill :if={snapshot.state == :orphaned} tone="warning">No deployment</.pill>
-            <.pill :if={snapshot.state != :orphaned} tone="neutral">Tracked</.pill>
+            <.pill :if={snapshot.state == :tracked} tone="neutral">Tracked</.pill>
+            <.pill :if={snapshot.state == :instance} tone="neutral">HIAB</.pill>
           </:col>
         </.table_well>
 

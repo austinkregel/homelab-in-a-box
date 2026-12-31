@@ -662,10 +662,11 @@ defmodule Homelab.Backups do
     do:
       "A run of the backup of #{label} stopped before it started, and its backup job no longer exists"
 
-  defp exit_message({exception, stacktrace}) when is_exception(exception) and is_list(stacktrace),
+  @doc "How a run exited, in a line."
+  def exit_message({exception, stacktrace}) when is_exception(exception) and is_list(stacktrace),
     do: Exception.message(exception)
 
-  defp exit_message(reason), do: inspect(reason)
+  def exit_message(reason), do: inspect(reason)
 
   defp naive_now, do: NaiveDateTime.utc_now() |> NaiveDateTime.truncate(:second)
 

@@ -389,6 +389,30 @@ defmodule Homelab.Backups.Instance do
   @doc "`Backups.fail_interrupted_runs/0` for backups of HIAB."
   def fail_interrupted_runs, do: fail_running(Backup, :interrupted_by_restart)
 
+  @doc """
+  Says on the activity feed that a run crashed without failing its backup: `:before_start`,
+  so it is still waiting, or `:after_outcome`, so what follows a recorded outcome (the
+  entry, the notifications, deleting surplus backups) may not have been done.
+  """
+  @spec report_run_crash(Backup.t(), :before_start | :after_outcome, term()) :: :ok
+  def report_run_crash(%Backup{id: id}, stage, reason) do
+    message =
+      case stage do
+        :before_start -> "A run of the backup of HIAB stopped before it started"
+        :after_outcome -> "The backup of HIAB ended, but what follows it failed"
+      end
+
+    {:ok, _pid} =
+      Task.Supervisor.start_child(Homelab.Backups.RunSupervisor, fn ->
+        ActivityLog.error("backups", "#{message}: #{Backups.exit_message(reason)}", %{
+          instance_backup_id: id,
+          reason: inspect(reason)
+        })
+      end)
+
+    :ok
+  end
+
   # Called by the scheduler, which a raise here would take down with every run in flight,
   # so what can fail is done in a task.
   defp fail_running(query, reason) do

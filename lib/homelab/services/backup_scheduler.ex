@@ -16,7 +16,7 @@ defmodule Homelab.Services.BackupScheduler do
   stayed disabled with it.
 
   Restores (`Homelab.Backups.request_restore/1`) are run and watched the same way, ahead
-  of backups.
+  of backups. So are backups of HIAB itself (`Homelab.Backups.Instance`), between the two.
 
   A run stops the app it is for. When the run dies, or cannot start the app again, the
   scheduler gives the app back (`Homelab.Backups.recover_holds/1`), and keeps trying until
@@ -27,6 +27,7 @@ defmodule Homelab.Services.BackupScheduler do
   require Logger
 
   alias Homelab.Backups
+  alias Homelab.Backups.Instance
 
   @default_interval :timer.minutes(5)
 
@@ -67,6 +68,7 @@ defmodule Homelab.Services.BackupScheduler do
     # With several nodes sharing the database, this would fail runs still going on the
     # others; the row would need to say which node owns a run.
     _failed = Backups.fail_interrupted_runs()
+    _failed = Instance.fail_interrupted_runs()
 
     if enabled do
       jitter = :rand.uniform(:timer.seconds(8))
@@ -110,10 +112,12 @@ defmodule Homelab.Services.BackupScheduler do
     now = DateTime.utc_now()
     # Queues the scheduled runs whose slot has come, so this same check dispatches them.
     _taken = Backups.take_due_schedules(now)
+    _taken = Instance.take_due_slot(now)
     state = recover(state)
 
     due =
       Enum.map(Backups.list_pending_restores(), &{:restore, &1}) ++
+        Enum.map(Instance.list_pending(), &{:instance, &1}) ++
         Enum.map(Backups.list_due_backups(now), &{:backup, &1})
 
     watched = MapSet.new(state.runs, fn {_ref, run} -> {run.kind, run.job.id} end)
@@ -203,6 +207,19 @@ defmodule Homelab.Services.BackupScheduler do
     Logger.error("Restore #{restore.id} stopped before it started: #{inspect(reason)}")
   end
 
+  defp report_dead(%{kind: :instance, started?: true, job: backup}, reason) do
+    case Instance.fail_abandoned_run(backup.id, reason) do
+      {:ok, _backup} ->
+        Logger.error("The backup of HIAB stopped before it finished: #{inspect(reason)}")
+
+      {:error, :not_running} ->
+        :ok = Instance.report_run_crash(backup, :after_outcome, reason)
+    end
+  end
+
+  defp report_dead(%{kind: :instance, job: backup}, reason),
+    do: :ok = Instance.report_run_crash(backup, :before_start, reason)
+
   defp report_dead(%{started?: true, job: job}, reason) do
     case Backups.fail_abandoned_run(job.id, reason) do
       {:ok, _job} ->
@@ -220,7 +237,8 @@ defmodule Homelab.Services.BackupScheduler do
   # taken after this reads them belongs to a run that is alive. Giving an app back waits
   # on Docker, so that part is a task.
   defp recover(%{recovery: nil} = state) do
-    running = for {_ref, run} <- state.runs, do: deployment_id(run)
+    # A backup of HIAB itself holds no app.
+    running = for {_ref, run} <- state.runs, run.kind != :instance, do: deployment_id(run)
 
     case Backups.orphaned_holds(running) do
       [] ->
@@ -246,6 +264,15 @@ defmodule Homelab.Services.BackupScheduler do
       with {:ok, running_job} <- Backups.start_backup(job) do
         send(scheduler, {:run_started, self()})
         Backups.run_backup(running_job)
+      end
+    end)
+  end
+
+  defp dispatch(:instance, backup, scheduler) do
+    Task.Supervisor.async_nolink(Homelab.Backups.RunSupervisor, fn ->
+      with {:ok, running} <- Instance.start_run(backup) do
+        send(scheduler, {:run_started, self()})
+        Instance.run(running)
       end
     end)
   end
