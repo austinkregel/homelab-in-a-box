@@ -129,7 +129,9 @@ defmodule Homelab.Networking.TlsProbe do
     end
   end
 
-  defp describe(der, domain) do
+  @doc "What a DER certificate says, and whether it covers `domain`."
+  @spec describe(binary(), String.t()) :: result()
+  def describe(der, domain) do
     # Destructured rather than read by position. `OTPTBSCertificate` carries two optional
     # fields — `issuerUniqueID` and `subjectUniqueID` — between the public key and the
     # extensions, and both are `:asn1_NOVALUE` on essentially every certificate in

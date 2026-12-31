@@ -949,7 +949,7 @@ defmodule Homelab.Deployments.SpecBuilder do
   # exactly the way an HTTP one does, and a database hostname sitting one label under a
   # configured wildcard must reuse that certificate rather than open its own ACME order.
   defp wildcard_cert_labels(kind, router, domain) do
-    case Enum.find(Homelab.Config.wildcard_domains(), &covered_by_wildcard?(domain, &1)) do
+    case Homelab.Config.wildcard_domain_of(domain) do
       nil ->
         %{}
 
@@ -960,31 +960,6 @@ defmodule Homelab.Deployments.SpecBuilder do
         }
     end
   end
-
-  @spec covered_by_wildcard?(term(), term()) :: boolean()
-  defp covered_by_wildcard?(parent, parent)
-       when is_binary(parent) and parent != "" do
-    # The APEX is not one-label-under itself, but it IS the `main` name on the plane's
-    # wildcard cert (`self_ingress_yaml/2` asks for `main: <base_domain>` + `*.<base>`).
-    # An apex router (Synapse's `example.com/.well-known/matrix/*`) must reuse that cert,
-    # not order a fresh single-name one. Because `wildcard_domains/0` is sorted
-    # longest-first, this exact match is found before any shorter suffix, so the invariant
-    # that at most one parent matches a host still holds.
-    true
-  end
-
-  defp covered_by_wildcard?(domain, parent)
-       when is_binary(domain) and is_binary(parent) and parent != "" do
-    # Splitting on the FIRST dot is what enforces the single-label rule structurally:
-    # the head is a label that cannot itself contain a dot, so `a.b.lab.example.com`
-    # yields `"a"` + `"b.lab.example.com"` and simply fails to match the parent.
-    case String.split(domain, ".", parts: 2) do
-      [label, ^parent] -> label != ""
-      _ -> false
-    end
-  end
-
-  defp covered_by_wildcard?(_domain, _parent), do: false
 
   @doc """
   Every Traefik router/service name this deployment's labels define, with the host and

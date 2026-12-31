@@ -993,20 +993,31 @@ defmodule Homelab.Infrastructure do
   """
   @spec registered_acme_email() :: {:ok, String.t() | nil} | {:error, term()}
   def registered_acme_email do
-    path = "/containers/homelab-traefik/archive?path=#{URI.encode_www_form(@acme_storage)}"
-
-    case Client.get(path) do
-      {:ok, tar} when is_binary(tar) -> account_email(tar)
-      {:ok, other} -> {:error, {:acme_account_unparseable, {:not_a_tar, other}}}
-      {:error, {:not_found, _body}} -> {:ok, nil}
-      {:error, reason} -> {:error, {:acme_account_unreadable, reason}}
+    with {:ok, store} <- acme_store() do
+      store |> Map.get("letsencrypt") |> stored_email() |> checked_email(store)
     end
   end
 
-  defp account_email(tar) do
-    with {:ok, json} <- untar_one(tar),
-         {:ok, store} <- decode_store(json) do
-      store |> Map.get("letsencrypt") |> stored_email() |> checked_email(store)
+  @doc """
+  What Traefik keeps in `#{@acme_storage}`: a map keyed by resolver name, empty when there is
+  no Traefik container or no file. It holds private keys, and so may an error's reason.
+  """
+  @spec acme_store() :: {:ok, map()} | {:error, term()}
+  def acme_store do
+    path = "/containers/homelab-traefik/archive?path=#{URI.encode_www_form(@acme_storage)}"
+
+    case Client.get(path) do
+      {:ok, tar} when is_binary(tar) ->
+        with {:ok, json} <- untar_one(tar), do: decode_store(json)
+
+      {:ok, other} ->
+        {:error, {:acme_account_unparseable, {:not_a_tar, other}}}
+
+      {:error, {:not_found, _body}} ->
+        {:ok, %{}}
+
+      {:error, reason} ->
+        {:error, {:acme_account_unreadable, reason}}
     end
   end
 
