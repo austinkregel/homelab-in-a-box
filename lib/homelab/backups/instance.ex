@@ -398,7 +398,8 @@ defmodule Homelab.Backups.Instance do
     options = [
       master_key: Keys.bundle_key(recovery_key),
       frame_size: @frame_size,
-      compression: :gzip
+      compression: :gzip,
+      read_at_once: true
     ]
 
     # The manifest is what makes it a backup, so it is written last and removed first.
@@ -430,7 +431,7 @@ defmodule Homelab.Backups.Instance do
     do: Application.fetch_env!(:homelab, HomelabWeb.Endpoint)[:secret_key_base]
 
   defp store_manifest(target, config, key, manifest) do
-    case target.open(config, manifest_key(key), []) do
+    case target.open(config, manifest_key(key), read_at_once: true) do
       {:ok, handle} ->
         with {:ok, handle} <- target.write(handle, Jason.encode!(manifest)),
              {:ok, _stored} <- target.close(handle) do

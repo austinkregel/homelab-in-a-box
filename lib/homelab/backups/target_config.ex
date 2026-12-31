@@ -118,16 +118,31 @@ defmodule Homelab.Backups.TargetConfig do
     required = [:endpoint, :bucket, :access_key_id, :secret_access_key]
     values = Map.new(required, fn key -> {key, present(get.(keys[key]))} end)
 
-    case Enum.filter(required, &is_nil(values[&1])) do
-      [] ->
+    missing = Enum.filter(required, &is_nil(values[&1]))
+
+    cond do
+      missing != [] ->
+        {:error, {:missing_settings, Enum.map(missing, &keys[&1])}}
+
+      not web_address?(values.endpoint) ->
+        {:error, {:endpoint_not_an_address, values.endpoint}}
+
+      true ->
         {:ok, S3,
          values
          |> Map.put(:region, get.(keys.region) || "us-east-1")
          |> Map.put(:prefix, get.(keys.prefix) || "")
          |> Map.put(:storage_class, present(get.(keys.storage_class)))}
+    end
+  end
 
-      missing ->
-        {:error, {:missing_settings, Enum.map(missing, &keys[&1])}}
+  defp web_address?(endpoint) do
+    case URI.new(endpoint) do
+      {:ok, %URI{scheme: scheme, host: host}} ->
+        scheme in ["https", "http"] and host not in [nil, ""]
+
+      {:error, _part} ->
+        false
     end
   end
 

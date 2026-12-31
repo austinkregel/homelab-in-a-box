@@ -124,6 +124,16 @@ defmodule Homelab.Backups.InstanceTest do
       assert {:ok, [%{"key" => ^key} = manifest]} = Instance.stored(Backups.Targets.S3, s3)
       assert :ok = Archive.verify(manifest, Backups.Targets.S3, s3, master_key: Keys.bundle_key())
     end
+
+    # Nobody can wait hours for these on the day the machine is lost.
+    test "is never put in storage that has to be thawed first" do
+      s3 = FakeS3.start!()
+      FakeS3.configure!(Map.put(s3, :storage_class, "DEEP_ARCHIVE"))
+
+      %{status: :completed, archive_key: key} = run!()
+
+      assert FakeS3.classes(s3) == %{"hiab/#{key}" => nil, "hiab/#{key}.manifest" => nil}
+    end
   end
 
   describe "the container the dump runs in" do

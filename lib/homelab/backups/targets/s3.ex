@@ -33,8 +33,10 @@ defmodule Homelab.Backups.Targets.S3 do
   def display_name, do: "S3-compatible storage"
 
   @impl true
-  def open(config, key, _opts \\ []) do
-    headers = [{"x-amz-checksum-algorithm", "SHA256"}]
+  def open(config, key, opts \\ []) do
+    # The storage class rides on the object's creation, which for a multipart upload is
+    # this call, not the parts and not the completion.
+    headers = [{"x-amz-checksum-algorithm", "SHA256"} | storage_class(config, opts)]
 
     case request(config, :post, object_url(config, key, "uploads="), "", headers) do
       {:ok, %{status: status, body: body}} when status in 200..299 ->
@@ -49,6 +51,16 @@ defmodule Homelab.Backups.Targets.S3 do
       {:error, reason} ->
         {:error, {:unreachable, reason}}
     end
+  end
+
+  # An object in GLACIER or DEEP_ARCHIVE has to be thawed for hours before it can be read.
+  # One that is needed at once goes in the bucket's own class, whatever was chosen.
+  defp storage_class(config, opts) do
+    class = get(config, :storage_class, nil)
+
+    if class in [nil, ""] or Keyword.get(opts, :read_at_once, false),
+      do: [],
+      else: [{"x-amz-storage-class", class}]
   end
 
   @impl true
@@ -281,8 +293,6 @@ defmodule Homelab.Backups.Targets.S3 do
   end
 
   defp request(config, method, url, body, headers \\ []) do
-    headers = headers ++ storage_class_header(config, method)
-
     options =
       [
         method: method,
@@ -304,18 +314,6 @@ defmodule Homelab.Backups.Targets.S3 do
 
     Req.request(Req.new(options))
   end
-
-  # The storage class rides on the object's creation, which for a multipart upload is
-  # the initiate call, not the parts and not the completion.
-  defp storage_class_header(config, :post) do
-    case get(config, :storage_class, nil) do
-      nil -> []
-      "" -> []
-      class -> [{"x-amz-storage-class", class}]
-    end
-  end
-
-  defp storage_class_header(_config, _method), do: []
 
   # -- urls --
 

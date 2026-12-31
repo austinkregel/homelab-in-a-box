@@ -81,4 +81,22 @@ defmodule HomelabWeb.BackupsLiveDestinationChangeTest do
     assert has_element?(backups, "#repository-error", "Could not read the repository")
     refute has_element?(backups, "#repository-table")
   end
+
+  test "an S3 endpoint without https:// is refused in words", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/settings?section=backups")
+    view |> element("#backup-kind-s3") |> render_click()
+
+    view
+    |> form("#settings-form", %{
+      "target" => %{
+        "s3_endpoint" => "s3.example.com",
+        "s3_bucket" => "backups",
+        "s3_access_key_id" => "AKIAEXAMPLE",
+        "s3_secret_access_key" => "secret"
+      }
+    })
+    |> render_submit()
+
+    assert has_element?(view, "#flash-error", "s3.example.com does not start with https://")
+  end
 end

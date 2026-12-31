@@ -97,8 +97,8 @@ defmodule Homelab.Backups.Archive do
   key, so rotating the master key rewrites a few hundred bytes per artifact rather
   than re-encrypting the data.
 
-  Options: `:master_key`, which is required, `:frame_size` and `:compression` (`:gzip` |
-  `:none`).
+  Options: `:master_key`, which is required, `:frame_size`, `:compression` (`:gzip` |
+  `:none`), and those of `c:Homelab.Backups.Target.open/3`.
   """
   @spec create(source(), module(), Target.config(), String.t(), keyword()) ::
           {:ok, manifest()} | {:error, term()}

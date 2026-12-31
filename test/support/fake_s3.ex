@@ -54,8 +54,10 @@ defmodule Homelab.FakeS3 do
 
     {:ok, _} = Settings.set(keys.kind, "s3", category: "backups")
 
-    for field <- ~w(endpoint bucket region prefix access_key_id secret_access_key)a,
-        do: {:ok, _} = Settings.set(keys.s3[field], config[field], category: "backups")
+    fields = ~w(endpoint bucket region prefix access_key_id secret_access_key storage_class)a
+
+    for field <- fields,
+        do: {:ok, _} = Settings.set(keys.s3[field], config[field] || "", category: "backups")
 
     :ok
   end

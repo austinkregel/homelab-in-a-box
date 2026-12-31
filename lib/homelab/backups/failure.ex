@@ -81,6 +81,13 @@ defmodule Homelab.Backups.Failure do
     }
   end
 
+  defp classify({:endpoint_not_an_address, endpoint}) do
+    %{
+      summary: "The S3 endpoint #{endpoint} does not start with https:// or http://.",
+      fix: nil
+    }
+  end
+
   defp classify({:backup_root_not_mounted, root}) do
     %{
       summary:

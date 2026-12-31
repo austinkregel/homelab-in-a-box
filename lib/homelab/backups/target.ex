@@ -16,7 +16,11 @@ defmodule Homelab.Backups.Target do
   @type config :: map()
   @type handle :: term()
 
-  @doc "Begins writing the object at `key`, returning a handle to feed frames to."
+  @doc """
+  Begins writing the object at `key`, returning a handle to feed frames to.
+  `read_at_once: true` is for an object that nobody can wait hours for, which is what the
+  cheapest storage of some targets takes to read.
+  """
   @callback open(config(), key :: String.t(), opts :: keyword()) ::
               {:ok, handle()} | {:error, term()}
 

@@ -128,7 +128,7 @@ defmodule HomelabWeb.SettingsLive.BackupsSection do
             <.setting_row
               id="backup-s3-storage-class-row"
               label="Storage class"
-              help="GLACIER_IR or DEEP_ARCHIVE cost less to keep and take hours to read back."
+              help="For the backups of apps. One in GLACIER or DEEP_ARCHIVE costs less to keep, and has to be thawed at the provider before it can be restored. HIAB's own backup never goes in these."
             >
               <.target_input
                 field={@backup_target_form[:s3_storage_class]}

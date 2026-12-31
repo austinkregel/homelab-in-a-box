@@ -2026,9 +2026,10 @@ defmodule HomelabWeb.SettingsLive do
     "#{root} is not an absolute host path."
   end
 
-  defp target_error_message({:backup_root_not_mounted, _root} = reason) do
-    %{summary: summary, fix: fix} = Failure.describe(reason)
-    "#{summary} #{fix}"
+  defp target_error_message({reason, _where} = error)
+       when reason in [:backup_root_not_mounted, :endpoint_not_an_address] do
+    %{summary: summary, fix: fix} = Failure.describe(error)
+    String.trim("#{summary} #{fix}")
   end
 
   defp target_error_message(:no_target_configured), do: "No destination is configured."
