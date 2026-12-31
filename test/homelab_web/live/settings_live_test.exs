@@ -1314,7 +1314,7 @@ defmodule HomelabWeb.SettingsLiveTest do
       assert Homelab.Repo.get!(Deployment, deployment.id).status == :pending
     end
 
-    # PRODUCTION.md: a fix stops the bleeding and never rewrites existing rows.
+    # docs/operations.md: a fix stops the damage and never rewrites existing rows.
     test "stranded pending imports are listed read-only and never deleted", %{conn: conn} do
       space = insert(:tenant, name: "Wrong Space")
       deployment = previous_attempt(space)

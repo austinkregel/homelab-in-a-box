@@ -148,7 +148,7 @@ jobs:
         run: mix deps.get
 
       # Started here rather than as a service so that `docker swarm init` runs once the
-      # daemon answers, with the same commands the readme gives for running these tests
+      # daemon answers, with the same commands docs/development.md gives for running these tests
       # locally. The API is unauthenticated, so it is published on 127.0.0.1 only.
       - name: Start a throwaway Docker daemon and make it a Swarm manager
         run: |

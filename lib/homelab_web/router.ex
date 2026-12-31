@@ -136,7 +136,7 @@ defmodule HomelabWeb.Router do
   end
 
   # Health is deliberately public: a container HEALTHCHECK and the post-deploy smoke test
-  # in PRODUCTION.md both call it before anyone could be logged in, and it reveals only
+  # in docs/install.md both call it before anyone could be logged in, and it reveals only
   # up/down per service plus the app version.
   scope "/api/v1", HomelabWeb.Api.V1 do
     pipe_through :api
