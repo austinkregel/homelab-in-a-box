@@ -13,8 +13,10 @@ defmodule Homelab.Infrastructure.SystemContainerReplaceTest do
 
   use Homelab.DataCase, async: false
 
+  import Homelab.Factory
   import Mox
 
+  alias Homelab.Deployments.RouteNetwork
   alias Homelab.Infrastructure
   alias Homelab.Infrastructure.Registry
 
@@ -274,6 +276,78 @@ defmodule Homelab.Infrastructure.SystemContainerReplaceTest do
     end
   end
 
+  # A pull can take minutes, and a page may be what asks.
+  test "a pull for Traefik keeps nobody else waiting", %{daemon: daemon} do
+    old = add_traefik(daemon)
+    test_pid = self()
+
+    hold_first_pull(daemon, fn ->
+      send(test_pid, {:pulling, self()})
+      receive(do: (:go_on -> :ok))
+    end)
+
+    first = asks(fn -> Infrastructure.ensure_traefik() end)
+    assert_receive {:pulling, puller}
+
+    assert Task.await(asks(fn -> Infrastructure.ensure_traefik() end), 1_000) == {:ok, :started}
+    assert [%{id: new, state: "running"}] = containers(daemon)
+    assert new != old
+
+    send(puller, :go_on)
+    assert Task.await(first) == {:ok, :already_running}
+    assert [%{id: ^new}] = containers(daemon)
+  end
+
+  # Traefik serves an app over the app's own network, so one that starts without it serves
+  # none of the apps until it has been put on their networks.
+  describe "the networks of a new Traefik" do
+    setup %{daemon: daemon} do
+      app =
+        insert(:deployment,
+          app_template: insert(:app_template, exposure_mode: :public),
+          domain: "app.example.com",
+          external_id: nil
+        )
+
+      gone = "homelab_route_999999"
+      Agent.update(daemon, &Map.put(&1, :route_networks, [RouteNetwork.name(app), gone]))
+
+      # At the default forward auth address.
+      insert(:deployment,
+        tenant: insert(:tenant, slug: "auth"),
+        app_template: insert(:app_template, slug: "outpost", exposure_mode: :service),
+        network_aliases_override: ["authentik-proxy"],
+        domain: nil,
+        external_id: "c-outpost"
+      )
+
+      %{route: RouteNetwork.name(app)}
+    end
+
+    for name <- [:ensure_traefik, :recreate_gateway] do
+      test "are joined before it starts, by #{name}/0", %{daemon: daemon, route: route} do
+        add_traefik(daemon)
+
+        assert {:ok, :started} = apply(Infrastructure, unquote(name), [])
+
+        assert started_on(daemon, "homelab-traefik") ==
+                 Enum.sort([Infrastructure.internal_network(), route, "homelab_tenant_auth"])
+      end
+    end
+
+    test "do not keep it from starting when one cannot be joined", ctx do
+      add_traefik(ctx.daemon)
+      Agent.update(ctx.daemon, &Map.put(&1, :unjoinable, ctx.route))
+
+      assert {:error, {:traefik_networks_not_synced, [{network, _reason} | _]}} =
+               Infrastructure.ensure_traefik()
+
+      assert network == ctx.route
+      assert %{state: "running"} = named(ctx.daemon, "homelab-traefik")
+      assert "homelab_tenant_auth" in started_on(ctx.daemon, "homelab-traefik")
+    end
+  end
+
   describe "provision_service/1 on a stale container that will not start" do
     test "whose image pull fails keeps the container", %{daemon: daemon} do
       old =
@@ -403,6 +477,16 @@ defmodule Homelab.Infrastructure.SystemContainerReplaceTest do
   # Runs `fun` in the process that stops the next container, before it stops.
   defp hold_first_stop(daemon, fun), do: Agent.update(daemon, &Map.put(&1, :on_stop, fun))
 
+  # Runs `fun` in the process that pulls the next image, before the pull is done.
+  defp hold_first_pull(daemon, fun), do: Agent.update(daemon, &Map.put(&1, :on_pull, fun))
+
+  # The networks the container called `name` was on when it was started.
+  defp started_on(daemon, name) do
+    containers = Agent.get(daemon, & &1.containers)
+    {_id, container} = Enum.find(containers, fn {_id, c} -> c.name == name end)
+    Enum.sort(container.started_on)
+  end
+
   defp add_registry(daemon, name, role) do
     add_container(daemon, name, "running", %{
       "homelab.system" => "true",
@@ -469,6 +553,7 @@ defmodule Homelab.Infrastructure.SystemContainerReplaceTest do
 
     stub(Homelab.Mocks.DockerClient, :post_stream, fn "/images/create?fromImage=" <> ref, _opts ->
       image = URI.decode(ref)
+      if fun = Agent.get_and_update(daemon, &Map.pop(&1, :on_pull)), do: fun.()
 
       case Agent.get(daemon, &Map.get(&1.failing_pulls, image)) do
         nil -> :ok
@@ -476,9 +561,13 @@ defmodule Homelab.Infrastructure.SystemContainerReplaceTest do
       end
     end)
 
-    stub(Homelab.Mocks.DockerClient, :delete, fn "/containers/" <> rest, _opts ->
-      [ref | _] = String.split(rest, "?")
-      delete(daemon, ref)
+    stub(Homelab.Mocks.DockerClient, :delete, fn
+      "/containers/" <> rest, _opts ->
+        [ref | _] = String.split(rest, "?")
+        delete(daemon, ref)
+
+      "/networks/" <> _unused, _opts ->
+        {:ok, ""}
     end)
 
     stub(Homelab.Mocks.DockerClient, :upload_archive, fn ref, path, _tar ->
@@ -498,7 +587,14 @@ defmodule Homelab.Infrastructure.SystemContainerReplaceTest do
   defp find(s, ref), do: Enum.find(Map.values(s.containers), &(&1.id == ref or &1.name == ref))
 
   defp get(_daemon, "/info"), do: {:ok, %{"Swarm" => %{"LocalNodeState" => "inactive"}}}
-  defp get(_daemon, "/networks?filters=" <> _route_networks), do: {:ok, []}
+
+  defp get(daemon, "/networks?filters=" <> _route_networks),
+    do:
+      {:ok,
+       for(name <- Agent.get(daemon, &Map.get(&1, :route_networks, [])), do: %{"Name" => name})}
+
+  # Nothing is on a route network that no deployment uses.
+  defp get(_daemon, "/containers/json?all=true&filters=" <> _network), do: {:ok, []}
   defp get(_daemon, "/networks/" <> _), do: {:ok, %{"Driver" => "bridge", "Containers" => %{}}}
 
   defp get(daemon, "/containers/" <> rest) do
@@ -532,7 +628,10 @@ defmodule Homelab.Infrastructure.SystemContainerReplaceTest do
            },
            "HostConfig" => %{"RestartPolicy" => c.restart_policy},
            "Config" => %{"Cmd" => c.cmd, "Env" => c.env, "Labels" => c.labels},
-           "NetworkSettings" => %{"Networks" => %{c.network_mode => %{}}, "Ports" => c.ports}
+           "NetworkSettings" => %{
+             "Networks" => Map.new(networks(c), &{&1, %{}}),
+             "Ports" => c.ports
+           }
          }}
     end
   end
@@ -587,7 +686,24 @@ defmodule Homelab.Infrastructure.SystemContainerReplaceTest do
     end)
   end
 
-  defp post(_daemon, ["networks", _net, "connect"], _body), do: {:ok, %{}}
+  defp post(daemon, ["networks", net, "connect"], %{"Container" => ref}) do
+    Agent.get_and_update(daemon, fn s ->
+      cond do
+        s[:unjoinable] == net ->
+          {{:error, {:http_error, 403, %{"message" => "refused"}}}, s}
+
+        c = find(s, ref) ->
+          {{:ok, %{}}, put_in(s.containers[c.id][:joined], [net | c[:joined] || []])}
+
+        true ->
+          {not_found(), s}
+      end
+    end)
+  end
+
+  defp post(_daemon, ["networks", _net, "disconnect"], _body), do: {:ok, %{}}
+
+  defp networks(c), do: Enum.uniq([c.network_mode | c[:joined] || []])
 
   defp create(s, name, body) do
     creates = Map.update(s.creates, name, 1, &(&1 + 1))
@@ -640,7 +756,8 @@ defmodule Homelab.Infrastructure.SystemContainerReplaceTest do
       c ->
         s = record_overlap(s, c)
         state = if c.plan[:exits_after_start], do: "exited", else: "running"
-        {{:ok, %{}}, put_in(s.containers[c.id].state, state)}
+        started = Map.merge(c, %{state: state, started_on: networks(c)})
+        {{:ok, %{}}, put_in(s.containers[c.id], started)}
     end
   end
 

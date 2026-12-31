@@ -435,6 +435,7 @@ defmodule Homelab.InfrastructureTest do
       stub(Homelab.Mocks.DockerClient, :get, fn path, _opts ->
         case path do
           "/networks/homelab-iab-internal" -> {:ok, %{}}
+          "/networks?filters=" <> _route_networks -> {:ok, []}
           "/containers/homelab-traefik/json" -> {:error, {:not_found, %{}}}
           "/containers/homelab-traefik-previous/json" -> {:error, {:not_found, %{}}}
         end

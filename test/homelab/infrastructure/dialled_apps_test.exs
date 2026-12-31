@@ -8,6 +8,7 @@ defmodule Homelab.Infrastructure.DialledAppsTest do
   import Homelab.Factory
   import Mox
 
+  alias Homelab.Infrastructure
   alias Homelab.Infrastructure.DialledApps
   alias Homelab.Mocks.DockerClient
   alias Homelab.Services.Reconciler
@@ -51,6 +52,113 @@ defmodule Homelab.Infrastructure.DialledAppsTest do
 
       assert :ok = DialledApps.join_networks()
       assert_received {:posted, "/networks/homelab_tenant_network/connect"}
+    end
+  end
+
+  describe "where HIAB sends its own traces, metrics and logs" do
+    defp send_to(url) do
+      key = "OTEL_EXPORTER_OTLP_ENDPOINT"
+      previous = System.get_env(key)
+      System.put_env(key, url)
+
+      on_exit(fn ->
+        if previous, do: System.put_env(key, previous), else: System.delete_env(key)
+      end)
+    end
+
+    test "puts HIAB on the network of that app's space when its environment names one" do
+      send_to("http://homelab_network_controller:4318")
+
+      assert :ok = DialledApps.join_networks()
+      assert_received {:posted, "/networks/homelab_tenant_network/connect"}
+    end
+
+    # HIAB still sends to the stack until it restarts, and has been taken off its network.
+    test "is not looked at when it is the observability stack's, which joins and leaves itself" do
+      StackDaemon.sending(%{
+        traces: "http://homelab_network_controller:10428",
+        metrics: nil,
+        logs: nil
+      })
+
+      assert DialledApps.networks() == []
+    end
+  end
+
+  describe "the app that answers forward auth" do
+    setup do
+      stub(DockerClient, :get, fn
+        "/containers/homelab-traefik/json", _opts ->
+          {:ok,
+           %{
+             "Id" => "traefik",
+             "NetworkSettings" => %{"Networks" => %{"homelab-iab-internal" => %{}}}
+           }}
+
+        path, _opts ->
+          StackDaemon.answer(path)
+      end)
+
+      :ok
+    end
+
+    defp outpost(attrs \\ []) do
+      template = insert(:app_template, slug: "outpost", exposure_mode: :service)
+
+      insert(
+        :deployment,
+        [
+          tenant: insert(:tenant, slug: "auth"),
+          app_template: template,
+          domain: nil,
+          external_id: "c-outpost",
+          status: :running
+        ] ++ attrs
+      )
+    end
+
+    test "has Traefik on its space's network, although it has no route" do
+      outpost()
+      set("forward_auth_address", "http://homelab_auth_outpost:9000/outpost/auth/nginx")
+
+      assert DialledApps.traefik_networks() == ["homelab_tenant_auth"]
+      assert DialledApps.networks() == []
+      assert :ok = DialledApps.join_networks()
+      assert_received {:posted, "/networks/homelab_tenant_auth/connect"}
+    end
+
+    test "is found by a network alias, which the default address needs" do
+      outpost(network_aliases_override: ["authentik-proxy"])
+      assert DialledApps.traefik_networks() == ["homelab_tenant_auth"]
+    end
+
+    test "is Traefik's to reach where HIAB is on no Docker network itself" do
+      StackDaemon.in_container(false)
+      outpost(network_aliases_override: ["authentik-proxy"])
+
+      assert :ok = DialledApps.join_networks()
+      assert_received {:posted, "/networks/homelab_tenant_auth/connect"}
+    end
+
+    test "keeps Traefik on that network, and only while the setting names it" do
+      outpost()
+      set("forward_auth_address", "http://homelab_auth_outpost:9000/outpost/auth/nginx")
+
+      stub(DockerClient, :get, fn
+        "/containers/homelab-traefik/json", _opts ->
+          networks = %{"homelab-iab-internal" => %{}, "homelab_tenant_auth" => %{}}
+          {:ok, %{"Id" => "traefik", "NetworkSettings" => %{"Networks" => networks}}}
+
+        path, _opts ->
+          StackDaemon.answer(path)
+      end)
+
+      assert :ok = Infrastructure.sync_traefik_tenant_networks()
+      refute_received {:posted, _path}
+
+      set("forward_auth_address", "https://id.example.com/outpost/auth/nginx")
+      Infrastructure.sync_traefik_tenant_networks()
+      assert_received {:posted, "/networks/homelab_tenant_auth/disconnect"}
     end
   end
 

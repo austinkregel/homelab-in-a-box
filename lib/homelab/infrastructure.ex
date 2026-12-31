@@ -13,6 +13,7 @@ defmodule Homelab.Infrastructure do
   alias Homelab.Docker.ContainerReplace
   alias Homelab.Docker.Network
   alias Homelab.Infrastructure.CertResolver
+  alias Homelab.Infrastructure.DialledApps
   alias Homelab.Networking.DnsReadiness
   alias Homelab.Networking.Hostname
   alias Homelab.Observability.Stacks
@@ -241,7 +242,7 @@ defmodule Homelab.Infrastructure do
          # whoever is holding a psql prompt rather than to this process.
          _ <- ensure_postgres_tls_options(),
          result when result in [{:ok, :already_running}, {:ok, :started}] <-
-           one_at_a_time(@traefik, fn -> ensure_traefik_current(template) end) do
+           ensure_traefik_current(template) do
       synced = sync_traefik_networks()
       # Register the plane's OWN route + wildcard cert with the proxy it just
       # ensured. Best-effort: a failure here shouldn't fail the whole ensure.
@@ -820,12 +821,10 @@ defmodule Homelab.Infrastructure do
   @spec recreate_gateway() :: {:ok, term()} | {:error, term()}
   def recreate_gateway do
     with {:ok, template} <- build_traefik_template(),
+         :ok <- pull(template),
          {:ok, _started} = started <-
            one_at_a_time(@traefik, fn -> put_system_container(@traefik, template) end) do
       _ = ensure_self_ingress()
-
-      # The new container is on the system network only, and every app's route runs over a
-      # network of its own.
       with :ok <- sync_traefik_networks(), do: started
     end
   end
@@ -1222,6 +1221,8 @@ defmodule Homelab.Infrastructure do
   # seconds after HIAB starts, and would both replace one that is out of date, each renaming
   # and removing the containers of the other. The one that waits looks at what the first left.
   #
+  # `fun` pulls no image: that can take minutes, and a page may be what waits.
+  #
   # The lock goes when the process that holds it does.
   defp one_at_a_time(container, fun),
     do: :global.trans({{__MODULE__, container}, self()}, fun, [node()])
@@ -1231,22 +1232,32 @@ defmodule Homelab.Infrastructure do
   # port the template binds — otherwise the idempotent "already running" short-circuit
   # would never apply a challenge-type change, or leave a proxy without 443 as it is.
   defp ensure_traefik_current(template) do
-    container = "homelab-traefik"
-
-    case Client.get("/containers/#{container}/json") do
-      {:ok, %{"State" => %{"Running" => true}, "Config" => _} = inspected} ->
-        if outdated = outdated(inspected, template) do
-          Logger.info("Infrastructure: #{outdated}, recreating")
-          put_system_container(container, template)
-        else
-          {:ok, :already_running}
+    with {:ok, _why} <- replace_traefik_for(template),
+         :ok <- pull(template) do
+      one_at_a_time(@traefik, fn ->
+        with {:ok, why} <- replace_traefik_for(template) do
+          Logger.info("Infrastructure: #{why}, creating it anew")
+          put_system_container(@traefik, template)
         end
+      end)
+    end
+    |> case do
+      :up_to_date -> {:ok, :already_running}
+      result -> result
+    end
+  end
 
-      {:ok, _} ->
-        put_system_container(container, template)
+  # `{:ok, why}` when Traefik has to be created, or replaced by a new one.
+  defp replace_traefik_for(template) do
+    case Client.get("/containers/#{@traefik}/json") do
+      {:ok, %{"State" => %{"Running" => true}, "Config" => _} = inspected} ->
+        if outdated = outdated(inspected, template), do: {:ok, outdated}, else: :up_to_date
+
+      {:ok, _stopped} ->
+        {:ok, "Traefik is not running"}
 
       {:error, {:not_found, _}} ->
-        put_system_container(container, template)
+        {:ok, "there is no Traefik"}
 
       {:error, reason} ->
         {:error, reason}
@@ -1330,7 +1341,8 @@ defmodule Homelab.Infrastructure do
     container_name = "homelab-#{service_key}"
 
     with :ok <- ensure_network(@network) do
-      one_at_a_time(container_name, fn -> provision_template(container_name, template) end)
+      Logger.info("Infrastructure: provisioning #{template.name}")
+      provision_template(container_name, template)
     end
   end
 
@@ -1343,8 +1355,18 @@ defmodule Homelab.Infrastructure do
   end
 
   defp provision_template(container_name, template) do
-    Logger.info("Infrastructure: provisioning #{template.name}")
+    start = fn -> start_existing(container_name) end
 
+    with :no_usable_container <- one_at_a_time(container_name, start),
+         :ok <- pull(template) do
+      one_at_a_time(container_name, fn ->
+        with :no_usable_container <- start.(),
+             do: put_system_container(container_name, template)
+      end)
+    end
+  end
+
+  defp start_existing(container_name) do
     case Client.get("/containers/#{container_name}/json") do
       {:ok, %{"State" => %{"Running" => true}}} ->
         {:ok, :already_running}
@@ -1355,40 +1377,77 @@ defmodule Homelab.Infrastructure do
             {:ok, :started}
 
           {:error, _reason} ->
-            Logger.warning("Infrastructure: stale container #{container_name}, recreating")
-            put_system_container(container_name, template)
+            Logger.warning("Infrastructure: stale container #{container_name} does not start")
+            :no_usable_container
         end
 
       {:error, {:not_found, _}} ->
-        put_system_container(container_name, template)
+        :no_usable_container
 
       {:error, reason} ->
         {:error, reason}
     end
   end
 
-  # Creates and starts the system container `name`, replacing the one holding the name if
-  # there is one. The image is pulled first, so a failed pull changes nothing; a container
-  # being replaced keeps running until its replacement does (`ContainerReplace`).
-  defp put_system_container(name, template) do
+  defp pull(template) do
     Logger.info("Infrastructure: pulling image #{template.image}...")
 
-    case Client.post_stream("/images/create?fromImage=#{URI.encode(template.image)}") do
-      :ok ->
-        start = fn id -> Client.post("/containers/#{id}/start") end
+    with {:error, reason} <-
+           Client.post_stream("/images/create?fromImage=#{URI.encode(template.image)}") do
+      Logger.error("Infrastructure: failed to pull #{template.image}: #{inspect(reason)}")
+      {:error, {:pull_failed, template.image, reason}}
+    end
+  end
 
-        case ContainerReplace.put(name, system_owner(template), create_fun(name, template), start) do
-          {:ok, _id} ->
-            Logger.info("Infrastructure: #{template.name} started")
-            {:ok, :started}
+  # Creates and starts the system container `name`, replacing the one holding the name if
+  # there is one. The image is pulled before (`pull/1`), so a failed pull changes nothing; a
+  # container being replaced keeps running until its replacement does (`ContainerReplace`).
+  defp put_system_container(name, template) do
+    # Read while the container being replaced still runs.
+    networks = networks_to_start_on(name)
 
-          {:error, reason} ->
-            {:error, {:create_failed, reason}}
-        end
+    start = fn id ->
+      join_before_start(id, networks)
+      Client.post("/containers/#{id}/start")
+    end
+
+    case ContainerReplace.put(name, system_owner(template), create_fun(name, template), start) do
+      {:ok, _id} ->
+        Logger.info("Infrastructure: #{template.name} started")
+        {:ok, :started}
 
       {:error, reason} ->
-        Logger.error("Infrastructure: failed to pull #{template.image}: #{inspect(reason)}")
-        {:error, {:pull_failed, template.image, reason}}
+        {:error, {:create_failed, reason}}
+    end
+  end
+
+  # Traefik serves an app over the app's route network, so a Traefik that starts on the
+  # system network alone serves no app until it has been put on the others.
+  defp networks_to_start_on(@traefik) do
+    {route_networks, route_failures} = route_networks_wanted()
+    {tenant_networks, tenant_failures} = tenant_networks_wanted()
+
+    for {network, reason} <- route_failures ++ tenant_failures do
+      Logger.warning(
+        "Infrastructure: Traefik starts without what is behind #{inspect(network)}: " <>
+          inspect(reason)
+      )
+    end
+
+    route_networks ++ tenant_networks
+  end
+
+  defp networks_to_start_on(_name), do: []
+
+  # One that cannot be joined does not keep Traefik from starting for the others.
+  # `sync_traefik_networks/0`, which follows, tries it again and reports it.
+  defp join_before_start(id, networks) do
+    for network <- networks,
+        {:error, reason} <-
+          [Client.post("/networks/#{network}/connect", %{"Container" => id})] do
+      Logger.warning(
+        "Infrastructure: Traefik starts without network #{network}: #{inspect(reason)}"
+      )
     end
   end
 
@@ -1614,30 +1673,44 @@ defmodule Homelab.Infrastructure do
   could not be listed.
   """
   def sync_traefik_route_networks do
-    # The networks are listed before the deployments are read: a release creates a route
-    # network after the deployment's row exists, so every network listed here that a
-    # deployment wants has its row in the read that follows.
-    case Network.names_starting(RouteNetwork.prefix()) do
-      {:ok, existing} ->
-        wanted = MapSet.new(Deployments.list_route_carriers(), &RouteNetwork.name/1)
+    case route_networks() do
+      {:ok, wanted, unwanted} ->
+        synced =
+          Enum.map(wanted, &{&1, connect_traefik_to_network(&1)}) ++
+            Enum.map(unwanted, &{&1, RouteNetwork.remove(&1)})
 
-        not_synced(
-          for network <- existing,
-              {:error, reason} <- [sync_route_network(network, MapSet.member?(wanted, network))],
-              do: {network, reason}
-        )
+        not_synced(for {network, {:error, reason}} <- synced, do: {network, reason})
 
       {:error, reason} ->
         not_synced([{:route_networks, reason}])
     end
   end
 
-  defp sync_route_network(network, true), do: connect_traefik_to_network(network)
-  defp sync_route_network(network, false), do: RouteNetwork.remove(network)
+  # The route networks there are, those a deployment routes over and the others.
+  #
+  # The networks are listed before the deployments are read: a release creates a route
+  # network after the deployment's row exists, so every network listed here that a
+  # deployment wants has its row in the read that follows.
+  defp route_networks do
+    with {:ok, existing} <- Network.names_starting(RouteNetwork.prefix()) do
+      wanted = MapSet.new(Deployments.list_route_carriers(), &RouteNetwork.name/1)
+      {wanted, unwanted} = Enum.split_with(existing, &MapSet.member?(wanted, &1))
+      {:ok, wanted, unwanted}
+    end
+  end
+
+  defp route_networks_wanted do
+    case route_networks() do
+      {:ok, wanted, _unwanted} -> {wanted, []}
+      {:error, reason} -> {[], [{:route_networks, reason}]}
+    end
+  end
 
   @doc """
-  Attaches Traefik to the observability stack's space network, whose vmagent scrapes
-  Traefik's metrics there, and detaches it from every other space network.
+  Attaches Traefik to the space networks it needs, and detaches it from every other one: the
+  observability stack's, whose vmagent scrapes Traefik's metrics there, and that of the app
+  forward auth asks, which may have no route of its own
+  (`Homelab.Infrastructure.DialledApps.traefik_networks/0`).
 
   A TCP-routed workload created before route networks existed is still reached on its
   space's network, which its label names, so Traefik stays there until a release moves it
@@ -1655,16 +1728,14 @@ defmodule Homelab.Infrastructure do
   for the prune.
   """
   def sync_traefik_tenant_networks do
-    {routed_over, unread} = tenant_networks_routed_over()
-    desired = MapSet.new(routed_over ++ Stacks.scrape_networks())
-
+    {desired, unread} = tenant_networks_wanted()
     connected = Enum.map(desired, &{&1, connect_traefik_to_network(&1)})
 
     pruned =
       case traefik_tenant_networks() do
         {:ok, networks} ->
           networks
-          |> Enum.reject(&MapSet.member?(desired, &1))
+          |> Enum.reject(&(&1 in desired))
           |> Enum.map(&{&1, disconnect_traefik_from_network(&1)})
 
         {:error, reason} ->
@@ -1674,6 +1745,13 @@ defmodule Homelab.Infrastructure do
     not_synced(
       unread ++ for({network, {:error, reason}} <- connected ++ pruned, do: {network, reason})
     )
+  end
+
+  # The space networks Traefik has to be on, and what could not be read of that.
+  defp tenant_networks_wanted do
+    {routed_over, unread} = tenant_networks_routed_over()
+
+    {Enum.uniq(routed_over ++ Stacks.scrape_networks() ++ DialledApps.traefik_networks()), unread}
   end
 
   # The space networks a running TCP-routed workload's label still names, and a
