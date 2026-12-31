@@ -14,6 +14,7 @@ defmodule Homelab.Backups do
   alias Homelab.Backups.Failure
   alias Homelab.Backups.ForgottenArchive
   alias Homelab.Backups.Hold
+  alias Homelab.Backups.Instance
   alias Homelab.Backups.Inventory
   alias Homelab.Backups.Keys
   alias Homelab.Backups.Mount
@@ -779,6 +780,7 @@ defmodule Homelab.Backups do
         if running_job.trigger == :scheduled and match?({:ok, _}, result),
           do: prune_in_task(deployment.id)
 
+        :ok = Instance.queue_for_new_apps()
         result
 
       {:error, {:busy, _by} = reason} ->

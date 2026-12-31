@@ -26,6 +26,7 @@ defmodule Homelab.Backups.Instance do
 
   alias Homelab.Backups
   alias Homelab.Backups.Archive
+  alias Homelab.Backups.BackupJob
   alias Homelab.Backups.Destination
   alias Homelab.Backups.Failure
   alias Homelab.Backups.Instance.{Backup, Bundle, Database, PostgresTools, Schedule}
@@ -34,6 +35,7 @@ defmodule Homelab.Backups.Instance do
   alias Homelab.Backups.StoredManifest
   alias Homelab.Backups.TargetConfig
   alias Homelab.Backups.Unfinished
+  alias Homelab.Deployments.Deployment
   alias Homelab.Docker.HelperContainer
   alias Homelab.Repo
   alias Homelab.Services.ActivityLog
@@ -277,6 +279,64 @@ defmodule Homelab.Backups.Instance do
     with :ok <- ready(), do: queue(%Backup{trigger: :manual, scheduled_at: now()})
   end
 
+  @doc """
+  Queues a backup when an app has one that the newest of HIAB does not know the app of.
+  After losing the machine there would be nothing to restore that one into until the day's
+  scheduled backup of HIAB had run. Only while the schedule is on and HIAB is `ready/0`.
+
+  It goes after the apps' that are due, as a scheduled one does, so that several new apps
+  make one. One that is waiting already does for all of them, and what an app added while it
+  runs misses is queued when it ends.
+  """
+  @spec queue_for_new_apps() :: :ok
+  def queue_for_new_apps do
+    with true <- in_effect?(schedule()),
+         :ok <- ready(),
+         [_ | _] = apps <- apps_not_in_newest(),
+         {:ok, _queued} <- queue(%Backup{trigger: :scheduled, scheduled_at: now()}) do
+      ActivityLog.info(
+        "backups",
+        "Backup of HIAB queued: the last one does not have #{Enum.join(apps, ", ")}"
+      )
+    end
+
+    :ok
+  end
+
+  # A dump has what was there when its run began.
+  defp apps_not_in_newest do
+    backed_up =
+      from d in Deployment,
+        join: t in assoc(d, :app_template),
+        where:
+          d.id in subquery(
+            from b in BackupJob,
+              where: b.status == :completed and not is_nil(b.archive_key),
+              select: b.deployment_id
+          ),
+        order_by: t.name,
+        select: t.name
+
+    case newest_to_restore() do
+      nil -> Repo.all(backed_up)
+      %Backup{started_at: at} -> backed_up |> where([d], d.inserted_at >= ^at) |> Repo.all()
+    end
+  end
+
+  # nil too when the destination has none of them.
+  defp newest_to_restore do
+    case destination() do
+      {:ok, config} ->
+        Backup
+        |> where([b], b.status == :completed and b.archive_state in [:present, :unchecked])
+        |> where(destination: ^TargetConfig.place(config))
+        |> newest()
+
+      {:error, _incomplete} ->
+        nil
+    end
+  end
+
   # The table takes one waiting or running backup.
   defp queue(backup) do
     case Repo.insert!(backup, on_conflict: :nothing) do
@@ -353,6 +413,7 @@ defmodule Homelab.Backups.Instance do
         {:ok, completed} = complete(backup, manifest, where)
         ActivityLog.info("backups", "Backup of HIAB completed", %{instance_backup_id: backup.id})
         if completed.trigger == :scheduled, do: prune()
+        :ok = queue_for_new_apps()
         {:ok, completed}
 
       {:error, reason} ->
