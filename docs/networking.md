@@ -53,9 +53,21 @@ Behind a VPN container, this takes away the route of every app that uses its net
 
 So an app reaches the other apps in its space, and nothing in another space except through that app's public address. It cannot connect to HIAB's databases. An app that shares another container's network, such as one behind a VPN container, uses that container's route network.
 
+HIAB joins a space's network too when one of its own settings names an app there by its container's name, such as `http://homelab_network_pihole` as the Pi-hole URL. That covers the Pi-hole and UniFi addresses, the OIDC issuer and the S3 endpoint for backups, and takes up to 20 seconds after you save the setting.
+
 This does not hold for an app on **Host network**, which is on none of these. Neither does it hold for ports published on the host: any app can reach those at the host's address.
 
 HIAB deletes an app's route network when it deletes the app or the app no longer has a route.
+
+### Apps from an earlier version
+
+Before route networks, every app with a domain was on `homelab-iab-internal`, together with the apps of other spaces and HIAB's databases. After an update HIAB moves those apps by itself, one at a time. **Each one restarts once.** An app and the VPN container it runs behind move together. An app that is stopped stays stopped, and moves when you deploy it again.
+
+HIAB counts an app as moved once it answers through Traefik on its new network. If it does not, HIAB puts the previous container back on the network it was on, and sends a notification with the reason. It does not try that app again by itself.
+
+**Settings → Infrastructure → App networks** lists the apps that wait, the ones that failed and why, and the ones that moved in the last seven days. When you have solved the cause, press **Move again**, or deploy the app. The list is gone when there is nothing left to move.
+
+An app that reached one in another space by its container's name can no longer do so after the move. Use the other app's public address, or put both in one space.
 
 ### When Docker runs out of network addresses
 
@@ -77,7 +89,7 @@ The app that was running keeps running. To make room, delete networks you no lon
 
 This allows 256 networks. Choose a `base` that nothing else on your home network or VPN uses. If the file already has settings, add this one to them.
 
-Restart Docker to apply it, with `sudo systemctl restart docker` on most systems. **That restarts every running container on the host.** Networks that exist keep their addresses. Then deploy the app again. HIAB never changes this file itself.
+Restart Docker to apply it, with `sudo systemctl restart docker` on most systems. **That restarts every running container on the host.** Networks that exist keep their addresses. Then deploy the app again, or press **Move again** if it was a [move](#apps-from-an-earlier-version) that failed. HIAB never changes this file itself.
 
 On Docker Swarm, apps use overlay networks. Those have a supply of their own, which is set when the swarm is made, with [`docker swarm init --default-addr-pool`](https://docs.docker.com/reference/cli/docker/swarm/init/).
 

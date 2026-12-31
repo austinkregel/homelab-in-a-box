@@ -23,6 +23,8 @@ First press **Back up now** under **Settings → Backups → Homelab data**: [HI
 
 If you use `latest`, the same two commands move you to the newest full release. Pre-releases always have to be named.
 
+The first update to a release that gives each app a network of its own restarts every app with a domain or a TCP route once, one after another. See [Apps from an earlier version](networking.md#apps-from-an-earlier-version).
+
 > **If your compose file is an old copy,** check that the `homelab-iab-secrets` volume has `external: true`. Without it, `docker compose down -v` deletes the encryption key and keeps the database, and every stored password is lost.
 
 ### From 0.1.0-rc.7 or earlier

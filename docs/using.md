@@ -32,7 +32,7 @@ Spaces keep things tidy. They do not keep people apart: everyone who can sign in
 
 A new app is open to your home network only, unless you choose otherwise here. See [Access modes](networking.md#access-modes).
 
-**Configure it.** Ports, volumes and environment variables, and under advanced settings memory, CPU, GPU, devices, restart policy and more. When an app needs a database, HIAB offers to add one and generates the password.
+**Configure it.** Ports, volumes and environment variables, and under advanced settings memory, CPU, GPU, devices, restart policy and more. When an app needs a database, HIAB offers to add one and generates the password. Only the apps in its space can reach it, whatever access the app has.
 
 A new variable is secret: its value is hidden on the page. Turn off **Secret** for one you want to be able to read at a glance. See [Environment](#environment).
 
