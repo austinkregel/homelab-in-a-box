@@ -127,6 +127,48 @@ defmodule Homelab.Backups.RecoveryKeyLostTest do
     end
   end
 
+  # HIAB recorded a confirmation without the key it was of, and made a new key when the file
+  # of the old one was missing.
+  describe "a confirmation from before HIAB recorded which key it was of" do
+    setup do
+      {:ok, _} = Settings.set("backup_recovery_key_escrowed", "true", category: "backups")
+      :ok
+    end
+
+    test "is not of the key that is there, and has to be given again" do
+      refute Keys.escrowed?()
+      assert Instance.ready() == {:error, :recovery_key_confirm_again}
+      assert Instance.request_backup() == {:error, :recovery_key_confirm_again}
+
+      :ok = Keys.mark_escrowed()
+      assert Instance.ready() == :ok
+    end
+
+    test "leaves the backups of apps as they were", ctx do
+      assert {:completed, nil} = back_up_app!(ctx.deployment)
+      assert {:error, :recovery_key_confirm_again} = Instance.ready()
+    end
+
+    # Nobody has asked for backups of HIAB yet, so one that fails would tell them nothing.
+    test "starts no backup of HIAB, until it is given again" do
+      now = ~U[2026-12-18 04:00:00Z]
+      for _ <- 1..2, do: assert(Instance.take_due_slot(now) == nil)
+      assert Instance.next_run_at(Instance.schedule(), now) == nil
+      assert Repo.all(Backup) == []
+
+      :ok = Keys.mark_escrowed()
+      assert Instance.take_due_slot(now) == nil
+      assert %Backup{trigger: :scheduled} = Instance.take_due_slot(DateTime.add(now, 1, :day))
+    end
+
+    test "still says that there was a key, so a missing one is not replaced", ctx do
+      File.rm!(Keys.key_path())
+      assert {:failed, message} = back_up_app!(ctx.deployment)
+      assert message =~ "The recovery key is not on this machine any more"
+      refute Keys.provisioned?()
+    end
+  end
+
   # The backup of HIAB that a schedule would have made fails, so somebody is told. One that
   # was quietly not made would be found out about on the day it was needed.
   describe "HIAB's scheduled backup" do

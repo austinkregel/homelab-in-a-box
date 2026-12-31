@@ -177,6 +177,7 @@ defmodule HomelabWeb.SettingsLive.HomelabData do
     no_target_configured: {"warning", "No destination"},
     destination_incomplete: {"error", "Destination not usable"},
     recovery_key_not_stored: {"warning", "Recovery key not stored"},
+    recovery_key_confirm_again: {"warning", "Confirm the recovery key"},
     recovery_key_missing: {"error", "Recovery key missing"},
     recovery_key_unreadable: {"error", "Recovery key unreadable"},
     last_run_failed: {"error", "Last backup failed"},
@@ -217,6 +218,9 @@ defmodule HomelabWeb.SettingsLive.HomelabData do
 
   defp run_help(%{ready: {:error, :recovery_key_not_stored}}),
     do: "Needs the recovery key stored off this machine, or nothing could read the backup."
+
+  defp run_help(%{ready: {:error, :recovery_key_confirm_again}}),
+    do: "Needs the recovery key confirmed once more. See Recovery key above."
 
   defp run_help(%{ready: {:error, _missing_or_unreadable}}),
     do: "Needs the recovery key, which is missing or cannot be read."

@@ -2094,8 +2094,16 @@ defmodule HomelabWeb.SettingsLive do
     socket
     |> assign(:recovery_key_fingerprint, fingerprint)
     |> assign(:recovery_key_problem, problem)
-    |> assign(:recovery_key_escrowed?, BackupKeys.escrowed?())
+    |> assign(:recovery_key_confirmation, recovery_key_confirmation())
     |> assign(:revealed_recovery_key, nil)
+  end
+
+  defp recovery_key_confirmation do
+    case BackupKeys.confirmed() do
+      {:ok, _key} -> :confirmed
+      {:error, :recovery_key_confirm_again} -> :again
+      {:error, _reason} -> :none
+    end
   end
 
   @impl true
@@ -2246,7 +2254,7 @@ defmodule HomelabWeb.SettingsLive do
       }
       recovery_key_fingerprint={@recovery_key_fingerprint}
       recovery_key_problem={@recovery_key_problem}
-      recovery_key_escrowed?={@recovery_key_escrowed?}
+      recovery_key_confirmation={@recovery_key_confirmation}
       revealed_recovery_key={@revealed_recovery_key}
       keep_daily={shown(@settings_params, "retention", "keep_daily", to_string(@backup_keep.daily))}
       keep_weekly={

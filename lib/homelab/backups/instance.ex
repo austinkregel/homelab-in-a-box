@@ -84,6 +84,7 @@ defmodule Homelab.Backups.Instance do
           | {:error,
              :no_target_configured
              | :recovery_key_not_stored
+             | :recovery_key_confirm_again
              | :recovery_key_missing
              | {:recovery_key_unreadable, atom()}}
   def ready do

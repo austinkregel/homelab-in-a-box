@@ -119,6 +119,28 @@ defmodule HomelabWeb.SettingsHomelabDataTest do
     end
   end
 
+  # As an earlier version of HIAB recorded it.
+  test "a confirmation that does not say of which key has to be given again", %{conn: conn} do
+    {:ok, _} = Settings.set("backup_recovery_key_escrowed", "true")
+    view = open(conn)
+
+    assert_state(view, "warning", "Confirm the recovery key")
+    assert has_element?(view, "#homelab-data-next", "None scheduled")
+    assert has_element?(view, "#homelab-data-now .hl-setting-help", "confirmed once more")
+    assert has_element?(view, "#recovery-key-escrow.hl-warning", "Confirm again")
+    assert has_element?(view, "#recovery-key-confirm-again", "may not be the key you stored")
+
+    view |> element("#reveal-recovery-key") |> render_click()
+    assert has_element?(view, "#recovery-key-value", Keys.format(Keys.ensure!()))
+    assert has_element?(view, "#recovery-key-revealed-row", "The same as the one you stored?")
+    view |> element("#confirm-recovery-key-escrow") |> render_click()
+
+    assert_state(view, "warning", "Not backed up yet")
+    assert has_element?(view, "#recovery-key-escrow", "Stored off this machine")
+    refute has_element?(view, "#recovery-key-confirm-again")
+    assert has_element?(view, "#homelab-data-next-at")
+  end
+
   describe "a recovery key that was confirmed" do
     setup do
       :ok = Keys.mark_escrowed()

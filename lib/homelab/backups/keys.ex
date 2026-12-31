@@ -32,6 +32,10 @@ defmodule Homelab.Backups.Keys do
   @key_file "recovery_key"
   @escrow_setting "backup_recovery_key_escrowed"
 
+  # What a confirmation was before it said which key it was of. HIAB made a new key then
+  # when the old one's file was missing, so the one that is there now can be another.
+  @some_key_confirmed "true"
+
   @bundle_info "hiab:bundle:v1"
   @backup_info "hiab:backup:v1"
   @fingerprint_info "hiab:fingerprint:v1"
@@ -71,7 +75,7 @@ defmodule Homelab.Backups.Keys do
 
   # Whether a key was confirmed or has sealed a backup.
   defp used? do
-    ever_confirmed?() or
+    Settings.get(@escrow_setting) != nil or
       Enum.any?([BackupJob, Instance.Backup], fn backups ->
         backups |> where([b], not is_nil(b.archive_key)) |> Repo.exists?()
       end)
@@ -208,17 +212,19 @@ defmodule Homelab.Backups.Keys do
   @doc """
   The key in use, if the operator has confirmed that this one is stored off this machine.
   What is recorded is the confirmed key's fingerprint, so another key in its place is not.
+  `:recovery_key_confirm_again` is a confirmation that does not say which key it is of.
   """
   @spec confirmed() ::
           {:ok, binary()}
           | {:error,
-             :recovery_key_not_stored | :recovery_key_missing | {:recovery_key_unreadable, atom()}}
+             :recovery_key_not_stored
+             | :recovery_key_confirm_again
+             | :recovery_key_missing
+             | {:recovery_key_unreadable, atom()}}
   def confirmed do
     case current() do
       {:ok, key} ->
-        if fingerprint_of(key) == Settings.get(@escrow_setting),
-          do: {:ok, key},
-          else: {:error, :recovery_key_not_stored}
+        confirmed_as(key, Settings.get(@escrow_setting))
 
       {:error, :absent} ->
         {:error, :recovery_key_not_stored}
@@ -228,13 +234,21 @@ defmodule Homelab.Backups.Keys do
     end
   end
 
+  defp confirmed_as(_key, @some_key_confirmed), do: {:error, :recovery_key_confirm_again}
+
+  defp confirmed_as(key, fingerprint) do
+    if fingerprint_of(key) == fingerprint,
+      do: {:ok, key},
+      else: {:error, :recovery_key_not_stored}
+  end
+
   @doc "Whether `confirmed/0` has a key."
   @spec escrowed?() :: boolean()
   def escrowed?, do: match?({:ok, _}, confirmed())
 
-  @doc "Whether a key was ever confirmed, this one or another."
+  @doc "Whether a key HIAB knows was ever confirmed, this one or another."
   @spec ever_confirmed?() :: boolean()
-  def ever_confirmed?, do: Settings.get(@escrow_setting) != nil
+  def ever_confirmed?, do: Settings.get(@escrow_setting) not in [nil, @some_key_confirmed]
 
   @doc """
   Records the operator's confirmation that the key in use is stored off this machine.

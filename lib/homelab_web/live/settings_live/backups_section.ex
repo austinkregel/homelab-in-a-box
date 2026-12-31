@@ -12,7 +12,12 @@ defmodule HomelabWeb.SettingsLive.BackupsSection do
   attr :backup_target_kind, :string, required: true
   attr :recovery_key_fingerprint, :string, required: true
   attr :recovery_key_problem, :string, required: true, doc: "why a key there was is no use now"
-  attr :recovery_key_escrowed?, :boolean, required: true
+
+  attr :recovery_key_confirmation, :atom,
+    required: true,
+    values: [:confirmed, :again, :none],
+    doc: "whether the key is confirmed as stored; `:again` is a confirmation of some key"
+
   attr :revealed_recovery_key, :string, required: true
   attr :keep_daily, :string, required: true, doc: "the daily count as the form shows it"
   attr :keep_weekly, :string, required: true, doc: "the weekly count as the form shows it"
@@ -216,18 +221,18 @@ defmodule HomelabWeb.SettingsLive.BackupsSection do
             help="Every backup is encrypted under this key. It exists only on this machine: store it in a password manager so backups can still be read on new hardware."
           >
             <.pill
-              :if={@recovery_key_fingerprint && @recovery_key_escrowed?}
+              :if={@recovery_key_fingerprint && @recovery_key_confirmation == :confirmed}
               id="recovery-key-escrow"
               tone="success"
             >
               Stored off this machine
             </.pill>
             <.pill
-              :if={@recovery_key_fingerprint && !@recovery_key_escrowed?}
+              :if={@recovery_key_fingerprint && @recovery_key_confirmation != :confirmed}
               id="recovery-key-escrow"
               tone="warning"
             >
-              Not yet stored
+              {if @recovery_key_confirmation == :again, do: "Confirm again", else: "Not yet stored"}
             </.pill>
             <button
               :if={is_nil(@recovery_key_fingerprint)}
@@ -240,6 +245,12 @@ defmodule HomelabWeb.SettingsLive.BackupsSection do
             </button>
             <:note :if={is_nil(@recovery_key_fingerprint) && is_nil(@recovery_key_problem)}>
               None yet. Generating one does not touch existing data.
+            </:note>
+            <:note :if={@recovery_key_fingerprint && @recovery_key_confirmation == :again}>
+              <span id="recovery-key-confirm-again">
+                You confirmed a key before, but earlier versions of HIAB could replace a missing key
+                with a new one, so this may not be the key you stored. Reveal it and compare the two.
+              </span>
             </:note>
           </.setting_row>
           <div :if={@recovery_key_problem} class="px-6 pb-4">
@@ -278,15 +289,11 @@ defmodule HomelabWeb.SettingsLive.BackupsSection do
             <.setting_row
               id="recovery-key-revealed-row"
               label="Your recovery key"
-              help={
-                if @recovery_key_escrowed?,
-                  do: "It is hidden again each time you leave the page.",
-                  else: "Store it in a password manager, then confirm."
-              }
+              help={revealed_help(@recovery_key_confirmation)}
             >
               <div class="hl-row justify-end">
                 <button
-                  :if={!@recovery_key_escrowed?}
+                  :if={@recovery_key_confirmation != :confirmed}
                   type="button"
                   id="confirm-recovery-key-escrow"
                   phx-click="confirm_recovery_key_escrow"
@@ -323,6 +330,14 @@ defmodule HomelabWeb.SettingsLive.BackupsSection do
       </.form>
     </div>
     """
+  end
+
+  defp revealed_help(:confirmed), do: "It is hidden again each time you leave the page."
+  defp revealed_help(:none), do: "Store it in a password manager, then confirm."
+
+  defp revealed_help(:again) do
+    "The same as the one you stored? Then confirm. If it is another, store this one too, then " <>
+      "confirm, and keep the old one: backups made with it cannot be read without it."
   end
 
   attr :field, Phoenix.HTML.FormField, required: true

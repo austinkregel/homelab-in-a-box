@@ -333,6 +333,13 @@ defmodule Homelab.Backups.Failure do
     }
   end
 
+  defp classify(:recovery_key_confirm_again) do
+    %{
+      summary: "The recovery key has to be confirmed once more.",
+      fix: "Compare it with the one you stored, then confirm it, under Settings → Backups."
+    }
+  end
+
   defp classify({:database_unanswered, message}) do
     %{summary: "HIAB's database did not answer.", fix: first_line(message)}
   end
