@@ -60,6 +60,11 @@ defmodule Homelab.Backups.InstanceRestoreTest do
       assert Restore.check() == {:error, {:database_not_hiabs, ["recipes"]}}
     end
 
+    test "can be one that was last started before a table got its present name" do
+      Repo.query!("CREATE TABLE deployment_secrets (id int)")
+      assert {:error, {:database_in_use, _count}} = Restore.check()
+    end
+
     test "is not one with a space, an app, a user or a finished setup" do
       insert(:deployment)
       insert(:user)

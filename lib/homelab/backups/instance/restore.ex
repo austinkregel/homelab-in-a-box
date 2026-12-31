@@ -26,11 +26,15 @@ defmodule Homelab.Backups.Instance.Restore do
   alias Homelab.Backups.{Archive, Failure, Keys, ReadError, TargetConfig}
   alias Homelab.Backups.Instance.{Bundle, Database, PostgresTools}
   alias Homelab.Backups.Targets.LocalDisk
+  alias Homelab.Crypto.KeyCheck
   alias Homelab.Docker.HelperContainer
   alias Homelab.Infrastructure
   alias Homelab.Repo
 
   @purpose "instance-restore"
+
+  # A HIAB that was last started before a table was renamed still has it.
+  @former_tables ["deployment_secrets"]
 
   @in_flight_releases "('planning', 'provisioning', 'rolling_back')"
   @sweep_armed "key = 'reconciler_sweep_mode' AND value = 'armed'"
@@ -109,7 +113,7 @@ defmodule Homelab.Backups.Instance.Restore do
           table = module.__schema__(:source),
           do: table
 
-    ["schema_migrations" | schemas]
+    ["schema_migrations" | @former_tables] ++ schemas
   end
 
   defp no_records do
@@ -245,11 +249,22 @@ defmodule Homelab.Backups.Instance.Restore do
          :ok <- PostgresTools.clear(plan.helper, Database.tables(), timescaledb),
          {:ok, set_aside} <- install_keys(plan),
          {:ok, output} <-
-           PostgresTools.restore(plan.helper, timescaledb, report() <> settle(plan)) do
+           PostgresTools.restore(plan.helper, timescaledb, report() <> settle(plan)),
+         :ok <- key_fits(plan) do
       {:ok, summary(output, about, set_aside)}
     end
   after
     discard(plan)
+  end
+
+  # HIAB would not start on records that the key beside them does not open.
+  defp key_fits(plan) do
+    if Database.on_new_connection(fn -> KeyCheck.passes?(plan.secret_key_base) end) do
+      :ok
+    else
+      with :ok <- PostgresTools.clear(plan.helper, Database.tables(), plan.about["timescaledb"]),
+           do: {:error, :backup_key_does_not_fit}
+    end
   end
 
   defp install_keys(plan) do

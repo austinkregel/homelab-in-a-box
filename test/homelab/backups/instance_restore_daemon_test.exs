@@ -11,6 +11,7 @@ defmodule Homelab.Backups.InstanceRestoreDaemonTest do
 
   import ExUnit.CaptureIO
   import Homelab.Factory
+  import Homelab.TestSecretKey, only: [with_key: 2]
 
   alias Homelab.Backups
 
@@ -26,6 +27,8 @@ defmodule Homelab.Backups.InstanceRestoreDaemonTest do
 
   alias Homelab.Backups.Instance.{Backup, Database, Restore}
   alias Homelab.BackupTarget
+  alias Homelab.Crypto
+  alias Homelab.Crypto.KeyCheck
   alias Homelab.DaemonPostgres
   alias Homelab.Deployments
   alias Homelab.Docker.Client
@@ -116,13 +119,14 @@ defmodule Homelab.Backups.InstanceRestoreDaemonTest do
     DaemonPostgres.use!(Keyword.put(server, :pool_size, 1))
   end
 
-  defp plain_user!(server) do
+  # A user who is not a superuser, with a database of the same name.
+  defp plain_user!(server, name \\ "plain") do
     DaemonPostgres.query!(server, [
-      "CREATE ROLE plain LOGIN PASSWORD 'plain'",
-      "CREATE DATABASE plain OWNER plain"
+      "CREATE ROLE #{name} LOGIN PASSWORD 'plain'",
+      "CREATE DATABASE #{name} OWNER #{name}"
     ])
 
-    Keyword.merge(server, username: "plain", password: "plain", database: "plain")
+    Keyword.merge(server, username: name, password: "plain", database: name)
   end
 
   defp restore(manifest, target, config, key) do
@@ -161,6 +165,8 @@ defmodule Homelab.Backups.InstanceRestoreDaemonTest do
     lost = DaemonPostgres.timescaledb() |> DaemonPostgres.start!()
     lost |> DaemonPostgres.use!() |> DaemonPostgres.migrate!()
     ids = fill!()
+    :ok = Deployments.Environment.put_platform(ids.photos.id, "DB_PASSWORD", "a password")
+    :ok = KeyCheck.record!()
     migrated = Database.migrations()
     backup = back_up!()
 
@@ -169,12 +175,14 @@ defmodule Homelab.Backups.InstanceRestoreDaemonTest do
     new_machine!(new, ctx.base)
     secrets = Path.join(ctx.base, "new-secrets")
     File.mkdir_p!(secrets)
-    File.write!(Path.join(secrets, "secret_key_base"), "the key this machine made")
+    machines_key = "the key this machine made"
+    File.write!(Path.join(secrets, "secret_key_base"), machines_key)
 
     assert Repo.aggregate(Tenant, :count) == 0
     assert hypertables() == ["metric_samples"]
 
-    {:ok, output} = converse([Keys.format(key), "1", ctx.backup_root, "1"])
+    {:ok, output} =
+      with_key(machines_key, fn -> converse([Keys.format(key), "1", ctx.backup_root, "1"]) end)
 
     assert output =~ "Restored: HIAB as it was on"
     assert output =~ "Spaces: 1. Apps: 2."
@@ -191,12 +199,15 @@ defmodule Homelab.Backups.InstanceRestoreDaemonTest do
     assert Repo.aggregate(Deployments.Deployment, :count) == 2
     secret = Application.fetch_env!(:homelab, HomelabWeb.Endpoint)[:secret_key_base]
     assert File.read!(Path.join(secrets, "secret_key_base")) == secret
+    assert KeyCheck.verify!() == :ok
+    assert_raise RuntimeError, fn -> with_key(machines_key, &KeyCheck.verify!/0) end
+    assert env_of(ids.photos) == %{"DB_PASSWORD" => "a password"}
     assert {:ok, ^key} = Keys.read()
     Settings.evict("oidc_client_secret")
     assert Settings.get("oidc_client_secret") == "it's a secret"
 
     assert [aside] = Path.wildcard(Path.join(secrets, "secret_key_base.before-restore-*"))
-    assert File.read!(aside) == "the key this machine made"
+    assert File.read!(aside) == machines_key
     assert output =~ aside
 
     # What was so while the backup was made and is not any more.
@@ -242,7 +253,7 @@ defmodule Homelab.Backups.InstanceRestoreDaemonTest do
     FakeS3.configure!(s3)
     {:ok, key} = Keys.read()
 
-    lost = "postgres:16-alpine" |> DaemonPostgres.start!() |> plain_user!()
+    lost = "postgres:16-alpine" |> DaemonPostgres.start!() |> plain_user!("before")
     lost |> DaemonPostgres.use!() |> DaemonPostgres.migrate!()
     fill!()
     backup = back_up!()
@@ -263,6 +274,63 @@ defmodule Homelab.Backups.InstanceRestoreDaemonTest do
              Repo.query!("SELECT tableowner::text FROM pg_tables WHERE tablename = 'tenants'")
 
     assert Repo.one(Backup).status == :completed
+    assert helpers!() == []
+  end
+
+  # Such a database has a table under its former name, and readable variables.
+  test "a backup from before the variables were encrypted, which the next start migrates", ctx do
+    {:ok, key} = Keys.read()
+    encrypting = [20_261_231_031_956, 20_261_231_031_958]
+    lost = DaemonPostgres.start!("postgres:17-alpine")
+    lost |> DaemonPostgres.use!() |> DaemonPostgres.migrate!(except: encrypting)
+    %{photos: %{id: photos}} = fill!()
+
+    Repo.query!("UPDATE deployments SET env_overrides = $1 WHERE id = $2", [
+      %{"TITLE" => "Family"},
+      photos
+    ])
+
+    Repo.query!(
+      "INSERT INTO deployment_secrets (deployment_id, key, value, inserted_at, updated_at) " <>
+        "VALUES ($1, 'DB_PASSWORD', $2, now(), now())",
+      [photos, Crypto.encrypt("a password")]
+    )
+
+    backup = back_up!()
+
+    # The new machine's own HIAB was last started before the change too.
+    DaemonPostgres.query!(lost, "CREATE DATABASE new")
+    new = Keyword.put(lost, :database, "new")
+    DaemonPostgres.first_start!(new, except: encrypting)
+    new_machine!(new, ctx.base)
+
+    assert {:ok, %{schedules_off: ["Photos"]}} =
+             restore(backup.manifest, Homelab.Backups.Targets.LocalDisk, ctx.config, key)
+
+    assert %{enabled: false} = Repo.one(BackupSchedule)
+
+    started = DaemonPostgres.use!(new)
+    assert KeyCheck.verify!() == :ok
+    DaemonPostgres.migrate!(started)
+    assert env_of(photos) == %{"DB_PASSWORD" => "a password", "TITLE" => "Family"}
+    assert encrypting -- Database.migrations() == []
+  end
+
+  test "a backup whose key does not open its own database leaves an empty one", ctx do
+    {:ok, key} = Keys.read()
+    lost = DaemonPostgres.start!("postgres:17-alpine")
+    lost |> DaemonPostgres.use!() |> DaemonPostgres.migrate!()
+    fill!()
+    :ok = KeyCheck.record!()
+    backup = with_key("another key", &back_up!/0)
+
+    DaemonPostgres.query!(lost, "CREATE DATABASE new")
+    new_machine!(Keyword.put(lost, :database, "new"), ctx.base)
+
+    assert restore(backup.manifest, Homelab.Backups.Targets.LocalDisk, ctx.config, key) ==
+             {:error, :backup_key_does_not_fit}
+
+    assert Database.tables() == []
     assert helpers!() == []
   end
 

@@ -156,16 +156,23 @@ defmodule Homelab.DaemonPostgres do
     %{pid: pid, default: default}
   end
 
-  @doc "Does to a database what HIAB does at its first start, without making it HIAB's."
-  def first_start!(config) do
+  @doc """
+  Does to a database what HIAB does at its first start, without making it HIAB's. `opts`
+  are `migrate!/2`'s.
+  """
+  def first_start!(config, opts \\ []) do
     {:ok, pid} = Repo.start_link(Keyword.merge(config, name: nil, pool_size: 2, log: false))
-    migrate!(%{pid: pid})
+    migrate!(%{pid: pid}, opts)
     Supervisor.stop(pid)
   end
 
-  @doc "Runs HIAB's migrations on the database `use!/1` made its own."
-  def migrate!(%{pid: pid}) do
-    path = Ecto.Migrator.migrations_path(Repo)
+  @doc """
+  Runs HIAB's migrations on the database `use!/1` made its own.
+
+    * `:except` - versions to leave out, for the database of a HIAB that did not have them
+  """
+  def migrate!(%{pid: pid}, opts \\ []) do
+    path = migrations(opts[:except])
 
     # The migrator compiles the migrations each time it runs, and warns that they were
     # already compiled.
@@ -177,5 +184,22 @@ defmodule Homelab.DaemonPostgres do
     after
       Code.put_compiler_option(:ignore_module_conflict, warns?)
     end
+  end
+
+  defp migrations(nil), do: Ecto.Migrator.migrations_path(Repo)
+
+  defp migrations(except) do
+    dir =
+      Path.join(System.tmp_dir!(), "hiabtest-migrations-#{System.unique_integer([:positive])}")
+
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf!(dir) end)
+
+    for path <- Path.wildcard(Path.join(migrations(nil), "*.exs")),
+        {version, _name} = path |> Path.basename() |> Integer.parse(),
+        version not in except,
+        do: File.cp!(path, Path.join(dir, Path.basename(path)))
+
+    dir
   end
 end

@@ -413,6 +413,13 @@ defmodule Homelab.Backups.Failure do
     }
   end
 
+  defp classify(:backup_key_does_not_fit) do
+    %{
+      summary: "The key in the backup does not open the passwords in it.",
+      fix: "HIAB could not start on it, so the database was left empty. Restore another backup."
+    }
+  end
+
   defp classify({:postgres_older, from, to}) do
     %{
       summary: "The backup is from PostgreSQL #{from}, and this server is PostgreSQL #{to}.",

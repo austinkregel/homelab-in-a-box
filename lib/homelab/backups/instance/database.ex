@@ -90,6 +90,24 @@ defmodule Homelab.Backups.Instance.Database do
     count
   end
 
+  @doc """
+  Calls `fun` with the Repo on a connection of its own, for reading a database that was
+  just restored: one that was open before has the tables and the extension that were there
+  in its caches, and fails on the new ones.
+  """
+  @spec on_new_connection((-> result)) :: result when result: term()
+  def on_new_connection(fun) do
+    {:ok, pid} = Repo.start_link(name: nil, pool_size: 1, log: false)
+    previous = Repo.put_dynamic_repo(pid)
+
+    try do
+      fun.()
+    after
+      Repo.put_dynamic_repo(previous)
+      Supervisor.stop(pid)
+    end
+  end
+
   @doc "The migrations this database has run."
   @spec migrations() :: [integer()]
   def migrations, do: Repo |> Ecto.Migrator.migrated_versions() |> Enum.sort()
