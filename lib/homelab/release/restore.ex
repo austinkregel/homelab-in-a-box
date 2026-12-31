@@ -17,6 +17,9 @@ defmodule Homelab.Release.Restore do
 
   @applications [:logger, :ssl, :ecto_sql, :postgrex, :req]
 
+  # Storage can take minutes to answer, and says nothing until it does.
+  @say_waiting_every :timer.seconds(15)
+
   @doc """
   The command. Exits with 1 when nothing was restored.
   """
@@ -46,17 +49,26 @@ defmodule Homelab.Release.Restore do
     {:ok, _} = Interrupted.start_command_repo()
   end
 
-  @doc "Asks what to restore and restores it, saying how it went. `run/0` without the start."
-  @spec converse() :: :ok | :error
-  def converse do
+  @doc """
+  Asks what to restore and restores it, saying how it went. `run/0` without the start.
+
+    * `:say_waiting_every` - how often to say that the storage has not answered yet, in
+      milliseconds
+  """
+  @spec converse(keyword()) :: :ok | :error
+  def converse(opts \\ []) do
+    every = Keyword.get(opts, :say_waiting_every, @say_waiting_every)
+
     with {:ok, server} <- Restore.check(),
          :ok <- say_what_happens(),
          {:ok, key} <- ask_key(),
          {:ok, target, config} <- ask_destination(),
-         {:ok, backups} <- list(target, config),
+         :ok <- say("\nLooking for backups of HIAB…"),
+         {:ok, backups} <- waiting(every, fn -> list(target, config) end),
          {:ok, manifest} <- pick(backups),
          :ok <- say("Reading the backup from end to end…"),
-         {:ok, plan} <- Restore.prepare(manifest, target, config, key, server),
+         {:ok, plan} <-
+           waiting(every, fn -> Restore.prepare(manifest, target, config, key, server) end),
          :ok <- say("Restoring it…"),
          {:ok, summary} <- Restore.finish(plan) do
       say_done(summary, config)
@@ -65,6 +77,26 @@ defmodule Homelab.Release.Restore do
     end
   catch
     :ended -> say_refused(:nothing_typed)
+  end
+
+  defp waiting(every, work) do
+    ticker = spawn_link(fn -> say_waiting(every) end)
+
+    try do
+      work.()
+    after
+      Process.unlink(ticker)
+      Process.exit(ticker, :kill)
+    end
+  end
+
+  defp say_waiting(every) do
+    receive do
+    after
+      every ->
+        say("Still waiting for the storage…")
+        say_waiting(every)
+    end
   end
 
   defp say_what_happens do
@@ -198,7 +230,7 @@ defmodule Homelab.Release.Restore do
 
     for {names, before} <- [
           {summary.schedules_off,
-           "Their daily backups are now off. Turn each one on again once its data is restored:"},
+           "Their daily backups are now off, until you turn them on again:"},
           {summary.deploys_failed,
            "They were being deployed when the backup was made, and are marked failed:"}
         ],
@@ -217,11 +249,22 @@ defmodule Homelab.Release.Restore do
 
     say("""
 
-    Next:
+    What is next depends on whether the apps are still on this machine. Look with
+
+      docker ps --all
+
+    If it lists your apps, their data is here too, and newer than any backup:
+      1. Start HIAB.
+      2. Do not deploy the apps again for this, and do not restore them. A restore would
+         put their data back to the day of the backup.
+      3. Turn their daily backups on again.
+
+    If it lists none of them, this is a new machine:
       1. Start HIAB.
       2. Deploy each app again, which makes its volumes, empty. A folder of the machine
          that an app uses has to be there first.
-      3. Restore each app from its own backup, on the Backups page.
+      3. Restore each app from its newest backup, on the Backups page. The ones made after
+         this backup of HIAB are there too.
       4. Turn its daily backups on again.
     """)
   end

@@ -193,15 +193,30 @@ defmodule Homelab.Backups.InstanceRestoreDaemonTest do
     assert Repo.aggregate(Tenant, :count) == 0
     assert hypertables() == ["metric_samples"]
 
+    # One that cannot be read is in nobody's way.
+    damaged = "_homelab/20261231T000000Z-9-0a0b0c0d"
+    frames = &Path.join([ctx.backup_root, &1, "frames"])
+
+    for {object, contents} <- [{damaged, "an archive"}, {damaged <> ".manifest", "{"}] do
+      File.mkdir_p!(frames.(object))
+      File.write!(Path.join(frames.(object), "00000000"), contents)
+    end
+
     {:ok, output} =
       with_key(machines_key, fn -> converse([Keys.format(key), "1", ctx.backup_root, "1"]) end)
 
+    for object <- [damaged, damaged <> ".manifest"],
+        do: File.rm_rf!(Path.join(ctx.backup_root, object))
+
+    assert output =~ "Not listed: #{damaged}. "
+    assert [_only] = Regex.scan(~r/^  \d  \d{4}-/m, output)
     assert output =~ "Restored: HIAB as it was on"
     assert output =~ "Spaces: 1. Apps: 2."
     assert output =~ ~r/daily backups are now off.*\n  Photos\n/
     assert output =~ ~r/being deployed.*\n  Notes\n/
     assert output =~ "The orphan sweep was armed"
     refute output =~ "HIAB's settings write backups to"
+    assert output =~ ~r/If it lists your apps.*do not restore them.*If it lists none of them/s
 
     # HIAB starts, with connections of its own.
     DaemonPostgres.use!(new)
@@ -406,18 +421,76 @@ defmodule Homelab.Backups.InstanceRestoreDaemonTest do
     mistyped = <<if(first == ?A, do: ?B, else: ?A), rest::binary>>
 
     {result, output} =
-      converse(["hunter2", mistyped, right, "3", "1", "backups", "1", empty])
+      converse(
+        ["hunter2", mistyped, right, "3", "1", "backups"] ++
+          ["2", "s3.example.com", "backups", "", "", "an id", "a secret", "1", empty]
+      )
 
     assert result == :error
     assert output =~ "That is not a recovery key."
     assert output =~ "That key has a character wrong somewhere."
     assert output =~ "backups is not an absolute"
+    assert output =~ "s3.example.com does not start with https://"
     assert output =~ "There are no backups of HIAB at #{empty}."
 
     {result, output} = converse([right])
     assert result == :error
     assert output =~ "There was no answer, so nothing was restored."
     assert Database.tables() == []
+  end
+
+  test "the command says that it waits for storage that takes its time", ctx do
+    {:ok, key} = Keys.read()
+    "postgres:17-alpine" |> DaemonPostgres.start!() |> new_machine!(ctx.base)
+    s3 = FakeS3.start!()
+    test = self()
+
+    FakeS3.refuse(s3, fn _method, _key ->
+      send(test, {:listing, self()})
+
+      receive do
+        :answer -> false
+      end
+    end)
+
+    answers =
+      [Keys.format(key), "2", s3.endpoint, s3.bucket, "", "", s3.access_key_id, "a secret"]
+
+    {:ok, out} = StringIO.open(Enum.map_join(answers, &(&1 <> "\n")))
+    repo = Repo.get_dynamic_repo()
+
+    command =
+      Task.async(fn ->
+        Process.group_leader(self(), out)
+        Repo.put_dynamic_repo(repo)
+        Release.Restore.converse(say_waiting_every: 20)
+      end)
+
+    assert_receive {:listing, server}, 20_000
+    await_output(out, "Looking for backups of HIAB…\nStill waiting for the storage…\nStill")
+    send(server, :answer)
+
+    assert Task.await(command) == :error
+    {_input, output} = StringIO.contents(out)
+    assert output =~ "There are no backups of HIAB at backups at #{s3.endpoint}."
+  end
+
+  defp await_output(out, text, attempts \\ 500) do
+    {_input, output} = StringIO.contents(out)
+
+    cond do
+      output =~ text ->
+        :ok
+
+      attempts == 0 ->
+        flunk("The command never said #{inspect(text)}:\n#{output}")
+
+      true ->
+        receive do
+        after
+          10 -> await_output(out, text, attempts - 1)
+        end
+    end
   end
 
   # `Database.migrations/0` takes two connections.
