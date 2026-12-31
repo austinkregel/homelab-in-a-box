@@ -328,7 +328,7 @@ defmodule Homelab.Networking do
   # many did it fail to?") stays a straight count over one list.
   defp ensure_host_dns_records(deployment, host, ip_config) do
     zone_name = extract_zone_name(host)
-    addresses = requested_addresses(ip_config)
+    addresses = requested_addresses(deployment, ip_config)
 
     case get_or_create_zone(zone_name) do
       {:ok, zone} ->
@@ -351,9 +351,15 @@ defmodule Homelab.Networking do
     end
   end
 
-  defp requested_addresses(ip_config) do
-    [public: Map.get(ip_config, :public_ip), internal: Map.get(ip_config, :internal_ip)]
-    |> Enum.filter(fn {_scope, ip} -> ip end)
+  defp requested_addresses(deployment, ip_config) do
+    internal = [internal: Map.get(ip_config, :internal_ip)]
+
+    scopes =
+      if Map.get(deployment, :internal_dns_only, false),
+        do: internal,
+        else: [{:public, Map.get(ip_config, :public_ip)} | internal]
+
+    Enum.filter(scopes, fn {_scope, ip} -> ip end)
   end
 
   @doc """
@@ -441,7 +447,28 @@ defmodule Homelab.Networking do
   defdelegate remove_internal_records(owner), to: OwnedRecords, as: :remove
 
   @doc """
-  Removes a deployment's managed DNS records, at the providers first.
+  The owner of internal records that go with a deployment: `cleanup_deployment_dns_records/1`
+  removes them, so the deployment cannot be removed while they stay.
+  """
+  @spec deployment_owner(integer()) :: String.t()
+  def deployment_owner(deployment_id), do: "deployment:#{deployment_id}"
+
+  @doc """
+  What the internal DNS provider holds for `specs`: which of them are published, and the other
+  records of their types at their names, besides those of `owner`.
+  """
+  @spec inspect_internal_records(String.t() | nil, String.t(), [internal_record_spec()]) ::
+          {:ok, %{published: [internal_record_spec()], others: [map()]}}
+          | {:error,
+             {:dns_list_failed, String.t()}
+             | :no_internal_dns_provider
+             | {:unsupported_record_types, String.t(), [String.t()]}
+             | {:no_dns_zone_for, String.t()}}
+  defdelegate inspect_internal_records(owner, domain, specs), to: OwnedRecords, as: :inspect
+
+  @doc """
+  Removes a deployment's managed DNS records, and the internal ones that
+  `deployment_owner/1` has for it, at the providers first.
 
   All of them or none: the caller keeps the deployment when this fails, so a record that was
   already deleted when another was refused is published again. Returns `:ok`, or
@@ -459,11 +486,21 @@ defmodule Homelab.Networking do
   @spec cleanup_deployment_dns_records(integer()) ::
           :ok | {:error, {:dns_deletion_failed, [{String.t(), String.t()}]}}
   def cleanup_deployment_dns_records(deployment_id) do
+    case OwnedRecords.with_rows(deployment_owner(deployment_id), &clean_up(deployment_id, &1)) do
+      {:error, {:internal_records_busy, _owner}} ->
+        {:error, {:dns_deletion_failed, [{"MX and SRV", "HIAB is publishing them right now"}]}}
+
+      result ->
+        result
+    end
+  end
+
+  defp clean_up(deployment_id, owned) do
     records = deployment_id |> list_dns_records_for_deployment() |> Enum.filter(& &1.managed)
     others = if records == [], do: %{}, else: hostnames_of_others(deployment_id)
     {shared, own} = Enum.split_with(records, &Map.has_key?(others, record_fqdn(&1)))
 
-    with :ok <- delete_all_or_none(own) do
+    with :ok <- delete_all_or_none(owned ++ own) do
       Enum.each(shared, fn record ->
         {:ok, _} = update_dns_record(record, %{deployment_id: others[record_fqdn(record)]})
       end)
@@ -707,12 +744,16 @@ defmodule Homelab.Networking do
       else: same_name_and_type?(provider_record, record, zone)
   end
 
-  defp same_name_and_type?(provider_record, record, zone) do
+  @doc "Whether a record at the provider has the name and the type of `record`, of `zone`."
+  @spec same_name_and_type?(map(), DnsRecord.t(), DnsZone.t()) :: boolean()
+  def same_name_and_type?(provider_record, record, zone) do
     name_in?(provider_record.name, candidate_names(record.name, zone.name)) and
       type_matches?(provider_record.type, record.type)
   end
 
-  defp same_record?(provider_record, record, zone) do
+  @doc "Whether a record at the provider is the one `record`, of `zone`, describes in full."
+  @spec same_record?(map(), DnsRecord.t(), DnsZone.t()) :: boolean()
+  def same_record?(provider_record, record, zone) do
     same_name_and_type?(provider_record, record, zone) and
       comparable_value(record.type, provider_record.value) ==
         comparable_value(record.type, record.value) and

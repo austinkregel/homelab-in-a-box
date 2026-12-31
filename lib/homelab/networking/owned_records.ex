@@ -22,7 +22,7 @@ defmodule Homelab.Networking.OwnedRecords do
   import Ecto.Query
 
   alias Homelab.Networking
-  alias Homelab.Networking.{DnsRecord, DnsZone}
+  alias Homelab.Networking.{DnsRecord, DnsZone, ProviderError}
   alias Homelab.Repo
 
   def ensure(owner, domain, specs) do
@@ -38,6 +38,57 @@ defmodule Homelab.Networking.OwnedRecords do
 
   def remove(owner) do
     locked(owner, fn -> owner |> rows() |> Networking.delete_dns_records() end)
+  end
+
+  @doc """
+  Runs `fun` with the rows of `owner`, while nothing else changes them. Takes no lock when
+  there are none.
+  """
+  @spec with_rows(String.t(), ([DnsRecord.t()] -> result)) ::
+          result | {:error, {:internal_records_busy, String.t()}}
+        when result: term()
+  def with_rows(owner, fun) do
+    case rows(owner) do
+      [] -> fun.([])
+      _some -> locked(owner, fn -> owner |> rows() |> fun.() end)
+    end
+  end
+
+  def inspect(owner, domain, specs) do
+    domain = canonical(domain)
+
+    with {:ok, provider} <- internal_provider(),
+         :ok <- writes_types(provider, specs),
+         {:ok, zone} <- zone_for(domain),
+         {:ok, held} <- list(provider, zone) do
+      wanted = Map.new(specs, &{&1, row(&1, domain, zone)})
+      own = if owner, do: MapSet.new(rows(owner), & &1.provider_record_id), else: MapSet.new()
+      others = Enum.reject(held, &(to_string(&1.id) in own))
+
+      published =
+        for spec <- specs,
+            Enum.any?(held, &Networking.same_record?(&1, wanted[spec], zone)),
+            do: spec
+
+      {:ok, %{published: published, others: in_the_way(others, Map.values(wanted), zone)}}
+    end
+  end
+
+  defp in_the_way(held, rows, zone) do
+    for record <- held,
+        Enum.any?(rows, &Networking.same_name_and_type?(record, &1, zone)),
+        do: record
+  end
+
+  defp list(provider, zone) do
+    with {:error, reason} <- provider.list_records(zone),
+         do: {:error, {:dns_list_failed, ProviderError.sentence(provider, reason)}}
+  end
+
+  defp row(spec, domain, zone) do
+    spec
+    |> changeset("nobody", domain, zone)
+    |> Ecto.Changeset.apply_changes()
   end
 
   defp internal_provider do

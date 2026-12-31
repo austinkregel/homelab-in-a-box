@@ -91,6 +91,8 @@ defmodule Homelab.Deployments.Deployment do
     # Traefik TCP router matching on the TLS SNI name. Each:
     # %{"host" => "postgres-media.example.com", "port" => 5432, "source_range" => nil}.
     field :tcp_routes, {:array, :map}, default: []
+    # Whether its names are published at the internal DNS provider only.
+    field :internal_dns_only, :boolean, default: false
     # The donor CONTAINER id this child was last created against. Diverges from the
     # donor's current `external_id` the moment the donor is re-created, which is the
     # only signal that a child is unstartable — see Netns.stale?/2.
@@ -134,7 +136,7 @@ defmodule Homelab.Deployments.Deployment do
                       capabilities_add_override capabilities_drop_override
                       devices_override sysctls_override
                       proxy_options routed_port extra_routes additional_domains tcp_routes
-                      network_parent_id
+                      internal_dns_only network_parent_id
                       netns_parent_external_id
                       computed_spec last_reconciled_at error_message)a
 
