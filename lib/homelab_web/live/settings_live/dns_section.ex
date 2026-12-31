@@ -290,7 +290,11 @@ defmodule HomelabWeb.SettingsLive.DnsSection do
               class="hl-input"
             />
           </.setting_row>
-          <.setting_row id="setting-dns-unifi-site" label="Site">
+          <.setting_row
+            id="setting-dns-unifi-site"
+            label="Site"
+            help="The site's short name, such as default, or its id."
+          >
             <input
               type="text"
               id="dns-unifi-site"
