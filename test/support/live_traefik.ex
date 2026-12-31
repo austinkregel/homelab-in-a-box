@@ -10,6 +10,7 @@ defmodule Homelab.LiveTraefik do
   import ExUnit.Assertions
 
   alias Homelab.Deployments.SpecBuilder
+  alias Homelab.Infrastructure.TraefikAccess
   alias Homelab.{Infrastructure, LiveApp, LiveStack, SwarmTestDaemon}
 
   @asker "hiabtest-asker"
@@ -99,11 +100,15 @@ defmodule Homelab.LiveTraefik do
     end
   end
 
-  def router?(protocol, name) do
-    case api("/api/#{protocol}/routers/#{name}@#{SpecBuilder.traefik_provider()}") do
-      %{"status" => status} -> {:ok, status != "disabled"}
-      _ -> {:ok, false}
-    end
+  def router?(name) do
+    TraefikAccess.router?(name,
+      get: fn path ->
+        case Jason.decode(python(@asker, @api, [path])) do
+          {:ok, answer} -> {:ok, answer}
+          {:error, _status} -> {:error, {:traefik_api, 404}}
+        end
+      end
+    )
   end
 
   def up_to_date, do: Infrastructure.traefik_up_to_date()

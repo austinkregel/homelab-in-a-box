@@ -4,7 +4,8 @@ defmodule Homelab.Infrastructure.TraefikAccess do
   rather than at the public one: DNS, a router's NAT and a certificate being issued say
   nothing about whether Traefik reaches the app.
 
-  Every function takes `:port` for a Traefik that listens elsewhere than HIAB's does.
+  Every function takes `:port` for a Traefik that listens elsewhere than HIAB's does, and
+  those that ask the API take `:get`, a function of a path that asks it another way.
   """
 
   alias Homelab.Deployments.SpecBuilder
@@ -40,19 +41,39 @@ defmodule Homelab.Infrastructure.TraefikAccess do
     end
   end
 
+  # The entry point `reach/2` asks.
+  @https "websecure"
+
   @doc """
-  Whether Traefik has a router named `name` and serves it. It keeps one it cannot serve,
-  because the router names a middleware or a service it does not have, and marks it
+  Whether Traefik serves the HTTP route named `name` over HTTPS. It keeps a router it cannot
+  serve, because the router names a middleware or a service it does not have, and marks it
   disabled. For such a router, and for one it does not have, Traefik answers 404 itself.
+
+  An entry point with a middleware of its own gets its own copy of each router that names
+  it, `websecure-<name>`, and `<name>` is left with the other entry points. HIAB's Traefik
+  has such a middleware, and when that is missing only the copy is disabled. So the copy is
+  what is asked about, and `<name>` when there is none.
   """
-  @spec router?(:http | :tcp, String.t(), keyword()) :: {:ok, boolean()} | {:error, term()}
-  def router?(protocol, name, opts \\ []) do
-    case api("/api/#{protocol}/routers/#{name}@#{SpecBuilder.traefik_provider()}", opts) do
-      {:ok, body} -> {:ok, body["status"] != "disabled"}
-      {:error, {:traefik_api, 404}} -> {:ok, false}
-      {:error, reason} -> {:error, reason}
+  @spec router?(String.t(), keyword()) :: {:ok, boolean()} | {:error, term()}
+  def router?(name, opts \\ []) do
+    router =
+      with {:error, {:traefik_api, 404}} <- router("#{@https}-#{name}", opts),
+           do: router(name, opts)
+
+    case router do
+      {:ok, body} ->
+        {:ok, body["status"] != "disabled" and @https in List.wrap(body["entryPoints"])}
+
+      {:error, {:traefik_api, 404}} ->
+        {:ok, false}
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
+
+  defp router(name, opts),
+    do: api("/api/http/routers/#{name}@#{SpecBuilder.traefik_provider()}", opts)
 
   @doc """
   Whether Traefik runs as HIAB would start it now. `{:error, :due_for_replacement}` when the
@@ -61,7 +82,9 @@ defmodule Homelab.Infrastructure.TraefikAccess do
   @spec up_to_date() :: :ok | {:error, term()}
   def up_to_date, do: Infrastructure.traefik_up_to_date()
 
-  defp api(path, opts) do
+  defp api(path, opts), do: Keyword.get(opts, :get, &get(&1, opts)).(path)
+
+  defp get(path, opts) do
     with {:ok, address} <- Infrastructure.traefik_address() do
       url = "http://#{address}:#{Keyword.get(opts, :port, 8080)}#{path}"
 

@@ -9,10 +9,13 @@ defmodule Homelab.Deployments.RouteProbe do
     1. Does Traefik send the route's traffic to an address on the route network? Traefik's
        API says where it goes. A backend it still resolves on another network, or has not
        discovered yet, fails here.
-    2. Does something answer? For a hostname, an HTTPS request to Traefik for that name:
-       every answer counts except HIAB's own hold page, the 502 and 504 Traefik gives for a
-       backend it cannot reach, and the 404 it gives for a route it does not serve. For a
-       TCP route, a TLS connection that stays open.
+    2. Does something answer, and as well as before? For a hostname, an HTTPS request to
+       Traefik for that name. HIAB's own hold page, the 502 and 504 Traefik gives for a
+       backend it cannot reach, and the 404 it gives for a route it does not serve are no
+       answer. Any other is one, but a route that answered with a success or a redirect
+       before has to do that again: an app that refuses what it accepted on the network it
+       was on is not working, although it answers. For a TCP route, a TLS connection that
+       stays open.
 
   The second question is not asked of a TCP route that only takes connections from some
   addresses, because HIAB is not at one of them. For an app behind SSO or LAN-only access
@@ -21,9 +24,10 @@ defmodule Homelab.Deployments.RouteProbe do
 
   A child the operator stopped is left out: nothing listens where its route goes.
 
-  `ReleaseSteps.RecordRoutes` says what worked before the move. A route that got no answer
-  then is not asked the second question. Of a container that was not up, Traefik may know
-  nothing at all, because it leaves an unhealthy one out, so neither question is asked of it.
+  `ReleaseSteps.RecordRoutes` says what worked before the move, and with which status. A
+  route that got no answer then is not asked the second question. Of a container that was
+  not up, Traefik may know nothing at all, because it leaves an unhealthy one out, so
+  neither question is asked of it.
   """
 
   import Bitwise
@@ -43,6 +47,8 @@ defmodule Homelab.Deployments.RouteProbe do
           optional(:restricted?) => boolean()
         }
 
+  @type status :: non_neg_integer() | nil
+
   @doc """
   `{:ok, hosts}` with the hosts whose routes were checked, or `{:error, message}` for the
   first route that does not work and has to. `before` is what `RecordRoutes` recorded.
@@ -57,14 +63,20 @@ defmodule Homelab.Deployments.RouteProbe do
   defp check_routes(_deployment, :not_up), do: {:ok, []}
 
   defp check_routes(deployment, recorded) do
-    answered = for %{"answered" => true} = route <- recorded, do: load(route)
     known = Enum.uniq_by(Enum.map(recorded, &load/1) ++ routes(deployment), &key/1)
 
     with {:ok, labels} <- labels(deployment),
          carried = Enum.filter(known, &carried?(&1, labels)),
+         answered =
+           for(
+             %{"answered" => true} = was <- recorded,
+             route = load(was),
+             route in carried,
+             do: {route, was["status"]}
+           ),
          {:ok, subnets} <- subnets(RouteNetwork.name(deployment), carried),
          :ok <- each(carried, &on_route_network(&1, subnets)),
-         :ok <- each(Enum.filter(carried, &(&1 in answered)), &answers/1) do
+         :ok <- each(answered, &as_before/1) do
       {:ok, carried |> Enum.map(& &1.host) |> Enum.uniq()}
     end
   end
@@ -81,18 +93,25 @@ defmodule Homelab.Deployments.RouteProbe do
   defp carried?(route, labels),
     do: Map.has_key?(labels, "traefik.#{route.protocol}.routers.#{route.name}.rule")
 
-  @doc "A route as it is kept in a release step's handle, with whether it `answered`."
-  @spec dump(route(), boolean()) :: map()
-  def dump(route, answered) do
+  @doc """
+  A route as it is kept in a release step's handle, with what `answer/1` got for it, or
+  `:none`.
+  """
+  @spec dump(route(), {:ok, status()} | :none) :: map()
+  def dump(route, answer) do
     %{
       "protocol" => to_string(route.protocol),
       "name" => route.name,
       "host" => route.host,
       "path" => route[:path],
       "restricted" => route[:restricted?] == true,
-      "answered" => answered
+      "answered" => answer != :none,
+      "status" => status_of(answer)
     }
   end
+
+  defp status_of({:ok, status}), do: status
+  defp status_of(:none), do: nil
 
   defp load(%{"protocol" => protocol} = route) do
     %{
@@ -163,25 +182,41 @@ defmodule Homelab.Deployments.RouteProbe do
     end
   end
 
-  @doc """
-  Whether something answers at Traefik for `route`, wherever Traefik sends it. `:ok` too for
-  a route that is not asked.
-  """
-  @spec answers(route()) :: :ok | {:error, String.t()}
-  def answers(%{protocol: :tcp, restricted?: true}), do: :ok
+  defp as_before({route, before}) do
+    case answer(route) do
+      {:ok, now} when before in 200..399 and now in 400..599 ->
+        {:error,
+         "#{route.host} answered #{before} before the move and #{now} after it. If #{now} is " <>
+           "what it has to answer now, because of a setting saved since its last deploy, " <>
+           "deploy the app to move it with the new answer."}
 
-  def answers(%{protocol: :tcp, host: host}) do
+      {:ok, _now} ->
+        :ok
+
+      {:error, message} ->
+        {:error, message}
+    end
+  end
+
+  @doc """
+  What answers at Traefik for `route`, wherever Traefik sends it: the HTTP status, or nil
+  for a TCP route and for one that is not asked.
+  """
+  @spec answer(route()) :: {:ok, status()} | {:error, String.t()}
+  def answer(%{protocol: :tcp, restricted?: true}), do: {:ok, nil}
+
+  def answer(%{protocol: :tcp, host: host}) do
     case access().hold_open(host) do
-      :ok -> :ok
+      :ok -> {:ok, nil}
       {:error, reason} -> {:error, "Traefik drops connections to #{host}: #{inspect(reason)}"}
     end
   end
 
   # A path under the host answers on the same name; one request per host is enough to show
   # that Traefik reaches the container.
-  def answers(%{protocol: :http, path: path}) when path not in [nil, "", "/"], do: :ok
+  def answer(%{protocol: :http, path: path}) when path not in [nil, "", "/"], do: {:ok, nil}
 
-  def answers(%{protocol: :http, host: host} = route) do
+  def answer(%{protocol: :http, host: host} = route) do
     case access().reach(host) do
       {:ok, %{served_by: :app, status: 404}} -> app_not_found(route)
       other -> judge(other, host)
@@ -192,7 +227,7 @@ defmodule Homelab.Deployments.RouteProbe do
   # alike, so Traefik is asked whether it serves the route, and then for the app again: the
   # route may have come between the first answer and that.
   defp app_not_found(%{host: host} = route) do
-    case access().router?(:http, route.name) do
+    case access().router?(route.name) do
       {:ok, true} -> host |> access().reach() |> judge(host)
       {:ok, false} -> {:error, "Traefik has no route for #{host} that works yet."}
       {:error, reason} -> {:error, not_asked(host, reason)}
@@ -200,7 +235,7 @@ defmodule Homelab.Deployments.RouteProbe do
   end
 
   defp judge({:ok, %{served_by: :app, status: status}}, _host) when status not in @unreached,
-    do: :ok
+    do: {:ok, status}
 
   defp judge({:ok, %{status: status}}, host),
     do: {:error, "Traefik gets no answer from #{host} (#{status})."}

@@ -324,6 +324,88 @@ defmodule Homelab.Deployments.RouteMoveTest do
     end
   end
 
+  # Traefik answers for the app with `before`, and with each of `then` in turn, the last one
+  # for good, once a new container is made for it.
+  defp answers(daemon, app, before, then) do
+    stage(daemon)
+    moved = :atomics.new(1, [])
+    asked = :atomics.new(1, [])
+    staged = Application.fetch_env!(:homelab, :traefik_access_answers)
+
+    TraefikAccessStub.stage(%{
+      staged
+      | reach: fn _host ->
+          status =
+            if :atomics.get(moved, 1) == 0,
+              do: before,
+              else: Enum.at(then, :atomics.add_get(asked, 1, 1) - 1, List.last(then))
+
+          {:ok, %{url: "", status: status, served_by: :app, hold_state: nil}}
+        end
+    })
+
+    NetnsDaemon.on_create(daemon, app.id, fn -> :atomics.put(moved, 1, 1) end)
+  end
+
+  describe "an app that answers, and not as before" do
+    for {before, now} <- [{200, 400}, {302, 401}, {200, 500}] do
+      test "#{now} instead of #{before} brings the previous container back", ctx do
+        app = app(ctx.tenant, "gitea")
+        old = deployed_before(ctx.daemon, app)
+        answers(ctx.daemon, app, unquote(before), [unquote(now)])
+
+        release = move(app)
+
+        assert release.status == :rolled_back
+
+        assert release.error_message =~
+                 "gitea.example.com answered #{unquote(before)} before the move and " <>
+                   "#{unquote(now)} after it."
+
+        assert release.error_message =~ "deploy the app to move it with the new answer"
+        assert Enum.map(NetnsDaemon.containers(ctx.daemon), & &1.id) == [old]
+        assert listed(:failed) == [app.id]
+
+        # Asking for the move again asks the same of it.
+        assert :ok = RouteMove.retry_failed()
+        answers(ctx.daemon, app, unquote(before), [unquote(now)])
+        assert move(app).status == :rolled_back
+      end
+    end
+
+    test "is waited for: it may say 503 while it starts", ctx do
+      StackDaemon.put_env(:route_move_timeout_ms, 5_000)
+      app = app(ctx.tenant, "gitea")
+      deployed_before(ctx.daemon, app)
+      answers(ctx.daemon, app, 200, [503, 503, 503, 200])
+
+      assert move(app).status == :running
+      assert listed(:moved) == [app.id]
+    end
+
+    test "is moved when it did no better before", ctx do
+      app = app(ctx.tenant, "gitea")
+      deployed_before(ctx.daemon, app)
+      answers(ctx.daemon, app, 401, [404])
+
+      assert move(app).status == :running
+    end
+
+    # A login switched on and saved, say. The operator asked for what the deploy brings.
+    test "is moved by a deploy the operator starts, whatever it answers", ctx do
+      app = app(ctx.tenant, "gitea")
+      deployed_before(ctx.daemon, app)
+      answers(ctx.daemon, app, 200, [401])
+      assert move(app).status == :rolled_back
+
+      answers(ctx.daemon, app, 200, [401])
+      {:ok, release} = Deployments.reconverge_release(reload(app))
+      assert run(release).status == :running
+      assert RouteNetwork.name(app) in container(ctx.daemon, reload(app).external_id).networks
+      assert listed(:failed) == []
+    end
+  end
+
   describe "what did not work before the move" do
     test "is not asked for afterwards, and the move says what it was", ctx do
       app = app(ctx.tenant, "gitea")

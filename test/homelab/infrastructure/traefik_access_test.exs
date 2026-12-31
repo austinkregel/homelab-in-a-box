@@ -66,21 +66,57 @@ defmodule Homelab.Infrastructure.TraefikAccessTest do
     end
   end
 
-  describe "router?/3" do
-    for {status, body, served?} <- [
-          {200, %{status: "enabled"}, true},
-          {200, %{status: "disabled", error: ["middleware does not exist"]}, false},
-          {404, %{message: "router not found"}, false}
-        ] do
-      test "is #{served?} for #{status} #{inspect(body)}" do
-        opts = api("/api/http/routers/app@docker", unquote(status), unquote(Macro.escape(body)))
-        assert TraefikAccess.router?(:http, "app", opts) == {:ok, unquote(served?)}
+  describe "router?/2" do
+    # An API that has `routers` by name, each `{status, body}`, and 404s for any other.
+    defp routers(routers) do
+      bypass = Bypass.open()
+
+      Bypass.stub(bypass, "GET", "/api/http/routers/:name", fn conn ->
+        name = conn.path_info |> List.last() |> String.trim_trailing("@docker")
+        {status, body} = Map.get(routers, name, {404, %{message: "router not found"}})
+
+        conn
+        |> Plug.Conn.put_resp_content_type("application/json")
+        |> Plug.Conn.resp(status, Jason.encode!(body))
+      end)
+
+      [port: bypass.port]
+    end
+
+    defp router(status, entry_points), do: {200, %{status: status, entryPoints: entry_points}}
+
+    test "asks for the router of both entry points when Traefik has not split it" do
+      for {status, served?} <- [{"enabled", true}, {"warning", true}, {"disabled", false}] do
+        opts = routers(%{"app" => router(status, ["web", "websecure"])})
+        assert TraefikAccess.router?("app", opts) == {:ok, served?}
       end
     end
 
+    # What Traefik has when its HTTPS entry point has a middleware.
+    test "asks for the HTTPS half when Traefik has split it" do
+      for {status, served?} <- [{"enabled", true}, {"disabled", false}] do
+        opts =
+          routers(%{
+            "app" => router("enabled", ["web"]),
+            "websecure-app" => router(status, ["websecure"])
+          })
+
+        assert TraefikAccess.router?("app", opts) == {:ok, served?}
+      end
+    end
+
+    test "is no for one that does not serve HTTPS, and for one Traefik does not have" do
+      assert TraefikAccess.router?("app", routers(%{"app" => router("enabled", ["web"])})) ==
+               {:ok, false}
+
+      assert TraefikAccess.router?("app", routers(%{})) == {:ok, false}
+    end
+
     test "is unknown when the API fails" do
-      opts = api("/api/http/routers/app@docker", 503, %{})
-      assert TraefikAccess.router?(:http, "app", opts) == {:error, {:traefik_api, 503}}
+      for name <- ["app", "websecure-app"] do
+        opts = routers(%{name => {503, %{}}})
+        assert TraefikAccess.router?("app", opts) == {:error, {:traefik_api, 503}}
+      end
     end
   end
 

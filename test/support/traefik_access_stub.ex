@@ -15,7 +15,7 @@ defmodule Homelab.Infrastructure.TraefikAccessStub do
 
   # A Traefik that is up to date and has every router, unless the test says otherwise.
   def up_to_date, do: answer(:up_to_date, [], :ok)
-  def router?(protocol, name), do: answer(:router?, [protocol, name], {:ok, true})
+  def router?(name), do: answer(:router?, [name], {:ok, true})
 
   @doc "Stages `answers`, a map such as `%{ready: fn -> :ok end}`, for the rest of the test."
   def stage(answers) do

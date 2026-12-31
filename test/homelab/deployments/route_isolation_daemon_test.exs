@@ -28,6 +28,7 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
     Releases,
     RouteMove,
     RouteNetwork,
+    RouteProbe,
     SpecBuilder
   }
 
@@ -445,6 +446,31 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
         ask = fn -> LiveTraefik.status(name, container, host) end
         assert eventually(ask, &(&1 == {:ok, 200}), 60)
       end
+    end
+  end
+
+  # HIAB's Traefik has a middleware on its HTTPS entry point, and serves no app over HTTPS
+  # while the file with that middleware is missing.
+  describe "the check of a route behind HIAB's own Traefik" do
+    @describetag daemon: :plain
+
+    test "tells Traefik's own 404 from an answer of the app" do
+      hiabs_own_traefik!()
+      assert {:ok, :started} = Infrastructure.ensure_traefik()
+      assert eventually(fn -> LiveTraefik.ready() end, &(&1 == :ok))
+
+      app = app!("isolationa")
+      run!(planned_release(app))
+      [route] = RouteProbe.routes(reload(app))
+      assert eventually(fn -> RouteProbe.answer(route) end, &(&1 == {:ok, 200}), 60)
+
+      assert {0, _} = exec!("homelab-traefik", ["rm", "/dynamic/hold.yml"])
+      assert eventually(fn -> LiveTraefik.status(app.domain) end, &(&1 == {:ok, 404}), 60)
+      assert {:error, message} = RouteProbe.answer(route)
+      assert message =~ "Traefik has no route for #{app.domain}"
+
+      assert :ok = Infrastructure.ensure_hold_ingress()
+      assert eventually(fn -> RouteProbe.answer(route) end, &(&1 == {:ok, 200}), 60)
     end
   end
 

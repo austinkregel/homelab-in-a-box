@@ -26,7 +26,7 @@ defmodule Homelab.Deployments.RouteProbeTest do
 
   # The check of a move that found `deployment` up and every route of it answering.
   defp check(deployment, before \\ []) do
-    answered = Keyword.get(before, :answered, true)
+    answer = if Keyword.get(before, :answered, true), do: {:ok, before[:status]}, else: :none
     up = Keyword.get(before, :up, [deployment.id])
     routes = RouteProbe.routes(deployment)
 
@@ -37,7 +37,7 @@ defmodule Homelab.Deployments.RouteProbeTest do
 
     RouteProbe.check(deployment, %{
       "up" => up,
-      "routes" => Enum.map(routes, &RouteProbe.dump(&1, answered))
+      "routes" => Enum.map(routes, &RouteProbe.dump(&1, answer))
     })
   end
 
@@ -71,10 +71,25 @@ defmodule Homelab.Deployments.RouteProbeTest do
     assert check(routed()) == {:ok, ["app.example.com"]}
   end
 
-  test "every answer of the app's own counts" do
-    for status <- [302, 401, 404, 500, 503] do
+  test "every answer of the app's own counts for one that did no better before" do
+    for before <- [401, 500], status <- [302, 401, 404, 500, 503] do
       stage(%{reach: fn _host -> {:ok, %{status: status, served_by: :app}} end})
-      assert {:ok, _hosts} = check(routed()), "#{status}"
+      assert {:ok, _hosts} = check(routed(), status: before), "#{before} #{status}"
+    end
+  end
+
+  test "an app that answered well before has to do so again" do
+    for before <- [200, 302], status <- [200, 204, 301, 400, 401, 403, 404, 500, 503] do
+      stage(%{reach: fn _host -> {:ok, %{status: status, served_by: :app}} end})
+      result = check(routed(), status: before)
+
+      if status < 400 do
+        assert result == {:ok, ["app.example.com"]}
+      else
+        assert {:error, message} = result
+        assert message =~ "answered #{before} before the move and #{status} after it"
+        assert message =~ "deploy the app to move it with the new answer"
+      end
     end
   end
 
@@ -97,7 +112,7 @@ defmodule Homelab.Deployments.RouteProbeTest do
     test "is Traefik's own when it does not serve the route" do
       stage(%{
         reach: fn _host -> not_found() end,
-        router?: fn :http, "app-example-com" -> {:ok, false} end
+        router?: fn "app-example-com" -> {:ok, false} end
       })
 
       assert check(routed()) ==
@@ -123,7 +138,7 @@ defmodule Homelab.Deployments.RouteProbeTest do
     test "is nobody's when Traefik does not say whether it serves the route" do
       stage(%{
         reach: fn _host -> not_found() end,
-        router?: fn _protocol, _name -> {:error, :timeout} end
+        router?: fn _name -> {:error, :timeout} end
       })
 
       assert {:error, message} = check(routed())
