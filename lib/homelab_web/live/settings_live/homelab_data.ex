@@ -93,8 +93,8 @@ defmodule HomelabWeb.SettingsLive.HomelabData do
 
       <.setting_row
         id="homelab-data-schedule"
-        label="Back up daily"
-        help="At this time in your browser's time zone. A day missed while HIAB was down runs once when it is back."
+        label="Schedule"
+        help="Every day at this time in your browser's time zone. A day missed while HIAB was down runs once when it is back."
       >
         <div class="hl-row justify-end">
           <.utc_time_input

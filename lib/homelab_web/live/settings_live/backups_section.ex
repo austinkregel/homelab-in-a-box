@@ -159,7 +159,7 @@ defmodule HomelabWeb.SettingsLive.BackupsSection do
         <.settings_group
           id="backups-retention"
           title="Retention"
-          description="After each scheduled backup, an app with its schedule on keeps these and deletes its older scheduled backups. Backups made with Back up now are kept until deleted."
+          description="After each scheduled backup, HIAB and every app with its schedule on keep these and delete their older scheduled backups. Backups made with Back up now are kept until deleted."
         >
           <.setting_row
             id="backup-keep-daily-row"
