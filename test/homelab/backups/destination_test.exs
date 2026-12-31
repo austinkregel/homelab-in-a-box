@@ -150,6 +150,55 @@ defmodule Homelab.Backups.DestinationTest do
       assert %{status: :failed} = back_up!(ctx.deployment)
     end
 
+    # HIAB before the marks wrote into it while the disk was away.
+    test "is not known by the archives of a night the disk was away", ctx do
+      other = insert(:deployment, app_template: insert(:app_template, slug: "photos"))
+      BackupTarget.seed_service!("photos", %{"a.txt" => "data"})
+      for app <- [ctx.deployment, other], do: back_up!(app)
+
+      unmount!(ctx.root)
+      {:ok, _, _} = Destination.accept()
+      for app <- [ctx.deployment, other], do: %{status: :completed} = back_up!(app)
+      forget_mark!(ctx.root)
+
+      assert {:error, {:backup_disk_missing, _}} = Backups.repo_snapshots()
+      refute LocalDisk.marked?(ctx.config)
+      assert %{status: :failed} = back_up!(ctx.deployment)
+    end
+
+    test "is not known without the newest of one of the apps", ctx do
+      gone = insert(:deployment, app_template: insert(:app_template, slug: "photos"))
+      BackupTarget.seed_service!("photos", %{"a.txt" => "data"})
+      back_up!(gone)
+      back_up!(ctx.deployment)
+      forget_mark!(ctx.root)
+      File.rm_rf!(Path.join(ctx.root, "photos"))
+
+      assert Destination.current() == {:error, {:backup_disk_missing, ctx.root}}
+    end
+
+    test "is marked when it is looked at with the newest of all in it", ctx do
+      for _ <- 1..3, do: back_up!(ctx.deployment)
+      forget_mark!(ctx.root)
+
+      oldest =
+        BackupJob |> Repo.all() |> Enum.min_by(& &1.id) |> Map.fetch!(:archive_key)
+
+      File.rm_rf!(Path.join(ctx.root, oldest))
+
+      assert {:ok, _archives} = Backups.repo_snapshots()
+      assert LocalDisk.marked?(ctx.config)
+    end
+
+    test "is not marked for archives HIAB has no record of", ctx do
+      back_up!(ctx.deployment)
+      forget_mark!(ctx.root)
+      Repo.delete_all(BackupJob)
+
+      assert {:ok, [_ | _]} = Backups.repo_snapshots()
+      refute LocalDisk.marked?(ctx.config)
+    end
+
     test "is taken as new when nothing was ever backed up", ctx do
       forget_mark!(ctx.root)
       File.rmdir!(ctx.root)

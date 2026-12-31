@@ -70,7 +70,7 @@ defmodule Homelab.Backups.Inventory do
 
     case list() do
       {:ok, target, config, archives} ->
-        if archives != [], do: mark_in_use(target, config)
+        mark_in_use(target, config)
         note(recorded, Condition.states(recorded, target, config, archives, key))
         {:ok, classify(archives, target, config, key)}
 

@@ -9,8 +9,9 @@ defmodule Homelab.Backups.Destination do
   its settings that it did. A folder it has marked and that has no mark now is not the one.
 
   The mark is made when the folder is chosen in Settings, or at the first backup. A folder
-  that was in use before there were marks gets one when there are archives in it. When there
-  are none, and HIAB has recorded some there, it is not the one either.
+  that was in use before there were marks gets one when the newest backups HIAB recorded are
+  all in it. When one of them is not, it is not the one either, until the operator says it
+  is (`accept/0`).
   """
 
   import Ecto.Query
@@ -57,10 +58,16 @@ defmodule Homelab.Backups.Destination do
   end
 
   @doc """
-  Marks a folder there are archives in, for one that was in use before there were marks.
+  Marks a folder from before there were marks, which `current/0` gave because the newest
+  backups HIAB recorded are in it. Archives HIAB has no record of do not make a folder the
+  right one.
   """
   @spec mark_in_use(module(), map()) :: :ok | {:error, term()}
-  def mark_in_use(target, config), do: mark(target, config)
+  def mark_in_use(LocalDisk, config) do
+    if newest_unmarked() == [], do: :ok, else: mark(LocalDisk, config)
+  end
+
+  def mark_in_use(_target, _config), do: :ok
 
   @doc """
   Marks the configured folder as the one, whatever is in it or is not: the operator says so.
@@ -95,26 +102,55 @@ defmodule Homelab.Backups.Destination do
   defp mounted(_target, _config), do: :ok
 
   defp recognised(LocalDisk, %{root: root} = config) do
+    missing = {:error, {:backup_disk_missing, root}}
+
     cond do
       LocalDisk.marked?(config) -> :ok
-      TargetConfig.place(config) in marked() -> {:error, {:backup_disk_missing, root}}
-      not used?() -> :ok
-      LocalDisk.list(config, "") == {:ok, []} -> {:error, {:backup_disk_missing, root}}
-      true -> :ok
+      TargetConfig.place(config) in marked() -> missing
+      true -> if holds?(config, newest_unmarked()), do: :ok, else: missing
     end
   end
 
   defp recognised(_target, _config), do: :ok
 
-  # Whether HIAB recorded a backup in a folder, before it marked one.
-  defp used? do
-    marked() == [] and
-      Enum.any?([BackupJob, Instance.Backup], fn backups ->
-        backups
-        |> where([b], b.status == :completed and b.target_kind == ^LocalDisk.kind())
-        |> where([b], not is_nil(b.archive_key))
-        |> Repo.exists?()
-      end)
+  defp holds?(_config, []), do: true
+
+  defp holds?(config, keys) do
+    {:ok, archives} = LocalDisk.list(config, "")
+    keys -- Enum.map(archives, & &1.key) == []
+  end
+
+  # What HIAB recorded in a folder before it marked one: the archives of the newest two
+  # backups of each app and of HIAB. With only the newest, one night of backups into the
+  # empty folder would make that the right one.
+  defp newest_unmarked do
+    if marked() == [], do: newest_of_apps() ++ newest_of_hiab(), else: []
+  end
+
+  defp newest_of_apps do
+    newest_first =
+      from b in in_folders(BackupJob),
+        windows: [
+          app: [partition_by: b.deployment_id, order_by: [desc: b.completed_at, desc: b.id]]
+        ],
+        select: %{key: b.archive_key, nth: over(row_number(), :app)}
+
+    Repo.all(from b in subquery(newest_first), where: b.nth <= 2, select: b.key)
+  end
+
+  defp newest_of_hiab do
+    Instance.Backup
+    |> in_folders()
+    |> order_by([b], desc: b.completed_at, desc: b.id)
+    |> limit(2)
+    |> select([b], b.archive_key)
+    |> Repo.all()
+  end
+
+  defp in_folders(backups) do
+    from b in backups,
+      where: b.status == :completed and b.target_kind == ^LocalDisk.kind(),
+      where: not is_nil(b.archive_key)
   end
 
   defp mark(LocalDisk, config) do
