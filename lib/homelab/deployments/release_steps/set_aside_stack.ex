@@ -41,12 +41,21 @@ defmodule Homelab.Deployments.ReleaseSteps.SetAsideStack do
 
   A release superseded while its stack is set aside gives it back before handing over
   (`ReleaseRunner`), since no successor can finish a swap it did not start.
+
+  ## One app on its own
+
+  The move onto a route network (`Homelab.Deployments.RouteMove`) uses the same steps for
+  an app that shares its namespace with nothing: a stack of one. Its previous container has
+  to outlast the check that the new one's route answers, which a plain replace does not
+  allow, because it removes the previous container once the new one is healthy. Such a
+  release is planned with `"refuse_stopped" => true`: an app the operator stopped since is
+  left stopped, and the release fails before anything is touched.
   """
 
   @behaviour Homelab.Deployments.ReleaseStep.Handler
 
   alias Homelab.Deployments
-  alias Homelab.Deployments.{Releases, SpecBuilder}
+  alias Homelab.Deployments.{Deployment, Releases, SpecBuilder}
   alias Homelab.Deployments.ReleaseSteps.{DeployContainer, RemovePreviousStack}
 
   # `RemovePreviousStack` has run, so the new stack is final. Its step has no
@@ -61,13 +70,23 @@ defmodule Homelab.Deployments.ReleaseSteps.SetAsideStack do
     members = Enum.map(step.resource_handle["deployment_ids"], &Deployments.get_deployment!/1)
     donor = hd(members)
 
-    with :ok <- check_specs(members, donor),
+    with :ok <- check_not_stopped(step.resource_handle, members),
+         :ok <- check_specs(members, donor),
          :ok <- RemovePreviousStack.remove_left_behind(Enum.map(members, & &1.id)),
          {:ok, handle} <- record(step, members, ctx),
          :ok <- set_aside_all(handle) do
       {:ok, handle}
     end
   end
+
+  defp check_not_stopped(%{"refuse_stopped" => true}, members) do
+    case Enum.find(members, &Deployment.operator_stopped?/1) do
+      nil -> :ok
+      stopped -> {:error, {:stopped_by_operator, stopped.id}}
+    end
+  end
+
+  defp check_not_stopped(_handle, _members), do: :ok
 
   # Every member must be deployable before the stack is stopped. A child's spec names
   # its donor's container, so a donor with no container yet fails a child's build with
@@ -293,22 +312,35 @@ defmodule Homelab.Deployments.ReleaseSteps.SetAsideStack do
   end
 
   @doc """
-  True when `deployment_id`'s previous container was set aside by `release`, so its
-  container step deploys beside it rather than replacing it.
+  True when `release` may have stopped the containers it recorded, and neither removed them
+  nor brought them back, whichever step it is in. A release a crash interrupted is one:
+  until a runner picks it up again nothing else may act on its members, and it holds no
+  lease that says so.
   """
-  def set_aside?(nil, _deployment_id), do: false
+  def swapping?(release) do
+    steps = Releases.get_release(release.id).steps
 
-  def set_aside?(release, deployment_id) do
+    Enum.any?(steps, &(&1.type == :set_aside_stack and Map.has_key?(&1.resource_handle, "rows"))) and
+      status_of(steps, :remove_previous_stack) not in @final
+  end
+
+  @doc """
+  What `release` recorded of `deployment_id`'s previous container when it set that aside,
+  so its container step deploys beside it rather than replacing it. Nil when it did not.
+  """
+  def record_of(nil, _deployment_id), do: nil
+
+  def record_of(release, deployment_id) do
     release.id
     |> Releases.get_release()
     |> Map.fetch!(:steps)
     |> Enum.find(&(&1.type == :set_aside_stack and &1.status == :completed))
     |> case do
       %{resource_handle: %{"set_aside" => records}} ->
-        Enum.any?(records, &(&1["deployment_id"] == deployment_id))
+        Enum.find(records, &(&1["deployment_id"] == deployment_id))
 
       _ ->
-        false
+        nil
     end
   end
 

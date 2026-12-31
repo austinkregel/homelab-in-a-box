@@ -21,6 +21,15 @@ defmodule Homelab.Deployments.ReleaseSteps.PullImage do
   step deploys that image (`pulled/2`) without pulling again, so a registry that fails
   after this step cannot fail the release once it has started replacing containers.
 
+  ## Keeping the image that runs
+
+  A step planned with `"keep_running" => true` pulls nothing: it records the image the
+  deployment's workload runs (`orchestrator.running_image/2`), and the container step
+  deploys that one. It is for a release HIAB starts by itself, which must not take an app
+  to a newer version of its tag. An app whose image was changed in its settings and not
+  applied yet runs another image than the one it names, so that one is pulled. Without a
+  workload the step fails: such a release replaces a running app, and starts none.
+
   No compensation: an image on the host is nothing the release has to give back.
   """
 
@@ -35,11 +44,34 @@ defmodule Homelab.Deployments.ReleaseSteps.PullImage do
     deployment = load_target(step, ctx)
     %{image: image} = image_spec = SpecBuilder.image_spec(deployment)
 
-    case orchestrator().pull(image_spec) do
-      # The runner stores this as the step's whole handle, so it names the deployment
-      # again: the lease set and the timeline read `deployment_id` from it.
+    # The runner stores this as the step's whole handle, so it names the deployment
+    # again: the lease set and the timeline read `deployment_id` from it.
+    handle = %{"deployment_id" => deployment.id, "image" => image}
+
+    case kept_image(step, deployment, image) do
       {:ok, image_id} ->
-        {:ok, %{"deployment_id" => deployment.id, "image" => image, "image_id" => image_id}}
+        {:ok, Map.merge(handle, %{"image_id" => image_id, "keep_running" => true})}
+
+      :pull ->
+        pull(deployment, image_spec, handle)
+
+      {:error, reason} ->
+        {:error, {:running_image_unknown, deployment.id, reason}}
+    end
+  end
+
+  defp kept_image(%{resource_handle: %{"keep_running" => true}}, deployment, image) do
+    with id when is_binary(id) <- deployment.external_id || {:error, :not_running},
+         :other_image <- orchestrator().running_image(id, image),
+         do: :pull
+  end
+
+  defp kept_image(_step, _deployment, _image), do: :pull
+
+  defp pull(deployment, image_spec, handle) do
+    case orchestrator().pull(image_spec) do
+      {:ok, image_id} ->
+        {:ok, Map.put(handle, "image_id", image_id)}
 
       {:error, reason} ->
         DeployContainer.mark_failed(deployment, reason)
@@ -49,7 +81,8 @@ defmodule Homelab.Deployments.ReleaseSteps.PullImage do
 
   @doc """
   The image `release` pulled for `deployment_id`, from its completed `:pull_image` step:
-  `{:ok, %{image: ref, image_id: pulled}}`, `pulled` being what `pull/1` returned.
+  `{:ok, %{image: ref, image_id: pulled, keep: kept?}}`, `pulled` being what `pull/1`
+  returned, or what the workload runs when the step kept that (`kept?`).
 
   `{:error, {:image_not_pulled_by_release, deployment_id}}` when the release has no such
   step, or it has not completed: a container step with nothing pulled before it is a
@@ -66,8 +99,8 @@ defmodule Homelab.Deployments.ReleaseSteps.PullImage do
           &1.resource_handle["deployment_id"] == deployment_id)
     )
     |> case do
-      %{resource_handle: %{"image" => image, "image_id" => image_id}} ->
-        {:ok, %{image: image, image_id: image_id}}
+      %{resource_handle: %{"image" => image, "image_id" => image_id} = handle} ->
+        {:ok, %{image: image, image_id: image_id, keep: handle["keep_running"] == true}}
 
       _ ->
         {:error, {:image_not_pulled_by_release, deployment_id}}

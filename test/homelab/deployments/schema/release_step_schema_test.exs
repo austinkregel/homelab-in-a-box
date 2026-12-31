@@ -331,6 +331,7 @@ defmodule Homelab.Deployments.ReleaseStepSchemaTest do
                :publish_ingress,
                :remove_replaced_app,
                :verify_public_url,
+               :verify_route,
                :backup_verify,
                :adopt_credentials,
                :quiesce_old,

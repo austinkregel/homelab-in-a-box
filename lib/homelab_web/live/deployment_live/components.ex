@@ -164,6 +164,7 @@ defmodule HomelabWeb.DeploymentLive.Components do
   def humanize_step(:publish_ingress), do: "Attached to the reverse proxy"
   def humanize_step(:remove_replaced_app), do: "Replaced app deleted"
   def humanize_step(:verify_public_url), do: "Answering at its URL"
+  def humanize_step(:verify_route), do: "Answering through the reverse proxy"
   def humanize_step(:network), do: "Network created"
   def humanize_step(:backup_verify), do: "Backup verified"
   def humanize_step(:quiesce_old), do: "Existing container paused"

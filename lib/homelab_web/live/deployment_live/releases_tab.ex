@@ -287,5 +287,6 @@ defmodule HomelabWeb.DeploymentLive.ReleasesTab do
   defp release_kind(%{plan: %{"kind" => "reclaim"}}), do: "Reclaim"
   defp release_kind(%{plan: %{"kind" => "replace"}}), do: "Replace"
   defp release_kind(%{plan: %{"kind" => "install"}}), do: "Install"
+  defp release_kind(%{plan: %{"kind" => "route_move"}}), do: "Move to its own network"
   defp release_kind(_release), do: "Deploy"
 end

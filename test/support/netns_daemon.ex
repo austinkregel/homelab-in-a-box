@@ -29,6 +29,10 @@ defmodule Homelab.Test.NetnsDaemon do
   A pull puts the image in the daemon's store under a new image id the first time, and
   keeps that id on every pull after, as a tag whose image has not changed does.
   `retag/2` moves a tag to a new id. `fail_pull/4` makes a registry stop serving an image.
+
+  Every network named exists, each with a subnet of its own, and a container's networks are
+  the one it was created on and those it was connected to. `put_on_network/3` makes a
+  container look like one created before its deployment had a route network.
   """
 
   import Mox
@@ -47,7 +51,8 @@ defmodule Homelab.Test.NetnsDaemon do
         pulls: [],
         failing_pulls: %{},
         removed_volumes: [],
-        failing_volumes: %{}
+        failing_volumes: %{},
+        subnets: %{}
       }
     end)
   end
@@ -71,6 +76,9 @@ defmodule Homelab.Test.NetnsDaemon do
 
       "/volumes/" <> name, _opts ->
         delete_volume(daemon, name)
+
+      "/networks/" <> _name, _opts ->
+        {:ok, ""}
     end)
 
     :ok
@@ -83,9 +91,21 @@ defmodule Homelab.Test.NetnsDaemon do
     do: {:error, {:http_error, 503, %{"message" => "This node is not a swarm manager."}}}
 
   defp get(_daemon, "/version"), do: {:ok, %{"ApiVersion" => "1.47"}}
-  defp get(_daemon, "/networks/" <> _), do: {:ok, %{"Driver" => "bridge", "Containers" => %{}}}
+  defp get(_daemon, "/networks?" <> _), do: {:ok, []}
+
+  defp get(daemon, "/networks/" <> name) do
+    {:ok,
+     %{
+       "Driver" => "bridge",
+       "Containers" => %{},
+       "IPAM" => %{"Config" => [%{"Subnet" => "10.#{subnet(daemon, name)}.0.0/16"}]}
+     }}
+  end
 
   defp get(_daemon, "/volumes"), do: {:ok, %{"Volumes" => []}}
+
+  defp get(daemon, "/containers/json?all=true&filters=" <> filters),
+    do: list_containers(daemon, filters |> URI.decode_www_form() |> Jason.decode!())
 
   defp get(daemon, "/containers/" <> rest),
     do: inspect_container(daemon, String.trim_trailing(rest, "/json"))
@@ -104,7 +124,12 @@ defmodule Homelab.Test.NetnsDaemon do
     do: rename(daemon, ref, name)
 
   defp post(daemon, ["containers", ref, "update"], body), do: update(daemon, ref, body)
-  defp post(_daemon, ["networks", _net, "connect"], _body), do: {:ok, %{}}
+
+  defp post(daemon, ["networks", net, "connect"], %{"Container" => ref}),
+    do: change_networks(daemon, ref, &Enum.uniq(&1 ++ [net]))
+
+  defp post(daemon, ["networks", net, "disconnect"], %{"Container" => ref}),
+    do: change_networks(daemon, ref, &(&1 -- [net]))
 
   @doc "How the next container created for `deployment_id` behaves."
   def plan(daemon, deployment_id, plan) do
@@ -169,10 +194,52 @@ defmodule Homelab.Test.NetnsDaemon do
   @doc "Every image pull asked of the daemon, in order, whether it succeeded or not."
   def pulls(daemon), do: Agent.get(daemon, &Enum.reverse(&1.pulls))
 
+  @doc """
+  Puts container `id` on `network` instead of the network its Traefik label names, and
+  makes the label name it.
+  """
+  def put_on_network(daemon, id, network) do
+    Agent.update(daemon, fn s ->
+      update_in(s.containers[id], fn c ->
+        old = c.labels["traefik.docker.network"]
+
+        %{
+          c
+          | labels: Map.put(c.labels, "traefik.docker.network", network),
+            networks: (c.networks -- [old]) ++ [network]
+        }
+      end)
+    end)
+  end
+
+  @doc """
+  Where Traefik would send the traffic of the route `name`: the address, on the network its
+  label names, of each running container whose labels define it. One that is not on that
+  network has none.
+  """
+  def backends(daemon, name) do
+    for %{state: "running", labels: labels, networks: networks} <-
+          Map.values(Agent.get(daemon, & &1.containers)),
+        Enum.any?(Map.keys(labels), &String.contains?(&1, ".services.#{name}.")),
+        network = labels["traefik.docker.network"],
+        network in networks,
+        do: "10.#{subnet(daemon, network)}.0.7"
+  end
+
+  defp subnet(daemon, name) do
+    Agent.get_and_update(daemon, fn s ->
+      number = Map.get(s.subnets, name, map_size(s.subnets) + 1)
+      {number, put_in(s.subnets[name], number)}
+    end)
+  end
+
   @doc "Stops a container, as `docker stop` would."
   def stop_container(daemon, id), do: stop(daemon, id)
 
-  @doc "Every container, as `%{id, name, state, network_mode, deployment_id, restart_policy}`."
+  @doc """
+  Every container, as `%{id, name, state, network_mode, deployment_id, restart_policy,
+  networks, image}`.
+  """
   def containers(daemon) do
     daemon
     |> Agent.get_and_update(fn s ->
@@ -188,7 +255,9 @@ defmodule Homelab.Test.NetnsDaemon do
         state: c.state,
         network_mode: c.network_mode,
         deployment_id: c.labels["homelab.deployment_id"],
-        restart_policy: c.restart_policy
+        restart_policy: c.restart_policy,
+        networks: c.networks,
+        image: c.image
       }
     end)
   end
@@ -278,6 +347,42 @@ defmodule Homelab.Test.NetnsDaemon do
     end
   end
 
+  defp list_containers(daemon, filters) do
+    {:ok,
+     for c <- Map.values(Agent.get(daemon, & &1.containers)), listed?(c, filters) do
+       %{
+         "Id" => c.id,
+         "Names" => ["/" <> c.name],
+         "State" => c.state,
+         "Status" => "",
+         "Image" => c.image,
+         "Labels" => c.labels
+       }
+     end}
+  end
+
+  defp listed?(c, filters) do
+    Enum.all?(filters, fn
+      {"network", networks} ->
+        Enum.any?(networks, &(&1 in c.networks))
+
+      {"label", labels} ->
+        Enum.all?(labels, fn label ->
+          [key, value] = String.split(label, "=", parts: 2)
+          c.labels[key] == value
+        end)
+    end)
+  end
+
+  defp change_networks(daemon, ref, change) do
+    Agent.get_and_update(daemon, fn s ->
+      case find(s, ref) do
+        nil -> {not_found(), s}
+        c -> {{:ok, %{}}, update_in(s.containers[c.id].networks, change)}
+      end
+    end)
+  end
+
   defp inspect_container(daemon, ref) do
     Agent.get_and_update(daemon, fn s ->
       case find(s, ref) do
@@ -337,11 +442,12 @@ defmodule Homelab.Test.NetnsDaemon do
     %{
       "Id" => c.id,
       "Name" => "/" <> c.name,
+      "Image" => c.image_id,
       "RestartCount" => c.restart_count,
       "State" => state,
       "HostConfig" => %{"RestartPolicy" => c.restart_policy, "NetworkMode" => c.network_mode},
       "Config" => %{"Labels" => c.labels, "Image" => c.image, "Tty" => false},
-      "NetworkSettings" => %{"Networks" => %{}}
+      "NetworkSettings" => %{"Networks" => Map.new(c.networks, &{&1, %{}})}
     }
   end
 
@@ -397,6 +503,7 @@ defmodule Homelab.Test.NetnsDaemon do
       name: name,
       state: "created",
       image: body["Image"],
+      image_id: Map.get(s.images, body["Image"], body["Image"]),
       labels: body["Labels"] || %{},
       restart_policy: get_in(body, ["HostConfig", "RestartPolicy"]),
       network_mode: get_in(body, ["HostConfig", "NetworkMode"]),
@@ -405,6 +512,7 @@ defmodule Homelab.Test.NetnsDaemon do
       inspects: 0,
       run: 0,
       joined: nil,
+      networks: created_on(get_in(body, ["HostConfig", "NetworkMode"])),
       started_at: nil,
       restart_count: 0
     }
@@ -412,6 +520,11 @@ defmodule Homelab.Test.NetnsDaemon do
     {{:ok, %{"Id" => id}},
      %{s | containers: Map.put(s.containers, id, container), next: s.next + 1}}
   end
+
+  defp created_on("container:" <> _donor), do: []
+  defp created_on("host"), do: []
+  defp created_on(nil), do: []
+  defp created_on(network), do: [network]
 
   defp donor_missing?(s, "container:" <> donor), do: find(s, donor) == nil
   defp donor_missing?(_s, _network_mode), do: false

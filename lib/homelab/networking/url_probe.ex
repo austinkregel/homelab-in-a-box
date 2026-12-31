@@ -50,7 +50,9 @@ defmodule Homelab.Networking.UrlProbe do
   @default_timeout 5_000
 
   @doc """
-  Requests `https://<domain>/` and reports what answered.
+  Requests `https://<domain>/` and reports what answered. With `:via`, the connection goes
+  to that address instead of the one the name resolves to, still asking for the domain in
+  the TLS handshake and the `Host` header. `:via` may carry a port.
 
   Returns `{:error, reason}` when no HTTP response could be obtained at all — the name
   does not resolve, nothing is listening, the connection times out. That is a distinct
@@ -59,7 +61,7 @@ defmodule Homelab.Networking.UrlProbe do
   """
   @spec reach(String.t(), keyword()) :: {:ok, result()} | {:error, term()}
   def reach(domain, opts \\ []) when is_binary(domain) do
-    url = Keyword.get(opts, :url) || "https://#{domain}/"
+    url = Keyword.get(opts, :url) || "https://#{opts[:via] || domain}/"
     timeout = Keyword.get(opts, :timeout, @default_timeout)
 
     request =
@@ -73,6 +75,7 @@ defmodule Homelab.Networking.UrlProbe do
         redirect: false,
         receive_timeout: timeout,
         connect_options: [
+          hostname: domain,
           timeout: timeout,
           transport_opts: [verify: :verify_none]
         ]

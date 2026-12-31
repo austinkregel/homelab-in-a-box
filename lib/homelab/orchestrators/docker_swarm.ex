@@ -203,13 +203,30 @@ defmodule Homelab.Orchestrators.DockerSwarm do
     require Logger
     Logger.info("[DockerSwarm] Service #{spec.service_name} exists — updating it in place")
 
-    with :ok <- post_spec(spec.service_name, spec, auth) do
+    with :ok <- post_once(spec, auth) do
       wait = waiting(Map.get(spec, :on_wait))
       verdict = await_update(spec.service_name, wait)
       done_waiting(wait)
       verdict
     end
   end
+
+  # A deploy whose previous version is set aside (`set_aside_record/1`) posts its update
+  # once. Swarm keeps one previous spec, the one the latest update replaced, so a deploy
+  # run again after a crash must not post a second: that would replace the spec
+  # `reinstate/1` has to go back to with the one being tried. When the first update was
+  # already posted, what is left is to wait for Swarm's verdict on it.
+  defp post_once(%{set_aside: record} = spec, auth) do
+    with {:ok, service} <- read_service(spec.service_name) do
+      case runs_or_replaced(service, record) do
+        :runs -> post_spec(spec.service_name, spec, auth)
+        :replaced -> :ok
+        :neither -> {:error, {:service_changed_since_set_aside, service["ID"]}}
+      end
+    end
+  end
+
+  defp post_once(spec, auth), do: post_spec(spec.service_name, spec, auth)
 
   # --- Waiting for Swarm's verdict on an update ---
   #
@@ -716,6 +733,94 @@ defmodule Homelab.Orchestrators.DockerSwarm do
     after
       0 -> acc
     end
+  end
+
+  # A service created before images were pinned names a tag alone, and so does one whose
+  # image no registry serves. The image the host holds under the tag is what is known
+  # about it.
+  @impl true
+  def running_image(service_id, image) do
+    with {:ok, service} <- read_service(service_id),
+         {:ok, spec} <- service_spec(service) do
+      running = get_in(spec, ["TaskTemplate", "ContainerSpec", "Image"]) || ""
+
+      cond do
+        String.contains?(running, "@") and image in [running, unpinned(running)] -> {:ok, running}
+        running == image -> image_held(image)
+        true -> :other_image
+      end
+    else
+      {:error, {:not_found, _}} -> {:error, :not_found}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp image_held(image) do
+    case Image.id(image) do
+      {:ok, id} -> {:ok, id}
+      {:error, {:image_not_on_host, _image, {:not_found, _}}} -> :other_image
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # --- Setting a service aside ---
+  #
+  # Swarm keeps the spec the latest update replaced (`PreviousSpec`) and can put it back,
+  # so the previous version needs no copy of its own. The record says which spec that has
+  # to be, as a digest: a spec carries the app's secrets, and the record is stored on the
+  # release.
+
+  @impl true
+  def set_aside_record(service_id) do
+    with {:ok, %{"ID" => id} = service} <- read_service(service_id),
+         {:ok, spec} <- service_spec(service) do
+      {:ok, %{"id" => id, "name" => spec["Name"], "spec_sha256" => spec_sha256(spec)}}
+    else
+      {:error, {:not_found, _}} -> {:error, :not_found}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @impl true
+  def set_aside(_record), do: :ok
+
+  @impl true
+  def reinstate(%{"id" => id} = record) do
+    with {:ok, service} <- read_service(id),
+         :ok <- restore(service, runs_or_replaced(service, record)) do
+      :ok
+    else
+      {:error, reason} -> {:error, {:not_reinstated, id, reason}}
+    end
+  end
+
+  defp restore(_service, :runs), do: :ok
+  defp restore(_service, :neither), do: {:error, :previous_spec_gone}
+
+  defp restore(service, :replaced) do
+    case roll_back(service, :release_rolled_back, waiting(nil)) do
+      {:error, {:update_rolled_back, _id, _reasons}} -> :ok
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @impl true
+  def remove_set_aside(_record), do: :ok
+
+  # Whether the service runs the spec `record` names, has replaced it with its latest
+  # update, or neither.
+  defp runs_or_replaced(service, %{"spec_sha256" => digest}) do
+    cond do
+      spec_sha256(service["Spec"]) == digest -> :runs
+      spec_sha256(service["PreviousSpec"]) == digest -> :replaced
+      true -> :neither
+    end
+  end
+
+  defp spec_sha256(spec) do
+    :sha256
+    |> :crypto.hash(:erlang.term_to_binary(spec, [:deterministic]))
+    |> Base.encode16(case: :lower)
   end
 
   @impl true

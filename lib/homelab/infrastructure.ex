@@ -1492,6 +1492,36 @@ defmodule Homelab.Infrastructure do
   end
 
   @doc """
+  The address of the running Traefik on HIAB's own network.
+
+  `{:error, :traefik_not_running}` when there is no such container or it is stopped.
+  """
+  @spec traefik_address() :: {:ok, String.t()} | {:error, term()}
+  def traefik_address do
+    case Client.get("/containers/#{@traefik}/json") do
+      {:ok,
+       %{
+         "State" => %{"Running" => true},
+         "NetworkSettings" => %{"Networks" => %{@network => %{"IPAddress" => address}}}
+       }}
+      when is_binary(address) and address != "" ->
+        {:ok, address}
+
+      {:ok, %{"State" => %{"Running" => true}}} ->
+        {:error, {:traefik_not_on_network, @network}}
+
+      {:ok, _stopped} ->
+        {:error, :traefik_not_running}
+
+      {:error, {:not_found, _}} ->
+        {:error, :traefik_not_running}
+
+      {:error, reason} ->
+        {:error, {:traefik_unreadable, reason}}
+    end
+  end
+
+  @doc """
   Returns the list of network names Traefik is currently connected to.
   """
   def traefik_networks do

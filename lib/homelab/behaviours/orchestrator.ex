@@ -37,10 +37,11 @@ defmodule Homelab.Behaviours.Orchestrator do
           optional(:command) => [String.t()] | nil,
           optional(:entrypoint) => [String.t()] | nil,
           optional(:user) => String.t() | nil,
-          # The deployment's previous container has been set aside (`set_aside/1`), so
-          # the deploy creates its new container on the free name and leaves the
-          # previous one for the caller to remove or reinstate.
-          optional(:previous_set_aside) => boolean(),
+          # The record of this deployment's previous version, set aside (`set_aside/1`).
+          # The deploy leaves that version for the caller to remove or reinstate: Docker
+          # Engine creates the new container on the free name, and Docker Swarm posts the
+          # update once, even when the deploy is run again after a crash.
+          optional(:set_aside) => set_aside_record(),
           # How many times Docker Engine may start the new container again before a replace
           # gives up on it (`Access.restarts_allowed/1`). Docker Swarm's updater decides
           # that by itself.
@@ -49,7 +50,11 @@ defmodule Homelab.Behaviours.Orchestrator do
           # Engine deploys that image without pulling again, and fails the deploy if
           # `:image` names a different image by then. Docker Swarm runs the service on
           # the digest that pull resolved.
-          optional(:image_id) => String.t()
+          optional(:image_id) => String.t(),
+          # `:image_id` came from `running_image/2`: the deploy keeps the image the
+          # workload runs. Docker Engine then deploys it even when `:image` names a
+          # different one by now.
+          optional(:keep_image) => boolean()
         }
 
   @type service_status :: %{
@@ -109,6 +114,15 @@ defmodule Homelab.Behaviours.Orchestrator do
             }) :: {:ok, image_id :: String.t()} | {:error, term()}
 
   @doc """
+  What identifies the image a workload runs, in the form `pull/1` returns, for a release
+  that replaces a container without changing its version. `:other_image` when the workload
+  was not created from `image`, or when nothing on this host says which image it runs.
+  `{:error, :not_found}` when there is no such workload.
+  """
+  @callback running_image(service_id(), image :: String.t()) ::
+              {:ok, image_id :: String.t()} | :other_image | {:error, term()}
+
+  @doc """
   Grants external reachability by attaching the WORKLOAD to the network Traefik
   resolves it on, its route network (`Deployments.RouteNetwork`). Idempotent.
 
@@ -152,39 +166,41 @@ defmodule Homelab.Behaviours.Orchestrator do
   @callback stats(service_id()) :: {:ok, map()} | {:error, term()}
 
   @typedoc """
-  A container set aside while a network-namespace stack is replaced: its id, the name
-  it ran under, its `homelab.deployment_id` label, its restart policy and whether it was
-  running. String keys, because a release step stores it as its handle.
+  A workload set aside while a release replaces it. On Docker Engine: the container's id,
+  the name it ran under, its `homelab.deployment_id` label, its restart policy and whether
+  it was running. On Docker Swarm: the service's id, its name and a digest of its spec.
+  String keys, because a release step stores it as its handle.
   """
   @type set_aside_record :: %{required(String.t()) => term()}
 
   @doc """
-  Reads what `set_aside/1` and `reinstate/1` need to know about a container, before
-  anything is done to it. `{:error, :not_found}` when there is no such container.
+  Reads what `set_aside/1` and `reinstate/1` need to know about a workload, before
+  anything is done to it. `{:error, :not_found}` when there is no such workload.
 
-  This and the three callbacks after it exist for network-namespace stacks, which only
-  the Docker Engine driver supports (see `Homelab.Deployments.Netns`).
+  This and the three callbacks after it are for a release that has to be able to bring the
+  previous version back after the new one is up (`ReleaseSteps.SetAsideStack`).
   """
   @callback set_aside_record(service_id()) :: {:ok, set_aside_record()} | {:error, term()}
 
   @doc """
-  Stops the container, turns its restart policy off and moves it off its name, keeping
-  it until `reinstate/1` or `remove_set_aside/1`. Safe to call again for a container
-  already set aside.
+  Keeps the previous version until `reinstate/1` or `remove_set_aside/1`. Safe to call
+  again for one already set aside.
+
+  Docker Engine stops the container, turns its restart policy off and moves it off its
+  name. Docker Swarm keeps the spec an update replaces by itself, so it does nothing.
   """
   @callback set_aside(set_aside_record()) :: :ok | {:error, term()}
 
   @doc """
-  Brings a set-aside container back: removes the replacement of the same deployment
-  holding its name, gives it back its name and restart policy, and starts it if it was
-  running.
+  Brings the previous version back. Docker Engine removes the replacement of the same
+  deployment holding the container's name, gives the container back its name and restart
+  policy, and starts it if it was running. Docker Swarm rolls the service back to the
+  spec the record names, and fails when it no longer holds that spec.
   """
   @callback reinstate(set_aside_record()) :: :ok | {:error, term()}
 
-  @doc "Removes a set-aside container once its replacement is proven. Gone already is done."
+  @doc "Removes a set-aside version once its replacement is proven. Gone already is done."
   @callback remove_set_aside(set_aside_record()) :: :ok | {:error, term()}
-
-  @optional_callbacks set_aside_record: 1, set_aside: 1, reinstate: 1, remove_set_aside: 1
 
   @typedoc """
   One mount of a running workload. `source` is the volume's name for a `"volume"` and the

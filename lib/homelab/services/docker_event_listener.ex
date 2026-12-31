@@ -237,9 +237,14 @@ defmodule Homelab.Services.DockerEventListener do
   # networks come from its service's spec, and the reconciler's ingress invariant,
   # which leaves a deployment alone while a release holds it, is what changes them.
   #
+  # Nor while a release has the container in its hands: the route is the release's to grant.
+  #
   # For a container the event's attributes carry its labels, which name the network its
   # route runs over.
-  defp routes_follow_events?(attrs), do: not Map.has_key?(attrs, "com.docker.swarm.service.id")
+  defp routes_follow_events?(deployment, attrs) do
+    not Map.has_key?(attrs, "com.docker.swarm.service.id") and
+      not Deployments.held_by_release?(deployment.id)
+  end
 
   # A bare start no longer means "running". The container exists but is not yet
   # verified ready, so it stays inaccessible (:deploying). Readiness is signalled
@@ -256,8 +261,8 @@ defmodule Homelab.Services.DockerEventListener do
   defp apply_event("health_status: healthy", deployment, attrs) do
     case Deployments.transition_status(deployment, :running, [:pending, :deploying, :running]) do
       {:ok, updated} ->
-        # The event carries the container's labels.
-        if routes_follow_events?(attrs), do: Deployments.publish_deployment(updated, attrs)
+        if routes_follow_events?(deployment, attrs),
+          do: Deployments.publish_deployment(updated, attrs)
 
         broadcast_status(deployment.id, :running)
 

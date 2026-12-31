@@ -45,7 +45,31 @@ defmodule Homelab.Orchestrators.DockerEngineSetAsideTest do
     )
   end
 
-  defp beside(overrides \\ %{}), do: spec(Map.put(overrides, :previous_set_aside, true))
+  defp beside(overrides \\ %{}), do: spec(Map.put(overrides, :set_aside, %{}))
+
+  describe "keeping the image that runs" do
+    test "is the image the container was created from", ctx do
+      assert DockerEngine.running_image(ctx.id, "nginx:latest") ==
+               {:ok, NetnsDaemon.image_id_of(ctx.daemon, "nginx:latest")}
+
+      assert DockerEngine.running_image(ctx.id, "nginx:2") == :other_image
+      assert DockerEngine.running_image("gone", "nginx:latest") == {:error, :not_found}
+    end
+
+    test "runs it by its id once the tag names another image", ctx do
+      {:ok, image} = DockerEngine.running_image(ctx.id, "nginx:latest")
+      NetnsDaemon.retag(ctx.daemon, "nginx:latest")
+      kept = %{service_name: "kept", image_id: image, labels: %{}}
+
+      assert {:error, {:image_changed_since_pull, "nginx:latest", ^image, _other}} =
+               DockerEngine.deploy(spec(kept))
+
+      assert {:ok, id} = DockerEngine.deploy(spec(Map.put(kept, :keep_image, true)))
+
+      assert NetnsDaemon.named(ctx.daemon, "kept") |> Map.take([:id, :image]) ==
+               %{id: id, image: image}
+    end
+  end
 
   test "the record names the container as it runs", ctx do
     assert ctx.record == %{

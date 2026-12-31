@@ -75,8 +75,8 @@ defmodule Homelab.Deployments.ReleaseSteps.DeployContainer do
   # runs it without asking the registry again. See `ReleaseSteps.PullImage`.
   defp put_pulled_image(spec, release, deployment_id) do
     case PullImage.pulled(release, deployment_id) do
-      {:ok, %{image: image, image_id: image_id}} when image == spec.image ->
-        {:ok, Map.put(spec, :image_id, image_id)}
+      {:ok, %{image: image, image_id: image_id, keep: keep?}} when image == spec.image ->
+        {:ok, Map.merge(spec, %{image_id: image_id, keep_image: keep?})}
 
       {:ok, %{image: pulled}} ->
         {:error, {:spec_image_not_pulled, deployment_id, spec.image, pulled}}
@@ -90,9 +90,10 @@ defmodule Homelab.Deployments.ReleaseSteps.DeployContainer do
     # Secrets are merged by `SpecBuilder.build_env/5`, the seam every deploy path
     # shares, not here.
     spec =
-      if SetAsideStack.set_aside?(Map.get(ctx, :release), deployment.id),
-        do: Map.put(spec, :previous_set_aside, true),
-        else: spec
+      case SetAsideStack.record_of(Map.get(ctx, :release), deployment.id) do
+        nil -> spec
+        record -> Map.put(spec, :set_aside, record)
+      end
 
     case orchestrator().deploy(Stacks.label_log_lines(spec)) do
       {:ok, external_id} ->
@@ -239,16 +240,16 @@ defmodule Homelab.Deployments.ReleaseSteps.DeployContainer do
   When the orchestrator cannot say whether the previous container exists, compensation
   fails and the release settles `:rollback_failed`, with nothing removed.
 
-  A member of a network-namespace stack whose previous container `SetAsideStack` set
-  aside is left to that step: it brings the whole previous stack back in order, donor
-  first, or keeps the new one once `RemovePreviousStack` has run.
+  A deployment whose previous container `SetAsideStack` set aside is left to that step: it
+  brings everything it set aside back in order, a donor before its children, or keeps the
+  new containers once `RemovePreviousStack` has run.
   """
   @impl true
   def compensate(step, ctx) do
     case step.resource_handle do
       %{"external_id" => external_id, "deployment_id" => deployment_id} = handle
       when is_binary(external_id) ->
-        if SetAsideStack.set_aside?(Map.get(ctx, :release), deployment_id),
+        if SetAsideStack.record_of(Map.get(ctx, :release), deployment_id),
           do: :ok,
           else: give_back(handle, external_id, Deployments.get_deployment(deployment_id))
 

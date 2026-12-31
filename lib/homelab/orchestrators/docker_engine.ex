@@ -47,8 +47,8 @@ defmodule Homelab.Orchestrators.DockerEngine do
   # cleanup, a sibling deploy's rollback, or a prune — before the container ever
   # attached, surfacing as "network <name> not found" at create time. Ensuring the
   # network right before the create closes that window.
-  def deploy(%{previous_set_aside: true} = spec) do
-    with :ok <- image_on_host(spec),
+  def deploy(%{set_aside: %{}} = spec) do
+    with {:ok, spec} <- image_on_host(spec),
          {:ok, spec} <- LogConfig.put(spec),
          :ok <- ensure_network(spec.network) do
       deploy_beside_set_aside(spec, build_container_payload(spec))
@@ -56,7 +56,7 @@ defmodule Homelab.Orchestrators.DockerEngine do
   end
 
   def deploy(spec) do
-    with :ok <- image_on_host(spec),
+    with {:ok, spec} <- image_on_host(spec),
          :ok <- recover_interrupted_replace(spec),
          {:ok, spec} <- LogConfig.put(spec),
          :ok <- ensure_network(spec.network) do
@@ -117,7 +117,7 @@ defmodule Homelab.Orchestrators.DockerEngine do
   defp container_deployment(container),
     do: get_in(container, ["Config", "Labels", "homelab.deployment_id"])
 
-  # --- Setting a whole stack aside ---
+  # --- Setting a container, or a whole stack, aside ---
   #
   # A network-namespace stack is replaced as one unit (see
   # `Homelab.Deployments.ReleaseSteps.SetAsideStack`). Stopping its donor ends the
@@ -772,21 +772,58 @@ defmodule Homelab.Orchestrators.DockerEngine do
     end
   end
 
+  @impl true
+  def running_image(container_id, image) do
+    case Client.get("/containers/#{container_id}/json") do
+      {:ok, %{"Image" => "sha256:" <> _ = image_id, "Config" => %{"Image" => ^image}}} ->
+        {:ok, image_id}
+
+      {:ok, %{"Config" => %{"Image" => _other}}} ->
+        :other_image
+
+      {:ok, other} ->
+        {:error, {:unexpected_inspect_body, other}}
+
+      {:error, {:not_found, _}} ->
+        {:error, :not_found}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
   # A release pulls every image before it stops or replaces anything
   # (`ReleaseSteps.PullImage`) and passes the id it pulled as `:image_id`. Pulling again
   # here would let a registry that fails after that pull fail this deploy after the
   # release had already replaced something. The reference is checked to still name the
   # pulled image, so the container runs the image the release pulled, or the deploy
   # fails before anything is touched.
-  defp image_on_host(%{image_id: image_id, image: image}) when is_binary(image_id) do
-    case Image.id(image) do
-      {:ok, ^image_id} -> :ok
-      {:ok, other} -> {:error, {:image_changed_since_pull, image, image_id, other}}
-      {:error, reason} -> {:error, reason}
+  #
+  # A deploy that keeps the running image (`:keep_image`) runs that image by its id once
+  # the reference names another, or none: a tag pulled again since the container was
+  # created is a newer version nobody asked this deploy for.
+  defp image_on_host(%{image_id: image_id, image: image} = spec) when is_binary(image_id) do
+    case {Image.id(image), Map.get(spec, :keep_image, false)} do
+      {{:ok, ^image_id}, _keep?} ->
+        {:ok, spec}
+
+      {{:ok, _other}, true} ->
+        {:ok, %{spec | image: image_id}}
+
+      {{:error, {:image_not_on_host, _image, {:not_found, _}}}, true} ->
+        {:ok, %{spec | image: image_id}}
+
+      {{:ok, other}, false} ->
+        {:error, {:image_changed_since_pull, image, image_id, other}}
+
+      {{:error, reason}, _keep?} ->
+        {:error, reason}
     end
   end
 
-  defp image_on_host(spec), do: pull_image(spec.image, image_source(spec))
+  defp image_on_host(spec) do
+    with :ok <- pull_image(spec.image, image_source(spec)), do: {:ok, spec}
+  end
 
   # Whether this spec's image has a registry behind it. A spec that does not say is
   # treated as `:registry` -- fail closed, because the failure mode of guessing

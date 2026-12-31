@@ -6,6 +6,7 @@ defmodule Homelab.Services.DockerEventListenerTest do
 
   alias Homelab.Backups.Hold
   alias Homelab.Deployments
+  alias Homelab.Deployments.Releases
   alias Homelab.Docker.PlainEngineClient
   alias Homelab.Services.{ActivityLog, DockerEventListener}
   alias Homelab.Test.DeployedLabels
@@ -710,6 +711,22 @@ defmodule Homelab.Services.DockerEventListenerTest do
       push_events(pid, [container_event("stop", d.id)])
 
       assert reload_status(d.id) == :stopped
+    end
+
+    # A release stops the previous container and starts it again when the new one fails.
+    test "a container a release is replacing keeps its route network", %{listener: pid} do
+      d = insert_deployment(:running)
+      {:ok, release} = Releases.plan_release(d, [%{type: :app_container}])
+      {:ok, _} = Releases.acquire_lease(release, "runner")
+
+      push_events(pid, [
+        container_event("kill", d.id),
+        container_event("die", d.id, %{"exitCode" => "143"}),
+        container_event("stop", d.id)
+      ])
+
+      assert reload_status(d.id) in [:stopped, :failed]
+      refute_received {:unpublished, _}
     end
 
     test "a row that names no container yet takes events from its labelled container", %{

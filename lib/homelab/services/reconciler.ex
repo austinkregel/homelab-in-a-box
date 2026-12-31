@@ -13,11 +13,11 @@ defmodule Homelab.Services.Reconciler do
        marks them `:failed`.
     3. **Enforces the ingress invariant**: a deployment that should have a route is on the
        network Traefik reaches it on, whether it is up or not, and one that should not is
-       off it. On
-       Docker Swarm it is on it only while it is `:running`. A netns donor is on it for as
-       long as it carries a routed child. A container that would serve an app without the
-       SSO or LAN only check its access mode asks for is off it, and admins are told once.
-       Idempotent.
+       off it. On Docker Swarm it is on it only while it is `:running`. A netns donor is on
+       it for as long as it carries a routed child. A container that would serve an app
+       without the SSO or LAN only check its access mode asks for is off it, and admins are
+       told once. Idempotent. Then moves the next app that is not on a route network of its
+       own yet onto one (`Homelab.Deployments.RouteMove`).
     4. **Sweeps orphans**: a managed container with no deployment record. The
        action taken depends on the `reconciler_sweep_mode` setting:
          * `sever_only` (default): sever the public route, notify, and record the
@@ -34,6 +34,10 @@ defmodule Homelab.Services.Reconciler do
     5. **Audits external bypasses**: deployments reachable via host ports (not
        Traefik) raise an admin alert.
 
+  Before the third step HIAB joins the networks of the apps its own settings name
+  (`Homelab.Infrastructure.DialledApps`): the move takes them off the one it shares with
+  them.
+
   Every containment action alerts admins (activity log + notification). The loop
   never severs a workload container's internal/mesh networks — internal
   reachability is whatever Docker network membership allows; only the public
@@ -46,7 +50,9 @@ defmodule Homelab.Services.Reconciler do
   alias Homelab.Accounts
   alias Homelab.Backups.Hold
   alias Homelab.Deployments
-  alias Homelab.Deployments.{Access, Netns, ReleaseRunner, Releases, RouteNetwork, SpecBuilder}
+  alias Homelab.Deployments.{Access, Netns, ReleaseRunner, Releases}
+  alias Homelab.Deployments.{RouteMove, RouteNetwork, SpecBuilder}
+  alias Homelab.Infrastructure.DialledApps
   alias Homelab.Notifications
   alias Homelab.Orchestrators.{DockerEngine, DockerSwarm}
   alias Homelab.Services.{ActivityLog, DockerEventListener}
@@ -229,7 +235,9 @@ defmodule Homelab.Services.Reconciler do
             state = follow_containers(state, actual_by_id, leased)
             sweep_deploying_timeouts(leased)
             sweep_stale_netns(leased)
+            reach_dialled_apps()
             enforce_ingress_invariant(actual_by_id, leased)
+            RouteMove.advance(actual_by_id, leased)
 
             state
             |> apply_default_restart_policy(actual_by_id, leased)
@@ -738,6 +746,13 @@ defmodule Homelab.Services.Reconciler do
     end
   end
 
+  # Before the move, which takes an app off the network it shares with HIAB.
+  defp reach_dialled_apps do
+    with {:error, reason} <- DialledApps.join_networks() do
+      Logger.error("[Reconciler] HIAB cannot reach apps its settings name: #{inspect(reason)}")
+    end
+  end
+
   # 3. Ingress invariant — the single, idempotent owner of external reachability.
   # Held by a release: leased under one, or named by one that is active but not holding
   # a lease yet — the successor's snooze window, which is where the loop lived.
@@ -752,6 +767,10 @@ defmodule Homelab.Services.Reconciler do
   # update, and one posted while the release's update runs replaces it, so the update a
   # failed deploy rolls back to would be its own.
   #
+  # That includes a release interrupted while the previous container is set aside, which
+  # holds no lease until it is resumed: that container is stopped, and is to come back as
+  # it was.
+  #
   # One whose workload is not on this host has no endpoint to attach or detach.
   # Neither has a netns child: its routes, and their guards, are in its donor's labels.
   #
@@ -765,9 +784,10 @@ defmodule Homelab.Services.Reconciler do
     |> Enum.flat_map(fn deployment ->
       workload = Map.get(actual_by_id, deployment.external_id)
 
-      if workload == nil or MapSet.member?(leased, deployment.id),
-        do: [deployment | Netns.children(deployment)],
-        else: enforce_route(deployment, workload)
+      if workload == nil or MapSet.member?(leased, deployment.id) or
+           Deployments.held_by_release?(deployment.id),
+         do: [deployment | Netns.children(deployment)],
+         else: enforce_route(deployment, workload)
     end)
     |> Enum.map(& &1.id)
     |> Deployments.clear_unguarded_except()

@@ -1258,6 +1258,24 @@ defmodule Homelab.Deployments.SpecBuilder do
     end
   end
 
+  @doc """
+  The Traefik router/service name of each TCP route this deployment's labels define, with
+  the host it matches and whether it takes connections from some addresses only. `[]` when
+  `tcp_route_labels/2` emits none. The TCP half of `route_names/1`.
+  """
+  @spec tcp_route_names(Deployment.t()) :: [
+          %{name: String.t(), host: String.t(), restricted?: boolean()}
+        ]
+  def tcp_route_names(%Deployment{} = deployment) do
+    for %{"host" => host, "port" => port} = route <- tcp_routes(deployment) do
+      %{
+        name: tcp_router_name(host, port),
+        host: host,
+        restricted?: route["source_range"] not in [nil, ""]
+      }
+    end
+  end
+
   defp one_tcp_route_labels(route, exposure) do
     host = route["host"]
     port = route["port"]
@@ -1335,10 +1353,17 @@ defmodule Homelab.Deployments.SpecBuilder do
   # Keyed off the ORCHESTRATOR, not the daemon: Traefik runs both providers on a
   # swarm-enabled daemon, and what decides which one discovers this workload is
   # whether we deploy it as a Swarm service or as a plain container.
-  defp network_label_key do
+  defp network_label_key, do: "traefik.#{traefik_provider()}.network"
+
+  @doc """
+  The Traefik provider that discovers what this HIAB deploys. Traefik qualifies the names
+  in `route_names/1` with it: `myapp@docker`.
+  """
+  @spec traefik_provider() :: String.t()
+  def traefik_provider do
     case Homelab.Config.orchestrator() do
-      Homelab.Orchestrators.DockerSwarm -> "traefik.swarm.network"
-      _ -> "traefik.docker.network"
+      Homelab.Orchestrators.DockerSwarm -> "swarm"
+      _ -> "docker"
     end
   end
 

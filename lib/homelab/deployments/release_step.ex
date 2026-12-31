@@ -8,7 +8,8 @@ defmodule Homelab.Deployments.ReleaseStep do
   the step's compensation can undo it idempotently without re-deriving anything.
 
   `stage` is the lifecycle band the step belongs to, and every release is planned with
-  every stage present, except `:removal`, which only a release that replaces apps has. A
+  every stage present, except `:removal`, which only a release that replaces apps has, and
+  a move onto route networks, which changes no name (`Homelab.Deployments.RouteMove`). A
   step that does not apply is skipped at runtime, with its `reason_type` and
   `reason_message`.
   """
@@ -87,6 +88,11 @@ defmodule Homelab.Deployments.ReleaseStep do
     # Advisory in `ReleaseRunner`: it fails loudly and does NOT roll back, because
     # everything it waits on is outside the deploy.
     :verify_public_url,
+    # Whether Traefik gets an answer over the app's route network, asked while the previous
+    # container can still be brought back. Only the move onto route networks plans it, and
+    # it is not advisory: a move whose route does not answer is undone. See
+    # `ReleaseSteps.VerifyRoute`.
+    :verify_route,
     # Adoption steps (taking over an existing stack in place). `:backup_verify`
     # is the fail-closed gate; `:adopt_credentials` imports existing secrets
     # rather than generating; `:quiesce_old` stops the old container (and

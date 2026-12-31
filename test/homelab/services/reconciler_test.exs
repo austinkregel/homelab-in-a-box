@@ -8,6 +8,7 @@ defmodule Homelab.Services.ReconcilerTest do
   alias Homelab.Backups.Hold
   alias Homelab.Deployments
   alias Homelab.Deployments.{ReleaseRunner, Releases}
+  alias Homelab.Infrastructure.TraefikAccessStub
   alias Homelab.Notifications.Notification
   alias Homelab.Repo
   alias Homelab.Services.Reconciler
@@ -465,6 +466,62 @@ defmodule Homelab.Services.ReconcilerTest do
       assert_received {:unpublished, "internal"}
       assert_received {:unpublished, "internal-stopped"}
       refute_received {:published, _}
+    end
+
+    # HIAB was killed in the middle of a move: the previous container is stopped and set
+    # aside, and the release holds no lease until it is resumed.
+    test "a container set aside by an interrupted release is left as the release put it" do
+      record_orchestrator_io(self())
+
+      app =
+        insert(:deployment,
+          app_template: insert(:app_template, exposure_mode: :public),
+          status: :stopped,
+          external_id: "c1",
+          domain: "live.acme.test"
+        )
+
+      {:ok, release} =
+        Releases.plan_release(app, [
+          %{type: :set_aside_stack, resource_handle: %{"rows" => [], "set_aside" => []}},
+          %{type: :app_container},
+          %{type: :remove_previous_stack}
+        ])
+
+      stub(Homelab.Mocks.Orchestrator, :list_services, fn ->
+        {:ok, [svc("c1", %{state: :stopped})]}
+      end)
+
+      start_and_sync!()
+      refute_received {:unpublished, "c1"}
+      refute_received {:published, "c1"}
+
+      # Settled, it is an ordinary stopped app again, which keeps its network.
+      {:ok, _} = Releases.transition_release(release, :rolled_back, [:planning])
+      :ok = Reconciler.sync_now()
+      assert_received {:published, "c1"}
+    end
+
+    test "a running app still on the shared network is moved onto its own" do
+      record_orchestrator_io(self())
+      TraefikAccessStub.stage(%{ready: fn -> :ok end})
+      labels = %{"homelab.managed" => "true", "traefik.docker.network" => "homelab-iab-internal"}
+
+      app =
+        insert(:deployment,
+          app_template: insert(:app_template, exposure_mode: :public),
+          status: :running,
+          external_id: "c1",
+          domain: "live.acme.test"
+        )
+
+      stub(Homelab.Mocks.Orchestrator, :list_services, fn ->
+        {:ok, [svc("c1", %{labels: labels})]}
+      end)
+
+      start_and_sync!()
+
+      assert %{plan: %{"kind" => "route_move"}} = Releases.get_active_release(app.id)
     end
 
     # The access was changed to internal and the container has not been replaced yet: it

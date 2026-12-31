@@ -17,6 +17,7 @@ defmodule Homelab.Deployments do
   alias Homelab.Deployments.Netns
   alias Homelab.Deployments.RouteNetwork
   alias Homelab.Deployments.SpecBuilder
+  alias Homelab.Deployments.ReleaseSteps.SetAsideStack
   alias Homelab.Deployments.{Access, Reclaim, Release, ReleaseRunner, Releases}
   alias Homelab.Infrastructure
   alias Homelab.Networking.Hostname
@@ -1718,6 +1719,98 @@ defmodule Homelab.Deployments do
       reachability_steps() ++
       verify_steps() ++ child_verify_steps
   end
+
+  @route_move_kind "route_move"
+
+  @doc "What `plan.kind` says on a release that moves a running app onto its route network."
+  def route_move_kind, do: @route_move_kind
+
+  @doc """
+  Plans and enqueues the release that moves a running deployment onto its route network
+  (`Homelab.Deployments.RouteMove`): its container is replaced by one built from the same
+  configuration, running the same image.
+
+  A netns donor goes round with its children, as in any stack release
+  (`redeploy_netns_stack/2`), and an app on its own is replaced as a stack of one, so in
+  both cases the previous containers are kept until Traefik gets an answer from the new
+  ones (`ReleaseSteps.VerifyRoute`) and come back when it does not.
+
+  The name, its DNS records and its certificate are not touched: nothing about them
+  changes. Refuses while anything it would replace is in another release.
+  """
+  @spec plan_route_move(Deployment.t()) :: {:ok, Release.t()} | {:error, term()}
+  def plan_route_move(%Deployment{} = deployment) do
+    deployment = stack_donor(deployment)
+    steps = route_move_steps(deployment)
+
+    with :ok <- ensure_none_in_flight([deployment | Netns.children(deployment)]),
+         :ok <- refuse_stranded(deployment, steps),
+         {:ok, release} <-
+           Releases.plan_release(deployment, steps, plan: %{"kind" => @route_move_kind}) do
+      ReleaseRunner.enqueue_or_log(release)
+      {:ok, release}
+    end
+  end
+
+  @doc """
+  Whether a release has this deployment's workload in its hands: it holds a lease, or it set
+  the previous container aside and has not finished with it. The second outlives the first:
+  a release interrupted by a crash has no lease until it is resumed, with the container
+  still stopped. Whatever happens to the workload meanwhile is the release's doing, and its
+  route is the release's to grant or cut.
+  """
+  @spec held_by_release?(term()) :: boolean()
+  def held_by_release?(deployment_id) do
+    case Releases.active_release_driving(deployment_id) do
+      nil ->
+        false
+
+      release ->
+        Releases.lease_active?(release, DateTime.utc_now()) or
+          SetAsideStack.swapping?(release)
+    end
+  end
+
+  defp route_move_steps(%Deployment{} = deployment) do
+    steps =
+      if Netns.donor?(deployment),
+        do: netns_stack_steps(deployment),
+        else: single_stack_steps(deployment)
+
+    steps
+    |> Enum.reject(&(&1.stage in [:naming, :reachability, :verification]))
+    |> Enum.flat_map(&route_move_step(&1, deployment))
+  end
+
+  # An app that shares its namespace with nothing, replaced the way a stack is.
+  defp single_stack_steps(%Deployment{} = deployment) do
+    prepare_steps() ++
+      member_steps([deployment]) ++
+      [set_aside_step(deployment, [])] ++
+      workload_steps() ++
+      [%{stage: :workload, type: :remove_previous_stack, resource_handle: %{}}]
+  end
+
+  # Nobody asked for this release, so it keeps the version that runs, leaves an app the
+  # operator stopped alone, and removes nothing before the new route is known to work.
+  defp route_move_step(%{type: :pull_image} = step, _deployment),
+    do: [put_in(step.resource_handle["keep_running"], true)]
+
+  defp route_move_step(%{type: :set_aside_stack} = step, _deployment),
+    do: [put_in(step.resource_handle["refuse_stopped"], true)]
+
+  defp route_move_step(%{type: :remove_previous_stack} = step, deployment) do
+    [
+      %{
+        stage: step.stage,
+        type: :verify_route,
+        resource_handle: %{"deployment_id" => deployment.id}
+      },
+      step
+    ]
+  end
+
+  defp route_move_step(step, _deployment), do: [step]
 
   # The members in the order the release deploys them, donor first. See `SetAsideStack`.
   defp set_aside_step(%Deployment{} = donor, children) do
