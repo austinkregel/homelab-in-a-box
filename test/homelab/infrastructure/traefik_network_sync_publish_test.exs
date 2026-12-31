@@ -11,6 +11,7 @@ defmodule Homelab.Infrastructure.TraefikNetworkSyncPublishTest do
   import Mox
 
   alias Homelab.Infrastructure
+  alias Homelab.Test.DeployedLabels
 
   @moduletag :capture_log
 
@@ -36,8 +37,10 @@ defmodule Homelab.Infrastructure.TraefikNetworkSyncPublishTest do
     refused = insert(:deployment, status: :running, external_id: "refused-cid")
     joined = insert(:deployment, status: :running, external_id: "joined-cid")
     refusal = {:publish_failed, "refused-cid", ingress, {:not_found, %{"message" => "gone"}}}
+    containers = Map.new([refused, joined], &{&1.external_id, DeployedLabels.of(&1)})
 
     Homelab.Mocks.Orchestrator
+    |> stub(:get_service, fn id -> {:ok, %{labels: Map.fetch!(containers, id)}} end)
     |> expect(:publish, 2, fn
       "refused-cid", ^ingress -> {:error, refusal}
       "joined-cid", ^ingress -> :ok
@@ -53,9 +56,12 @@ defmodule Homelab.Infrastructure.TraefikNetworkSyncPublishTest do
   end
 
   test "is :ok when every running routed deployment is on the ingress network" do
-    insert(:deployment, status: :running, external_id: "joined-cid")
+    joined = insert(:deployment, status: :running, external_id: "joined-cid")
+    labels = DeployedLabels.of(joined)
 
-    expect(Homelab.Mocks.Orchestrator, :publish, fn "joined-cid", _ingress -> :ok end)
+    Homelab.Mocks.Orchestrator
+    |> stub(:get_service, fn "joined-cid" -> {:ok, %{labels: labels}} end)
+    |> expect(:publish, fn "joined-cid", _ingress -> :ok end)
 
     assert :ok = Infrastructure.sync_traefik_networks()
   end

@@ -44,7 +44,7 @@ defmodule Homelab.Deployments.SettingsForm do
             auth: "public",
             sticky: false,
             backend_scheme: "http",
-            restart_policy: "on-failure",
+            restart_policy: Access.default_restart_policy(),
             replicas: "1",
             command: "",
             entrypoint: "",
@@ -621,7 +621,7 @@ defmodule Homelab.Deployments.SettingsForm do
       tcp_routes: tcp_routes(form),
       ports_override: ports_override(form),
       proxy_options: proxy_options(form),
-      restart_policy_override: blank_to_nil(form.restart_policy),
+      restart_policy_override: Access.restart_policy_override(form.restart_policy),
       replicas_override: parse_replicas(form.replicas),
       command_override:
         override_or_inherit(split_words(form.command), List.wrap(template.command)),

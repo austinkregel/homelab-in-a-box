@@ -33,7 +33,9 @@ defmodule Homelab.Deployments.StartUnderLeaseTest do
 
     Homelab.Mocks.Orchestrator
     |> stub(:pull, fn spec -> {:ok, "sha256:" <> spec.image} end)
-    |> stub(:get_service, fn id -> {:ok, %{id: id, state: :running, health: :healthy}} end)
+    |> stub(:get_service, fn id ->
+      {:ok, %{id: id, state: :running, health: :healthy, labels: %{}}}
+    end)
     |> stub(:list_services, fn -> {:ok, []} end)
     |> stub(:undeploy, fn _id -> :ok end)
     |> stub(:publish, fn id, _network ->

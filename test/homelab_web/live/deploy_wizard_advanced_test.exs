@@ -104,6 +104,33 @@ defmodule HomelabWeb.DeployWizardAdvancedTest do
     assert deployment.restart_policy_override == "always"
   end
 
+  test "On failure is a choice like any other, and is stored", %{
+    conn: conn,
+    template: template,
+    tenant: tenant
+  } do
+    deployment = deploy_with(conn, template, tenant, %{"restart_policy" => "on-failure"})
+
+    assert deployment.restart_policy_override == "on-failure"
+  end
+
+  test "the panel opens on the default restart policy, and leaving it there stores none", %{
+    conn: conn,
+    template: template,
+    tenant: tenant
+  } do
+    {:ok, view, _html} = live(conn, ~p"/deploy/new?step=review&template_id=#{template.id}")
+
+    assert has_element?(
+             view,
+             ~s(select[name="advanced[restart_policy]"] option[value="unless-stopped"][selected])
+           )
+
+    deployment = deploy_with(conn, template, tenant, %{"restart_policy" => "unless-stopped"})
+
+    assert deployment.restart_policy_override == nil
+  end
+
   test "sticky sessions are set at create", %{conn: conn, template: template, tenant: tenant} do
     deployment = deploy_with(conn, template, tenant, %{"sticky" => "true"})
 

@@ -244,13 +244,12 @@ defmodule Homelab.Deployments.AdoptionPlanner do
 
   # Per-DEPLOYMENT properties of the original, as distinct from what the template
   # describes. The restart policy was already captured off the live container and then
-  # dropped on the floor, so adopting an `always` container silently downgraded it to
-  # the platform default of on-failure/3 -- and the operator found out at the next host
-  # reboot, when a service that used to come back did not.
+  # dropped on the floor, so adopting an `always` container silently changed it to
+  # the platform default.
   #
   # `"no"` is carried through like any other policy, NOT treated as "unset". A one-shot
   # container that is supposed to run once and stay stopped would, under the platform
-  # default of on-failure/3, restart-loop instead -- the same class of mistake as
+  # default, restart-loop instead -- the same class of mistake as
   # falling back to an image's default command.
   #
   # Only a genuinely absent policy keeps the platform default.

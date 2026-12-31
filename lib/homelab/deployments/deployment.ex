@@ -51,8 +51,7 @@ defmodule Homelab.Deployments.Deployment do
     field :exposure_mode_override, :string
     field :resource_limits_override, :map
     field :health_check_override, :map
-    # nil = the platform default (on-failure, 3 attempts), which is what both drivers
-    # hardcoded before this was settable at all.
+    # nil = the platform default (`Access.default_restart_policy/0`).
     field :restart_policy_override, :string
     # Swarm only; nil = 1. Docker Engine has no replicas.
     field :replicas_override, :integer
@@ -99,6 +98,9 @@ defmodule Homelab.Deployments.Deployment do
     field :computed_spec, :map
     field :last_reconciled_at, :utc_datetime
     field :error_message, :string
+    # When the reconciler first found the running container without the guard the access
+    # mode asks for (`SpecBuilder.unguarded_apps/2`), and nil once it no longer is.
+    field :unguarded_at, :utc_datetime_usec
 
     belongs_to :tenant, Homelab.Tenants.Tenant
     belongs_to :app_template, Homelab.Catalog.AppTemplate

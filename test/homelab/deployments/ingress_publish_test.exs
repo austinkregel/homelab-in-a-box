@@ -17,6 +17,7 @@ defmodule Homelab.Deployments.IngressPublishTest do
   import Mox
 
   alias Homelab.Deployments
+  alias Homelab.Test.DeployedLabels
 
   setup :set_mox_global
   setup :verify_on_exit!
@@ -77,8 +78,10 @@ defmodule Homelab.Deployments.IngressPublishTest do
       )
 
     ingress = Homelab.Infrastructure.internal_network()
+    labels = DeployedLabels.of(deployment)
 
     Homelab.Mocks.Orchestrator
+    |> expect(:get_service, fn "blog-1" -> {:ok, %{labels: labels}} end)
     |> expect(:publish, fn "blog-1", ^ingress -> :ok end)
     |> expect(:unpublish, fn "blog-1", ^ingress -> :ok end)
 
@@ -114,7 +117,11 @@ defmodule Homelab.Deployments.IngressPublishTest do
     _child = tunneled_child(ctx.tenant, ctx.donor)
     ingress = Homelab.Infrastructure.internal_network()
 
-    expect(Homelab.Mocks.Orchestrator, :publish, fn "gluetun-1", ^ingress -> :ok end)
+    labels = DeployedLabels.of(ctx.donor)
+
+    Homelab.Mocks.Orchestrator
+    |> expect(:get_service, fn "gluetun-1" -> {:ok, %{labels: labels}} end)
+    |> expect(:publish, fn "gluetun-1", ^ingress -> :ok end)
 
     assert Deployments.carries_child_routes?(ctx.donor)
     assert :ok = Deployments.ensure_ingress_membership(ctx.donor)

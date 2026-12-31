@@ -299,9 +299,22 @@ defmodule HomelabWeb.DeploymentOverviewTabTest do
       refute has_element?(view, "#overview-redeploy[disabled]")
     end
 
-    test "a running deployment shows neither notice", %{conn: conn, deployment: dep} do
+    test "an app taken off Traefik for want of its access check says so", %{
+      conn: conn,
+      deployment: dep
+    } do
+      dep |> Ecto.Changeset.change(unguarded_at: DateTime.utc_now()) |> Homelab.Repo.update!()
+
       view = open(conn, dep)
 
+      assert has_element?(view, "#deployment-unguarded[role=alert]", "Deploy the app again")
+      refute has_element?(view, "#production-ready")
+    end
+
+    test "a running deployment shows no notice", %{conn: conn, deployment: dep} do
+      view = open(conn, dep)
+
+      refute has_element?(view, "#deployment-unguarded")
       refute has_element?(view, "#deployment-error")
       refute has_element?(view, "#release-failure")
     end
@@ -368,7 +381,7 @@ defmodule HomelabWeb.DeploymentOverviewTabTest do
       assert has_element?(view, "#overview-image", "lscr.io/linuxserver/plex:1.42.2")
       refute has_element?(view, "#overview-image .hl-tag", "Pinned")
       assert has_element?(view, "#overview-state .hl-ink-success", "Running")
-      assert has_element?(view, "#overview-restart-policy", "on-failure")
+      assert has_element?(view, "#overview-restart-policy", "unless-stopped")
       assert has_element?(view, "#overview-memory-limit", "256.0 MB")
       assert has_element?(view, "#overview-container-id", "container_overview")
 

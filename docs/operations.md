@@ -47,6 +47,17 @@ docker run --rm -v homelab-iab-secrets:/secrets:ro -v "$PWD":/out alpine \
 - **If you had confirmed the recovery key, confirm it once more** under **Settings → Backups**. These versions made a new key when the old one was missing, so the one on the machine can be another than you stored. Reveal it there and compare the two. The backups of your apps go on meanwhile, but every app shows as **Unprotected** until you have confirmed. HIAB's own start when you have confirmed. Administrators get one notification about this.
 - **If your backups are in a folder, have its disk mounted at the first start.** HIAB marks the folder as the right one when the newest two backups of each app are in it. When one of them is not, HIAB says that the disk may not be mounted and backs nothing up. If it is the right folder, press **Use this folder** under **Settings → Backups**.
 
+Apps now [come back when Docker or the host restarts](using.md#when-an-app-stops-by-itself), because the default restart policy is **Unless stopped** instead of **On failure**. A running app gets it within a minute, without a restart. An app that is stopped gets it the next time you start it.
+
+- **If you set an app to On failure yourself, set it again** in its **Settings** tab, under **Runtime**. HIAB could not tell your choice from the old default, so it cleared both. On failure is kept for an imported container that already had it, and for a compose file with `restart: on-failure` if you never changed the app's settings, environment or volumes. The other policies are kept.
+- **Set an app that is meant to finish,** such as a one-time job, to **Never** or **On failure**. Docker now starts it again each time it finishes, and HIAB shows it as failed.
+- On Swarm, an app gets the new default the next time you deploy it.
+
+HIAB now takes an app off Traefik when its container [lacks the check its access asks for](networking.md#access-modes).
+
+- **An SSO or LAN only app with an extra route to a second port,** last deployed by v0.0.24 to v0.0.34, is open on that path. After the update it is taken off Traefik, and you get a notification. Deploy it again to add the check and bring it back.
+- **Apps that share the network of another app,** such as a VPN container, are only fully checked once that container was deployed by the new version. Until then, a route that was open before you renamed an app, changed its port or made it internal can stay open if that change was never deployed. Deploy the container once to close it.
+
 ## Locked out
 
 When your sign-in provider is down, or there is no certificate yet, sign in with a one-time token instead. On the host:

@@ -94,7 +94,7 @@ defmodule Homelab.Orchestrators.DockerEngineTest do
       assert host["Memory"] == 536_870_912
       assert host["NanoCpus"] == 1_000_000_000
       assert host["NetworkMode"] == "myapp_net"
-      assert host["RestartPolicy"] == %{"Name" => "on-failure", "MaximumRetryCount" => 3}
+      assert host["RestartPolicy"] == %{"Name" => "unless-stopped"}
       assert host["Mounts"] == []
       assert host["PortBindings"] == %{}
 
@@ -838,6 +838,31 @@ defmodule Homelab.Orchestrators.DockerEngineTest do
       assert :ok = DockerEngine.unpublish("container-abc", "homelab-iab-internal")
     end
 
+    test "unpublish takes a refusal as done only once the container is off the network" do
+      refusal =
+        {:http_error, 500,
+         %{"message" => "container container-abc is not connected to network homelab_route_1"}}
+
+      stub(Homelab.Mocks.DockerClient, :post, fn "/networks/homelab_route_1/disconnect", _, _ ->
+        {:error, refusal}
+      end)
+
+      on = fn answer ->
+        stub(Homelab.Mocks.DockerClient, :get, fn "/containers/container-abc/json", _ ->
+          answer
+        end)
+
+        DockerEngine.unpublish("container-abc", "homelab_route_1")
+      end
+
+      networks = &{:ok, %{"NetworkSettings" => %{"Networks" => &1}}}
+      failed = {:error, {:unpublish_failed, "container-abc", "homelab_route_1", refusal}}
+
+      assert on.(networks.(%{"homelab_tenant_one" => %{}})) == :ok
+      assert on.(networks.(%{"homelab_route_1" => %{}})) == failed
+      assert on.({:error, {:connection_error, :closed}}) == failed
+    end
+
     test "a 403 that is NOT 'already exists' is an error, not a silent success" do
       # 403 on connect means two different things. The daemon also returns it for a
       # container sharing another's network namespace, which can never be attached —
@@ -1429,8 +1454,8 @@ defmodule Homelab.Orchestrators.DockerEngineTest do
       body["HostConfig"]["RestartPolicy"]
     end
 
-    test "a spec with no policy keeps the historical on-failure/3" do
-      assert %{"Name" => "on-failure", "MaximumRetryCount" => 3} = create_body_for(base_spec())
+    test "a spec with no policy comes back whenever the daemon does" do
+      assert create_body_for(base_spec()) == %{"Name" => "unless-stopped"}
     end
 
     test "on-failure carries its retry count" do
@@ -1445,6 +1470,62 @@ defmodule Homelab.Orchestrators.DockerEngineTest do
         policy = create_body_for(base_spec(%{restart_policy: name}))
         assert policy == %{"Name" => name}
       end
+    end
+  end
+
+  describe "apply_default_restart_policy/1" do
+    @on_failure %{"Name" => "on-failure", "MaximumRetryCount" => 3}
+
+    # Answers the inspect with a container in `status` on `policy`, and reports updates.
+    defp container_on(status, policy) do
+      test_pid = self()
+
+      stub(Homelab.Mocks.DockerClient, :get, fn "/containers/c1/json", _opts ->
+        {:ok, %{"State" => %{"Status" => status}, "HostConfig" => %{"RestartPolicy" => policy}}}
+      end)
+
+      stub(Homelab.Mocks.DockerClient, :post, fn "/containers/c1/update", body, _opts ->
+        send(test_pid, {:updated, body})
+        {:ok, %{"Warnings" => nil}}
+      end)
+    end
+
+    test "gives a running container on the former default the current one" do
+      container_on("running", @on_failure)
+
+      assert :ok = DockerEngine.apply_default_restart_policy("c1")
+      assert_received {:updated, %{"RestartPolicy" => %{"Name" => "unless-stopped"}}}
+    end
+
+    test "leaves any other policy as it is, another number of attempts included" do
+      for policy <- [
+            %{"Name" => "no", "MaximumRetryCount" => 0},
+            %{"Name" => "always", "MaximumRetryCount" => 0},
+            %{"Name" => "unless-stopped", "MaximumRetryCount" => 0},
+            %{"Name" => "on-failure", "MaximumRetryCount" => 5}
+          ] do
+        container_on("running", policy)
+        assert :ok = DockerEngine.apply_default_restart_policy("c1")
+      end
+
+      refute_received {:updated, _}
+    end
+
+    # The daemon starts an exited `unless-stopped` container when it starts, so a job that
+    # had finished would run again.
+    test "leaves a container that is not running as it is" do
+      for status <- ["exited", "created", "restarting", "paused", "dead"] do
+        container_on(status, @on_failure)
+        assert :ok = DockerEngine.apply_default_restart_policy("c1")
+      end
+
+      refute_received {:updated, _}
+    end
+
+    test "says what the daemon refused" do
+      stub(Homelab.Mocks.DockerClient, :get, fn _path, _opts -> {:error, :econnrefused} end)
+
+      assert {:error, :econnrefused} = DockerEngine.apply_default_restart_policy("c1")
     end
   end
 
@@ -1911,6 +1992,7 @@ defmodule Homelab.Orchestrators.DockerEngineTest do
           "Names" => ["/web"],
           "State" => "running",
           "Status" => "Up 2 minutes (healthy)",
+          "NetworkSettings" => %{"Networks" => %{"apps" => %{}, "traefik" => %{}}},
           "Image" => "nginx",
           "Labels" => %{"homelab.managed" => "true"}
         },
@@ -1965,6 +2047,8 @@ defmodule Homelab.Orchestrators.DockerEngineTest do
       assert by_id["id-run"].health == :healthy
       assert by_id["id-run"].name == "web"
       assert by_id["id-run"].replicas == 1
+      assert Enum.sort(by_id["id-run"].networks) == ["apps", "traefik"]
+      assert by_id["id-exit"].networks == []
       assert by_id["id-run"].image == "nginx"
       assert by_id["id-run"].labels == %{"homelab.managed" => "true"}
 
@@ -1979,6 +2063,29 @@ defmodule Homelab.Orchestrators.DockerEngineTest do
       assert by_id["id-created"].state == :pending
       # No Status string at all -> :none.
       assert by_id["id-dead"].health == :none
+    end
+
+    test "reads what a container that is down exited with, and says when it is being restarted" do
+      listed = fn id, state, status -> %{"Id" => id, "State" => state, "Status" => status} end
+
+      expect(Homelab.Mocks.DockerClient, :get, fn _path, _opts ->
+        {:ok,
+         [
+           listed.("looping", "restarting", "Restarting (3) 5 seconds ago"),
+           listed.("finished", "exited", "Exited (0) 2 hours ago"),
+           listed.("killed", "exited", "Exited (137) 2 hours ago"),
+           listed.("up", "running", "Up 3 minutes")
+         ]}
+      end)
+
+      assert {:ok, services} = DockerEngine.list_services()
+
+      assert Enum.map(services, &{&1.id, &1.state, &1.exit_code}) == [
+               {"looping", :restarting, 3},
+               {"finished", :stopped, 0},
+               {"killed", :stopped, 137},
+               {"up", :running, nil}
+             ]
     end
 
     test "tolerates missing Names/Image/Labels with safe defaults" do

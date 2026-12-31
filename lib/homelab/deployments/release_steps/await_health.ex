@@ -140,14 +140,14 @@ defmodule Homelab.Deployments.ReleaseSteps.AwaitHealth do
 
   @doc """
   How long a container is given to become ready, unless the step sets its own
-  `timeout_ms`. `ContainerReplace.await_proven/1` gives a replacement the same.
+  `timeout_ms`. `ContainerReplace.await_proven/2` gives a replacement the same.
   """
   def timeout_ms, do: Application.get_env(:homelab, :await_health_timeout_ms, 120_000)
 
   @doc """
   How long a container without a healthcheck must have been running, with no restart,
   before it counts as up: on a first deploy here, and on a replace in
-  `ContainerReplace.await_proven/1`.
+  `ContainerReplace.await_proven/2`.
   """
   def stable_ms, do: Application.get_env(:homelab, :await_health_stable_ms, 10_000)
 

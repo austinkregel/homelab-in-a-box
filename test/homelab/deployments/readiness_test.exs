@@ -40,6 +40,18 @@ defmodule Homelab.Deployments.ReadinessTest do
 
       assert check(d, :ingress).status == :gap
     end
+
+    test "gaps while the app is off Traefik because its container lacks the SSO check" do
+      d =
+        insert(:deployment,
+          domain: "app.example.com",
+          unguarded_at: DateTime.utc_now(),
+          app_template: build(:app_template, exposure_mode: :sso_protected)
+        )
+
+      assert %{status: :gap, detail: "The running version has no SSO check" <> _} =
+               check(d, :ingress)
+    end
   end
 
   describe "auth gate" do

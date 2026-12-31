@@ -72,7 +72,7 @@ defmodule HomelabWeb.DeployWizardLive do
       |> assign(:adv_routed_port, "")
       |> assign(:adv_sticky, false)
       |> assign(:adv_backend_scheme, "http")
-      |> assign(:adv_restart_policy, "on-failure")
+      |> assign(:adv_restart_policy, Access.default_restart_policy())
       # Kernel privileges, at CREATE time. An app that needs NET_ADMIN or a device to
       # function at all cannot be deployed first and fixed afterwards — it fails its
       # healthcheck, the release rolls back, and the Runtime card that would have fixed
@@ -422,7 +422,10 @@ defmodule HomelabWeb.DeployWizardLive do
      |> assign(:adv_memory_mb, advanced["memory_mb"] || "")
      |> assign(:adv_cpu_shares, advanced["cpu_shares"] || "")
      |> assign(:adv_routed_port, advanced["routed_port"] || "")
-     |> assign(:adv_restart_policy, advanced["restart_policy"] || "on-failure")
+     |> assign(
+       :adv_restart_policy,
+       advanced["restart_policy"] || Access.default_restart_policy()
+     )
      |> assign(:adv_sticky, advanced["sticky"] == "true")
      |> assign(:adv_backend_scheme, advanced["backend_scheme"] || "http")
      |> assign(:adv_capabilities_add, advanced["capabilities_add"] || "")
@@ -4337,10 +4340,7 @@ defmodule HomelabWeb.DeployWizardLive do
     |> put_if(:routed_port, parse_int(socket.assigns.adv_routed_port))
     |> put_if(
       :restart_policy_override,
-      if(socket.assigns.adv_restart_policy == "on-failure",
-        do: nil,
-        else: socket.assigns.adv_restart_policy
-      )
+      Access.restart_policy_override(socket.assigns.adv_restart_policy)
     )
     |> put_if(:proxy_options, wizard_proxy_options(socket.assigns))
     # Left absent when blank rather than stored as [], so the template still wins —

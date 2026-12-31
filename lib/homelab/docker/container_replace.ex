@@ -10,7 +10,7 @@ defmodule Homelab.Docker.ContainerReplace do
     1. Stop the previous container, set its restart policy to "no" and rename it to
        `previous_name/1`, so the new one can take the name.
     2. Create the new container and start it (the caller's `create` and `start`).
-    3. Prove it: see `await_proven/1`.
+    3. Prove it: see `await_proven/2`.
     4. Only then remove the previous container.
 
   If anything from step 1 on fails, the new container is removed and the previous one
@@ -94,17 +94,19 @@ defmodule Homelab.Docker.ContainerReplace do
 
   @doc """
   Replaces the container holding `name`, as the moduledoc describes. `create` must create
-  the new container under `name`; `start` starts it, given its id.
+  the new container under `name`; `start` starts it, given its id. `opts` are
+  `await_proven/2`'s.
   """
-  @spec replace(String.t(), create_fun(), start_fun()) :: {:ok, String.t()} | {:error, term()}
-  def replace(name, create, start) do
+  @spec replace(String.t(), create_fun(), start_fun(), keyword()) ::
+          {:ok, String.t()} | {:error, term()}
+  def replace(name, create, start, opts \\ []) do
     case read_previous(name) do
       {:ok, previous} ->
         previous = record_set_aside(previous, name)
 
         result =
           with :ok <- set_aside(previous, name) do
-            bring_up_replacement(create, start, previous)
+            bring_up_replacement(create, start, previous, opts)
           end
 
         case result do
@@ -184,11 +186,11 @@ defmodule Homelab.Docker.ContainerReplace do
     end
   end
 
-  defp bring_up_replacement(create, start, previous) do
+  defp bring_up_replacement(create, start, previous, opts) do
     case create.() do
       {:ok, new_id} ->
         with {:ok, _} <- start.(new_id),
-             :ok <- await_proven(new_id),
+             :ok <- await_proven(new_id, opts),
              :ok <- remove_previous(previous) do
           {:ok, new_id}
         else
@@ -222,7 +224,10 @@ defmodule Homelab.Docker.ContainerReplace do
   (`AwaitHealth.timeout_ms/0`), so a first deploy and a replace give a container the
   same time. At the deadline the replace has failed, with the last health report.
 
-  It has failed at once when the container has exited or died.
+  It has failed at once when the container has exited or died, or when the daemon has
+  restarted it more than `opts[:restarts_allowed]` times: under a restart policy that never
+  gives up, one that crashes at every start would otherwise use up the whole deadline while
+  the previous version is down. Without the option there is no such limit.
 
   Without a healthcheck: when it has been running for `AwaitHealth.stable_ms/0` since it
   started, with no restart, the rule the release's AwaitHealth step applies on a first
@@ -231,20 +236,22 @@ defmodule Homelab.Docker.ContainerReplace do
   restart policy, which counts the restart in `RestartCount` (0 from the start this
   replace gave it), or it starting again under a new `StartedAt`.
   """
-  @spec await_proven(String.t()) :: :ok | {:error, term()}
-  def await_proven(id),
-    do: await_proven(id, System.monotonic_time(:millisecond) + AwaitHealth.timeout_ms(), nil)
+  @spec await_proven(String.t(), keyword()) :: :ok | {:error, term()}
+  def await_proven(id, opts \\ []) do
+    deadline = System.monotonic_time(:millisecond) + AwaitHealth.timeout_ms()
+    await_proven(id, deadline, opts[:restarts_allowed], nil)
+  end
 
   # `started` is the `StartedAt` the container was first seen running with, nil until then.
-  defp await_proven(id, deadline, started) do
+  defp await_proven(id, deadline, allowed, started) do
     case Client.get("/containers/#{id}/json") do
       {:ok, %{"State" => state} = container} when is_map(state) ->
-        case proven(state, container["RestartCount"], started) do
+        case proven(state, container["RestartCount"], allowed, started) do
           :proven ->
             :ok
 
           {:waiting, last, started} ->
-            wait_again(id, deadline, last, started)
+            wait_again(id, deadline, allowed, last, started)
 
           {:failed, why} ->
             {:error, {:replacement_not_proven, id, why}}
@@ -260,34 +267,40 @@ defmodule Homelab.Docker.ContainerReplace do
 
   # Past the deadline the replace has failed with `last`, what the last look found: the
   # last health report, or how long it had been running.
-  defp wait_again(id, deadline, last, started) do
+  defp wait_again(id, deadline, allowed, last, started) do
     if System.monotonic_time(:millisecond) >= deadline do
       {:error, {:replacement_not_proven, id, last}}
     else
       Process.sleep(proof_interval_ms())
-      await_proven(id, deadline, started)
+      await_proven(id, deadline, allowed, started)
     end
   end
 
-  defp proven(%{"Status" => status} = state, _restarts, _started)
+  defp proven(%{"Status" => status} = state, _restarts, _allowed, _started)
        when status in ["exited", "dead"],
        do: {:failed, {:exited, status, state["ExitCode"]}}
 
-  defp proven(%{"Health" => %{"Status" => "healthy"}}, _restarts, _started), do: :proven
+  defp proven(%{"Health" => %{"Status" => "healthy"}}, _restarts, _allowed, _started),
+    do: :proven
 
-  defp proven(%{"Health" => %{"Status" => "unhealthy"} = health}, _restarts, started),
+  defp proven(%{"Health" => %{}}, restarts, allowed, _started)
+       when is_integer(restarts) and is_integer(allowed) and restarts > allowed,
+       do: {:failed, {:restarted, restarts}}
+
+  defp proven(%{"Health" => %{"Status" => "unhealthy"} = health}, _restarts, _allowed, started),
     do: {:waiting, {:unhealthy, last_health_output(health)}, started}
 
-  defp proven(%{"Health" => %{"Status" => starting}}, _restarts, started),
+  defp proven(%{"Health" => %{"Status" => starting}}, _restarts, _allowed, started),
     do: {:waiting, {:health, starting}, started}
 
-  defp proven(%{"Restarting" => true}, restarts, _started), do: {:failed, {:restarted, restarts}}
+  defp proven(%{"Restarting" => true}, restarts, _allowed, _started),
+    do: {:failed, {:restarted, restarts}}
 
-  defp proven(%{"Running" => true}, restarts, _started)
+  defp proven(%{"Running" => true}, restarts, _allowed, _started)
        when is_integer(restarts) and restarts > 0,
        do: {:failed, {:restarted, restarts}}
 
-  defp proven(%{"Running" => true} = state, restarts, started) do
+  defp proven(%{"Running" => true} = state, restarts, _allowed, started) do
     started_at = state["StartedAt"]
 
     if started != nil and started_at != started do
@@ -301,7 +314,8 @@ defmodule Homelab.Docker.ContainerReplace do
     end
   end
 
-  defp proven(state, _restarts, _started), do: {:failed, {:not_running, state["Status"]}}
+  defp proven(state, _restarts, _allowed, _started),
+    do: {:failed, {:not_running, state["Status"]}}
 
   defp ran_long_enough(started_at) do
     cond do

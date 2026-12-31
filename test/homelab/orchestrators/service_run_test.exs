@@ -53,6 +53,25 @@ defmodule Homelab.Orchestrators.ServiceRunTest do
                )
     end
 
+    test "the restarts since someone last started it, and what it last exited with" do
+      started = "2026-12-18T12:00:00Z"
+
+      assert {:ok, %{restarts: 4, exit_code: 3}} =
+               inspected(
+                 %{
+                   "Running" => true,
+                   "Restarting" => true,
+                   "StartedAt" => started,
+                   "ExitCode" => 3
+                 },
+                 4
+               )
+
+      # The daemon reports 0 for a run that has not ended.
+      assert {:ok, %{restarts: 4, exit_code: nil}} =
+               inspected(%{"Running" => true, "StartedAt" => started, "ExitCode" => 0}, 4)
+    end
+
     test "an exited container has no run" do
       assert {:ok, %{state: :stopped, started_at: nil, runs: []}} =
                inspected(%{"Running" => false, "StartedAt" => "2026-12-18T12:00:00Z"}, 0)

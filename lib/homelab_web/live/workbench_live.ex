@@ -332,6 +332,8 @@ defmodule HomelabWeb.WorkbenchLive do
         volumes: volumes,
         ports: [],
         replicas: 1,
+        # A trial run ends when its command does.
+        restart_policy: "on-failure",
         bridge_networks: networks
       }
 

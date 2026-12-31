@@ -49,7 +49,9 @@ defmodule Homelab.Orchestrators.DockerEngineReplaceHealthWaitTest do
     %{daemon: daemon, old: old}
   end
 
-  defp spec do
+  defp spec(overrides \\ %{}), do: Map.merge(base_spec(), overrides)
+
+  defp base_spec do
     %{
       service_name: "myapp",
       image: "nginx:latest",
@@ -88,5 +90,39 @@ defmodule Homelab.Orchestrators.DockerEngineReplaceHealthWaitTest do
     assert [%{id: old, name: "myapp", state: "running"}] = NetnsDaemon.containers(ctx.daemon)
     assert old == ctx.old
     assert NetnsDaemon.overlap(ctx.daemon) == []
+  end
+
+  # `unless-stopped` never gives up on it, so it never exits for good.
+  test "a replacement that crashes at every start fails after its restarts, not at the deadline",
+       ctx do
+    Application.put_env(:homelab, :await_health_timeout_ms, 60_000)
+    NetnsDaemon.plan(ctx.daemon, @deployment_id, %{health: ["starting"], restarts_every_ms: 5})
+
+    assert {:error, {:replacement_not_proven, new, {:restarted, restarts}}} =
+             DockerEngine.deploy(spec(%{restarts_allowed: 3}))
+
+    assert new != ctx.old
+    assert restarts > 3
+
+    assert [%{id: old, name: "myapp", state: "running"}] = NetnsDaemon.containers(ctx.daemon)
+    assert old == ctx.old
+  end
+
+  test "a replacement that comes up within its restarts replaces the previous one", ctx do
+    NetnsDaemon.plan(ctx.daemon, @deployment_id, %{
+      health: ["starting", "starting", "healthy"],
+      restarts_after_ms: 1
+    })
+
+    assert {:ok, new} = DockerEngine.deploy(spec(%{restarts_allowed: 3}))
+    assert [%{id: ^new, state: "running"}] = NetnsDaemon.containers(ctx.daemon)
+  end
+
+  # Whoever chose `always` may count on an app that exits until the one it needs is up.
+  test "without a limit, a replacement has until the deadline however often it restarts", ctx do
+    NetnsDaemon.plan(ctx.daemon, @deployment_id, %{health: ["starting"], restarts_every_ms: 5})
+
+    assert {:error, {:replacement_not_proven, _new, {:health, "starting"}}} =
+             DockerEngine.deploy(spec(%{restarts_allowed: nil}))
   end
 end

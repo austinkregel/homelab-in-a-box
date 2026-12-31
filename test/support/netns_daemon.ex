@@ -19,8 +19,8 @@ defmodule Homelab.Test.NetnsDaemon do
   How a created container behaves is planned per deployment with `plan/3`: its health
   statuses in order (`health: ["starting", "unhealthy"]`), a failed create or start, an
   exit `exits_after_ms` after it starts, or a restart by its restart policy
-  `restarts_after_ms` after it starts. A container whose create carried a `Healthcheck`
-  and has no plan reports `healthy`.
+  `restarts_after_ms` after it starts, or one after every `restarts_every_ms` it runs. A
+  container whose create carried a `Healthcheck` and has no plan reports `healthy`.
 
   Inspect reports `StartedAt` and `RestartCount` as Docker does: a start through the API
   sets `StartedAt` and resets `RestartCount` to 0; a restart by the restart policy counts
@@ -307,6 +307,13 @@ defmodule Homelab.Test.NetnsDaemon do
           | restart_count: 1,
             started_at: DateTime.add(started_at, plan.restarts_after_ms, :millisecond)
         }
+
+      is_integer(plan[:restarts_every_ms]) and ran_ms >= plan.restarts_every_ms ->
+        settle(%{
+          c
+          | restart_count: c.restart_count + 1,
+            started_at: DateTime.add(started_at, plan.restarts_every_ms, :millisecond)
+        })
 
       true ->
         c

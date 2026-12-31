@@ -6,7 +6,8 @@ defmodule Homelab.Services.DockerEventListenerTest do
 
   alias Homelab.Backups.Hold
   alias Homelab.Deployments
-  alias Homelab.Services.DockerEventListener
+  alias Homelab.Services.{ActivityLog, DockerEventListener}
+  alias Homelab.Test.DeployedLabels
 
   @moduletag :capture_log
 
@@ -120,16 +121,32 @@ defmodule Homelab.Services.DockerEventListenerTest do
 
   defp row_container(_deployment_id), do: nil
 
-  defp insert_deployment(status) do
+  defp insert_deployment(status, exposure_mode \\ :sso_protected) do
     # `external_id` is required for publish/unpublish to do anything: they attach and
     # detach the CONTAINER from the ingress network now, rather than connecting Traefik
     # to a per-deployment network nothing was ever on. A deployment receiving Docker
     # health events has a container by definition.
     insert(:deployment,
+      app_template: insert(:app_template, exposure_mode: exposure_mode),
       status: status,
       domain: "app.tenant.homelab.local",
       external_id: "container-#{System.unique_integer([:positive])}"
     )
+  end
+
+  # Reports every publish and unpublish to the test.
+  defp record_routes do
+    test_pid = self()
+
+    Homelab.Mocks.Orchestrator
+    |> stub(:publish, fn id, _network ->
+      send(test_pid, {:published, id})
+      :ok
+    end)
+    |> stub(:unpublish, fn id, _network ->
+      send(test_pid, {:unpublished, id})
+      :ok
+    end)
   end
 
   defp reload_status(id) do
@@ -387,7 +404,7 @@ defmodule Homelab.Services.DockerEventListenerTest do
 
     test "health_status: healthy -> running, publishes, and broadcasts :running" do
       pid = start_connected_listener()
-      d = insert_deployment(:deploying)
+      d = insert_deployment(:deploying, :public)
       Phoenix.PubSub.subscribe(Homelab.PubSub, DockerEventListener.topic())
 
       test_pid = self()
@@ -413,23 +430,72 @@ defmodule Homelab.Services.DockerEventListenerTest do
       assert reload_status(d.id) == :running
     end
 
-    test "health_status: unhealthy -> deploying, unpublishes" do
+    # A container keeps the labels it was created with, so one that ran before the access
+    # mode was changed has no guard for the new mode until it is deployed again.
+    test "health_status: healthy publishes only a container guarded as its access mode says" do
+      pid = start_connected_listener()
+      record_routes()
+
+      for mode <- ["sso_protected", "private"] do
+        d = insert_deployment(:deploying, :public)
+        open = DeployedLabels.of(d)
+        {:ok, d} = Deployments.update_deployment(d, %{exposure_mode_override: mode})
+
+        push_events(pid, [container_event("health_status: healthy", d.id, open)])
+        assert reload_status(d.id) == :running
+        refute_received {:published, _}
+
+        push_events(pid, [
+          container_event("health_status: healthy", d.id, DeployedLabels.of(d))
+        ])
+
+        assert_received {:published, _}
+      end
+    end
+
+    test "health_status: unhealthy -> deploying, and the container stays on its network" do
       pid = start_connected_listener()
       d = insert_deployment(:running)
       Phoenix.PubSub.subscribe(Homelab.PubSub, DockerEventListener.topic())
-
-      test_pid = self()
-
-      expect(Homelab.Mocks.Orchestrator, :unpublish, fn _network, _ ->
-        send(test_pid, :unpublished)
-        :ok
-      end)
+      record_routes()
 
       push_events(pid, [container_event("health_status: unhealthy", d.id)])
 
       assert reload_status(d.id) == :deploying
       assert_receive {:deployment_status, _, :deploying}
-      assert_receive :unpublished
+      refute_received {:unpublished, _}
+    end
+
+    # Traefik asks Docker for a container's address on these very events. One taken off the
+    # network here and put back later has no working route until some other container's event.
+    test "a container that is killed, dies or stops stays on its network" do
+      pid = start_connected_listener()
+      record_routes()
+
+      for exit_code <- ["0", "137"] do
+        d = insert_deployment(:running)
+
+        push_events(pid, [
+          container_event("kill", d.id, %{"signal" => "15"}),
+          container_event("die", d.id, %{"exitCode" => exit_code}),
+          container_event("stop", d.id)
+        ])
+
+        refute reload_status(d.id) == :running
+      end
+
+      refute_received {:unpublished, _}
+    end
+
+    test "an app already reported down is not reported unhealthy on top of it" do
+      pid = start_connected_listener()
+      Phoenix.PubSub.subscribe(Homelab.PubSub, ActivityLog.topic())
+      d = insert_deployment(:failed)
+
+      push_events(pid, [container_event("health_status: unhealthy", d.id)])
+
+      assert reload_status(d.id) == :failed
+      refute_received {:activity_event, _}
     end
 
     # A gluetun donor reports unhealthy for as long as the tunnel takes to come up. Its
@@ -642,7 +708,6 @@ defmodule Homelab.Services.DockerEventListenerTest do
       push_events(pid, [container_event("stop", d.id)])
 
       assert reload_status(d.id) == :stopped
-      assert_received {:unpublished, _}
     end
 
     test "a row that names no container yet takes events from its labelled container", %{

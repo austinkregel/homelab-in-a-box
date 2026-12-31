@@ -63,6 +63,10 @@ defmodule Homelab.Services.ReconcilerTest do
       send(test_pid, {:undeployed, id})
       :ok
     end)
+    |> stub(:get_service, fn id ->
+      {:ok, services} = Homelab.Config.orchestrator().list_services()
+      {:ok, Enum.find(services, &(&1.id == id))}
+    end)
   end
 
   defp svc(id, attrs) do
@@ -84,7 +88,13 @@ defmodule Homelab.Services.ReconcilerTest do
     test "un-sticks :deploying -> :running when the container is healthy" do
       record_orchestrator_io(self())
       tenant = insert(:tenant, slug: "acme")
-      template = insert(:app_template, slug: "blog", health_check: %{"path" => "/health"})
+
+      template =
+        insert(:app_template,
+          slug: "blog",
+          exposure_mode: :public,
+          health_check: %{"path" => "/health"}
+        )
 
       dep =
         insert(:deployment,
@@ -105,11 +115,10 @@ defmodule Homelab.Services.ReconcilerTest do
 
       assert_receive {:deployment_status, ^dep_id, :running}, 2_000
       assert Deployments.get_deployment!(dep_id).status == :running
-      # ingress invariant grants the route only once it is running
       assert_receive {:published, "c1"}, 2_000
     end
 
-    test "keeps :deploying (and unpublished) while a healthcheck'd container is still starting" do
+    test "keeps :deploying while a healthcheck'd container is still starting" do
       record_orchestrator_io(self())
       template = insert(:app_template, health_check: %{"path" => "/health"})
 
@@ -122,7 +131,6 @@ defmodule Homelab.Services.ReconcilerTest do
       start_and_sync!()
 
       assert Deployments.get_deployment!(dep.id).status == :deploying
-      refute_received {:published, _}
     end
 
     test "promotes a checkless container once it has been stable" do
@@ -345,7 +353,12 @@ defmodule Homelab.Services.ReconcilerTest do
       routed =
         insert(:deployment,
           tenant: tenant,
-          app_template: insert(:app_template, slug: "live", health_check: %{"path" => "/health"}),
+          app_template:
+            insert(:app_template,
+              slug: "live",
+              exposure_mode: :public,
+              health_check: %{"path" => "/health"}
+            ),
           status: :running,
           external_id: "c1",
           domain: "live.acme.test"
@@ -372,35 +385,76 @@ defmodule Homelab.Services.ReconcilerTest do
   end
 
   describe "ingress invariant" do
-    test "publishes running ingress deployments and unpublishes non-running ones" do
+    # An app of its own for each: `mode` is its access mode, `workload` what Docker says of
+    # its container.
+    defp routed!(id, mode, status, workload) do
+      insert(:deployment,
+        tenant: insert(:tenant),
+        app_template:
+          insert(:app_template, exposure_mode: mode, health_check: %{"path" => "/health"}),
+        status: status,
+        external_id: id,
+        domain: "#{id}.acme.test"
+      )
+
+      svc(id, workload)
+    end
+
+    defp list!(services),
+      do: stub(Homelab.Mocks.Orchestrator, :list_services, fn -> {:ok, services} end)
+
+    # Traefik leaves out one that is not up by itself, and keeps the wrong address for one
+    # that is attached again after it started.
+    test "an app keeps its place on the network while it is stopped, starting or unhealthy" do
       record_orchestrator_io(self())
-      tenant = insert(:tenant, slug: "acme")
-      running_tmpl = insert(:app_template, slug: "live", health_check: %{"path" => "/health"})
-      stopped_tmpl = insert(:app_template, slug: "dead")
 
-      insert(:deployment,
-        tenant: tenant,
-        app_template: running_tmpl,
-        status: :running,
-        external_id: "c1",
-        domain: "live.acme.test"
-      )
-
-      insert(:deployment,
-        tenant: tenant,
-        app_template: stopped_tmpl,
-        status: :stopped,
-        external_id: "c2",
-        domain: "dead.acme.test"
-      )
-
-      Homelab.Mocks.Orchestrator
-      |> stub(:list_services, fn -> {:ok, [svc("c1", %{state: :running, health: :healthy})]} end)
+      list!([
+        routed!("up", :public, :running, %{state: :running, health: :healthy}),
+        routed!("starting", :public, :deploying, %{state: :running, health: :starting}),
+        routed!("unhealthy", :public, :running, %{state: :running, health: :unhealthy}),
+        routed!("stopped", :public, :stopped, %{state: :stopped}),
+        routed!("crashed", :public, :failed, %{state: :stopped})
+      ])
 
       start_and_sync!()
 
-      assert_receive {:published, "c1"}, 2_000
-      assert_receive {:unpublished, "c2"}, 2_000
+      for id <- ~w(up starting unhealthy stopped crashed), do: assert_received({:published, ^id})
+      refute_received {:unpublished, _}
+    end
+
+    # The daemon answers a connect of a container that is waiting to be started again by
+    # leaving an endpoint behind that outlives the container.
+    test "an app already attached, or waiting to be started again, is not attached again" do
+      record_orchestrator_io(self())
+      attached = [Homelab.Infrastructure.internal_network(), "homelab_tenant_acme"]
+
+      list!([
+        routed!("up", :public, :running, %{health: :healthy, networks: attached}),
+        routed!("stopped", :public, :stopped, %{state: :stopped, networks: attached}),
+        routed!("looping", :public, :failed, %{state: :restarting, networks: []}),
+        routed!("detached", :public, :running, %{health: :healthy, networks: ["other"]})
+      ])
+
+      start_and_sync!()
+
+      assert_received {:published, "detached"}
+      for id <- ~w(up stopped looping), do: refute_received({:published, ^id})
+      refute_received {:unpublished, _}
+    end
+
+    test "an app that should have no route is off the network, whether it runs or not" do
+      record_orchestrator_io(self())
+
+      list!([
+        routed!("internal", :service, :running, %{state: :running, health: :healthy}),
+        routed!("internal-stopped", :service, :stopped, %{state: :stopped})
+      ])
+
+      start_and_sync!()
+
+      assert_received {:unpublished, "internal"}
+      assert_received {:unpublished, "internal-stopped"}
+      refute_received {:published, _}
     end
 
     # A gluetun donor holds no name of its own — every domain in the stack belongs to a

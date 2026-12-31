@@ -83,7 +83,9 @@ defmodule Homelab.Deployments.ReclaimStuckTasksTest do
       send(test_pid, {:event, :deployed, Agent.get(swarm, & &1.tasks)})
       {:ok, "engine-" <> spec.service_name}
     end)
-    |> stub(:get_service, fn id -> {:ok, %{id: id, state: :running, health: :healthy}} end)
+    |> stub(:get_service, fn id ->
+      {:ok, %{id: id, state: :running, health: :healthy, labels: %{}}}
+    end)
     |> stub(:list_services, fn -> {:ok, []} end)
     |> stub(:undeploy, fn _id -> :ok end)
     |> stub(:publish, fn _id, _network -> :ok end)

@@ -81,16 +81,11 @@ defmodule Homelab.Services.DockerEventListenerIntegrationTest do
     assert Deployments.get_deployment!(deployment_id).status == :deploying
   end
 
-  test "a container exiting non-zero fails its deployment and severs its route", %{
+  # The orchestrator mock has no `unpublish` stub, so an attempt to take the container off
+  # its network raises in the listener.
+  test "a container exiting non-zero fails its deployment and stays on its network", %{
     listener: listener
   } do
-    test_pid = self()
-
-    stub(Homelab.Mocks.Orchestrator, :unpublish, fn container_id, _network ->
-      send(test_pid, {:unpublished, container_id})
-      :ok
-    end)
-
     deployment = insert(:deployment, status: :running, external_id: nil)
     deployment_id = deployment.id
     id = labelled_container!(deployment, ["sh", "-c", "exit 3"])
@@ -100,8 +95,6 @@ defmodule Homelab.Services.DockerEventListenerIntegrationTest do
     assert {:ok, _} = Client.post("/containers/#{id}/start")
 
     assert_receive {:deployment_status, ^deployment_id, :failed}, 5_000
-    # The unpublish and the broadcast both come from the listener, in that order.
-    assert_received {:unpublished, ^id}
 
     assert %{status: :failed, error_message: "Container exited with code 3"} =
              Deployments.get_deployment!(deployment_id)

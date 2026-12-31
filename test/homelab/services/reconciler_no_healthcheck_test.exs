@@ -57,7 +57,7 @@ defmodule Homelab.Services.ReconcilerNoHealthcheckTest do
 
   defp deployment(status, health_check) do
     insert(:deployment,
-      app_template: insert(:app_template, health_check: health_check),
+      app_template: insert(:app_template, exposure_mode: :public, health_check: health_check),
       status: status,
       external_id: "c1",
       domain: "app.acme.test"
@@ -117,7 +117,8 @@ defmodule Homelab.Services.ReconcilerNoHealthcheckTest do
     assert Repo.all(Notification) == []
   end
 
-  test "a running app whose healthcheck fails loses its route, and the admin is told once" do
+  # Traefik leaves out a container that is not healthy, so its route is down meanwhile.
+  test "a running app whose healthcheck fails is not running, and the admin is told once" do
     app = deployment(:running, %{"path" => "/health"})
     report(:unhealthy)
 
@@ -125,7 +126,7 @@ defmodule Homelab.Services.ReconcilerNoHealthcheckTest do
     for _ <- 1..3, do: :ok = Reconciler.sync_now()
 
     assert status(app) == :deploying
-    assert_received {:unpublished, "c1"}
+    refute_received {:unpublished, "c1"}
     assert [%{title: "Deployment no longer ready"}] = Repo.all(Notification)
   end
 end

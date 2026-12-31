@@ -47,8 +47,9 @@ defmodule Homelab.Deployments.Access do
   # `protected?/1` exists to state.
   @protected_modes [:sso_protected, :private]
 
-  # What both drivers hardcoded before a restart policy could be chosen at all.
-  @default_restart_policy "on-failure"
+  # `on-failure` would leave an app that exits 0 when it is stopped down after the Docker
+  # daemon or the host restarts.
+  @default_restart_policy "unless-stopped"
 
   # UI metadata: top-level access choices and the proxy auth sub-choices.
   @access_choices [
@@ -153,16 +154,36 @@ defmodule Homelab.Deployments.Access do
 
   def effective_health_check(%Deployment{health_check_override: hc}), do: hc
 
+  @doc "The restart policy of a deployment that has none of its own, and of a spec that names none."
+  def default_restart_policy, do: @default_restart_policy
+
+  @doc """
+  What `restart_policy_override` stores for a chosen `policy`: nil for the default, so
+  that a deployment nobody chose a policy for follows the default.
+  """
+  @spec restart_policy_override(String.t() | nil) :: String.t() | nil
+  def restart_policy_override(policy) when policy in [nil, "", @default_restart_policy], do: nil
+  def restart_policy_override(policy), do: policy
+
   @doc """
   Effective restart policy (nil = the platform default).
 
-  Not an inherited value: there is no template field for it. Before this was settable
-  both drivers hardcoded `on-failure` with three attempts, so that stays the default.
+  Not an inherited value: there is no template field for it.
   """
   def effective_restart_policy(%Deployment{restart_policy_override: nil}),
     do: @default_restart_policy
 
   def effective_restart_policy(%Deployment{restart_policy_override: policy}), do: policy
+
+  @doc """
+  How many times Docker may start a new container again before the deploy that is replacing
+  the previous one gives up on it. Nil, no limit but the deploy's own deadline, for a
+  deployment with a restart policy of its own: whoever chose `always` may count on an app
+  that exits until the one it needs is up.
+  """
+  @spec restarts_allowed(Deployment.t()) :: pos_integer() | nil
+  def restarts_allowed(%Deployment{restart_policy_override: nil}), do: 3
+  def restarts_allowed(%Deployment{}), do: nil
 
   @doc "Effective replica count (nil = 1). Swarm only; Engine has no replicas."
   def effective_replicas(%Deployment{replicas_override: nil}), do: 1

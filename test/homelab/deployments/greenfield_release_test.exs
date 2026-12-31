@@ -247,7 +247,7 @@ defmodule Homelab.Deployments.GreenfieldReleaseTest do
     stub(Homelab.Mocks.Orchestrator, :deploy, fn spec -> {:ok, "ext-" <> spec.deployment_id} end)
 
     stub(Homelab.Mocks.Orchestrator, :get_service, fn _id ->
-      {:ok, %{id: "x", state: :running, health: :none}}
+      {:ok, %{id: "x", state: :running, health: :none, labels: %{}}}
     end)
 
     stub(Homelab.Mocks.Orchestrator, :publish, fn _, _ -> :ok end)
@@ -300,7 +300,7 @@ defmodule Homelab.Deployments.GreenfieldReleaseTest do
     stub(Homelab.Mocks.Orchestrator, :deploy, fn spec -> {:ok, "ext-" <> spec.deployment_id} end)
 
     stub(Homelab.Mocks.Orchestrator, :get_service, fn _id ->
-      {:ok, %{id: "x", state: :running, health: :healthy}}
+      {:ok, %{id: "x", state: :running, health: :healthy, labels: %{}}}
     end)
 
     stub(Homelab.Mocks.Orchestrator, :publish, fn _, _ -> :ok end)
@@ -328,7 +328,7 @@ defmodule Homelab.Deployments.GreenfieldReleaseTest do
     stub(Homelab.Mocks.Orchestrator, :deploy, fn spec -> {:ok, "ext-" <> spec.deployment_id} end)
 
     stub(Homelab.Mocks.Orchestrator, :get_service, fn _id ->
-      {:ok, %{id: "x", state: :running, health: :healthy}}
+      {:ok, %{id: "x", state: :running, health: :healthy, labels: %{}}}
     end)
 
     stub(Homelab.Mocks.Orchestrator, :publish, fn _, _ -> :ok end)
@@ -355,7 +355,7 @@ defmodule Homelab.Deployments.GreenfieldReleaseTest do
     stub(Homelab.Mocks.Orchestrator, :deploy, fn spec -> {:ok, "ext-" <> spec.deployment_id} end)
 
     stub(Homelab.Mocks.Orchestrator, :get_service, fn _id ->
-      {:ok, %{id: "x", state: :running, health: :healthy}}
+      {:ok, %{id: "x", state: :running, health: :healthy, labels: %{}}}
     end)
 
     # Reachability is the last step and it is what fails, so everything before it —
@@ -389,7 +389,7 @@ defmodule Homelab.Deployments.GreenfieldReleaseTest do
     stub(Homelab.Mocks.Orchestrator, :deploy, fn spec -> {:ok, "ext-" <> spec.deployment_id} end)
 
     stub(Homelab.Mocks.Orchestrator, :get_service, fn _id ->
-      {:ok, %{id: "x", state: :running, health: :healthy}}
+      {:ok, %{id: "x", state: :running, health: :healthy, labels: %{}}}
     end)
 
     stub(Homelab.Mocks.Orchestrator, :publish, fn _, _ -> {:error, :boom} end)
@@ -415,7 +415,7 @@ defmodule Homelab.Deployments.GreenfieldReleaseTest do
     stub(Homelab.Mocks.Orchestrator, :deploy, fn spec -> {:ok, "ext-" <> spec.deployment_id} end)
 
     stub(Homelab.Mocks.Orchestrator, :get_service, fn _id ->
-      {:ok, %{id: "x", state: :running, health: :healthy}}
+      {:ok, %{id: "x", state: :running, health: :healthy, labels: %{}}}
     end)
 
     stub(Homelab.Mocks.Orchestrator, :publish, fn _, _ -> :ok end)
@@ -449,7 +449,7 @@ defmodule Homelab.Deployments.GreenfieldReleaseTest do
     end)
 
     stub(Homelab.Mocks.Orchestrator, :get_service, fn _id ->
-      {:ok, %{id: "x", state: :running, health: :healthy}}
+      {:ok, %{id: "x", state: :running, health: :healthy, labels: %{}}}
     end)
 
     stub(Homelab.Mocks.Orchestrator, :undeploy, fn _id -> :ok end)
@@ -492,7 +492,7 @@ defmodule Homelab.Deployments.GreenfieldReleaseTest do
     end)
 
     stub(Homelab.Mocks.Orchestrator, :get_service, fn _id ->
-      {:ok, %{id: "x", state: :running, health: :healthy}}
+      {:ok, %{id: "x", state: :running, health: :healthy, labels: %{}}}
     end)
 
     # Compensation must undeploy the companion that was already created.
@@ -519,7 +519,7 @@ defmodule Homelab.Deployments.GreenfieldReleaseTest do
     stub(Homelab.Mocks.Orchestrator, :deploy, fn spec -> {:ok, "ext-" <> spec.deployment_id} end)
 
     stub(Homelab.Mocks.Orchestrator, :get_service, fn _id ->
-      {:ok, %{id: "x", state: :running, health: :healthy}}
+      {:ok, %{id: "x", state: :running, health: :healthy, labels: %{}}}
     end)
 
     stub(Homelab.Mocks.Orchestrator, :publish, fn _, _ -> :ok end)
