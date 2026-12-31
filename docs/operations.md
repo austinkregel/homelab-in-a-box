@@ -44,6 +44,7 @@ docker run --rm -v homelab-iab-secrets:/secrets:ro -v "$PWD":/out alpine \
 - The values of a compose file you imported move from its template to the apps made from it. A template that no app uses loses them, and `docker logs homelab` names their variables.
 - Dumps of the database that you made before the upgrade still hold the values as readable text. Keep them as you would keep a password, or delete them. Postgres's write-ahead log holds them too, until Postgres writes over it.
 - [The API](using.md#environment-variables) takes `env` in place of `env_overrides`.
+- **If you had confirmed the recovery key, confirm it once more** under **Settings → Backups**. These versions made a new key when the old one was missing, so the one on the machine can be another than you stored. Reveal it there and compare the two. The backups of your apps go on meanwhile. HIAB's own start when you have confirmed.
 
 ## Locked out
 
@@ -67,9 +68,9 @@ and open <http://localhost:4000/auth/break-glass>. The whole UI works there.
 
 ## HIAB's own backup
 
-HIAB backs itself up every day, once it has [a destination](using.md#backups) and you have confirmed that the recovery key is stored somewhere else. **Settings → Backups → Homelab data** says whether it is protected, and is where you change the time, turn it off, or back up now. When a backup fails you get a notification.
+HIAB backs itself up every day, once it has [a destination](using.md#backups) and you have confirmed that the recovery key is stored somewhere else. **Settings → Backups → Homelab data** says whether it is protected, and is where you change the time, turn it off, or back up now. When a backup fails you get a notification. A scheduled backup of HIAB waits for the backups of apps that are due, so that it knows about them, for six hours at most.
 
-**Protected** means that the last backup worked, is at the destination you have now, opens with the recovery key you confirmed, and is at most 48 hours old, and that the daily backup is on. When one of these is not so, the page says which. It goes by what HIAB recorded: it does not look whether the files are still there.
+**Protected** means that the last backup worked, is at the destination you have now, opens with the recovery key you confirmed, and is at most 48 hours old, and that the daily backup is on. When one of these is not so, the page says which. HIAB looks at the destination every hour, and when you open the page. **Could not be checked** means that it got no answer there, for example because a disk is not mounted.
 
 It works the same with the database HIAB runs and with one [you run yourself](configuration.md#your-own-databases). HIAB keeps running while it is backed up.
 
@@ -92,7 +93,11 @@ If you no longer have it, use **Generate a new key** in **Settings → Backups**
 
 Scheduled backups are deleted by the same [two numbers](using.md#how-long-they-are-kept) as those of your apps. The destination has them under `_homelab/`.
 
-A folder on this machine is lost with the machine. Use an S3 bucket, or copy the folder somewhere else.
+A folder on a disk of this machine is lost with the machine. Use an S3 bucket, or copy the folder somewhere else. HIAB cannot tell a folder on this machine from a share of another one.
+
+Beside every archive, HIAB's and your apps', is a `.manifest`. **An archive cannot be opened without it,** so keep the two together when you copy them. A manifest is not encrypted. It names the app, its space and the paths of its volumes, and says when the backup was made and which recovery key opens it. No passwords are in it.
+
+Backups of apps made with 0.1.0-rc.7 or earlier have no manifest. HIAB writes the missing ones once, for every backup that is at the destination and was made with the recovery key you have now. At a destination you no longer use, it does so when you choose that one again. Until then, those backups can only be opened with HIAB's database, or with a backup of HIAB that still lists them.
 
 ### Restoring HIAB on a new machine
 
@@ -119,11 +124,19 @@ You need the recovery key, your `.env`, and the backups: the bucket, or a copy o
    docker compose -f docker-compose.prod.yml up -d
    ```
 
-HIAB now knows your apps, and none of them runs. For each app:
+What is next depends on whether your apps are still on this machine. `docker ps --all` lists their containers when they are.
+
+**Your apps are still there,** because only HIAB's database or its key was lost. Their data is there too, and newer than any backup.
+
+1. **Do not restore them, and do not deploy them again for this.** A restore would put their data back to the day of the backup.
+2. Look at the settings of each app. What you changed since the backup of HIAB was made is gone from them. An app you added since is an [orphan](#orphans) to HIAB.
+3. Turn their daily backups on again.
+
+**None of them is there,** because it is a new machine. HIAB knows your apps, and none of them runs. For each app:
 
 1. If it uses folders of the host, create them, or mount the disk they are on.
 2. **Deploy it again.** That makes its volumes, empty.
-3. Restore it, from the **Backups** page. When HIAB asks about a folder that used to be on another disk, answer on the app's **Volumes** tab.
+3. Restore its newest backup, from the **Backups** page. HIAB finds the backups that were made after its own, and lists them under the app they are of. When HIAB asks about a folder that used to be on another disk, answer on the app's **Volumes** tab.
 4. Turn its daily backups on again.
 
 A restore changes three things from how they were:
@@ -131,6 +144,8 @@ A restore changes three things from how they were:
 - **The daily backups of every app are off,** so that empty volumes are not backed up over the good backups. The command lists the apps. HIAB's own schedule stays as it was.
 - Deploys, backups and restores that were going when the backup was made are marked as failed.
 - An [orphan sweep](#orphans) set to `armed` goes back to `sever_only`. Containers made after the backup are orphans to the restored HIAB, and `armed` would remove them.
+
+A backup that belongs to none of the apps HIAB knows is under **Repository** on the Backups page, with the names of the app and the space it was made from. You cannot restore it there. The app was added after the backup of HIAB was made, so a newer backup of HIAB may know it.
 
 **Backups from before the restore are never deleted.** The restored HIAB only deletes backups it has made itself. The older ones of HIAB stay at the destination, and the restore command still lists them. The older ones of your apps stay on their pages, so you can restore them. When you no longer want them, delete them at the destination.
 
@@ -204,7 +219,7 @@ It moves every value or none. If it names values that neither key opens, start H
 
 ### If the old key is gone
 
-HIAB's own backup has the key. [Empty the database](#when-it-refuses), then [restore the backup](#restoring-hiab-on-a-new-machine), and HIAB is as it was when the backup was made. A copy of the secrets volume that you made yourself works too, and keeps what changed since.
+HIAB's own backup has the key. [Empty the database](#when-it-refuses), then [restore the backup](#restoring-hiab-on-a-new-machine) from step 3 on, and HIAB is as it was when the backup was made. Your apps are still on this machine, so **do not restore them**. A copy of the secrets volume that you made yourself works too, and keeps what changed since.
 
 Without either, nobody can read what the key encrypted, and the only way to start HIAB is to delete it:
 
