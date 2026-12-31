@@ -364,6 +364,9 @@ defmodule Homelab.Services.DockerEventListener do
     end
   end
 
+  # SIGHUP asks a container to read its files again. One that ends on it says so with `die`.
+  defp apply_event("kill", _deployment, %{"signal" => "1"}), do: :ok
+
   defp apply_event(action, deployment, _attrs) when action in ["stop", "kill"],
     do: mark_stopped(deployment)
 
