@@ -184,6 +184,8 @@ defmodule HomelabWeb.SettingsLive.HomelabData do
     never_completed: {"warning", "Not backed up yet"},
     elsewhere: {"warning", "Backup is elsewhere"},
     archive_missing: {"error", "Backup is gone"},
+    archive_damaged: {"error", "Backup is damaged"},
+    manifest_missing: {"error", "Backup is incomplete"},
     unchecked: {"warning", "Could not be checked"},
     under_another_key: {"warning", "Needs another key"},
     too_old: {"error", "Backup is too old"},
@@ -201,6 +203,12 @@ defmodule HomelabWeb.SettingsLive.HomelabData do
 
   defp shortcoming({:unprotected, :archive_missing}),
     do: "It is not at the destination any more."
+
+  defp shortcoming({:unprotected, :archive_damaged}),
+    do: "It is not the size it was written with, so a part of it is gone."
+
+  defp shortcoming({:unprotected, :manifest_missing}),
+    do: "The file that opens it is gone from the destination, and could not be written again."
 
   defp shortcoming({:unprotected, :unchecked}),
     do: "HIAB could not look at the destination to see whether it is still there."

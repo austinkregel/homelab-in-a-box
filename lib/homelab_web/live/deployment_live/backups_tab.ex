@@ -11,6 +11,7 @@ defmodule HomelabWeb.DeploymentLive.BackupsTab do
   import HomelabWeb.LocalTime
 
   alias Homelab.Backups
+  alias Homelab.Backups.Coverage
 
   attr :admin?, :boolean, required: true, doc: "whether the viewer may start a backup"
 
@@ -57,7 +58,11 @@ defmodule HomelabWeb.DeploymentLive.BackupsTab do
           </span>
         </:fact>
         <:fact :if={!@last_backup_at and @ended?}>
-          <.state id="backups-never-succeeded" tone="error">Never succeeded</.state>
+          <.state id="backups-never-succeeded" tone="error">
+            {if Enum.any?(@jobs, &Coverage.lost?/1),
+              do: "None can be restored",
+              else: "Never succeeded"}
+          </.state>
         </:fact>
         <:actions :if={@admin?}>
           <%!-- The label is the state of the run, read from the job rather than from the

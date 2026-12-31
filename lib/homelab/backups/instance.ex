@@ -198,6 +198,8 @@ defmodule Homelab.Backups.Instance do
     * `{:elsewhere, place}` - the newest backup is not at the destination that is
       configured now, but at `place`;
     * `:archive_missing` - it is not at the destination any more;
+    * `:archive_damaged` - it is not the size there that it was written with;
+    * `:manifest_missing` - its manifest is not beside it, and could not be written again;
     * `:unchecked` - the destination could not be asked whether it is;
     * `:under_another_key` - it was made under another recovery key than the confirmed one;
     * `:too_old` - the schedule is on, and it is more than 48 hours old;
@@ -245,6 +247,9 @@ defmodule Homelab.Backups.Instance do
 
   defp still_there(%Backup{archive_state: :present}), do: :ok
   defp still_there(%Backup{archive_state: :missing}), do: {:error, :archive_missing}
+  defp still_there(%Backup{archive_state: :damaged}), do: {:error, :archive_damaged}
+  defp still_there(%Backup{archive_state: :no_manifest}), do: {:error, :manifest_missing}
+  defp still_there(%Backup{archive_state: :other_key}), do: {:error, :under_another_key}
   defp still_there(%Backup{archive_state: :unchecked}), do: {:error, :unchecked}
 
   defp under_confirmed_key(%Backup{manifest: %{"key_fingerprint" => sealed_under}}) do

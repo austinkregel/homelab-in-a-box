@@ -34,7 +34,7 @@ defmodule Homelab.Backups.BackupJob do
     # Whether the archive of a completed run was at the destination when it was last looked
     # at (`Homelab.Backups.Inventory`).
     field :archive_state, Ecto.Enum,
-      values: [:present, :missing, :unchecked],
+      values: [:present, :missing, :damaged, :other_key, :no_manifest, :unchecked],
       default: :unchecked
 
     belongs_to :deployment, Homelab.Deployments.Deployment

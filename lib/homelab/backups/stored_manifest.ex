@@ -84,6 +84,10 @@ defmodule Homelab.Backups.StoredManifest do
       else: store(target, config, key(archive_key), signed)
   end
 
+  @doc "How many bytes `write/4` stores for `manifest`, whatever the key."
+  @spec size(map()) :: pos_integer()
+  def size(manifest), do: manifest |> sign(<<0::256>>) |> byte_size()
+
   defp store(target, config, key, bytes) do
     case target.open(config, key, read_at_once: true) do
       {:ok, handle} ->

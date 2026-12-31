@@ -10,7 +10,7 @@ defmodule HomelabWeb.BackupsLiveInventoryTest do
   import Phoenix.LiveViewTest
 
   alias Homelab.Backups
-  alias Homelab.Backups.{BackupJob, StoredManifest}
+  alias Homelab.Backups.{BackupJob, Keys, StoredManifest}
   alias Homelab.BackupTarget
   alias Homelab.Repo
 
@@ -91,6 +91,30 @@ defmodule HomelabWeb.BackupsLiveInventoryTest do
 
     tab = open(ctx.conn, ~p"/deployments/#{ctx.app.id}?tab=backups")
     assert has_element?(tab, "#backup-job-#{ctx.job.id}-archive", "Not at the backup destination")
+  end
+
+  test "a backup from under another recovery key says so, and has no Restore", ctx do
+    File.rm!(Keys.key_path())
+    Keys.ensure!()
+    view = open(ctx.conn)
+
+    refute has_element?(view, "#restore-#{ctx.job.id}")
+    assert has_element?(view, "#backup-archive-#{ctx.job.id}", "Needs another key")
+    assert has_element?(view, "#coverage .hl-pill.hl-error", "Unprotected")
+    assert has_element?(view, "#coverage", "None can be restored")
+
+    tab = open(ctx.conn, ~p"/deployments/#{ctx.app.id}?tab=backups")
+    assert has_element?(tab, "#backup-job-#{ctx.job.id}-archive", "Needs another key")
+    assert has_element?(tab, "#backups-never-succeeded", "None can be restored")
+  end
+
+  test "a backup that was cut says so, and has no Restore", ctx do
+    File.write!(Path.join([ctx.root, ctx.job.archive_key, "frames", "00000000"]), "")
+    view = open(ctx.conn)
+
+    refute has_element?(view, "#restore-#{ctx.job.id}")
+    assert has_element?(view, "#backup-archive-#{ctx.job.id}", "a part of it is gone")
+    assert has_element?(view, "#coverage .hl-pill.hl-error", "Unprotected")
   end
 
   test "a backup that could not be looked for can be restored, and does not say Protected", ctx do

@@ -131,6 +131,13 @@ defmodule Homelab.Backups.Failure do
     }
   end
 
+  defp classify(:archive_damaged) do
+    %{
+      summary: "This backup is not the size it was written with, so a part of it is gone.",
+      fix: "Restore another backup, and check the storage this one is on."
+    }
+  end
+
   defp classify({:written_elsewhere, destination}) do
     %{
       summary: "This backup was written to #{destination}, which is not the destination now.",

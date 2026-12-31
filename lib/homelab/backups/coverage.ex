@@ -17,7 +17,7 @@ defmodule Homelab.Backups.Coverage do
     * `:action_needed` - HIAB cannot decide whether to back it up (`question`)
     * `:not_backed_up` - it is left out, for `reason`
     * `:never_succeeded` - the app has been backed up, and no run has worked
-    * `:unprotected` - no backup that is still at the destination holds it
+    * `:unprotected` - no backup that could be restored after losing this machine holds it
     * `:unchecked` - one held it, and the destination could not be asked whether it is there
 
   `inside` is the path of the app's folder it is mounted in, for a filesystem that is not
@@ -59,8 +59,8 @@ defmodule Homelab.Backups.Coverage do
     borrowed = borrowed_paths(deployment)
     held = held(jobs)
     ended? = Enum.any?(jobs, &(&1.status in [:completed, :failed]))
-    gone? = Enum.any?(jobs, &(&1.archive_state == :missing))
-    unheld = if held == %{} and ended? and not gone?, do: :never_succeeded, else: :unprotected
+    worked? = Enum.any?(jobs, &(lost?(&1) or &1.archive_state == :no_manifest))
+    unheld = if held == %{} and ended? and not worked?, do: :never_succeeded, else: :unprotected
 
     configured
     |> Enum.flat_map(&[&1 | nested(&1, configured, known)])
@@ -105,11 +105,18 @@ defmodule Homelab.Backups.Coverage do
 
   @doc """
   Whether a backup can be put back: it completed, says which mounts it holds, and is not
-  known to be gone from the destination.
+  `lost?/1`.
   """
-  def restorable?(%BackupJob{archive_state: :missing}), do: false
-  def restorable?(%BackupJob{status: :completed, manifest: %{"mounts" => [_ | _]}}), do: true
+  def restorable?(%BackupJob{status: :completed, manifest: %{"mounts" => [_ | _]}} = job),
+    do: not lost?(job)
+
   def restorable?(%BackupJob{}), do: false
+
+  @doc """
+  Whether a completed backup is known not to be readable any more: it is gone from the
+  destination or damaged there, or needs another recovery key.
+  """
+  def lost?(%BackupJob{archive_state: state}), do: state in [:missing, :damaged, :other_key]
 
   @doc "The paths an app mounts that are another app's to back up."
   def borrowed_paths(%Deployment{} = deployment) do
@@ -120,10 +127,11 @@ defmodule Homelab.Backups.Coverage do
     |> MapSet.new(& &1["container_path"])
   end
 
-  # What the backups hold, each with whether one that holds it is there.
+  # What the backups hold, each with whether one that holds it is there. One without its
+  # manifest beside it is lost with this machine, so it protects nothing.
   defp held(jobs) do
     for %{manifest: %{"mounts" => mounts}} = job <- jobs,
-        restorable?(job),
+        restorable?(job) and job.archive_state != :no_manifest,
         %{"path" => path, "source" => source} <- mounts,
         reduce: %{} do
       held ->

@@ -9,12 +9,11 @@ defmodule Homelab.Backups.Inventory do
 
   `look/0` lists the destination once and
 
-    * notes on every completed backup whether its archive is there (`archive_state`);
+    * notes on every completed backup whether it could be restored from what is there, and
+      writes the manifests that are missing or wrong (`Homelab.Backups.Condition`);
     * records the archives that have a manifest and no record, each under the app it is of
       (`Homelab.Backups.Origin`). Retention never deletes those: HIAB cannot tell whether
-      another one still uses them;
-    * stores the manifest of a backup that was made before manifests were stored beside the
-      archives, so that it can be read when this database is gone.
+      another one still uses them.
 
   It runs when HIAB starts and every hour (`Homelab.Services.BackupScheduler`), and when a
   page that shows backups is opened. When the destination cannot be listed, whether the
@@ -25,15 +24,14 @@ defmodule Homelab.Backups.Inventory do
 
   alias Homelab.Backups
   alias Homelab.Backups.BackupJob
+  alias Homelab.Backups.Condition
   alias Homelab.Backups.Destination
   alias Homelab.Backups.ForgottenArchive
   alias Homelab.Backups.Instance
   alias Homelab.Backups.Keys
   alias Homelab.Backups.Origin
   alias Homelab.Backups.StoredManifest
-  alias Homelab.Backups.TargetConfig
   alias Homelab.Repo
-  alias Homelab.Services.ActivityLog
 
   require Logger
 
@@ -68,18 +66,25 @@ defmodule Homelab.Backups.Inventory do
   defp compare do
     # Read first: a backup that completes while the listing is read is not in either.
     recorded = recorded()
+    key = recovery_key()
 
     case list() do
       {:ok, target, config, archives} ->
         if archives != [], do: mark_in_use(target, config)
-        there = Map.new(archives, &{&1.key, &1})
-        note(recorded, &if(at?(&1, target, config, there), do: :present, else: :missing))
-        store_manifests(recorded, target, config, there)
-        {:ok, classify(archives, target, config)}
+        note(recorded, Condition.states(recorded, target, config, archives, key))
+        {:ok, classify(archives, target, config, key)}
 
       {:error, reason} ->
-        note(recorded, fn _backup -> :unchecked end)
+        note(recorded, Condition.unlisted(recorded, key))
         {:error, reason}
+    end
+  end
+
+  # nil without one. Nothing at the destination opens then.
+  defp recovery_key do
+    case Keys.current() do
+      {:ok, key} -> key
+      {:error, _reason} -> nil
     end
   end
 
@@ -104,45 +109,31 @@ defmodule Homelab.Backups.Inventory do
   # -- the records --
 
   defp recorded do
-    apps =
-      from b in BackupJob,
-        where: b.status == :completed and not is_nil(b.archive_key),
-        select: %{
-          schema: BackupJob,
-          id: b.id,
-          deployment_id: b.deployment_id,
-          key: b.archive_key,
-          kind: b.target_kind,
-          place: nil,
-          state: b.archive_state,
-          sealed_under: fragment("? ->> 'key_fingerprint'", b.manifest)
-        }
-
-    own =
-      from b in Instance.Backup,
-        where: b.status == :completed and not is_nil(b.archive_key),
-        select: %{
-          schema: Instance.Backup,
-          id: b.id,
-          key: b.archive_key,
-          kind: b.target_kind,
-          place: b.destination,
-          state: b.archive_state
-        }
-
-    Repo.all(apps) ++ Repo.all(own)
+    for schema <- [BackupJob, Instance.Backup],
+        backup <-
+          schema
+          |> where([b], b.status == :completed and not is_nil(b.archive_key))
+          |> Repo.all() do
+      %{
+        schema: schema,
+        id: backup.id,
+        deployment_id: Map.get(backup, :deployment_id),
+        key: backup.archive_key,
+        kind: backup.target_kind,
+        place: Map.get(backup, :destination),
+        completed_at: backup.completed_at,
+        manifest: backup.manifest || %{},
+        state: backup.archive_state
+      }
+    end
   end
 
-  defp at?(backup, target, config, there) do
-    backup.kind == target.kind() and backup.place in [nil, TargetConfig.place(config)] and
-      is_map_key(there, backup.key)
-  end
-
-  defp note(recorded, state_of) do
+  defp note(recorded, states) do
     changed =
-      for backup <- recorded, state = state_of.(backup), state != backup.state do
-        {{backup.schema, state}, backup}
-      end
+      for backup <- recorded,
+          state = states[{backup.schema, backup.id}],
+          state != backup.state,
+          do: {{backup.schema, state}, backup}
 
     for {{schema, state}, backups} <- Enum.group_by(changed, &elem(&1, 0), &elem(&1, 1)) do
       ids = Enum.map(backups, & &1.id)
@@ -159,54 +150,25 @@ defmodule Homelab.Backups.Inventory do
     :ok
   end
 
-  # -- manifests of backups from before they were stored --
-
-  defp store_manifests(recorded, target, config, there) do
-    with {:ok, key} <- Keys.current(),
-         fingerprint = Keys.fingerprint_of(Keys.backup_master_key(key)),
-         [_ | _] = without <-
-           Enum.filter(recorded, fn backup ->
-             backup.schema == BackupJob and backup.sealed_under == fingerprint and
-               at?(backup, target, config, there) and is_nil(there[backup.key].manifest_bytes)
-           end),
-         {:error, reason} <- store_each(without, target, config, key) do
-      ActivityLog.error(
-        "backups",
-        "The backups of apps from before this version cannot be read without this HIAB yet: " <>
-          "what opens them could not be stored beside them. HIAB tries again.",
-        %{backups: length(without), reason: inspect(reason)}
-      )
-    end
-
-    :ok
-  end
-
-  defp store_each(backups, target, config, key) do
-    Enum.reduce_while(backups, :ok, fn %{id: id}, :ok ->
-      case store_manifest(Repo.get(BackupJob, id), target, config, key) do
-        :ok -> {:cont, :ok}
-        error -> {:halt, error}
-      end
-    end)
-  end
-
-  # Deleted since.
-  defp store_manifest(nil, _target, _config, _key), do: :ok
-
-  defp store_manifest(job, target, config, key) do
-    %{deployment: deployment} = Repo.preload(job, deployment: [:tenant, :app_template])
-    about = Origin.about(job, deployment, job.completed_at)
-    StoredManifest.write(target, config, Map.merge(job.manifest, about), key)
-  end
-
   # -- the archives --
 
-  defp classify(archives, target, config) do
+  defp classify(archives, target, config, key) do
     recorded = keys_in_use()
     forgotten = ForgottenArchive |> select([f], f.archive_key) |> Repo.all() |> MapSet.new()
 
+    own =
+      Instance.Backup
+      |> where(status: :completed)
+      |> select([b], b.archive_key)
+      |> Repo.all()
+      |> MapSet.new()
+
     {known, unknown} =
       archives
+      # An archive of HIAB with neither is a run that has not ended.
+      |> Enum.reject(
+        &(Instance.object?(&1.key) and is_nil(&1.manifest_bytes) and &1.key not in own)
+      )
       |> Enum.map(fn archive ->
         cond do
           Instance.object?(archive.key) -> Map.put(archive, :state, :instance)
@@ -218,10 +180,7 @@ defmodule Homelab.Backups.Inventory do
       end)
       |> Enum.split_with(&is_map_key(&1, :state))
 
-    # An archive of HIAB without a manifest is a run that has not ended.
-    known = Enum.reject(known, &(&1.state == :instance and is_nil(&1.manifest_bytes)))
-
-    (known ++ record(unknown, target, config))
+    (known ++ record(unknown, target, config, key))
     |> Enum.map(&Map.put_new(&1, :names, nil))
     |> Enum.sort_by(& &1.key)
   end
@@ -234,14 +193,10 @@ defmodule Homelab.Backups.Inventory do
     MapSet.new(Repo.all(recorded) ++ Enum.flat_map(Repo.all(writing), & &1["keys"]))
   end
 
-  defp record([], _target, _config), do: []
+  defp record([], _target, _config, _key), do: []
 
-  defp record(archives, target, config) do
-    case Keys.current() do
-      {:ok, key} -> record(archives, target, config, key)
-      {:error, _no_key} -> Enum.map(archives, &Map.put(&1, :state, :other_key))
-    end
-  end
+  defp record(archives, _target, _config, nil),
+    do: Enum.map(archives, &Map.put(&1, :state, :other_key))
 
   defp record(archives, target, config, key) do
     deployments = Origin.deployments()
@@ -278,7 +233,7 @@ defmodule Homelab.Backups.Inventory do
       is_nil(deployment_id) ->
         {Map.put(archive, :state, :unmatched), nil}
 
-      inserted?(manifest, deployment_id, target) ->
+      inserted?(archive, manifest, deployment_id, target) ->
         {Map.put(archive, :state, :recorded), deployment_id}
 
       true ->
@@ -287,21 +242,18 @@ defmodule Homelab.Backups.Inventory do
   end
 
   # One that the database does not take must not end the look for the others.
-  defp inserted?(manifest, deployment_id, target) do
-    insert(manifest, deployment_id, target)
+  defp inserted?(archive, manifest, deployment_id, target) do
+    insert(archive, manifest, deployment_id, target)
     true
   rescue
     error ->
-      Logger.error(
-        "The backup #{manifest["key"]} could not be recorded: #{Exception.message(error)}"
-      )
-
+      Logger.error("The backup #{archive.key} could not be recorded: #{Exception.message(error)}")
       false
   end
 
   # A backup can have completed since the records were read.
-  defp insert(manifest, deployment_id, target) do
-    unless MapSet.member?(keys_in_use(), manifest["key"]) do
+  defp insert(archive, manifest, deployment_id, target) do
+    unless MapSet.member?(keys_in_use(), archive.key) do
       made_at = StoredManifest.made_at(manifest)
 
       %BackupJob{
@@ -311,7 +263,10 @@ defmodule Homelab.Backups.Inventory do
         prune_blocked: @found
       }
       |> BackupJob.archive_changeset(manifest, target.kind())
-      |> Ecto.Changeset.change(completed_at: made_at)
+      |> Ecto.Changeset.change(
+        completed_at: made_at,
+        archive_state: if(Condition.whole?(archive, manifest), do: :present, else: :damaged)
+      )
       |> Repo.insert!()
     end
   end

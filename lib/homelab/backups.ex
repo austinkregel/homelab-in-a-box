@@ -1079,6 +1079,8 @@ defmodule Homelab.Backups do
   # One that could not be looked for is tried: a restore reads the whole archive before it
   # stops the app.
   defp still_there(%BackupJob{archive_state: :missing}), do: {:error, :archive_missing}
+  defp still_there(%BackupJob{archive_state: :damaged}), do: {:error, :archive_damaged}
+  defp still_there(%BackupJob{archive_state: :other_key}), do: {:error, :key_mismatch}
   defp still_there(%BackupJob{}), do: :ok
 
   @doc "Whether a restore of this backup is waiting or running."

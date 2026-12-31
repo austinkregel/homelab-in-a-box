@@ -239,21 +239,29 @@ defmodule HomelabWeb.SettingsHomelabDataTest do
       run!()
       root = Path.join(ctx.base, "elsewhere")
       Settings.set(TargetConfig.settings_keys().root, root)
-      view = open(conn)
+      view = open_and_look(conn)
 
       assert_state(view, "warning", "Backup is elsewhere")
       assert has_element?(view, "#homelab-data-shortcoming", ctx.backup_root)
 
       # The same place under another spelling is the same place.
       Settings.set(TargetConfig.settings_keys().root, ctx.backup_root <> "/")
-      assert_state(open(conn), "success", "Protected")
+      assert_state(open_and_look(conn), "success", "Protected")
 
       FakeS3.start!() |> FakeS3.configure!()
-      assert_state(open(conn), "warning", "Backup is elsewhere")
+      assert_state(open_and_look(conn), "warning", "Backup is elsewhere")
       run!()
-      assert_state(open(conn), "success", "Protected")
+      assert_state(open_and_look(conn), "success", "Protected")
       {:ok, _} = Settings.set(TargetConfig.settings_keys().s3.prefix, "another")
-      assert_state(open(conn), "warning", "Backup is elsewhere")
+      assert_state(open_and_look(conn), "warning", "Backup is elsewhere")
+    end
+
+    # The page looks at the destination once it is open, and shows what the last look found
+    # until then.
+    defp open_and_look(conn) do
+      view = open(conn)
+      render_async(view, 2_000)
+      view
     end
 
     test "looks whether the last backup is still there when the page opens", ctx do

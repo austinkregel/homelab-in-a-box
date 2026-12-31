@@ -7,6 +7,7 @@ defmodule HomelabWeb.BackupsLive do
   alias Homelab.Accounts
   alias Homelab.Tenants
   alias Homelab.Backups
+  alias Homelab.Backups.Coverage
   alias Homelab.Backups.Failure
   alias Homelab.Services.BackupScheduler
 
@@ -454,10 +455,7 @@ defmodule HomelabWeb.BackupsLive do
           </:col>
           <:action :let={backup} :if={@admin?}>
             <button
-              :if={
-                backup.status == :completed && backup.snapshot_id &&
-                  backup.archive_state != :missing
-              }
+              :if={backup.status == :completed && backup.snapshot_id && not Coverage.lost?(backup)}
               id={"restore-#{backup.id}"}
               type="button"
               class="hl-btn hl-btn-sm hl-btn-secondary"
@@ -593,9 +591,11 @@ defmodule HomelabWeb.BackupsLive do
   defp last_backup_label(%{jobs: []}), do: "Never run"
 
   defp last_backup_label(%{jobs: jobs}) do
-    if Enum.any?(jobs, &(&1.archive_state == :missing)),
-      do: "None at the destination",
-      else: "No successful run"
+    cond do
+      not Enum.any?(jobs, &Coverage.lost?/1) -> "No successful run"
+      Enum.any?(jobs, &(&1.archive_state in [:damaged, :other_key])) -> "None can be restored"
+      true -> "None at the destination"
+    end
   end
 
   defp scheduled?(%{schedule: %{enabled: true}}), do: true

@@ -276,7 +276,9 @@ defmodule HomelabWeb.SettingsLive do
      socket
      |> assign_recovery_key()
      |> assign(:revealed_recovery_key, BackupKeys.format(key))
-     |> assign(:homelab_data, HomelabData.load())}
+     |> assign(:homelab_data, HomelabData.load())
+     # The backups there are need the key that was there before.
+     |> look_at_archives()}
   end
 
   def handle_event("reveal_recovery_key", _params, socket) do

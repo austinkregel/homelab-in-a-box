@@ -35,7 +35,7 @@ defmodule Homelab.Backups.Instance.Backup do
 
     # As a `Homelab.Backups.BackupJob`'s.
     field :archive_state, Ecto.Enum,
-      values: [:present, :missing, :unchecked],
+      values: [:present, :missing, :damaged, :other_key, :no_manifest, :unchecked],
       default: :unchecked
 
     timestamps()

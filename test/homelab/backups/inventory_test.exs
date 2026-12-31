@@ -283,12 +283,13 @@ defmodule Homelab.Backups.InventoryTest do
       s3 = FakeS3.start!()
       FakeS3.configure!(s3)
       ctx.job |> Ecto.Changeset.change(target_kind: "s3") |> Repo.update!()
-      Agent.update(s3.store, &put_in(&1.objects["hiab/#{ctx.job.archive_key}"], "an archive"))
+      bytes = File.read!(Path.join([ctx.backup_root, ctx.job.archive_key, "frames", "00000000"]))
+      Agent.update(s3.store, &put_in(&1.objects["hiab/#{ctx.job.archive_key}"], bytes))
       FakeS3.refuse(s3, fn method, _key -> method == "POST" end)
       Phoenix.PubSub.subscribe(Homelab.PubSub, ActivityLog.topic())
 
       assert states() == %{ctx.job.archive_key => :recorded}
-      assert_receive {:activity_event, %{level: :error, message: "The backups of apps from" <> _}}
+      assert_receive {:activity_event, %{level: :error, message: "Some backups cannot be" <> _}}
       assert FakeS3.keys(s3) == ["hiab/#{ctx.job.archive_key}"]
     end
   end
@@ -378,10 +379,11 @@ defmodule Homelab.Backups.InventoryTest do
       assert protection() == :protected
     end
 
-    test "is not listed before its manifest is there", ctx do
+    # As a run leaves it that has not ended, of this HIAB or another.
+    test "is not listed without a manifest and a record", ctx do
       File.rm_rf!(Path.join(ctx.root, StoredManifest.key(ctx.backup.archive_key)))
+      Repo.delete_all(Backup)
       assert states() == %{}
-      assert Repo.get(Backup, ctx.backup.id)
     end
   end
 

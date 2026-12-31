@@ -44,6 +44,31 @@ defmodule HomelabWeb.BackupComponents do
     """
   end
 
+  def archive_state(%{backup: %{status: :completed, archive_state: :damaged}} = assigns) do
+    ~H"""
+    <p id={@id} class="mt-1 max-w-md text-xs leading-4 hl-ink-error">
+      Not the size it was written with, so a part of it is gone and it cannot be restored.
+    </p>
+    """
+  end
+
+  def archive_state(%{backup: %{status: :completed, archive_state: :other_key}} = assigns) do
+    ~H"""
+    <p id={@id} class="mt-1 max-w-md text-xs leading-4 hl-ink-error">
+      Needs another key. It was made under a recovery key that HIAB does not have now.
+    </p>
+    """
+  end
+
+  def archive_state(%{backup: %{status: :completed, archive_state: :no_manifest}} = assigns) do
+    ~H"""
+    <p id={@id} class="mt-1 max-w-md text-xs leading-4 hl-ink-error">
+      Cannot be restored without this HIAB: the file that opens it is gone from the
+      destination, and could not be written again.
+    </p>
+    """
+  end
+
   def archive_state(%{backup: %{status: :completed, archive_state: :unchecked}} = assigns) do
     ~H"""
     <p id={@id} class="mt-1 max-w-md text-xs leading-4 hl-subtle">
