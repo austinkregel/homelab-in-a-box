@@ -39,6 +39,7 @@ Then follow [Install](docs/install.md) from step 4. The first sign-in takes a on
 | [Configuration](docs/configuration.md) | Every settings page and environment variable |
 | [Operations](docs/operations.md) | Upgrades, lockouts, HIAB's own backup, Swarm, starting over |
 | [Stacks](docs/stacks.md) | Observability, Pluteus and compute-agent-server |
+| [Mail](docs/mail.md) | Stalwart: mail, calendars and contacts inside your network |
 | [Development](docs/development.md) | Running from source and the tests |
 
 ## Built with
