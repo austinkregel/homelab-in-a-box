@@ -180,48 +180,6 @@ defmodule Homelab.TestFixtures.ApiServer do
     "http://localhost:#{bypass.port}"
   end
 
-  def unifi(bypass, opts \\ []) do
-    records =
-      Keyword.get(opts, :records, [
-        %{
-          "_id" => "rec_1",
-          "key" => "app.local",
-          "record_type" => "A",
-          "value" => "192.168.1.10",
-          "ttl" => 300
-        }
-      ])
-
-    Bypass.stub(bypass, :any, :any, fn conn ->
-      cond do
-        conn.method == "GET" and String.contains?(conn.request_path, "/dns/policies") ->
-          json_resp(conn, 200, records)
-
-        conn.method == "GET" and String.contains?(conn.request_path, "/static-dns") ->
-          json_resp(conn, 200, records)
-
-        conn.method == "POST" ->
-          {:ok, body, conn} = Plug.Conn.read_body(conn)
-          record = Jason.decode!(body)
-          result = Map.merge(record, %{"_id" => "rec_new"})
-          json_resp(conn, 200, result)
-
-        conn.method == "PUT" ->
-          {:ok, body, conn} = Plug.Conn.read_body(conn)
-          record = Jason.decode!(body)
-          json_resp(conn, 200, record)
-
-        conn.method == "DELETE" ->
-          json_resp(conn, 200, %{})
-
-        true ->
-          Plug.Conn.resp(conn, 404, "Not Found")
-      end
-    end)
-
-    "http://localhost:#{bypass.port}"
-  end
-
   @doc """
   Stubs Traefik's Prometheus endpoint.
 

@@ -26,6 +26,18 @@ defmodule Homelab.Networking.ProviderError do
   defp describe(name, {:unsupported_record_type, type}),
     do: "HIAB does not write #{type} records to #{name}"
 
+  defp describe(name, {:unifi_legacy_type, type}),
+    do: "HIAB does not write #{type} records to #{name} through its legacy API"
+
+  defp describe(name, {:unifi_site_not_found, site, sites}),
+    do: "#{name} has no site #{site}. It has #{Enum.join(sites, ", ")}"
+
+  defp describe(name, {:unifi_version_unknown, reason}),
+    do: "#{describe(name, reason)} (while asking which version it runs)"
+
+  defp describe(name, {:unexpected_answer, answer}),
+    do: "#{name} answered something HIAB does not understand: #{message(answer)}"
+
   defp describe(name, :no_record_id_returned), do: "#{name} did not say which record it wrote"
   defp describe(name, reason), do: "#{name}: #{cause(reason)}"
 

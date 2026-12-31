@@ -61,10 +61,10 @@ On the **DNS Records** tab you can add records of your own. Each provider takes 
 | Provider | Record types |
 |---|---|
 | Cloudflare | A, AAAA, CNAME, TXT, NS |
-| UniFi | A, AAAA, CNAME, TXT |
+| UniFi | A, AAAA, CNAME, TXT, and SRV and MX on Network 10.1 or later |
 | Pi-hole | A, CNAME |
 
-A record of another type is saved in HIAB and marked **Not published**. Deleting a record on this tab does not delete it at the provider.
+UniFi keeps no TTL for TXT, SRV and MX records. A record of another type is saved in HIAB and marked **Not published**. Deleting a record on this tab does not delete it at the provider.
 
 Some records are kept in step by HIAB itself. They show what they belong to, and cannot be edited or deleted by hand.
 
