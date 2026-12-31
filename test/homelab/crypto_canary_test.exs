@@ -73,6 +73,31 @@ defmodule Homelab.CryptoCanaryTest do
       assert canary() == nil
     end
 
+    test "starts once what a lost key encrypted is deleted, as the error says to" do
+      deployment = insert(:deployment)
+
+      with_key(@other_key, fn ->
+        {:ok, _} = Settings.set("oidc_client_secret", "s3cret", encrypt: true)
+        Environment.put_platform(deployment.id, "DB_PASSWORD", "s3cret")
+      end)
+
+      {:ok, _} = Settings.set("instance_name", "Kept")
+
+      statements =
+        for line <- String.split(boot_error().message, "\n"),
+            statement = String.trim(line),
+            String.starts_with?(statement, "DELETE FROM "),
+            do: statement
+
+      assert length(statements) == 2
+      Enum.each(statements, &Repo.query!/1)
+
+      assert MigrationRunner.start_link([]) == :ignore
+      assert canary()
+      assert Repo.get_by!(SystemSetting, key: "instance_name").value == "Kept"
+      assert env_of(deployment) == %{}
+    end
+
     test "is refused when only a deployment's password is stored, under another key" do
       deployment = insert(:deployment)
       Environment.put_platform(deployment.id, "DB_PASSWORD", "s3cret")

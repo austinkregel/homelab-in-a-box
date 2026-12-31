@@ -99,7 +99,20 @@ docker compose -f docker-compose.prod.yml up -d
 
 It moves every value or none. If it names values that neither key opens, start HIAB with the old key, enter or remove those, and try again.
 
-If the old key is gone, what it encrypted is gone too. Restore the secrets volume from your backup.
+### If the old key is gone
+
+Restore the secrets volume from your backup. Without one, nobody can read what the key encrypted, and the only way to start HIAB is to delete it:
+
+1. **Save what the running apps still have.** A container keeps its environment as readable text. For each app, keep the output of `docker inspect --format '{{json .Config.Env}}' <container>`. A database password you do not keep here is lost, and its app cannot open its data.
+2. Back up the app database, as above.
+3. Run the `DELETE` statements that `docker logs homelab` shows, in HIAB's database:
+
+   ```bash
+   docker exec -it homelab-iab-postgres psql -U homelab homelab_prod
+   ```
+
+4. Start HIAB. Sign in [with a one-time token](#locked-out), because the client secret of your sign-in provider was one of the values.
+5. Enter the passwords and tokens in **Settings**, and each app's variables on its **Environment** tab, **before you deploy that app**.
 
 An app with a variable that cannot be read is not deployed. **Production readiness** on its page names the variable, and you can enter it again on the **Environment** tab.
 

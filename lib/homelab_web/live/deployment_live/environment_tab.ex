@@ -140,6 +140,7 @@ defmodule HomelabWeb.DeploymentLive.EnvironmentTab do
     <div :if={@row.default && @row.default != @row.value} class="hl-subtle break-all">
       Catalog: {@row.default}
     </div>
+    <div :if={@row.required?} class="hl-subtle">Required</div>
     """
   end
 
@@ -173,13 +174,16 @@ defmodule HomelabWeb.DeploymentLive.EnvironmentTab do
             type="text"
             name={"env[#{row.id}][key]"}
             value={row.key}
-            readonly={row.locked? or (row.saved != nil and row.saved.in_catalog?)}
+            readonly={row.locked? or not EnvEditor.renamable?(row)}
             placeholder="VARIABLE"
             aria-label="Variable name"
             class="hl-input hl-mono"
           />
         </:col>
-        <:col :let={row} label="Value"><.value_input row={row} /></:col>
+        <:col :let={row} label="Value">
+          <.value_input row={row} />
+          <input :if={row.known != nil} type="hidden" name={"env[#{row.id}][known]"} value="1" />
+        </:col>
         <:col :let={row} label="From">
           <%= if row.saved do %>
             <.origin row={row.saved} />
@@ -290,6 +294,10 @@ defmodule HomelabWeb.DeploymentLive.EnvironmentTab do
   defp row_menu(%{row: %{saved: %{from: :catalog}, value: same, known: same}} = assigns),
     do: ~H""
 
+  defp row_menu(%{row: %{locked?: false, saved: %{from: from, required?: true}}} = assigns)
+       when from != :catalog,
+       do: ~H""
+
   defp row_menu(assigns) do
     ~H"""
     <.overflow_menu id={"env-row-#{@row.id}-menu"} label={"Actions for #{variable_name(@row)}"}>
@@ -303,7 +311,7 @@ defmodule HomelabWeb.DeploymentLive.EnvironmentTab do
         Change {variable_name(@row)}…
       </:item>
       <:item
-        :if={resets?(@row)}
+        :if={EnvEditor.removable?(@row) and resets?(@row)}
         id={"env-remove-#{@row.id}"}
         icon="hero-arrow-uturn-left"
         on_click="remove_env_var"
@@ -312,7 +320,7 @@ defmodule HomelabWeb.DeploymentLive.EnvironmentTab do
         Reset to {@row.saved.default || @row.saved.value || "the catalog's value"}{ellipsis(@row)}
       </:item>
       <:item
-        :if={not resets?(@row)}
+        :if={EnvEditor.removable?(@row) and not resets?(@row)}
         id={"env-remove-#{@row.id}"}
         icon="hero-trash"
         danger

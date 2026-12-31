@@ -57,7 +57,6 @@ defmodule Homelab.Deployments.SpecBuilder do
   follow-up: it should toggle the web's ingress membership, not a Traefik-per-net.
   """
 
-  alias Homelab.Catalog.EnvSchema
   alias Homelab.Deployments.Deployment
   alias Homelab.Deployments.Access
   alias Homelab.Deployments.Environment
@@ -840,19 +839,8 @@ defmodule Homelab.Deployments.SpecBuilder do
     end
   end
 
-  # Conditions read the effective env, so a mode carried by a template default still
-  # pulls in its branch. Only a value of the DEPLOYMENT's own satisfies a requirement.
   defp validate_required_env(template, stored_env) do
-    own = Map.merge(stored_env.compose, stored_env.set)
-    effective_env = Map.merge(template.default_env || %{}, own)
-
-    missing =
-      ((template.required_env || []) ++
-         EnvSchema.required_keys(Map.get(template, :env_schema), effective_env))
-      |> Enum.uniq()
-      |> Enum.reject(fn key -> Map.has_key?(own, key) end)
-
-    case missing do
+    case Environment.missing_required(template, Map.merge(stored_env.compose, stored_env.set)) do
       [] -> :ok
       keys -> {:error, {:missing_required_env, keys}}
     end

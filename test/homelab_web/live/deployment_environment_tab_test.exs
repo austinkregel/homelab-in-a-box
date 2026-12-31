@@ -225,6 +225,52 @@ defmodule HomelabWeb.DeploymentEnvironmentTabTest do
       assert env_of(dep)["API_KEY"] == ""
     end
 
+    # Show is answered after the browser sent the form: its input was still empty.
+    test "typing elsewhere while a secret is on its way does not empty it", %{
+      conn: conn,
+      deployment: dep
+    } do
+      view = edit(conn, dep)
+      click(view, "#env-row-0 [phx-click=toggle_env_visibility]")
+
+      render_hook(view, "env_change", %{
+        "env" => %{
+          "0" => %{"key" => "API_KEY", "value" => ""},
+          "2" => %{"key" => "MODE", "value" => "staging", "known" => "1"}
+        }
+      })
+
+      refute has_element?(view, "#env-savebar", "API_KEY changed")
+      assert has_element?(view, ~s(#env-value-0[value="operator-secret"]))
+      save(view)
+      assert %{"API_KEY" => "operator-secret", "MODE" => "staging"} = env_of(dep)
+    end
+
+    test "a required variable says so, and can be changed but not removed or renamed", %{
+      conn: conn
+    } do
+      dep =
+        insert(:deployment,
+          status: :running,
+          external_id: "c4",
+          app_template: insert(:app_template, default_env: %{}, required_env: ["DEBUG"]),
+          env_vars: env_vars(%{"DEBUG" => "1", "OTHER" => "x"}, origin: :compose)
+        )
+
+      view = open(conn, dep)
+      assert has_element?(view, "#env-var-DEBUG", "Required")
+      refute has_element?(view, "#env-var-OTHER", "Required")
+
+      click(view, "#env-edit")
+      assert has_element?(view, "#env-key-0[readonly]")
+      refute has_element?(view, "#env-remove-0")
+      assert has_element?(view, "#env-remove-1")
+
+      type(view, "0", "")
+      save(view)
+      assert env_of(dep) == %{"DEBUG" => "", "OTHER" => "x"}
+    end
+
     test "the save bar names each kind of change", %{conn: conn, deployment: dep} do
       view = edit(conn, dep)
       type(view, "2", "staging")

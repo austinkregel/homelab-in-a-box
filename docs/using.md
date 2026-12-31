@@ -77,6 +77,7 @@ The **Environment** tab lists the app's variables, and where each value comes fr
 - **Every value set for the app is stored encrypted**, secret or not. The **Secret** switch only decides whether the page hides it. The catalog's own defaults are not encrypted.
 - **Show** reveals a secret. Only administrators have it.
 - **A value HIAB set**, such as a database password, can be changed or removed after a warning. The warning names the other apps that use the same password.
+- **A variable marked Required** can be changed or left blank, but not removed or renamed, because the app is not deployed without it. Every variable of an imported compose file is required.
 - **Saving a value deploys the app again.** Changing only the Secret switch does not.
 
 Encryption covers what HIAB stores. Anyone who can use Docker on the host can still read a running container's environment with `docker inspect`.
@@ -264,7 +265,7 @@ Creating or changing a deployment takes `env` and `env_remove`. A variable you d
 - Give a value, or a map with a `value`, a `secret` mark, or both. A mark alone keeps the value.
 - A new variable is secret unless you say otherwise.
 - A change to a deployment that exists is used the next time it is deployed.
-- Removing a variable that is not set is an error, and so is naming one in both. Nothing of a refused request is done.
+- Removing a variable that is not set is an error, and so is removing a required one or naming one in both. Nothing of a refused request is done.
 
 In an answer, `env` has the variables set for the app, without the catalog's defaults. A secret one has no value: `{"DB_PASSWORD": {"secret": true}, "REGION": {"secret": false, "value": "eu"}}`. One that cannot be decrypted has `"readable": false`.
 

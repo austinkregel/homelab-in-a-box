@@ -81,6 +81,13 @@ defmodule Homelab.Crypto.KeyCheck do
 
         docker compose -f docker-compose.prod.yml run --rm homelab \\
           eval 'Homelab.Crypto.Rekey.run("<old secret_key_base>")'
+
+    Only if the old key is gone for good: nobody can read what it encrypted. These \
+    statements in HIAB's database delete all of it, so that the app starts and you can \
+    enter it again. Read "If the old key is gone" in docs/operations.md first, because \
+    running apps still have their values:
+
+    #{Enum.map_join(StoredValues.delete_statements(), "\n", &("    " <> &1))}
     """
   end
 end

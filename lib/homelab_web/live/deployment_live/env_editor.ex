@@ -77,7 +77,10 @@ defmodule HomelabWeb.DeploymentLive.EnvEditor do
     %{editor | rows: rows ++ [new], next_id: id + 1}
   end
 
-  @doc ~S(Takes over what was typed: a map of a row's id to its `"key"` and `"value"`.)
+  @doc """
+  Takes over what was typed: a map of a row's id to its `"key"` and `"value"`, and
+  `"known"` when the page had the row's saved value.
+  """
   @spec type(t(), map()) :: t()
   def type(editor, params) do
     rows =
@@ -91,12 +94,19 @@ defmodule HomelabWeb.DeploymentLive.EnvEditor do
     %{editor | rows: rows}
   end
 
-  # The name of a variable of the catalog is the catalog's.
-  defp type_key(%{saved: %{in_catalog?: true}} = row, _typed), do: row
-  defp type_key(row, %{"key" => key}) when is_binary(key), do: %{row | key: key}
-  defp type_key(row, _typed), do: row
+  defp type_key(row, typed) do
+    if renamable?(row), do: put_key(row, typed), else: row
+  end
+
+  defp put_key(row, %{"key" => key}) when is_binary(key), do: %{row | key: key}
+  defp put_key(row, _typed), do: row
 
   defp type_value(%{saved: %{}, known: nil} = row, %{"value" => ""}), do: %{row | value: nil}
+
+  # Sent before the page had the value that Show asked for: the input was still empty.
+  defp type_value(%{saved: %{}} = row, %{"value" => ""} = typed)
+       when not is_map_key(typed, "known"),
+       do: row
 
   defp type_value(row, %{"value" => value}) when is_binary(value),
     do: %{row | value: line_ends(value, row.value)}
@@ -121,6 +131,19 @@ defmodule HomelabWeb.DeploymentLive.EnvEditor do
   @spec markable?(row()) :: boolean()
   def markable?(%{saved: %{from: :catalog}, value: value, known: known}), do: value != known
   def markable?(_row), do: true
+
+  @doc """
+  Whether a row's variable can be renamed: not one that is in the catalog, whose name is the
+  catalog's, or one that the app is refused without.
+  """
+  @spec renamable?(row()) :: boolean()
+  def renamable?(%{saved: nil}), do: true
+  def renamable?(%{saved: saved}), do: not saved.in_catalog? and not saved.required?
+
+  @doc "Whether the deployment's own value can be taken away."
+  @spec removable?(row()) :: boolean()
+  def removable?(%{saved: %{from: from, required?: true}}), do: from == :catalog
+  def removable?(_row), do: true
 
   @doc "Whether the row's value has to be looked up before it can be shown."
   @spec unknown?(row()) :: boolean()

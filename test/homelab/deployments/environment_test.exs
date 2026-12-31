@@ -5,7 +5,7 @@ defmodule Homelab.Deployments.EnvironmentTest do
 
   alias Homelab.Crypto
   alias Homelab.Deployments
-  alias Homelab.Deployments.{Environment, EnvVar}
+  alias Homelab.Deployments.{Environment, EnvVar, SpecBuilder}
 
   defp with_template(template, attrs \\ []) do
     :deployment
@@ -218,6 +218,57 @@ defmodule Homelab.Deployments.EnvironmentTest do
       assert ["MISSING is not set on this deployment"] = errors_on(changeset).env
       assert Repo.reload!(d).domain == d.domain
       assert env_of(d) == %{}
+    end
+  end
+
+  describe "a required variable" do
+    defp required(attrs \\ %{}) do
+      with_template(
+        Map.merge(%{default_env: %{}, required_env: ["DEBUG", "TZ"]}, attrs),
+        env_vars: env_vars(%{"DEBUG" => "1", "TZ" => "UTC", "MINE" => "x"}, origin: :compose)
+      )
+    end
+
+    test "cannot be removed or renamed, by the page or the API, and nothing is changed" do
+      d = required()
+      before = env_of(d)
+
+      for changes <- [[{:delete, "DEBUG"}], [{:rename, "DEBUG", "VERBOSE"}, {:delete, "MINE"}]] do
+        assert {:error, {:invalid_env, "DEBUG is required" <> _}} = Environment.apply(d, changes)
+        assert env_of(d) == before
+      end
+
+      assert {:error, changeset} = Deployments.update_deployment(d, %{"env_remove" => ["TZ"]})
+      assert Homelab.ChangesetErrors.to_sentence(changeset) =~ "TZ is required"
+    end
+
+    test "can be left blank, and the app is still built" do
+      d = required()
+      assert :ok = Environment.apply(d, [{:put, "DEBUG", "", []}, {:delete, "MINE"}])
+
+      d = Deployments.get_deployment!(d.id)
+      assert {:ok, %{env: %{"DEBUG" => "", "TZ" => "UTC"}}} = SpecBuilder.build(d)
+    end
+
+    test "can be removed in the change that ends the reason for it" do
+      schema = %{"KEY" => %{"required_when" => %{"MODE" => "a"}}, "MODE" => %{}}
+
+      d =
+        with_template(%{default_env: %{}, env_schema: schema},
+          env_vars: env_vars(%{"MODE" => "a", "KEY" => "k"})
+        )
+
+      assert {:error, {:invalid_env, "KEY is required" <> _}} =
+               Environment.apply(d, [{:delete, "KEY"}])
+
+      assert :ok = Environment.apply(d, [{:put, "MODE", "b", []}, {:delete, "KEY"}])
+      assert env_of(d) == %{"MODE" => "b"}
+    end
+
+    test "is listed as one" do
+      d = required()
+      assert row(d, "DEBUG").required?
+      refute row(d, "MINE").required?
     end
   end
 

@@ -41,7 +41,7 @@ defmodule Homelab.Deployments.Environment do
   A variable as a page lists it. `from` is `:catalog` for one that only the template has.
   `value` is nil when it is `secret`, and when it is not `readable?`. `default` is what the
   template says where the deployment says something else; nil when that would show a
-  credential.
+  credential. `required?` is whether the app is refused without a value of its own for it.
   """
   @type row :: %{
           key: key(),
@@ -50,6 +50,7 @@ defmodule Homelab.Deployments.Environment do
           readable?: boolean(),
           value: String.t() | nil,
           in_catalog?: boolean(),
+          required?: boolean(),
           default: String.t() | nil
         }
 
@@ -93,11 +94,40 @@ defmodule Homelab.Deployments.Environment do
   def rows(%Deployment{} = deployment) do
     defaults = defaults(deployment)
     stored = Map.new(stored(deployment), &{&1.key, &1})
+    required = required_keys(deployment.app_template, readable(stored(deployment)))
 
     (Map.keys(defaults) ++ Map.keys(stored))
     |> Enum.uniq()
     |> Enum.sort()
-    |> Enum.map(&row(&1, stored[&1], defaults, deployment))
+    |> Enum.map(fn key ->
+      key |> row(stored[key], defaults, deployment) |> Map.put(:required?, key in required)
+    end)
+  end
+
+  @doc """
+  The variables that `template` requires and `own`, the deployment's own values, does not
+  have. A default of the template does not count as one.
+  """
+  @spec missing_required(Homelab.Catalog.AppTemplate.t() | map(), %{key() => String.t()}) ::
+          [key()]
+  def missing_required(template, own),
+    do: template |> required_keys(own) |> Enum.reject(&Map.has_key?(own, &1))
+
+  # Conditions read the effective environment, so a mode that a default of the template
+  # carries still pulls in its branch.
+  defp required_keys(nil, _own), do: []
+
+  defp required_keys(template, own) do
+    effective = Map.merge(template.default_env || %{}, own)
+
+    Enum.uniq(
+      (template.required_env || []) ++
+        EnvSchema.required_keys(Map.get(template, :env_schema), effective)
+    )
+  end
+
+  defp readable(vars) do
+    for var <- vars, {:ok, value} <- [Crypto.read(var.value)], into: %{}, do: {var.key, value}
   end
 
   defp row(key, nil, defaults, deployment) do
@@ -251,13 +281,14 @@ defmodule Homelab.Deployments.Environment do
   (`:operator`), whoever set it before.
 
   `{:error, {:invalid_env, message}}` when a change makes no sense: a name that no
-  environment can hold, a variable that is not there, or two changes that end at one name.
+  environment can hold, a variable that is not there, two changes that end at one name, or
+  the removal of a variable that the app is refused without.
   """
   @spec apply(Deployment.t(), [change()]) :: :ok | {:error, {:invalid_env, String.t()}}
   def apply(%Deployment{}, []), do: :ok
 
   def apply(%Deployment{id: id} = deployment, changes) when is_integer(id) do
-    env_schema = Repo.preload(deployment, :app_template).app_template.env_schema
+    template = Repo.preload(deployment, :app_template).app_template
 
     with :ok <- validate(changes) do
       Repo.transaction(fn ->
@@ -267,13 +298,31 @@ defmodule Homelab.Deployments.Environment do
         by_kind = Enum.group_by(changes, &elem(&1, 0))
         Enum.each(by_kind[:delete] || [], &delete!(id, &1))
         rename!(id, by_kind[:rename] || [])
-        Enum.each(by_kind[:put] || [], &put!(id, env_schema, &1))
+        Enum.each(by_kind[:put] || [], &put!(id, template.env_schema, &1))
         Enum.each(by_kind[:mark] || [], &mark!(id, &1))
+        keep_required!(id, template, changes)
       end)
       |> case do
         {:ok, :ok} -> :ok
         {:error, reason} -> {:error, reason}
       end
+    end
+  end
+
+  defp keep_required!(id, template, changes) do
+    left = stored(id)
+    required = required_keys(template, readable(left))
+    gone = for change <- changes, elem(change, 0) in [:delete, :rename], do: elem(change, 1)
+
+    case Enum.find(gone, &(&1 in required and not Enum.any?(left, fn v -> v.key == &1 end))) do
+      nil ->
+        :ok
+
+      key ->
+        refuse(
+          "#{key} is required: the app cannot be deployed without it. It can be changed or " <>
+            "left blank, but not removed or renamed"
+        )
     end
   end
 

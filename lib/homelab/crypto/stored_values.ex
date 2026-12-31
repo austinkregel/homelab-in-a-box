@@ -61,6 +61,17 @@ defmodule Homelab.Crypto.StoredValues do
     :ok
   end
 
+  @doc "The SQL statements that delete all of them, for an operator whose key is gone."
+  @spec delete_statements() :: [String.t()]
+  def delete_statements do
+    for {table, _query} <- tables() do
+      case table do
+        "system_settings" -> "DELETE FROM system_settings WHERE encrypted;"
+        table -> "DELETE FROM #{table};"
+      end
+    end
+  end
+
   defp tables, do: Enum.filter(@queries, fn {table, _query} -> table?(table) end)
 
   defp table?(name) do
