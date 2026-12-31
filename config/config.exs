@@ -90,6 +90,8 @@ config :homelab, :release_step_handlers, %{
   sync_domain: Homelab.Deployments.ReleaseSteps.SyncDomain,
   publish_dns: Homelab.Deployments.ReleaseSteps.PublishDns,
   publish_ingress: Homelab.Deployments.ReleaseSteps.PublishIngress,
+  # A mail server's first release.
+  set_up_mail_server: Homelab.Deployments.ReleaseSteps.SetUpMailServer,
   # An app the release deployed another in place of, deleted with its volumes.
   remove_replaced_app: Homelab.Deployments.ReleaseSteps.RemoveReplacedApp,
   # Reachability as a browser sees it, after everything that grants it has run.

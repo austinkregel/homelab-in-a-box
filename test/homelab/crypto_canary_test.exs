@@ -12,6 +12,7 @@ defmodule Homelab.CryptoCanaryTest do
   alias Homelab.MigrationRunner
   alias Homelab.Settings
   alias Homelab.Settings.SystemSetting
+  alias Homelab.Stalwart.Password
 
   @other_key String.duplicate("another-key-", 6)
 
@@ -79,6 +80,7 @@ defmodule Homelab.CryptoCanaryTest do
       with_key(@other_key, fn ->
         {:ok, _} = Settings.set("oidc_client_secret", "s3cret", encrypt: true)
         Environment.put_platform(deployment.id, "DB_PASSWORD", "s3cret")
+        Password.create!(deployment.id, "admin")
       end)
 
       {:ok, _} = Settings.set("instance_name", "Kept")
@@ -89,7 +91,7 @@ defmodule Homelab.CryptoCanaryTest do
             String.starts_with?(statement, "DELETE FROM "),
             do: statement
 
-      assert length(statements) == 2
+      assert length(statements) == 3
       Enum.each(statements, &Repo.query!/1)
 
       assert MigrationRunner.start_link([]) == :ignore

@@ -1377,6 +1377,10 @@ defmodule Homelab.Deployments do
 
   `opts[:plan]` is stored on the release: `Homelab.Deployments.FailedInstall.plan/2` for an
   install that is to leave nothing behind when it fails.
+
+  `opts[:steps]` are more steps for the app, each with its `:type`, its `:resource_handle`
+  and its `:stage`: `:prepare`, to run once every image is pulled, or `:reachability`, to run
+  once the app is reachable through the proxy.
   """
   def deploy_release(%Deployment{} = app, companions \\ [], opts \\ [])
       when is_list(companions) do
@@ -1393,7 +1397,7 @@ defmodule Homelab.Deployments do
     replaced = Keyword.get(opts, :replacing, [])
 
     case running_netns_donor(app) do
-      nil -> plan_companion_release(app, companions, replaced, opts[:plan])
+      nil -> plan_companion_release(app, companions, replaced, opts)
       donor when replaced == [] -> plan_stack_with_member(donor, companions)
       donor -> {:error, {:replacing_behind_running_netns_donor, donor.id}}
     end
@@ -1436,20 +1440,26 @@ defmodule Homelab.Deployments do
   # Every image is pulled before the first companion is re-created, so an app whose
   # image cannot be pulled fails the release while its companions still run the
   # containers they had.
-  defp plan_companion_release(%Deployment{} = app, companions, replaced, plan) do
+  defp plan_companion_release(%Deployment{} = app, companions, replaced, opts) do
     all_companions = companion_set(app, companions)
+
+    {preparing, reaching} =
+      opts |> Keyword.get(:steps, []) |> Enum.split_with(&(&1.stage == :prepare))
 
     steps =
       prepare_steps() ++
         member_steps(all_companions ++ [app]) ++
+        preparing ++
         Enum.flat_map(all_companions, &dependency_steps(app, &1)) ++
         workload_steps() ++
         name_steps() ++
         reachability_steps() ++
+        reaching ++
         Enum.map(replaced, &remove_replaced_step/1) ++
         verify_steps()
 
-    plan = plan || if(replaced == [], do: %{}, else: %{"kind" => "replace"})
+    plan = opts[:plan] || if(replaced == [], do: %{}, else: %{"kind" => "replace"})
+    plan = if preparing ++ reaching == [], do: plan, else: Map.put(plan, "supersedable", false)
 
     with :ok <- ensure_none_in_flight([app | all_companions] ++ replaced),
          :ok <- refuse_stranded(app, steps) do
@@ -2200,7 +2210,7 @@ defmodule Homelab.Deployments do
   # afterwards either: the row and the running container simply disagreed until someone
   # pressed the button again.
   #
-  # Five cases still refuse, and none is a config save racing itself:
+  # Six cases still refuse, and none is a config save racing itself:
   #
   #   * A release anchored on a DIFFERENT deployment that names this one as a companion
   #     — the "app + its datastore" shape. Superseding it would abandon the app's deploy
@@ -2224,6 +2234,9 @@ defmodule Homelab.Deployments do
   #   * A MOVE onto a route network (`plan_route_move/1`), refused with a reason of its own
   #     because nobody asked for that release. It may have set the app's only container
   #     aside, and one interrupted there has no runner until it is resumed.
+  #
+  #   * One with steps of its own (`deploy_release/3` with `:steps`), which no other release
+  #     of the app has. Its plan says `"supersedable" => false`.
   #
   # A release that is `:rolling_back` refuses too: it has to be left alone to finish
   # undoing itself, and `supersede_release/1` does not move it (`Releases.supersedable?/1`).
@@ -2284,9 +2297,10 @@ defmodule Homelab.Deployments do
   defp handover_refusal(nil, _anchor_id), do: :ok
 
   defp handover_refusal(%{deployment_id: anchor_id} = release, anchor_id) do
-    if kind(release) in @kinds_never_handed_over or not Releases.supersedable?(release),
-      do: {:error, {:release_in_flight, anchor_id}},
-      else: :ok
+    if kind(release) in @kinds_never_handed_over or release.plan["supersedable"] == false or
+         not Releases.supersedable?(release),
+       do: {:error, {:release_in_flight, anchor_id}},
+       else: :ok
   end
 
   # A different anchor — this deployment is a COMPANION in somebody else's release.

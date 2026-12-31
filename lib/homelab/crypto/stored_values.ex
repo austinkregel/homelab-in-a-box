@@ -33,6 +33,11 @@ defmodule Homelab.Crypto.StoredValues do
      JOIN deployments d ON d.id = s.deployment_id
      JOIN app_templates t ON t.id = d.app_template_id
      ORDER BY s.id
+     """},
+    {"mail_passwords",
+     """
+     SELECT id, 'the password of ' || account || ' (deployment ' || deployment_id || ')', value
+     FROM mail_passwords ORDER BY id
      """}
   ]
 

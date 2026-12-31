@@ -78,6 +78,9 @@ defmodule Homelab.Deployments.ReleaseStep do
     :sync_domain,
     :publish_dns,
     :publish_ingress,
+    # A mail server's first release only (`Homelab.Stalwart`): its settings are written into
+    # its volumes before its container exists.
+    :set_up_mail_server,
     # Deletes an app this release deployed another in place of, with its volumes. After
     # everything that can roll the release back, so a release that fails has deleted
     # nothing. See `ReleaseSteps.RemoveReplacedApp`.

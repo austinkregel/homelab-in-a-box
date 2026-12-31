@@ -1,0 +1,143 @@
+defmodule Homelab.Stalwart.Setup do
+  @moduledoc """
+  Gives Stalwart its settings before its app starts for the first time.
+
+  Stalwart takes them over its API, which nobody can sign in to yet. So it is started once in
+  its recovery mode, with a login made for that start, in a container with no network that is
+  removed at the end. The app never has that login.
+  """
+
+  alias Homelab.Catalog.Enrichers.DatabaseDetector
+  alias Homelab.Deployments.{Deployment, SpecBuilder}
+  alias Homelab.Docker.{Client, HelperContainer}
+  alias Homelab.Stalwart.{Cli, Password, Plan, Roles, Server, WebAdmin}
+
+  @web_admin "web-admin.zip"
+  @recovery_user "recovery"
+
+  @doc """
+  Sets up the volumes of `deployment`, which has its associations loaded. What an interrupted
+  try left in them is cleared first.
+  """
+  @spec run(Deployment.t(), Server.t()) :: :ok | {:error, term()}
+  def run(%Deployment{} = deployment, %Server{} = server) do
+    with {:ok, passwords} <- passwords(server),
+         {:ok, web_admin} <- WebAdmin.fetch(),
+         :ok <- HelperContainer.remove(container_name(server)),
+         :ok <- seed(deployment, web_admin) do
+      web_admin = "#{Roles.config_path()}/#{@web_admin}"
+      plan = Plan.build(server, deployment.domain, passwords, web_admin)
+      apply_in_recovery(deployment, server, plan)
+    end
+  end
+
+  defp passwords(server) do
+    Enum.reduce_while([server.inbox, Server.admin()], {:ok, %{}}, fn account, {:ok, passwords} ->
+      case Password.fetch(server.deployment_id, account) do
+        {:ok, password} -> {:cont, {:ok, Map.put(passwords, account, password)}}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+  end
+
+  defp container_name(server), do: "homelab-mail-setup-#{server.deployment_id}"
+
+  defp seed(deployment, web_admin) do
+    with {:ok, helper} <- HelperContainer.create(mounts(deployment), "mail-setup") do
+      result = seed_with(helper, web_admin)
+      with :ok <- HelperContainer.remove(helper), do: result
+    end
+  end
+
+  defp seed_with(helper, web_admin) do
+    folders = Enum.join([Roles.config_path(), Roles.data_path(), Roles.certificate_path()], " ")
+    config = Jason.encode!(%{"@type" => "RocksDb", "path" => "#{Roles.data_path()}/data"})
+
+    script = """
+    set -e
+    find #{folders} -mindepth 1 -delete
+    cp /seed/* #{Roles.config_path()}/
+    chown -R #{Roles.owner()} #{folders}
+    """
+
+    with :ok <-
+           HelperContainer.put_files(helper, [
+             {"seed/config.json", config},
+             {"seed/#{@web_admin}", web_admin}
+           ]),
+         {:ok, _output} <- HelperContainer.run(helper, script),
+         do: :ok
+  end
+
+  # The certificate's folder is read-only in the app, and written here.
+  defp mounts(deployment) do
+    for %{source: source, target: target} <- SpecBuilder.volumes(deployment),
+        do: %{"Type" => "volume", "Source" => source, "Target" => target}
+  end
+
+  defp apply_in_recovery(deployment, server, plan) do
+    password = DatabaseDetector.generate_secret()
+
+    with {:ok, container} <- start_recovery(deployment, server, password) do
+      result =
+        with :ok <- await_healthy(container, 60),
+             :ok <- Cli.apply(container, {@recovery_user, password}, plan),
+             do: stop(container)
+
+      with :ok <- HelperContainer.remove(container), do: result
+    end
+  end
+
+  defp start_recovery(deployment, server, password) do
+    body = %{
+      "Image" => SpecBuilder.image_spec(deployment).image,
+      "Env" => [
+        "STALWART_RECOVERY_MODE=1",
+        "STALWART_RECOVERY_ADMIN=#{@recovery_user}:#{password}"
+      ],
+      "Labels" => %{"homelab.helper" => "mail-setup"},
+      "Healthcheck" => %{
+        "Test" => Roles.template(:server).health_check["test"],
+        "Interval" => 1_000_000_000,
+        "Timeout" => 5_000_000_000,
+        "Retries" => 60
+      },
+      "HostConfig" => %{"Mounts" => mounts(deployment), "NetworkMode" => "none"}
+    }
+
+    with {:ok, %{"Id" => id}} <-
+           Client.post("/containers/create?name=#{container_name(server)}", body),
+         {:ok, _} <- Client.post("/containers/#{id}/start") do
+      {:ok, id}
+    else
+      {:error, reason} ->
+        _ = HelperContainer.remove(container_name(server))
+        {:error, {:stalwart_not_started, reason}}
+    end
+  end
+
+  defp await_healthy(container, tries) do
+    case Client.get("/containers/#{container}/json") do
+      {:ok, %{"State" => %{"Health" => %{"Status" => "healthy"}}}} ->
+        :ok
+
+      {:ok, %{"State" => %{"Status" => "running"}}} when tries > 0 ->
+        Process.sleep(Application.get_env(:homelab, :mail_setup_poll_ms, 1_000))
+        await_healthy(container, tries - 1)
+
+      {:ok, %{"State" => %{"Status" => status}}} ->
+        {:error, {:stalwart_not_healthy, status}}
+
+      {:error, reason} ->
+        {:error, {:stalwart_not_healthy, reason}}
+    end
+  end
+
+  # It writes its database out when it is asked to stop.
+  defp stop(container) do
+    case Client.post("/containers/#{container}/stop?t=30") do
+      {:ok, _} -> :ok
+      {:error, reason} -> {:error, {:stalwart_not_stopped, reason}}
+    end
+  end
+end

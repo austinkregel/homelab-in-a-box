@@ -330,6 +330,7 @@ defmodule Homelab.Deployments.ReleaseStepSchemaTest do
                :sync_domain,
                :publish_dns,
                :publish_ingress,
+               :set_up_mail_server,
                :remove_replaced_app,
                :verify_public_url,
                :verify_route,

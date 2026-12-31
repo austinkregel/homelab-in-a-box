@@ -1,0 +1,51 @@
+defmodule Homelab.Stalwart.Password do
+  @moduledoc """
+  The password HIAB made for an account of the mail server. It is no variable of the app, so
+  it is stored here, encrypted.
+  """
+
+  use Ecto.Schema
+
+  import Ecto.Query
+
+  alias Homelab.Catalog.Enrichers.DatabaseDetector
+  alias Homelab.{Crypto, Repo}
+  alias Homelab.Deployments.StackRows
+
+  schema "mail_passwords" do
+    field :account, :string
+    field :value, :string, redact: true
+
+    belongs_to :deployment, Homelab.Deployments.Deployment
+
+    timestamps(type: :utc_datetime)
+  end
+
+  @doc "Makes a password for `account`. Runs in the installer's transaction."
+  @spec create!(integer(), String.t()) :: :ok
+  def create!(deployment_id, account) do
+    StackRows.insert!(%__MODULE__{
+      deployment_id: deployment_id,
+      account: account,
+      value: Crypto.encrypt(DatabaseDetector.generate_secret())
+    })
+
+    :ok
+  end
+
+  @doc "The password of `account`, decrypted."
+  @spec fetch(integer(), String.t()) :: {:ok, String.t()} | {:error, term()}
+  def fetch(deployment_id, account) do
+    value =
+      Repo.one(
+        from p in __MODULE__,
+          where: p.deployment_id == ^deployment_id and p.account == ^account,
+          select: p.value
+      )
+
+    case value && Crypto.decrypt(value) do
+      nil -> {:error, {:mail_password_unreadable, account}}
+      password -> {:ok, password}
+    end
+  end
+end

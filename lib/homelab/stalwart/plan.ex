@@ -1,0 +1,119 @@
+defmodule Homelab.Stalwart.Plan do
+  @moduledoc """
+  The settings Stalwart is given before its first start, as the operations that
+  `stalwart-cli apply` reads: one JSON object per line.
+
+  They keep mail inside the network. A recipient at any other domain is refused, the spam
+  filter and the checks of a sender are off because they look the sender up on the internet,
+  and mail that Stalwart makes itself, such as an away reply, has no way out.
+  """
+
+  alias Homelab.Stalwart.{Roles, Server}
+
+  # The checks that ask the DNS of the sender's domain.
+  @sender_checks ~w(arcVerify dkimVerify dmarcVerify reverseIpVerify spfEhloVerify spfFromVerify)
+
+  @doc """
+  Everything but the certificate. `passwords` are those of the inbox and of the
+  administrator, by account, and `web_admin` is the path of the web admin's archive.
+  """
+  @spec build(Server.t(), String.t(), %{String.t() => String.t()}, String.t()) :: String.t()
+  def build(%Server{} = server, host, passwords, web_admin) do
+    encode([
+      upsert("Domain", "name", %{
+        "domain" => %{
+          "name" => server.domain,
+          "enable" => true,
+          "catchAllAddress" => Server.address(server, server.inbox),
+          "certificateManagement" => %{"@type" => "Manual"},
+          "dkimManagement" => %{"@type" => "Manual"},
+          "dnsManagement" => %{"@type" => "Manual"}
+        }
+      }),
+      update("SystemSettings", %{"defaultHostname" => host, "defaultDomainId" => "#domain"}),
+      update("Asn", %{"@type" => "Disabled"}),
+      update("SpamSettings", %{"enable" => false}),
+      update("SenderAuth", Map.new(@sender_checks, &{&1, always("disable")})),
+      update("MtaStageRcpt", %{"allowRelaying" => always("false")}),
+      update("MtaOutboundStrategy", %{"route" => always("'local'")}),
+      # Traefik is the only one that can reach the port, and it says who the client is.
+      update("Http", %{"clientIpSource" => "xForwardedFor", "forwardedHops" => 1}),
+      upsert("NetworkListener", "name", listeners()),
+      upsert("Account", "name", %{
+        "inbox" => account(server.inbox, passwords),
+        "admin" => Map.put(account(Server.admin(), passwords), "roles", %{"@type" => "Admin"})
+      }),
+      upsert("Application", "description", %{
+        "web" => %{
+          "description" => "Stalwart Web Interface",
+          "resourceUrl" => "file://#{web_admin}"
+        }
+      }),
+      create("Tracer", %{
+        "log" => %{"@type" => "Stdout", "enable" => true, "level" => "info"}
+      })
+    ])
+  end
+
+  @doc "Has Stalwart read its certificate from its two files."
+  @spec certificate(cert :: String.t(), key :: String.t()) :: String.t()
+  def certificate(cert, key) do
+    encode([
+      upsert("Certificate", "certificate", %{
+        "mail" => %{"certificate" => file(cert), "privateKey" => file(key)}
+      })
+    ])
+  end
+
+  @doc "Makes `address` the one that gets the mail no account does."
+  @spec catch_all(Server.t(), String.t()) :: String.t()
+  def catch_all(%Server{domain: domain}, address) do
+    encode([
+      upsert("Domain", "name", %{
+        "domain" => %{"name" => domain, "catchAllAddress" => address}
+      })
+    ])
+  end
+
+  defp listeners do
+    mail =
+      for {port, name, _label} <- Roles.mail_ports(), into: %{} do
+        protocol = if name == "imaps", do: "imap", else: "smtp"
+        {name, listener(name, protocol, port, true, name in ["submissions", "imaps"])}
+      end
+
+    Map.put(mail, "http", listener("http", "http", Roles.http_port(), false, false))
+  end
+
+  defp listener(name, protocol, port, tls?, implicit?) do
+    %{
+      "name" => name,
+      "protocol" => protocol,
+      "bind" => %{"[::]:#{port}" => true},
+      "useTls" => tls?,
+      "implicitTls" => implicit?
+    }
+  end
+
+  defp account(name, passwords) do
+    %{
+      "@type" => "User",
+      "name" => name,
+      "domainId" => "#domain",
+      "credentials" => %{
+        "0" => %{"@type" => "Password", "secret" => Map.fetch!(passwords, name)}
+      }
+    }
+  end
+
+  defp file(path), do: %{"@type" => "File", "filePath" => path}
+  defp always(value), do: %{"match" => %{}, "else" => value}
+
+  defp update(object, value), do: %{"@type" => "update", "object" => object, "value" => value}
+  defp create(object, value), do: %{"@type" => "create", "object" => object, "value" => value}
+
+  defp upsert(object, key, value),
+    do: %{"@type" => "upsert", "object" => object, "matchOn" => [key], "value" => value}
+
+  defp encode(operations), do: Enum.map_join(operations, "\n", &Jason.encode!/1)
+end

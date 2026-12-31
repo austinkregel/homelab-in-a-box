@@ -47,6 +47,17 @@ defmodule Homelab.CuratedStack do
   @doc "The role's mounts that are left out of backups."
   @callback not_backed_up(role :: atom(), context()) :: [String.t()]
 
+  @doc """
+  Stores what the stack keeps besides its apps, in the install's transaction, which
+  `Homelab.Repo.rollback/1` ends.
+  """
+  @callback created!(%{atom() => Deployment.t()}, context()) :: :ok
+
+  @doc "The steps its first release has besides those of every release, each with its stage."
+  @callback steps(context()) :: [map()]
+
+  @optional_callbacks created!: 2, steps: 1
+
   @doc "The spaces that have the stack."
   @spec spaces(module()) :: [Tenant.t()]
   def spaces(stack), do: Enum.filter(Tenants.list_active_tenants(), &installed?(stack, &1))
@@ -88,9 +99,17 @@ defmodule Homelab.CuratedStack do
       deployments =
         for role <- stack.all(), do: app!(stack, role, space, templates[role], context)
 
-      %{space: space, created_space: created_space, deployments: deployments}
+      if offers?(stack, :created!, 2),
+        do: :ok = stack.created!(Map.new(Enum.zip(stack.all(), deployments)), context)
+
+      steps = if offers?(stack, :steps, 1), do: stack.steps(context), else: []
+
+      %{space: space, created_space: created_space, deployments: deployments, steps: steps}
     end)
   end
+
+  defp offers?(stack, callback, arity),
+    do: Code.ensure_loaded?(stack) and function_exported?(stack, callback, arity)
 
   defp app!(stack, role, space, template, context) do
     # The template is shared, and an install in another space can move it to a new version.
@@ -120,7 +139,8 @@ defmodule Homelab.CuratedStack do
          :ok <- Network.ensure_for_workload(SpecBuilder.tenant_network(space)),
          {:ok, release} <-
            Deployments.deploy_release(app, companions,
-             plan: FailedInstall.plan(volumes, made.created_space)
+             plan: FailedInstall.plan(volumes, made.created_space),
+             steps: made.steps
            ) do
       {:ok, release}
     else

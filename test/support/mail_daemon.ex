@@ -1,0 +1,150 @@
+defmodule Homelab.MailDaemon do
+  @moduledoc """
+  A mocked Docker daemon that runs what `Homelab.Stalwart` asks of one: helper containers,
+  Stalwart's CLI, and a Traefik with certificates.
+
+  What the CLI answers is a function of its arguments and the plan it was given, which
+  returns its exit status and what it prints.
+  """
+
+  import ExUnit.Callbacks, only: [start_supervised!: 1]
+  import Mox, only: [stub: 3]
+
+  alias Homelab.AcmeStore
+  alias Homelab.Mocks.DockerClient
+  alias Homelab.Stalwart.Cli
+
+  @doc "Starts it, and routes the calling process's Docker client to it."
+  def start do
+    Process.put(:docker_client, DockerClient)
+
+    daemon =
+      start_supervised!(
+        {Agent,
+         fn ->
+           %{containers: %{}, calls: [], certificates: [], cli: fn _, _ -> {0, ""} end}
+         end}
+      )
+
+    stub(DockerClient, :get, &get(daemon, &1, &2))
+    stub(DockerClient, :post, &post(daemon, &1, &2, &3))
+    stub(DockerClient, :post_stream, fn _path, _opts -> :ok end)
+
+    stub(DockerClient, :delete, fn "/containers/" <> rest, _opts ->
+      [id | _] = String.split(rest, "?")
+      note(daemon, {:removed, id})
+
+      for %{id: found, name: name} <- containers(daemon), id in [found, name] do
+        update(daemon, found, &Map.put(&1, :removed?, true))
+      end
+
+      {:ok, ""}
+    end)
+
+    stub(DockerClient, :upload_archive, fn id, "/", tar ->
+      {:ok, files} = :erl_tar.extract({:binary, tar}, [:memory])
+      files = Map.new(files, fn {name, contents} -> {to_string(name), contents} end)
+      update(daemon, id, fn c -> Map.update!(c, :files, &Map.merge(&1, files)) end)
+      :ok
+    end)
+
+    daemon
+  end
+
+  @doc "Has the CLI answer with `fun`, given its arguments and its plan."
+  def answer_cli(daemon, fun), do: Agent.update(daemon, &%{&1 | cli: fun})
+
+  @doc "Has Traefik hold `certificates`, made by `Homelab.AcmeStore.certificate/2`."
+  def traefik_holds(daemon, certificates),
+    do: Agent.update(daemon, &%{&1 | certificates: certificates})
+
+  @doc "Every container that was created, oldest first: its body, its files, and more."
+  def containers(daemon),
+    do: daemon |> Agent.get(&Map.values(&1.containers)) |> Enum.sort_by(& &1.number)
+
+  @doc "The containers that were not removed."
+  def left(daemon), do: Enum.reject(containers(daemon), & &1.removed?)
+
+  @doc "The runs of the CLI, as `{arguments, plan}`."
+  def cli_runs(daemon) do
+    for %{body: %{"Image" => image, "Cmd" => ["--no-color" | arguments]}} = container <-
+          containers(daemon),
+        image == Cli.image(),
+        do: {arguments, container.files["plan.ndjson"]}
+  end
+
+  @doc "What was asked of it, oldest first."
+  def calls(daemon), do: Agent.get(daemon, &Enum.reverse(&1.calls))
+
+  defp get(daemon, path, _opts) do
+    cond do
+      path == AcmeStore.path() -> AcmeStore.archive(Agent.get(daemon, & &1.certificates))
+      path == "/info" -> {:ok, %{"Swarm" => %{"LocalNodeState" => "inactive"}}}
+      String.starts_with?(path, "/networks/") -> {:ok, %{"Driver" => "bridge"}}
+      String.starts_with?(path, "/images/") -> {:ok, %{"Id" => "sha256:1"}}
+      true -> container(daemon, String.split(path, ["/", "?"], trim: true))
+    end
+  end
+
+  defp container(_daemon, ["containers", _id, "json" | _]),
+    do: {:ok, %{"State" => %{"Status" => "running", "Health" => %{"Status" => "healthy"}}}}
+
+  defp container(daemon, ["containers", id, "logs" | _]),
+    do: {:ok, Agent.get(daemon, & &1.containers[id].log)}
+
+  defp container(_daemon, path), do: {:error, {:not_found, Enum.join(path, "/")}}
+
+  defp post(daemon, "/containers/create" <> name, body, _opts) do
+    number = System.unique_integer([:positive, :monotonic])
+    id = "container#{number}"
+    name = String.replace_prefix(name, "?name=", "")
+
+    made = %{
+      id: id,
+      name: name,
+      number: number,
+      body: body,
+      files: %{},
+      log: "",
+      removed?: false
+    }
+
+    Agent.update(daemon, &put_in(&1, [:containers, id], made))
+    {:ok, %{"Id" => id}}
+  end
+
+  defp post(daemon, "/containers/" <> rest = path, _body, _opts) do
+    note(daemon, {:post, path})
+
+    case String.split(rest, ["/", "?"]) do
+      [id, "wait"] -> {:ok, %{"StatusCode" => run(daemon, id)}}
+      _ -> {:ok, ""}
+    end
+  end
+
+  # The function that answers runs in the caller, where a failed assertion of a test counts.
+  defp run(daemon, id) do
+    %{containers: %{^id => container}, cli: cli} = Agent.get(daemon, & &1)
+
+    case container.body do
+      %{"Image" => image, "Cmd" => ["--no-color" | arguments]} ->
+        true = image == Cli.image()
+        {status, output} = cli.(arguments, container.files["plan.ndjson"])
+        update(daemon, id, &Map.put(&1, :log, output))
+        status
+
+      _helper ->
+        0
+    end
+  end
+
+  defp note(daemon, call), do: Agent.update(daemon, &%{&1 | calls: [call | &1.calls]})
+
+  defp update(daemon, id, fun) do
+    Agent.update(daemon, fn state ->
+      if is_map_key(state.containers, id),
+        do: update_in(state, [:containers, id], fun),
+        else: state
+    end)
+  end
+end

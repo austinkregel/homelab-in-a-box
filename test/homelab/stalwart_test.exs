@@ -1,0 +1,133 @@
+defmodule Homelab.StalwartTest do
+  @moduledoc """
+  Installing Stalwart against a mocked daemon. The release is planned and enqueued, not run.
+  `Homelab.PluteusTest` has what every curated stack does.
+  """
+  use Homelab.DataCase, async: false
+
+  @moduletag :capture_log
+
+  import Homelab.Factory
+  import Mox
+
+  alias Homelab.{Backups, Crypto, Deployments, MailDaemon, Stalwart}
+  alias Homelab.Deployments.{Deployment, Releases, SpecBuilder}
+  alias Homelab.Mocks.Orchestrator
+  alias Homelab.Stalwart.{Password, Server}
+
+  setup :verify_on_exit!
+
+  setup do
+    volumes([])
+    %{daemon: MailDaemon.start()}
+  end
+
+  defp volumes(names),
+    do: stub(Orchestrator, :list_volumes, fn -> {:ok, Enum.map(names, &%{name: &1})} end)
+
+  @opts %{
+    space: %{name: "Mail", slug: "mail"},
+    host: "mail.example.test",
+    domain: "example.test",
+    inbox: "inbox"
+  }
+
+  defp install(opts \\ %{}), do: @opts |> Map.merge(opts) |> Stalwart.install()
+
+  defp install! do
+    assert {:ok, %{release: release}} = install()
+    {Deployments.get_deployment!(release.deployment_id), release}
+  end
+
+  defp spec(app) do
+    assert {:ok, spec} = SpecBuilder.build(app, acme_ready?: false)
+    spec
+  end
+
+  test "is one app on the LAN, with the four mail ports on the host and the web admin not" do
+    {app, _release} = install!()
+    spec = spec(app)
+
+    assert [%{id: id}] = Deployments.list_deployments()
+    assert id == app.id
+    assert app.domain == "mail.example.test"
+    assert app.internal_dns_only
+    assert app.app_template.exposure_mode == :private
+    assert spec.env == %{}
+
+    assert Enum.sort(for p <- spec.ports, do: {p.external, p.internal}) == [
+             {"25", "25"},
+             {"465", "465"},
+             {"587", "587"},
+             {"993", "993"}
+           ]
+  end
+
+  test "reads its certificate from a volume of its own that it cannot write to, and that is not backed up" do
+    {app, _release} = install!()
+
+    assert %{read_only: true, type: "volume"} =
+             Enum.find(spec(app).volumes, &(&1.target == "/etc/stalwart-certificate"))
+
+    kept = for %{state: :unprotected, path: path} <- Backups.mount_coverage(app), do: path
+    assert Enum.sort(kept) == ["/etc/stalwart", "/var/lib/stalwart"]
+  end
+
+  test "keeps a password for the inbox and one for the administrator, encrypted" do
+    {app, _release} = install!()
+
+    assert %Server{domain: "example.test", inbox: "inbox", deployment_id: id} = Stalwart.server()
+    assert id == app.id
+
+    assert {:ok, inbox} = Password.fetch(app.id, "inbox")
+    assert {:ok, admin} = Password.fetch(app.id, "admin")
+    assert byte_size(inbox) >= 24 and inbox != admin
+
+    stored = inspect([Repo.all(Deployment), Repo.all(Password)], limit: :infinity)
+    refute stored =~ inbox
+    refute stored =~ admin
+
+    # What a change of the key encrypts again.
+    names = for %{table: "mail_passwords", name: name} <- Crypto.StoredValues.all(), do: name
+
+    assert names == [
+             "the password of inbox (deployment #{app.id})",
+             "the password of admin (deployment #{app.id})"
+           ]
+  end
+
+  test "is set up after its image is pulled and before its container is created" do
+    {_app, release} = install!()
+    types = for step <- Releases.get_release(release.id).steps, do: step.type
+
+    assert position(types, :pull_image) < position(types, :set_up_mail_server)
+    assert position(types, :set_up_mail_server) < position(types, :app_container)
+  end
+
+  defp position(types, type), do: Enum.find_index(types, &(&1 == type))
+
+  test "is not taken over by a release that does not set it up" do
+    {app, _release} = install!()
+
+    assert Deployments.reconverge_release(app) == {:error, {:release_in_flight, app.id}}
+  end
+
+  test "a second one is refused, and leaves nothing" do
+    install!()
+    other = insert(:tenant, slug: "other")
+
+    assert {:error, %Ecto.Changeset{errors: [singleton: {message, _}]}} =
+             install(%{space: other.id})
+
+    assert message =~ "already a mail server"
+    assert [_] = Deployments.list_deployments()
+  end
+
+  test "goes with its app" do
+    {app, _release} = install!()
+    Repo.delete!(app)
+
+    assert Stalwart.server() == nil
+    assert Repo.all(Password) == []
+  end
+end
