@@ -6,17 +6,20 @@ defmodule Homelab.Services.BackupSchedulerInstanceTest do
   use Homelab.DataCase, async: false
 
   import Homelab.Factory
+  import Mox
 
   alias Homelab.Backups
-  alias Homelab.Backups.{Instance, Keys}
+  alias Homelab.Backups.{BackupJob, Instance, Keys}
   alias Homelab.Backups.Instance.{Backup, Schedule}
   alias Homelab.BackupTarget
   alias Homelab.DumpDaemon
+  alias Homelab.Mocks.Orchestrator
   alias Homelab.Notifications.Notification
   alias Homelab.Services.{ActivityLog, BackupScheduler, BackupSupervisor}
   alias Homelab.Settings
 
   @moduletag :capture_log
+  @slot ~U[2026-12-01 04:00:00Z]
 
   setup do
     BackupTarget.configure_local(daemon: false)
@@ -61,7 +64,7 @@ defmodule Homelab.Services.BackupSchedulerInstanceTest do
   end
 
   test "takes the schedule's slot and runs it in the same check" do
-    Repo.update_all(Schedule, set: [next_run_at: ~U[2026-12-01 04:00:00Z]])
+    Repo.update_all(Schedule, set: [next_run_at: @slot])
     hold_dumps()
     start_scheduler()
     BackupScheduler.check_now()
@@ -89,6 +92,90 @@ defmodule Homelab.Services.BackupSchedulerInstanceTest do
     send(run, :go)
     ended(run)
     assert Repo.one(Backup).status == :completed
+  end
+
+  describe "scheduled at the same time as the apps'" do
+    # An app's backup asks how the app is running first. The test holds each there, and then
+    # has it fail.
+    setup do
+      set_mox_global()
+      hold_dumps()
+      test = self()
+
+      stub(Orchestrator, :pause_record, fn _id ->
+        send(test, {:backing_up, self()})
+
+        receive do
+          :go -> {:error, :stop_here}
+        end
+      end)
+
+      for n <- 1..3 do
+        app = insert(:deployment, external_id: "app#{n}", status: :running)
+        insert(:backup_job, deployment: app, scheduled_at: @slot, status: :pending)
+      end
+
+      :ok
+    end
+
+    defp next_run(kind) do
+      assert_receive {^kind, run}, 5_000
+      run
+    end
+
+    defp let_go(run) do
+      send(run, :go)
+      ended(run)
+    end
+
+    defp own, do: Repo.one(Backup)
+
+    test "waits until every one of them has ended" do
+      Repo.update_all(Schedule, set: [next_run_at: @slot])
+      start_scheduler()
+      BackupScheduler.check_now()
+
+      for _ <- 1..3 do
+        run = next_run(:backing_up)
+        assert %{status: :pending} = own()
+        let_go(run)
+      end
+
+      run = next_run(:dumping)
+      assert %{status: :running} = own()
+      assert Repo.all(from b in BackupJob, where: b.status in [:pending, :running]) == []
+      let_go(run)
+      assert %{status: :completed} = own()
+    end
+
+    test "goes next once they have kept it waiting for six hours" do
+      queued = NaiveDateTime.utc_now() |> NaiveDateTime.add(-6, :hour)
+
+      Repo.insert!(%Backup{
+        trigger: :scheduled,
+        scheduled_at: @slot,
+        inserted_at: NaiveDateTime.truncate(queued, :second)
+      })
+
+      start_scheduler()
+      BackupScheduler.check_now()
+
+      run = next_run(:dumping)
+      for _ <- 1..3, do: let_go(next_run(:backing_up))
+      assert %{status: :running} = own()
+      let_go(run)
+    end
+
+    test "does not wait when somebody asked for it" do
+      {:ok, _} = Instance.request_backup()
+      start_scheduler()
+      BackupScheduler.check_now()
+
+      run = next_run(:dumping)
+      for _ <- 1..3, do: let_go(next_run(:backing_up))
+      assert %{status: :running} = own()
+      let_go(run)
+    end
   end
 
   test "is failed, and said so, when its run is killed" do
@@ -160,7 +247,7 @@ defmodule Homelab.Services.BackupSchedulerInstanceTest do
   end
 
   test "keeps its outcome when deleting surplus backups after it crashes" do
-    Repo.update_all(Schedule, set: [next_run_at: ~U[2026-12-01 04:00:00Z]])
+    Repo.update_all(Schedule, set: [next_run_at: @slot])
     Settings.set(Backups.Retention.settings_keys().daily, "not a number")
     on_exit(fn -> Settings.evict(Backups.Retention.settings_keys().daily) end)
 

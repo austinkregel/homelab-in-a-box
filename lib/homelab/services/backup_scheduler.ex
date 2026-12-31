@@ -19,7 +19,9 @@ defmodule Homelab.Services.BackupScheduler do
   recorded with what is at the destination.
 
   Restores (`Homelab.Backups.request_restore/1`) are run and watched the same way, ahead
-  of backups. So are backups of HIAB itself (`Homelab.Backups.Instance`), between the two.
+  of backups. So are backups of HIAB itself (`Homelab.Backups.Instance`): one that was asked
+  for goes between the two, and a scheduled one after the apps' that are due, because it is
+  HIAB's record of them.
 
   A run stops the app it is for. When the run dies, or cannot start the app again, the
   scheduler gives the app back (`Homelab.Backups.recover_holds/1`), and keeps trying until
@@ -46,6 +48,9 @@ defmodule Homelab.Services.BackupScheduler do
   # the copy being sent), about 200 MB at the default frame size, and HIAB runs under a
   # 1 GB limit. Apps scheduled for the same minute wait their turn.
   @max_runs 2
+
+  # How long a scheduled backup of HIAB itself lets the apps' go first.
+  @apps_first_seconds 6 * 60 * 60
 
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -124,10 +129,12 @@ defmodule Homelab.Services.BackupScheduler do
     _taken = Instance.take_due_slot(now)
     state = recover(state)
 
+    apps = Backups.list_due_backups(now)
+    own = Enum.reject(Instance.list_pending(), &after_apps?(&1, apps, state, now))
+
     due =
       Enum.map(Backups.list_pending_restores(), &{:restore, &1}) ++
-        Enum.map(Instance.list_pending(), &{:instance, &1}) ++
-        Enum.map(Backups.list_due_backups(now), &{:backup, &1})
+        Enum.map(own, &{:instance, &1}) ++ Enum.map(apps, &{:backup, &1})
 
     watched = MapSet.new(state.runs, fn {_ref, run} -> {run.kind, run.job.id} end)
 
@@ -251,6 +258,17 @@ defmodule Homelab.Services.BackupScheduler do
 
   defp report_dead(%{job: job}, reason),
     do: :ok = Backups.report_run_crash(job, :before_start, reason)
+
+  # Whether a backup of HIAB itself waits for those of apps that are due or running. One that
+  # has waited long enough goes next, or a queue that never empties would keep it from ever
+  # running.
+  defp after_apps?(%{trigger: :manual}, _apps, _state, _now), do: false
+
+  defp after_apps?(%{inserted_at: queued_at}, apps, state, now) do
+    running? = Enum.any?(state.runs, fn {_ref, run} -> run.kind == :backup end)
+    waited = NaiveDateTime.diff(DateTime.to_naive(now), queued_at)
+    (apps != [] or running?) and waited < @apps_first_seconds
+  end
 
   # The destination can take minutes to answer, so this is a task.
   defp look(%{look: nil, looked_at: at} = state) do
