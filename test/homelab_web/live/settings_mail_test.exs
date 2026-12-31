@@ -27,8 +27,8 @@ defmodule HomelabWeb.SettingsMailTest do
   end
 
   # A mail server whose install is done: its certificate is there, its records published.
-  defp installed!(context) do
-    deployment = installing!()
+  defp installed!(context, inbox \\ "inbox") do
+    deployment = installing!(inbox)
     expires = DateTime.utc_now() |> DateTime.add(80, :day) |> DateTime.truncate(:second)
 
     Stalwart.server()
@@ -51,7 +51,7 @@ defmodule HomelabWeb.SettingsMailTest do
     deployment
   end
 
-  defp installing! do
+  defp installing!(inbox \\ "inbox") do
     deployment =
       insert(:deployment,
         tenant: insert(:tenant, slug: "mail", name: "Mail"),
@@ -62,7 +62,7 @@ defmodule HomelabWeb.SettingsMailTest do
 
     {:ok, :ok} =
       Repo.transaction(fn ->
-        Roles.created!(%{server: deployment}, %{domain: "example.test", inbox: "inbox"})
+        Roles.created!(%{server: deployment}, %{domain: "example.test", inbox: inbox})
       end)
 
     deployment
@@ -219,6 +219,15 @@ defmodule HomelabWeb.SettingsMailTest do
 
     view |> element("#mail-password-admin-show", "Hide") |> render_click()
     refute render(view) =~ password
+  end
+
+  test "the password of an inbox named in digits is shown too", %{conn: conn} = context do
+    deployment = installed!(context, "2024")
+    {:ok, password} = Password.fetch(deployment.id, "2024")
+    view = open(conn)
+
+    view |> element("#mail-password-2024-show") |> render_click()
+    assert has_element?(view, "#mail-password-2024[type=text][value='#{password}']")
   end
 
   test "closing the page leaves no container that has the password", %{conn: conn} = context do
