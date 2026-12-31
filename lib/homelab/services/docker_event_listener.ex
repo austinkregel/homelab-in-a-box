@@ -4,11 +4,16 @@ defmodule Homelab.Services.DockerEventListener do
   and updates deployment status accordingly.
 
   Provides the fast, event-driven path for deployment status: a container
-  becoming healthy publishes it and marks it `:running`; a container dying
-  unpublishes it. A Swarm task container's events move only the status: its route
-  is the reconciler's (see `routes_follow_events?/1`). Continuous convergence (and
+  becoming healthy publishes it and marks it `:running`; one that dies, is stopped or
+  goes unhealthy is no longer `:running`. Continuous convergence (and
   recovery of any events missed while disconnected) is owned by
-  `Homelab.Services.Reconciler`, which this listener nudges on every (re)connect.
+  `Homelab.Services.Reconciler`, which this listener nudges on every (re)connect. So is
+  bringing back a row this listener marked down, once its container is up again.
+
+  A container that goes down stays on the network Traefik reaches it on. Traefik leaves
+  out a container that is not running or whose healthcheck has not passed, and looks up a
+  container's address only when a container starts, dies or changes health, so one that was
+  attached again after it started would have no working route until the next such event.
   """
 
   use GenServer
@@ -17,6 +22,7 @@ defmodule Homelab.Services.DockerEventListener do
   alias Homelab.Backups.Hold
   alias Homelab.Docker.Client, as: DockerClient
   alias Homelab.Deployments
+  alias Homelab.Deployments.SpecBuilder
   alias Homelab.Services.ActivityLog
   alias Homelab.Services.Reconciler
 
@@ -241,7 +247,10 @@ defmodule Homelab.Services.DockerEventListener do
   defp apply_event("health_status: healthy", deployment, attrs) do
     case Deployments.transition_status(deployment, :running, [:pending, :deploying, :running]) do
       {:ok, updated} ->
-        if routes_follow_events?(attrs), do: Deployments.publish_deployment(updated)
+        # The event carries the container's labels.
+        if routes_follow_events?(attrs) and SpecBuilder.guarded_as_set?(updated, attrs),
+          do: Deployments.publish_deployment(updated)
+
         broadcast_status(deployment.id, :running)
 
         if deployment.status != :running do
@@ -255,15 +264,14 @@ defmodule Homelab.Services.DockerEventListener do
     end
   end
 
-  # Sustained unhealthy: sever the public route and demote so it can recover.
-  #
-  # A donor keeps its ingress endpoint: it is its children's only address, restored only
-  # by re-creating the container, and a gluetun donor is unhealthy on every start.
-  defp apply_event("health_status: unhealthy", deployment, attrs) do
-    if routes_follow_events?(attrs) and not Deployments.carries_child_routes?(deployment) do
-      Deployments.unpublish_deployment(deployment)
-    end
+  # An app already reported down says nothing new by it: one that crashes again and again
+  # may go unhealthy in every run.
+  defp apply_event("health_status: unhealthy", %{status: status}, _attrs)
+       when status in [:failed, :stopped],
+       do: :ok
 
+  # Sustained unhealthy: demote so it can recover.
+  defp apply_event("health_status: unhealthy", deployment, _attrs) do
     case Deployments.transition_status(deployment, :deploying, [:running]) do
       {:ok, _} -> broadcast_status(deployment.id, :deploying)
       {:noop, _} -> :ok
@@ -282,10 +290,9 @@ defmodule Homelab.Services.DockerEventListener do
         :ok
 
       exit_code == 0 ->
-        mark_down(deployment, :stopped, [:pending, :deploying, :running], attrs)
+        mark_stopped(deployment)
 
       true ->
-        if routes_follow_events?(attrs), do: Deployments.unpublish_deployment(deployment)
         error_msg = "Container exited with code #{exit_code}"
 
         case Deployments.transition_status(deployment, :failed, [:pending, :deploying, :running],
@@ -304,21 +311,14 @@ defmodule Homelab.Services.DockerEventListener do
     end
   end
 
-  defp apply_event("stop", deployment, attrs) do
-    mark_down(deployment, :stopped, [:pending, :deploying, :running], attrs)
-  end
-
-  defp apply_event("kill", deployment, attrs) do
-    mark_down(deployment, :stopped, [:pending, :deploying, :running], attrs)
-  end
+  defp apply_event(action, deployment, _attrs) when action in ["stop", "kill"],
+    do: mark_stopped(deployment)
 
   defp apply_event(_action, _deployment, _attrs), do: :ok
 
-  defp mark_down(deployment, status, from_states, attrs) do
-    if routes_follow_events?(attrs), do: Deployments.unpublish_deployment(deployment)
-
-    case Deployments.transition_status(deployment, status, from_states) do
-      {:ok, _} -> broadcast_status(deployment.id, status)
+  defp mark_stopped(deployment) do
+    case Deployments.transition_status(deployment, :stopped, [:pending, :deploying, :running]) do
+      {:ok, _} -> broadcast_status(deployment.id, :stopped)
       {:noop, _} -> :ok
     end
   end

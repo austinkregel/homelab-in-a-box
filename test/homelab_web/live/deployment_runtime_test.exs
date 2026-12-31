@@ -59,7 +59,7 @@ defmodule HomelabWeb.DeploymentRuntimeTest do
     html = render_click(view, "switch_tab", %{"tab" => "settings"})
 
     assert html =~ "Runtime"
-    assert html =~ "On failure"
+    assert has_element?(view, "#settings-restart-value", "Unless stopped")
     assert html =~ "serve"
     assert html =~ "/init"
   end
@@ -72,6 +72,37 @@ defmodule HomelabWeb.DeploymentRuntimeTest do
     submit(view, %{"restart_policy" => "always"})
 
     assert Repo.reload!(d).restart_policy_override == "always"
+  end
+
+  test "saving another setting leaves the default restart policy a default", %{
+    conn: conn,
+    deployment: d
+  } do
+    view = runtime_form(conn, d)
+
+    assert has_element?(view, ~s(#settings-restart option[value="unless-stopped"][selected]))
+
+    for policy <- ~w(no on-failure always),
+        do: assert(has_element?(view, ~s(#settings-restart option[value="#{policy}"])))
+
+    submit(view, %{"restart_policy" => "unless-stopped", "command" => "serve\n--verbose"})
+
+    assert %{restart_policy_override: nil, command_override: ["serve", "--verbose"]} =
+             Repo.reload!(d)
+  end
+
+  test "On failure picked by hand is kept, by a later save of another setting too", %{
+    conn: conn,
+    deployment: d
+  } do
+    conn |> runtime_form(d) |> submit(%{"restart_policy" => "on-failure"})
+    assert Repo.reload!(d).restart_policy_override == "on-failure"
+
+    view = runtime_form(conn, d)
+    assert has_element?(view, ~s(#settings-restart option[value="on-failure"][selected]))
+    submit(view, %{"restart_policy" => "on-failure", "command" => "serve\n--verbose"})
+
+    assert Repo.reload!(d).restart_policy_override == "on-failure"
   end
 
   test "a custom command is stored as one argument per line", %{conn: conn, deployment: d} do

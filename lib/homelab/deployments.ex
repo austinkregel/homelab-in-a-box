@@ -91,6 +91,18 @@ defmodule Homelab.Deployments do
     |> Repo.all()
   end
 
+  @doc """
+  Deployments whose row says they are down and still names a container, which may be up
+  again. One the operator stopped has none (`stop_deployment/1`), so it is never here.
+  """
+  @spec list_down_with_container() :: [Deployment.t()]
+  def list_down_with_container do
+    Deployment
+    |> where([d], d.status in [:failed, :stopped] and not is_nil(d.external_id))
+    |> preload([:tenant, :app_template, :network_parent])
+    |> Repo.all()
+  end
+
   def get_deployment(id) do
     case Repo.get(Deployment, id) |> Repo.preload([:tenant, :app_template]) do
       nil -> {:error, :not_found}
@@ -298,7 +310,9 @@ defmodule Homelab.Deployments do
   Returns `{:ok, deployment}` if the transition was applied, or `{:noop, deployment}`
   if the guard did not match (some other writer already advanced the row).
 
-  `opts` may carry `:error` (sets `error_message`) and `:external_id`.
+  `opts` may carry `:error` (sets `error_message`; an explicit nil clears it) and
+  `:external_id`. With `container: id` the guard also needs the row to name that container,
+  so what was read about one container is never written onto the one that replaced it.
   """
   def transition_status(%Deployment{id: id}, to, from_states, opts \\ [])
       when is_atom(to) and is_list(from_states) do
@@ -306,7 +320,7 @@ defmodule Homelab.Deployments do
 
     set =
       [status: to, updated_at: naive_now()]
-      |> maybe_set(:error_message, Keyword.get(opts, :error))
+      |> set_given(:error_message, Keyword.fetch(opts, :error))
       |> maybe_set(:external_id, external_id)
 
     # See `Deployment`'s `:stop_reason`: it holds only while stopped with no container.
@@ -324,6 +338,7 @@ defmodule Homelab.Deployments do
     {count, _} =
       Deployment
       |> where([d], d.id == ^id and d.status in ^from_states)
+      |> naming_container(Keyword.fetch(opts, :container))
       |> update([d],
         set: [
           status_changed_at:
@@ -349,6 +364,10 @@ defmodule Homelab.Deployments do
     deployment = get_deployment!(id)
     if count == 1, do: {:ok, deployment}, else: {:noop, deployment}
   end
+
+  defp naming_container(query, :error), do: query
+  defp naming_container(query, {:ok, nil}), do: where(query, [d], is_nil(d.external_id))
+  defp naming_container(query, {:ok, id}), do: where(query, [d], d.external_id == ^id)
 
   @doc """
   Records `external_id` only if the row does not already have one. Used after a
@@ -625,6 +644,9 @@ defmodule Homelab.Deployments do
 
   defp maybe_set(set, _key, nil), do: set
   defp maybe_set(set, key, value), do: Keyword.put(set, key, value)
+
+  defp set_given(set, _key, :error), do: set
+  defp set_given(set, key, {:ok, value}), do: Keyword.put(set, key, value)
 
   defp naive_now, do: NaiveDateTime.utc_now() |> NaiveDateTime.truncate(:second)
 

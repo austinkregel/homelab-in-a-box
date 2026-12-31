@@ -22,6 +22,7 @@ defmodule Homelab.Services.ReconcilerSwarmIngressTest do
 
   alias Homelab.Deployments.Releases
   alias Homelab.Orchestrators.DockerSwarm
+  alias Homelab.Repo
   alias Homelab.Services.Reconciler
   alias Homelab.SwarmDouble
 
@@ -30,7 +31,21 @@ defmodule Homelab.Services.ReconcilerSwarmIngressTest do
 
   setup do
     insert(:user, role: :admin)
-    on_exit(fn -> Application.delete_env(:homelab, :reconciler) end)
+
+    # The reconciler runs in its own process, so the orchestrator and the Docker client are
+    # the app's for these tests; they are put back after.
+    orchestrator = Application.fetch_env!(:homelab, :orchestrator)
+    docker_client = Application.get_env(:homelab, :docker_client)
+    Application.put_env(:homelab, :orchestrator, DockerSwarm)
+    Application.put_env(:homelab, :docker_client, Homelab.Mocks.DockerClient)
+    Application.put_env(:homelab, :await_health_interval_ms, 1)
+
+    on_exit(fn ->
+      Application.put_env(:homelab, :orchestrator, orchestrator)
+      Application.put_env(:homelab, :docker_client, docker_client)
+      Application.delete_env(:homelab, :await_health_interval_ms)
+      Application.delete_env(:homelab, :reconciler)
+    end)
 
     tenant = insert(:tenant, slug: "acme")
     template = insert(:app_template, slug: "blog")
@@ -52,107 +67,78 @@ defmodule Homelab.Services.ReconcilerSwarmIngressTest do
     :ok = Reconciler.sync_now(10_000)
   end
 
+  # The service `svc1`, attached to the ingress network and to its space's, and one task.
+  defp swarm(task_state \\ "running") do
+    SwarmDouble.start(
+      service: %{
+        "ID" => "svc1",
+        "Version" => %{"Index" => 9},
+        "Spec" => %{
+          "Name" => "blog",
+          "Labels" => %{"homelab.managed" => "true"},
+          "TaskTemplate" => %{
+            "ContainerSpec" => %{"Image" => "blog:1"},
+            "Networks" => [%{"Target" => "acme-net-id"}, %{"Target" => "ingress-id"}]
+          }
+        }
+      },
+      tasks: [SwarmDouble.task("t1", task_state, "running", "2026-12-17T20:00:00Z")],
+      networks: %{Homelab.Infrastructure.internal_network() => "ingress-id"}
+    )
+  end
+
+  defp networks(posted), do: get_in(posted, ["TaskTemplate", "Networks"])
+
   describe "a routed Swarm app" do
-    # The reconciler runs in its own process, so the Docker client is the app's for
-    # this test; it is put back after.
-    setup do
-      previous = Application.get_env(:homelab, :docker_client)
-      Application.put_env(:homelab, :docker_client, Homelab.Mocks.DockerClient)
-      Application.put_env(:homelab, :await_health_interval_ms, 1)
-
-      on_exit(fn ->
-        Application.put_env(:homelab, :docker_client, previous)
-        Application.delete_env(:homelab, :await_health_interval_ms)
-      end)
-
-      test_pid = self()
-
-      Homelab.Mocks.Orchestrator
-      |> stub(:list_services, &DockerSwarm.list_services/0)
-      |> stub(:publish, fn id, network ->
-        send(test_pid, {:published, id})
-        DockerSwarm.publish(id, network)
-      end)
-      |> stub(:unpublish, fn id, network ->
-        send(test_pid, {:unpublished, id})
-        DockerSwarm.unpublish(id, network)
-      end)
-
-      :ok
-    end
-
     test "is not updated on a pass when nothing changed", ctx do
       # Running long enough to count as stable: readiness does not hang on the health
       # Swarm reports, so the pass reaches the publish either way.
       Application.put_env(:homelab, :reconciler, stable_ms: 0)
-      routed(ctx, status: :running, external_id: "svc1")
-
-      swarm =
-        SwarmDouble.start(
-          service: %{
-            "ID" => "svc1",
-            "Version" => %{"Index" => 9},
-            "Spec" => %{
-              "Name" => "blog",
-              "Labels" => %{"homelab.managed" => "true"},
-              "TaskTemplate" => %{
-                "ContainerSpec" => %{"Image" => "blog:1"},
-                "Networks" => [%{"Target" => "acme-net-id"}, %{"Target" => "ingress-id"}]
-              }
-            }
-          },
-          tasks: [SwarmDouble.task("t1", "running", "running", "2026-12-17T20:00:00Z")],
-          networks: %{Homelab.Infrastructure.internal_network() => "ingress-id"}
-        )
+      dep = routed(ctx, status: :running, external_id: "svc1")
+      swarm = swarm()
 
       sync!()
       :ok = Reconciler.sync_now(10_000)
 
-      # Both passes held the route up, and neither changed the service.
-      assert_received {:published, "svc1"}
-      assert_received {:published, "svc1"}
-      refute_received {:unpublished, "svc1"}
+      # Neither pass took the service off the ingress network or added it again.
+      assert Repo.reload!(dep).status == :running
       assert SwarmDouble.posted(swarm) == []
+    end
+
+    # Granting its route again is a service update, which replaces the task that came up.
+    test "is not reported up again by the reconciler once it was reported down", ctx do
+      Application.put_env(:homelab, :reconciler, stable_ms: 0)
+      dep = routed(ctx, status: :failed, external_id: "svc1")
+      swarm()
+
+      sync!()
+
+      assert Repo.reload!(dep).status == :failed
     end
   end
 
   describe "a deployment a release holds" do
-    setup do
-      test_pid = self()
-
-      Homelab.Mocks.Orchestrator
-      |> stub(:list_services, fn -> {:ok, []} end)
-      |> stub(:publish, fn id, _network ->
-        send(test_pid, {:published, id})
-        :ok
-      end)
-      |> stub(:unpublish, fn id, _network ->
-        send(test_pid, {:unpublished, id})
-        :ok
-      end)
-
-      :ok
-    end
-
     # Mid-deploy on Swarm: the update stopped the old task, the listener marked the row
     # stopped, and the release still holds it.
     test "is left to the release by the ingress invariant", ctx do
       dep = routed(ctx, status: :stopped, external_id: "svc1")
       {:ok, release} = Releases.plan_release(dep, [%{type: :app_container}])
       {:ok, _} = Releases.acquire_lease(release, "release-owner", 120)
+      swarm = swarm()
 
       sync!()
 
-      refute_received {:unpublished, "svc1"}
-      refute_received {:published, "svc1"}
+      assert SwarmDouble.posted(swarm) == []
     end
 
     test "is cut again once no release holds it", ctx do
       routed(ctx, status: :stopped, external_id: "svc1")
+      swarm = swarm()
 
       sync!()
 
-      assert_received {:unpublished, "svc1"}
+      assert [posted | _] = SwarmDouble.posted(swarm)
+      assert networks(posted) == [%{"Target" => "acme-net-id"}]
     end
   end
 end

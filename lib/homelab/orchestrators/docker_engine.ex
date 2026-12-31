@@ -18,6 +18,7 @@ defmodule Homelab.Orchestrators.DockerEngine do
   alias Homelab.Docker.LogConfig
   alias Homelab.Docker.LogStream
   alias Homelab.Docker.Network
+  alias Homelab.Deployments.Access
   alias Homelab.Deployments.GpuSpec
   alias Homelab.Deployments.ImageOrigin
 
@@ -36,6 +37,8 @@ defmodule Homelab.Orchestrators.DockerEngine do
 
   # `GwPriority` landed in Engine 28.0. Older daemons drop the field without erroring.
   @gw_priority_min_api {1, 48}
+
+  @on_failure %{"Name" => "on-failure", "MaximumRetryCount" => 3}
 
   @impl true
   # Pull FIRST, then ensure the network immediately before create. The image pull
@@ -89,7 +92,8 @@ defmodule Homelab.Orchestrators.DockerEngine do
     ContainerReplace.replace(
       spec.service_name,
       fn -> create_named(spec.service_name, body) end,
-      &attach_then_start(&1, spec)
+      &attach_then_start(&1, spec),
+      restarts_allowed: Map.get(spec, :restarts_allowed)
     )
   end
 
@@ -239,7 +243,10 @@ defmodule Homelab.Orchestrators.DockerEngine do
   defp deploy_beside_set_aside(spec, body) do
     with {:ok, new_id} <- create_in_free_name(spec, body) do
       with {:ok, _} <- attach_then_start(new_id, spec),
-           :ok <- ContainerReplace.await_proven(new_id) do
+           :ok <-
+             ContainerReplace.await_proven(new_id,
+               restarts_allowed: Map.get(spec, :restarts_allowed)
+             ) do
         {:ok, new_id}
       else
         {:error, reason} -> ContainerReplace.remove_unproven_new(new_id, reason)
@@ -715,9 +722,39 @@ defmodule Homelab.Orchestrators.DockerEngine do
   # `MaximumRetryCount` is only meaningful for `on-failure`; the daemon rejects it as
   # invalid alongside any other policy rather than ignoring it.
   defp build_restart_policy(spec) do
-    case Map.get(spec, :restart_policy) || "on-failure" do
-      "on-failure" -> %{"Name" => "on-failure", "MaximumRetryCount" => 3}
+    case Map.get(spec, :restart_policy) || Access.default_restart_policy() do
+      "on-failure" -> @on_failure
       name -> %{"Name" => name}
+    end
+  end
+
+  @doc """
+  Gives a running container the default restart policy, live, when it has `on-failure` with
+  three attempts, the default up to HIAB 0.1.0-rc.7. A container with any other policy is
+  left as it is.
+
+  So is one that is not running. The daemon starts an exited `unless-stopped` container
+  when it starts itself, which would run a job that had finished again and again. A stopped
+  app gets the default when it is started, because a Start creates its container.
+  """
+  @spec apply_default_restart_policy(String.t()) :: :ok | {:error, term()}
+  def apply_default_restart_policy(id) do
+    case Client.get("/containers/#{id}/json") do
+      {:ok,
+       %{
+         "State" => %{"Status" => "running"},
+         "HostConfig" => %{"RestartPolicy" => @on_failure}
+       }} ->
+        ContainerReplace.put_restart_policy(id, %{"Name" => Access.default_restart_policy()})
+
+      {:ok, %{"HostConfig" => %{"RestartPolicy" => %{}}}} ->
+        :ok
+
+      {:ok, other} ->
+        {:error, {:unexpected_inspect_body, other}}
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
@@ -1187,9 +1224,22 @@ defmodule Homelab.Orchestrators.DockerEngine do
       health: parse_health_string(container["Status"]),
       replicas: if(container["State"] == "running", do: 1, else: 0),
       image: container["Image"] || "",
-      labels: labels
+      labels: labels,
+      networks: Map.keys(get_in(container, ["NetworkSettings", "Networks"]) || %{}),
+      exit_code: parse_exit_code(container["Status"])
     }
   end
+
+  # `/containers/json` has the exit code only in the Status string: "Restarting (3) 5
+  # seconds ago", "Exited (0) 2 hours ago".
+  defp parse_exit_code(status) when is_binary(status) do
+    case Regex.run(~r/^(?:Restarting|Exited) \((\d+)\)/, status) do
+      [_match, code] -> String.to_integer(code)
+      nil -> nil
+    end
+  end
+
+  defp parse_exit_code(_status), do: nil
 
   defp parse_inspect_status(container) do
     config = container["Config"] || %{}
@@ -1207,16 +1257,20 @@ defmodule Homelab.Orchestrators.DockerEngine do
          image: config["Image"] || "",
          labels: config["Labels"] || %{},
          started_at: started_at,
-         # The daemon sets a new `StartedAt` on every start and counts each restart by
-         # the restart policy in `RestartCount`.
-         runs:
-           if(state["Running"] == true,
-             do: [{state["StartedAt"], container["RestartCount"]}],
-             else: []
-           )
+         restarts: container["RestartCount"] || 0,
+         # The daemon reports 0 while a run is going.
+         exit_code: if(started_at == nil, do: state["ExitCode"]),
+         runs: runs(state, container["RestartCount"])
        }}
     end
   end
+
+  # The daemon sets a new `StartedAt` on every start and counts each restart by the restart
+  # policy in `RestartCount`.
+  defp runs(%{"Running" => true, "StartedAt" => started_at}, restarts),
+    do: [{started_at, restarts}]
+
+  defp runs(_state, _restarts), do: []
 
   # When the current run started. None for a container that is not running, nor for one
   # the daemon is restarting, which it reports as running.
@@ -1236,7 +1290,7 @@ defmodule Homelab.Orchestrators.DockerEngine do
   defp map_container_state("exited"), do: :stopped
   defp map_container_state("dead"), do: :failed
   defp map_container_state("created"), do: :pending
-  defp map_container_state("restarting"), do: :pending
+  defp map_container_state("restarting"), do: :restarting
   defp map_container_state(_), do: :stopped
 
   defp map_inspect_state(%{"Running" => true}), do: :running

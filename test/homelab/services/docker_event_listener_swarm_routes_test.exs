@@ -94,7 +94,7 @@ defmodule Homelab.Services.DockerEventListenerSwarmRoutesTest do
     refute_received {:published, _}
   end
 
-  test "an Engine container's stop still cuts its route", %{listener: pid} do
+  test "an Engine container's stop leaves the route alone too", %{listener: pid} do
     d =
       insert(:deployment,
         status: :running,
@@ -111,7 +111,7 @@ defmodule Homelab.Services.DockerEventListenerSwarmRoutesTest do
     ])
 
     assert status(d.id) == :stopped
-    assert_received {:unpublished, "c-1"}
+    refute_received {:unpublished, _}
   end
 
   # An event from one of the service's task containers, labelled as the daemon labels it.

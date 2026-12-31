@@ -17,14 +17,11 @@ defmodule Homelab.Orchestrators.DockerSwarmDaemonTest do
   @moduletag :integration
   @moduletag timeout: 180_000
 
-  import Mox
   import Homelab.Factory
 
   alias Homelab.Docker.Client
   alias Homelab.Orchestrators.DockerSwarm
   alias Homelab.Services.Reconciler
-
-  setup :set_mox_global
 
   setup do
     # The reconciler and the `on_exit` cleanups run in processes of their own.
@@ -291,10 +288,9 @@ defmodule Homelab.Orchestrators.DockerSwarmDaemonTest do
     ingress_id = attachable_network!(ingress)
     id = deploy_running!(spec(name, %{routing_networks: [ingress]}))
 
-    Homelab.Mocks.Orchestrator
-    |> stub(:list_services, &DockerSwarm.list_services/0)
-    |> stub(:publish, &DockerSwarm.publish/2)
-    |> stub(:unpublish, &DockerSwarm.unpublish/2)
+    # The reconciler treats a route on Swarm differently from one on Docker Engine, and
+    # tells them apart by the configured driver.
+    Homelab.StackDaemon.put_env(:orchestrator, DockerSwarm)
 
     # Running long enough to count as stable, so the pass holds the route up whatever
     # health Swarm reports.

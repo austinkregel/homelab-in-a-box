@@ -41,6 +41,20 @@ defmodule Homelab.Deployments.ReleaseSteps.VerifyIntegrityTest do
     assert {:error, {:integrity_failed, _id, :not_ready}} = VerifyIntegrity.run(nil, ctx)
   end
 
+  # Docker reports a container as running even while it waits to start it again, so one that
+  # crashes at every start is running at both looks.
+  test "fails when the container was restarted during the stability window", %{ctx: ctx} do
+    counter = :counters.new(1, [])
+
+    stub(Homelab.Mocks.Orchestrator, :get_service, fn _id ->
+      :counters.add(counter, 1, 1)
+      n = :counters.get(counter, 1)
+      {:ok, %{state: :running, health: :none, runs: [{"2026-12-18T12:00:0#{n}Z", n}]}}
+    end)
+
+    assert {:error, {:integrity_failed, _id, :unstable}} = VerifyIntegrity.run(nil, ctx)
+  end
+
   test "fails when the container dies during the stability window", %{ctx: ctx} do
     # First readiness check passes; after the stability sleep, it's gone.
     counter = :counters.new(1, [])

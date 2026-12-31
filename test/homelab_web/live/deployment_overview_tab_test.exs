@@ -368,7 +368,7 @@ defmodule HomelabWeb.DeploymentOverviewTabTest do
       assert has_element?(view, "#overview-image", "lscr.io/linuxserver/plex:1.42.2")
       refute has_element?(view, "#overview-image .hl-tag", "Pinned")
       assert has_element?(view, "#overview-state .hl-ink-success", "Running")
-      assert has_element?(view, "#overview-restart-policy", "on-failure")
+      assert has_element?(view, "#overview-restart-policy", "unless-stopped")
       assert has_element?(view, "#overview-memory-limit", "256.0 MB")
       assert has_element?(view, "#overview-container-id", "container_overview")
 

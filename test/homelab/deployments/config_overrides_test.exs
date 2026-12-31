@@ -84,16 +84,33 @@ defmodule Homelab.Deployments.ConfigOverridesTest do
   end
 
   describe "restart policy" do
-    test "defaults to what both drivers used to hardcode" do
-      assert Access.effective_restart_policy(deployment()) == "on-failure"
+    test "defaults to one that brings an app back after the daemon restarts" do
+      assert Access.effective_restart_policy(deployment()) == "unless-stopped"
       assert {:ok, spec} = SpecBuilder.build(deployment())
-      assert spec.restart_policy == "on-failure"
+      assert spec.restart_policy == "unless-stopped"
     end
 
     test "an override reaches the spec" do
-      d = deployment(%{restart_policy_override: "always"})
-      assert {:ok, spec} = SpecBuilder.build(d)
-      assert spec.restart_policy == "always"
+      for policy <- ~w(no on-failure always) do
+        assert {:ok, spec} = SpecBuilder.build(deployment(%{restart_policy_override: policy}))
+        assert spec.restart_policy == policy
+      end
+    end
+
+    test "a deploy gives up on a crashing app after three restarts, unless its policy was chosen" do
+      assert {:ok, %{restarts_allowed: 3}} = SpecBuilder.build(deployment())
+
+      assert {:ok, %{restarts_allowed: nil}} =
+               SpecBuilder.build(deployment(%{restart_policy_override: "always"}))
+    end
+
+    test "choosing the default stores no override, and any other policy is stored" do
+      assert Access.restart_policy_override("unless-stopped") == nil
+      assert Access.restart_policy_override("") == nil
+      assert Access.restart_policy_override(nil) == nil
+
+      for policy <- ~w(no on-failure always),
+          do: assert(Access.restart_policy_override(policy) == policy)
     end
 
     test "only Docker's vocabulary is accepted" do

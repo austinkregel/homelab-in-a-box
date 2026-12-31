@@ -68,7 +68,24 @@ Each app has tabs for its settings, traffic, logs, environment, volumes, backups
 
 ![The overview of an app called Navidrome](images/app-overview.png)
 
-HIAB compares every app with its container every 20 seconds, and corrects its status. An app has a public route only while it is running.
+HIAB compares every app with its container every 20 seconds, and corrects its status. An app that is stopped, or whose healthcheck fails, cannot be reached at its address until it is up again.
+
+An app without a healthcheck can be reached as soon as its container starts, so a visitor may get an error from it for a moment. With a healthcheck, Traefik waits until it passes.
+
+### When an app stops by itself
+
+The **restart policy**, in the **Settings** tab under **Runtime**, says when Docker starts the container again:
+
+| | After a crash | When it finishes without an error | When Docker or the host restarts |
+|---|---|---|---|
+| **Unless stopped** (default) | Yes | Yes | Yes, unless it was stopped before |
+| **Always** | Yes | Yes | Yes |
+| **On failure** | Up to 3 times | No | Not if it stopped without an error, as many databases and web servers do |
+| **Never** | No | No | No |
+
+- An app you stop in HIAB stays stopped with every policy.
+- An app that keeps crashing is shown as failed, with its exit code, while Docker keeps trying with growing pauses. It is running again once it has stayed up.
+- Choose **Never** or **On failure** for an app that is meant to finish.
 
 ### Environment
 

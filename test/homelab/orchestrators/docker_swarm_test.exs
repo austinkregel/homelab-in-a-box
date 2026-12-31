@@ -539,8 +539,14 @@ defmodule Homelab.Orchestrators.DockerSwarmTest do
       assert image == spec.image
     end
 
-    test "a spec with no policy keeps the historical on-failure/3" do
-      assert %{"Condition" => "on-failure", "MaxAttempts" => 3} = restart_policy_for(build_spec())
+    test "a spec with no policy is restarted without an attempt cap" do
+      assert %{"Condition" => "any"} = policy = restart_policy_for(build_spec())
+      refute Map.has_key?(policy, "MaxAttempts")
+    end
+
+    test "on-failure carries its attempt cap" do
+      assert %{"Condition" => "on-failure", "MaxAttempts" => 3} =
+               restart_policy_for(policy_spec("on-failure"))
     end
 
     test "always and unless-stopped both become Swarm's `any`" do

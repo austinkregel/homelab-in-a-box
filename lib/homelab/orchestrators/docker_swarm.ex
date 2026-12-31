@@ -9,6 +9,7 @@ defmodule Homelab.Orchestrators.DockerSwarm do
 
   @behaviour Homelab.Behaviours.Orchestrator
 
+  alias Homelab.Deployments.Access
   alias Homelab.Deployments.ImageOrigin
   alias Homelab.Docker.Client
   alias Homelab.Docker.Image
@@ -630,8 +631,10 @@ defmodule Homelab.Orchestrators.DockerSwarm do
   # manager already honours without a restart condition to say so.
   #
   # `MaxAttempts` is only meaningful for `on-failure`; unbounded is the point of `any`.
+  # A restart of the daemon counts as an attempt: Swarm finds the task's container gone and
+  # starts another, so an `on-failure` service stays down after the fourth.
   defp build_restart_policy(spec) do
-    case Map.get(spec, :restart_policy) || "on-failure" do
+    case Map.get(spec, :restart_policy) || Access.default_restart_policy() do
       "on-failure" ->
         %{"Condition" => "on-failure", "MaxAttempts" => 3, "Delay" => 5_000_000_000}
 

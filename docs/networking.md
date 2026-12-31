@@ -38,6 +38,8 @@ An app behind the proxy can still publish other ports on the host. A git server 
 
 An app can also have extra routes: another path to a second port, or a second hostname.
 
+If you change an app to **SSO** or **LAN only** and that deployment fails, the old container keeps running without the check. HIAB takes it off Traefik within 20 seconds, and it has no route until a deployment succeeds.
+
 ## Domains and DNS
 
 **Domains** has three tabs: zones, domains and records.

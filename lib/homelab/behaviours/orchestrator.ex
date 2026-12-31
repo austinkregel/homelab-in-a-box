@@ -41,6 +41,10 @@ defmodule Homelab.Behaviours.Orchestrator do
           # the deploy creates its new container on the free name and leaves the
           # previous one for the caller to remove or reinstate.
           optional(:previous_set_aside) => boolean(),
+          # How many times Docker Engine may start the new container again before a replace
+          # gives up on it (`Access.restarts_allowed/1`). Docker Swarm's updater decides
+          # that by itself.
+          optional(:restarts_allowed) => pos_integer() | nil,
           # The id `pull/1` returned when this deploy's release pulled `:image`. Docker
           # Engine deploys that image without pulling again, and fails the deploy if
           # `:image` names a different image by then. Docker Swarm runs the service on
@@ -51,7 +55,10 @@ defmodule Homelab.Behaviours.Orchestrator do
   @type service_status :: %{
           :id => service_id(),
           :name => String.t(),
-          :state => :running | :stopped | :failed | :pending,
+          # `:restarting`: it exited, and Docker Engine is waiting to start it again.
+          # `list_services/0` reports it; `get_service/1` reports such a container as
+          # `:running` with no `:started_at`, as the daemon does.
+          :state => :running | :stopped | :failed | :pending | :restarting,
           :replicas => non_neg_integer(),
           :image => String.t(),
           :labels => map(),
@@ -62,7 +69,15 @@ defmodule Homelab.Behaviours.Orchestrator do
           # One term per run going now (a container's start, a Swarm task), the same term
           # for as long as that run lasts and never again for another: a restart ends a
           # run and begins a new one.
-          optional(:runs) => [term()]
+          optional(:runs) => [term()],
+          # Docker Engine, from `list_services/0`: the names of the networks the container is
+          # attached to, or will be once it is started.
+          optional(:networks) => [String.t()],
+          # Docker Engine: what a container that is not running exited with.
+          optional(:exit_code) => non_neg_integer() | nil,
+          # Docker Engine, from `get_service/1`: how often the restart policy has started
+          # the container again since someone last started it.
+          optional(:restarts) => non_neg_integer()
         }
 
   @callback driver_id() :: String.t()
@@ -95,8 +110,7 @@ defmodule Homelab.Behaviours.Orchestrator do
 
   @doc """
   Grants external reachability by attaching the WORKLOAD to the shared ingress
-  network — the one Traefik resolves backends on. Called only after the deployment
-  is verified ready. Idempotent.
+  network — the one Traefik resolves backends on. Idempotent.
 
   These two used to take a NETWORK name, and were handed `homelab_<tenant>_<app>_net`
   — a per-deployment network nothing is ever attached to (`SpecBuilder`'s moduledoc

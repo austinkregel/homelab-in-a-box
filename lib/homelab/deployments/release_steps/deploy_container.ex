@@ -194,10 +194,9 @@ defmodule Homelab.Deployments.ReleaseSteps.DeployContainer do
   # A failed replace stops the previous container and starts it again before the deploy
   # returns: DockerEngine restarts the container, Docker Swarm rolls the service back to
   # its previous spec. The stop reaches the Docker event listener, which marks the row
-  # stopped or failed, and nothing else moves it back: the listener's `start` only moves
-  # a `:pending` row, and the reconciler promotes only `:pending` and `:deploying` rows
-  # to `:running`. Without this the previous version would be running while its row said
-  # otherwise, and the ingress invariant, which follows the row, would keep its route cut.
+  # stopped or failed, and the listener's `start` only moves a `:pending` row. On Docker
+  # Engine the reconciler moves it back once the container has been up for a while; on
+  # Docker Swarm nothing else does, and the ingress invariant would keep its route cut.
   #
   # Only once the orchestrator reports the previous container running. One it could not
   # bring back keeps whatever the listener wrote, which is then true.

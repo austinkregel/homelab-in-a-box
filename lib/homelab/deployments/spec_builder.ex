@@ -83,6 +83,7 @@ defmodule Homelab.Deployments.SpecBuilder do
           labels: map(),
           replicas: pos_integer(),
           restart_policy: String.t(),
+          restarts_allowed: pos_integer() | nil,
           memory_limit: pos_integer(),
           cpu_limit: pos_integer(),
           tenant_id: String.t(),
@@ -231,9 +232,8 @@ defmodule Homelab.Deployments.SpecBuilder do
         sysctls: Access.effective_sysctls(deployment),
         labels: Map.merge(base_labels, routing_labels),
         replicas: Access.effective_replicas(deployment),
-        # How the container behaves when it exits. Both drivers hardcoded on-failure/3
-        # before this could be chosen; that is still what nil resolves to.
         restart_policy: Access.effective_restart_policy(deployment),
+        restarts_allowed: Access.restarts_allowed(deployment),
         memory_limit: memory_limit_bytes(Access.effective_resource_limits(deployment)),
         cpu_limit: cpu_limit_nanocpus(Access.effective_resource_limits(deployment)),
         # Vendor INTENT, not an API payload: Engine passes the device directly, Swarm
@@ -1373,6 +1373,30 @@ defmodule Homelab.Deployments.SpecBuilder do
   defp exposure_middleware_definitions(_router, "service"), do: %{}
 
   defp exposure_middleware_definitions(_router, _public), do: %{}
+
+  @doc """
+  Whether a container whose labels are `labels` is guarded the way the deployment's access
+  mode says: it carries the forward-auth middleware for `:sso_protected`, the IP allowlist
+  for `:private`. The other modes need no guard.
+
+  A container keeps the labels it was created with. When the access mode was changed and
+  the deploy that was to apply it failed, the previous container runs on with the guard of
+  the previous mode, or none.
+  """
+  @spec guarded_as_set?(Deployment.t(), map()) :: boolean()
+  def guarded_as_set?(%Deployment{} = deployment, labels) do
+    case Access.effective_exposure(deployment) do
+      :sso_protected -> defines_middleware?(labels, ".forwardauth.address")
+      :private -> defines_middleware?(labels, ".ipallowlist.sourcerange")
+      _unguarded -> true
+    end
+  end
+
+  defp defines_middleware?(labels, option) do
+    Enum.any?(labels, fn {key, _value} ->
+      String.starts_with?(key, "traefik.http.middlewares.") and String.ends_with?(key, option)
+    end)
+  end
 
   @doc """
   Which protocol Traefik speaks to this deployment's containers: `"http"` or `"https"`.
