@@ -392,6 +392,27 @@ defmodule Homelab.Backups.Failure do
     }
   end
 
+  defp classify({:manifest_damaged, field}) do
+    %{
+      summary: "The file that says how to open the archive is damaged (#{field}).",
+      fix: storage_fix()
+    }
+  end
+
+  defp classify({:manifest_newer, _version}) do
+    %{
+      summary: "A newer HIAB than this one made the archive.",
+      fix: "Use the release of HIAB that made it, or a newer one."
+    }
+  end
+
+  defp classify({:manifest_unreadable, message}) do
+    %{
+      summary: "The file that says how to open the archive could not be read.",
+      fix: first_line(message)
+    }
+  end
+
   defp classify({:destination_unreadable, _reason}) do
     %{
       summary: "The backups at that destination could not be listed.",

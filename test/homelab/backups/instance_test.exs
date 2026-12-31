@@ -346,11 +346,15 @@ defmodule Homelab.Backups.InstanceTest do
   describe "a manifest at the destination that cannot be read" do
     test "is named, and hides none of the others", %{config: config, backup_root: root} do
       %{archive_key: key} = run!()
-      frames = Path.join([root, "_homelab", "20200101T000000Z-1.manifest", "frames"])
-      File.mkdir_p!(frames)
-      File.write!(Path.join(frames, "00000000"), "not json")
+      damaged = "_homelab/20200101T000000Z-1"
 
-      assert {:ok, [%{"key" => ^key}, {:unreadable, "_homelab/20200101T000000Z-1.manifest", _}]} =
+      for {name, bytes} <- [{damaged, "an archive"}, {damaged <> ".manifest", "not json"}] do
+        frames = Path.join([root, name, "frames"])
+        File.mkdir_p!(frames)
+        File.write!(Path.join(frames, "00000000"), bytes)
+      end
+
+      assert {:ok, [%{"key" => ^key}, {:unreadable, ^damaged, {:manifest_damaged, _}}]} =
                Instance.stored(LocalDisk, config)
     end
   end

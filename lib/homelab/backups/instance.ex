@@ -8,9 +8,8 @@ defmodule Homelab.Backups.Instance do
 
   A run dumps the database with HIAB up (`Homelab.Backups.Instance.PostgresTools`), and
   writes it to the destination the operator chose as one encrypted archive
-  (`Homelab.Backups.Archive`, `Homelab.Backups.Instance.Bundle`) under the bundle key.
-  An app's manifest is only in the database. Here the database is what is lost, so the
-  manifest is also stored beside the archive.
+  (`Homelab.Backups.Archive`, `Homelab.Backups.Instance.Bundle`) under the bundle key, with
+  its manifest beside it (`Homelab.Backups.StoredManifest`).
 
   Not in it:
 
@@ -31,6 +30,7 @@ defmodule Homelab.Backups.Instance do
   alias Homelab.Backups.Instance.{Backup, Bundle, Database, PostgresTools, Schedule}
   alias Homelab.Backups.Keys
   alias Homelab.Backups.Retention
+  alias Homelab.Backups.StoredManifest
   alias Homelab.Backups.TargetConfig
   alias Homelab.Backups.Unfinished
   alias Homelab.Docker.HelperContainer
@@ -39,7 +39,6 @@ defmodule Homelab.Backups.Instance do
 
   # Archives are named `<service>/<timestamp>`, and no service's name starts with `_`.
   @prefix "_homelab/"
-  @manifest ".manifest"
 
   # The dump is small, so its frames are: a run then holds about 25 MB beside whatever an
   # app's backup holds. S3 takes no part smaller than 5 MiB but the last.
@@ -52,43 +51,24 @@ defmodule Homelab.Backups.Instance do
   @doc "Whether the object `key` at a destination is part of a backup of HIAB itself."
   def object?(key), do: String.starts_with?(key, @prefix)
 
-  @doc "The archives among `objects` at a destination that have their manifest beside them."
-  def archives(objects) do
-    keys = MapSet.new(objects, & &1.key)
-    Enum.filter(objects, &MapSet.member?(keys, manifest_key(&1.key)))
-  end
-
-  defp manifest?(key), do: String.ends_with?(key, @manifest)
-
   @doc """
   The backups at a destination, newest first: each one's manifest, or
-  `{:unreadable, key, reason}` for a manifest that cannot be read. An archive without its
-  manifest cannot be opened, so it is not one of them.
+  `{:unreadable, key, reason}` for an archive whose manifest cannot be read. An archive
+  without a manifest is a run that has not ended, so it is not one of them.
   """
   @spec stored(module(), map()) ::
           {:ok, [map() | {:unreadable, String.t(), term()}]} | {:error, term()}
   def stored(target, config) do
     with {:ok, objects} <- target.list(config, @prefix) do
       {:ok,
-       objects
-       |> Enum.map(& &1.key)
-       |> Enum.filter(&manifest?/1)
-       |> Enum.sort(:desc)
-       |> Enum.map(&read_manifest(target, config, &1))}
+       for %{key: key, manifest?: true} <-
+             objects |> StoredManifest.archives() |> Enum.sort_by(& &1.key, :desc) do
+         case StoredManifest.read(target, config, key) do
+           {:ok, manifest} -> manifest
+           {:error, reason} -> {:unreadable, key, reason}
+         end
+       end}
     end
-  end
-
-  defp read_manifest(target, config, key) do
-    with {:ok, chunks} <- target.read_stream(config, key, frame_size: @frame_size),
-         {:ok, %{"key" => _, "wrapped_data_key" => _} = manifest} <-
-           chunks |> Enum.to_list() |> IO.iodata_to_binary() |> Jason.decode() do
-      manifest
-    else
-      {:ok, _other} -> {:unreadable, key, :not_a_manifest}
-      {:error, reason} -> {:unreadable, key, reason}
-    end
-  rescue
-    error -> {:unreadable, key, Exception.message(error)}
   end
 
   # -- the schedule --
@@ -403,51 +383,27 @@ defmodule Homelab.Backups.Instance do
     ]
 
     # The manifest is what makes it a backup, so it is written last and removed first.
-    :ok = Unfinished.note(backup, target, config, [manifest_key(key), key])
+    :ok = Unfinished.note(backup, target, config, [StoredManifest.key(key), key])
 
-    with {:ok, manifest} <- Archive.create(source, target, config, key, options) do
-      manifest =
-        manifest
-        |> Map.new(fn {name, value} -> {to_string(name), value} end)
-        |> Map.merge(Map.take(about, ["created_at", "hiab_version"]))
-
-      store_manifest(target, config, key, manifest)
+    with {:ok, archive} <- Archive.create(source, target, config, key, options),
+         manifest = StoredManifest.new(archive, Map.take(about, ["created_at", "hiab_version"])),
+         :ok <- StoredManifest.write(target, config, manifest) do
+      {:ok, manifest}
     end
   end
 
   defp about(server) do
-    %{
-      "created_at" => DateTime.to_iso8601(now()),
-      "hiab_version" => to_string(Application.spec(:homelab, :vsn)),
+    Map.merge(StoredManifest.about(now()), %{
       "migrations" => Database.migrations(),
       "postgres_major" => server.major,
       "timescaledb" => server.timescaledb
-    }
+    })
   end
 
   @doc "The key that opens the passwords in HIAB's database."
   @spec secret_key_base() :: String.t()
   def secret_key_base,
     do: Application.fetch_env!(:homelab, HomelabWeb.Endpoint)[:secret_key_base]
-
-  defp store_manifest(target, config, key, manifest) do
-    case target.open(config, manifest_key(key), read_at_once: true) do
-      {:ok, handle} ->
-        with {:ok, handle} <- target.write(handle, Jason.encode!(manifest)),
-             {:ok, _stored} <- target.close(handle) do
-          {:ok, manifest}
-        else
-          {:error, reason} ->
-            target.abort(handle)
-            {:error, {:target_write_failed, reason}}
-        end
-
-      {:error, reason} ->
-        {:error, {:target_unavailable, reason}}
-    end
-  end
-
-  defp manifest_key(key), do: key <> @manifest
 
   defp complete(backup, manifest, where) do
     finish(
@@ -608,8 +564,8 @@ defmodule Homelab.Backups.Instance do
     Enum.map(surplus, &delete/1)
   end
 
-  defp delete(%Backup{archive_key: key} = backup) do
-    case Retention.delete_archive(backup, [manifest_key(key)]) do
+  defp delete(%Backup{} = backup) do
+    case Retention.delete_archive(backup) do
       :ok ->
         Repo.delete!(backup)
         :ok = announce_change()

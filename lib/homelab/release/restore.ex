@@ -10,7 +10,7 @@ defmodule Homelab.Release.Restore do
   has changed anything. docs/operations.md has the whole recovery.
   """
 
-  alias Homelab.Backups.{Failure, Instance, Keys, TargetConfig}
+  alias Homelab.Backups.{Failure, Instance, Keys, StoredManifest, TargetConfig}
   alias Homelab.Backups.Instance.{Interrupted, Restore}
   alias Homelab.Bootstrap
   alias HomelabWeb.DeploymentLive.Components
@@ -147,7 +147,7 @@ defmodule Homelab.Release.Restore do
     {unreadable, readable} = Enum.split_with(backups, &match?({:unreadable, _, _}, &1))
 
     for {:unreadable, key, reason} <- unreadable,
-        do: say("#{key} cannot be read, so its backup is not listed: #{inspect(reason)}")
+        do: say("\nNot listed: #{key}. #{Failure.describe(reason).summary}")
 
     if readable == [],
       do: {:error, {:no_readable_instance_backups, length(unreadable)}},
@@ -160,7 +160,7 @@ defmodule Homelab.Release.Restore do
 
     for {backup, n} <- Enum.with_index(backups, 1) do
       size = Components.format_bytes(backup["plaintext_bytes"])
-      say("  #{n}  #{time(backup["created_at"])}  #{size}  HIAB #{backup["hiab_version"]}")
+      say("  #{n}  #{time(backup)}  #{size}  HIAB #{backup["hiab_version"]}")
     end
 
     numbered
@@ -192,7 +192,7 @@ defmodule Homelab.Release.Restore do
   defp say_done(summary, config) do
     say("""
 
-    Restored: HIAB as it was on #{time(summary.created_at)}.
+    Restored: HIAB as it was on #{time(%{"created_at" => summary.created_at})}.
     Spaces: #{summary.spaces}. Apps: #{summary.apps}. The charts start empty.
     """)
 
@@ -267,10 +267,8 @@ defmodule Homelab.Release.Restore do
     :error
   end
 
-  defp time(iso8601) do
-    {:ok, at, 0} = DateTime.from_iso8601(iso8601)
-    Calendar.strftime(at, "%Y-%m-%d %H:%M UTC")
-  end
+  defp time(manifest),
+    do: manifest |> StoredManifest.made_at() |> Calendar.strftime("%Y-%m-%d %H:%M UTC")
 
   defp say(text), do: IO.puts(text)
 end

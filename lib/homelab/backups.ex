@@ -18,6 +18,7 @@ defmodule Homelab.Backups do
   alias Homelab.Backups.Restore
   alias Homelab.Backups.RestoreRun
   alias Homelab.Backups.Retention
+  alias Homelab.Backups.StoredManifest
   alias Homelab.Backups.TargetConfig
   alias Homelab.Backups.Unfinished
   alias Homelab.Deployments.Deployment
@@ -214,10 +215,10 @@ defmodule Homelab.Backups do
         {instance, others} = Enum.split_with(objects, &Instance.object?(&1.key))
 
         archives =
-          for object <- Instance.archives(instance),
+          for %{manifest?: true} = object <- StoredManifest.archives(instance),
               do: Map.merge(object, %{id: object.key, state: :instance})
 
-        {:ok, archives ++ mark_orphans(others)}
+        {:ok, archives ++ mark_orphans(StoredManifest.archives(others))}
       end
     rescue
       error -> {:error, Exception.message(error)}
@@ -739,7 +740,8 @@ defmodule Homelab.Backups do
   (`Homelab.Backups.Archive`), written to whichever destination the operator chose
   (`Homelab.Backups.TargetConfig`). The archive's manifest is stored on the row, because a
   restore needs the plaintext digest, the wrapped data key, the frame layout and the list
-  of mounts — none of which a snapshot id carries.
+  of mounts — none of which a snapshot id carries. It is also stored beside the archive
+  (`Homelab.Backups.StoredManifest`), for when the row is lost.
 
   `size_bytes` is the real size of what was read, so the Size column distinguishes a
   small backup from an empty one.
@@ -883,7 +885,9 @@ defmodule Homelab.Backups do
     with {:ok, target, config} <- TargetConfig.resolve_for_writing(),
          {:ok, recovery_key} <- Keys.for_backup(),
          store = &store(&1, job, deployment, target, config, recovery_key),
-         {:ok, manifest} <- held(deployment, :backup, &archive(&1, deployment, store)) do
+         {:ok, manifest} <- held(deployment, :backup, &archive(&1, deployment, store)),
+         manifest = Map.merge(manifest, about(job, deployment, DateTime.utc_now())),
+         :ok <- StoredManifest.write(target, config, manifest) do
       {:ok, manifest, target.kind()}
     end
   rescue
@@ -895,12 +899,30 @@ defmodule Homelab.Backups do
   # One archive per run, under the service it belongs to.
   defp store(source, job, deployment, target, config, recovery_key) do
     key = Archive.new_key(deployment.app_template.slug, job.id)
-    :ok = Unfinished.note(job, target, config, [key])
+    :ok = Unfinished.note(job, target, config, [StoredManifest.key(key), key])
 
     Archive.create(source, target, config, key,
       master_key: Keys.backup_master_key(recovery_key),
       compression: TargetConfig.compression()
     )
+  end
+
+  # Which app a backup is of, for a HIAB whose database says nothing about it. The names
+  # are for a person. A number is given out again by a database that was restored from an
+  # older backup, and the time the app was made is not, so the two together are the app.
+  defp about(job, %Deployment{tenant: space, app_template: template} = deployment, made_at) do
+    made_at
+    |> StoredManifest.about()
+    |> Map.merge(%{
+      "trigger" => to_string(job.trigger),
+      "app" => %{
+        "name" => template.name,
+        "slug" => template.slug,
+        "space" => space.name,
+        "id" => deployment.id,
+        "created_at" => NaiveDateTime.to_iso8601(deployment.inserted_at)
+      }
+    })
   end
 
   # What can fail without the app having to be down is done before it is stopped.
@@ -911,8 +933,8 @@ defmodule Homelab.Backups do
          {:ok, plan} <- Contents.plan(deployment, track),
          {:ok, _hold} <- Hold.pause(hold),
          {:ok, %{source: source, entries: entries}} <- Contents.open(plan, track),
-         {:ok, manifest} <- store.(source) do
-      {:ok, manifest |> Map.new(&stringify/1) |> Map.merge(Contents.to_manifest(plan, entries))}
+         {:ok, archive} <- store.(source) do
+      {:ok, StoredManifest.new(archive, Contents.to_manifest(plan, entries))}
     end
   end
 
@@ -1019,8 +1041,6 @@ defmodule Homelab.Backups do
       )
     end
   end
-
-  defp stringify({key, value}), do: {to_string(key), value}
 
   defp record_archive(job, manifest, target_kind) do
     job

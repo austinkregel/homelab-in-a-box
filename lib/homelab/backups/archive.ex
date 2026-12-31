@@ -298,6 +298,39 @@ defmodule Homelab.Backups.Archive do
     }
   end
 
+  @doc """
+  Whether a manifest that was stored as JSON has all that reading its archive takes.
+  `{:manifest_damaged, field}` names what is missing or is no value of that field, and a
+  manifest of a later form than this module writes is `{:manifest_newer, version}`.
+  """
+  @spec check_manifest(map()) :: :ok | {:error, term()}
+  def check_manifest(%{"version" => version}) when is_integer(version) and version > @version,
+    do: {:error, {:manifest_newer, version}}
+
+  def check_manifest(%{} = manifest) do
+    count? = &(is_integer(&1) and &1 >= 0)
+
+    checks = [
+      {"id", &is_binary/1},
+      {"key", &is_binary/1},
+      {"version", &(&1 == @version)},
+      {"compression", &(&1 in ["gzip", "none"])},
+      {"frame_size", &(is_integer(&1) and &1 > 0)},
+      {"frames", count?},
+      {"plaintext_bytes", count?},
+      {"stored_bytes", count?},
+      {"plaintext_sha256", &is_binary/1},
+      {"archive_sha256", &is_binary/1},
+      {"wrapped_data_key", &is_binary/1},
+      {"key_fingerprint", &is_binary/1}
+    ]
+
+    case Enum.find(checks, fn {field, valid?} -> not valid?.(manifest[field]) end) do
+      nil -> :ok
+      {field, _valid?} -> {:error, {:manifest_damaged, field}}
+    end
+  end
+
   defp finish_hash(state), do: state |> :crypto.hash_final() |> Base.encode16(case: :lower)
 
   # The data key is wrapped under the master key with the archive id as additional

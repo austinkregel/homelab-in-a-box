@@ -68,7 +68,7 @@ defmodule Homelab.Backups.RecoveryKeyLostTest do
       assert {:failed, message} = back_up_app!(ctx.deployment)
       assert message =~ "The recovery key is not on this machine any more"
       refute Keys.provisioned?()
-      assert [_the_first] = stored(ctx.backup_root)
+      assert [_the_first, _its_manifest] = stored(ctx.backup_root)
     end
 
     test "fails on a key file that is damaged, which it leaves alone", ctx do

@@ -29,6 +29,7 @@ defmodule Homelab.Backups.Retention do
   alias Homelab.Backups.BackupJob
   alias Homelab.Backups.BackupSchedule
   alias Homelab.Backups.RestoreRun
+  alias Homelab.Backups.StoredManifest
   alias Homelab.Backups.TargetConfig
   alias Homelab.Repo
   alias Homelab.Services.ActivityLog
@@ -158,34 +159,25 @@ defmodule Homelab.Backups.Retention do
   end
 
   @doc """
-  Deletes a backup's archive from the configured destination, and before it whatever is
-  stored `beside` it, given as keys. `{:blocked, message}` when the destination does not
-  hold the archive.
+  Deletes a backup's archive from the configured destination, and its manifest there before
+  it. `{:blocked, message}` when the destination does not hold the archive.
   """
-  @spec delete_archive(%{archive_key: String.t() | nil, target_kind: String.t() | nil}, [
-          String.t()
-        ]) :: :ok | {:blocked, String.t()} | {:error, term()}
-  def delete_archive(backup, beside \\ [])
-
-  def delete_archive(%{archive_key: nil}, _beside),
+  @spec delete_archive(%{archive_key: String.t() | nil, target_kind: String.t() | nil}) ::
+          :ok | {:blocked, String.t()} | {:error, term()}
+  def delete_archive(%{archive_key: nil}),
     do: {:blocked, "This backup recorded no archive, so there is nothing to delete."}
 
-  def delete_archive(%{archive_key: key, target_kind: kind}, beside) do
+  def delete_archive(%{archive_key: key, target_kind: kind}) do
     with {:ok, target, config} <- TargetConfig.resolve(),
          :ok <- same_kind(target.kind(), kind, target),
-         :ok <- present(target, config, key) do
-      delete_objects(target, config, beside ++ [key])
+         :ok <- present(target, config, key),
+         :ok <- target.delete(config, StoredManifest.key(key)) do
+      target.delete(config, key)
     end
   rescue
     error -> {:error, error}
   catch
     :exit, reason -> {:error, {:exited, reason}}
-  end
-
-  defp delete_objects(_target, _config, []), do: :ok
-
-  defp delete_objects(target, config, [key | rest]) do
-    with :ok <- target.delete(config, key), do: delete_objects(target, config, rest)
   end
 
   defp same_kind(kind, kind, _target), do: :ok
