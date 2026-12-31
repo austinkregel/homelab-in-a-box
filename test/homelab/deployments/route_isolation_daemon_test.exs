@@ -37,6 +37,7 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
   alias Homelab.Notifications.Notification
   alias Homelab.Orchestrators.{DockerEngine, DockerSwarm}
   alias Homelab.Services.{DockerEventListener, GatewayProvisioner, Reconciler}
+  alias Homelab.{Settings, Tenants}
 
   @image "python:3-alpine"
   @port 8000
@@ -309,7 +310,7 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
     end
 
     # The name is in a file in a volume, which HIAB does not read.
-    test "goes down when HIAB cannot know, and the message says so and what moved" do
+    test "goes down when HIAB cannot know, and the message says so" do
       needed = app!("isolationa")
 
       needy =
@@ -337,11 +338,132 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
 
       for text <- [reason, body] do
         assert text =~ "is down now"
-        assert text =~ "#{needed.app_template.name} in #{needed.tenant.name}"
+        assert text =~ "if a file that HIAB does not see has such a name in it"
+        refute text =~ needed.app_template.name
         refute text =~ "runs again"
       end
 
       assert containers(needy) == []
+    end
+  end
+
+  describe "an app that answers, but not as before" do
+    @describetag daemon: :plain
+
+    # Its settings were changed and not deployed: it asks for a password now.
+    test "is put back by a move, and moved by a deploy" do
+      app = app!("isolationa")
+      old = deployed_before!(app)
+
+      {:ok, _} =
+        Deployments.update_deployment(reload(app), %{command_override: answering(401)})
+
+      assert {:cancel, {:rolled_back, reason}} =
+               ReleaseRunner.run(planned_move(app).id, owner: "t")
+
+      assert reason =~ "#{app.domain} answered 200 before the move and 401 after it."
+      assert reason =~ "deploy the app"
+      assert eventually(fn -> LiveTraefik.status(app.domain) end, &(&1 == {:ok, 200}))
+      assert container!(app) == old
+
+      run!(planned_release(app))
+      assert eventually(fn -> LiveTraefik.status(app.domain) end, &(&1 == {:ok, 401}))
+      refute ingress() in container_networks(container!(app))
+    end
+  end
+
+  # Its container is called by the slug it had.
+  describe "an app whose space got another slug" do
+    @describetag daemon: :plain
+
+    test "has one container after a move that failed, and after a deploy" do
+      app = app!("isolationa")
+      old = deployed_before!(app)
+      release = planned_move(app)
+      {:ok, _} = Tenants.update_tenant(app.tenant, %{slug: "isolationrenamed"})
+      {:ok, _} = Deployments.update_deployment(reload(app), %{routed_port: 9})
+
+      assert {:cancel, {:rolled_back, _}} = ReleaseRunner.run(release.id, owner: "t")
+      assert container!(app) == old
+      assert eventually(fn -> LiveTraefik.status(app.domain) end, &(&1 == {:ok, 200}))
+
+      :ok = RouteMove.retry_failed()
+      on_exit(fn -> Settings.evict("route_move_retried_release") end)
+      {:ok, _} = Deployments.update_deployment(reload(app), %{routed_port: @port})
+      {:ok, services} = DockerEngine.list_services()
+      RouteMove.advance(Map.new(services, &{&1.id, &1}), MapSet.new())
+      assert Releases.get_active_release(app.id) == nil
+      assert {:ok, %{held: [%{reason: reason}]}} = RouteMove.status()
+      assert reason =~ "homelab_tenant_isolationa"
+
+      run!(planned_release(app))
+      new = container!(app)
+      assert new != old
+      assert [_only] = named("/containers/json?all=true&", "web-isolationa")
+
+      assert Enum.sort(container_networks(new)) ==
+               Enum.sort(["homelab_tenant_isolationrenamed", RouteNetwork.name(app)])
+
+      assert eventually(fn -> LiveTraefik.status(app.domain) end, &(&1 == {:ok, 200}))
+    end
+  end
+
+  # Traefik asks it about every request to an app behind sign-in, by its container's name.
+  describe "the app that answers forward auth, without a domain" do
+    @describetag daemon: :plain
+
+    test "still answers Traefik once both have moved" do
+      outpost = app!("isolationa", domain: nil, access: :service)
+      {:ok, _} = Settings.set("forward_auth_address", "http://#{address(outpost)}/")
+      on_exit(fn -> Settings.evict("forward_auth_address") end)
+      app = app!("isolationb", access: :sso_protected)
+      for app <- [outpost, app], do: deployed_before!(app)
+
+      everything_runs!()
+      ids = Enum.sort([outpost.id, app.id])
+      assert eventually(fn -> Enum.sort(moved_ids()) end, &(&1 == ids), 180)
+
+      refute ingress() in container_networks(container!(outpost))
+      assert LiveTraefik.status(app.domain) == {:ok, 200}
+
+      # The check of every pass takes Traefik off the networks it has no use for.
+      assert :ok = Infrastructure.sync_traefik_networks()
+      assert LiveTraefik.status(app.domain) == {:ok, 200}
+    end
+  end
+
+  # A container is put on the networks it was given when it starts, so one joined later shows
+  # as a connect after the start.
+  for daemon <- [:plain, :swarm] do
+    describe "a new Traefik on a daemon in #{daemon} mode" do
+      @describetag daemon: daemon
+
+      test "starts on the networks of the apps" do
+        apps = for space <- ~w(isolationa isolationb), do: app!(space)
+        for app <- apps, do: run!(planned_release(app))
+        hiabs_own_traefik!()
+        events = record_events!(["start", "connect"])
+
+        assert {:ok, :started} = Infrastructure.ensure_traefik()
+        assert {:ok, %{"Id" => id}} = Client.get("/containers/homelab-traefik/json")
+        started? = &match?(%{"Action" => "start", "Actor" => %{"ID" => ^id}}, &1)
+        assert eventually(fn -> Agent.get(events, & &1) end, &Enum.any?(&1, started?))
+
+        for app <- apps,
+            do: assert(RouteNetwork.name(app) in container_networks("homelab-traefik"))
+
+        {_before, [_start | later]} =
+          events |> Agent.get(& &1) |> Enum.split_while(&(!started?.(&1)))
+
+        assert for(
+                 %{"Action" => "connect", "Actor" => %{"Attributes" => attrs}} <- later,
+                 attrs["container"] == id,
+                 do: attrs["name"]
+               ) == []
+
+        for app <- apps,
+            do: assert(eventually(fn -> LiveTraefik.status(app.domain) end, &(&1 == {:ok, 200})))
+      end
     end
   end
 
@@ -558,7 +680,7 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
   end
 
   # Every container the daemon starts from now on, and every one it takes off a network.
-  defp record_events! do
+  defp record_events!(actions \\ ["start", "disconnect"]) do
     events = start_supervised!({Agent, fn -> [] end})
     test_pid = self()
 
@@ -568,7 +690,7 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
          {:ok, response} =
            Client.stream_events(%{
              "type" => ["container", "network"],
-             "event" => ["start", "disconnect"]
+             "event" => actions
            })
 
          send(test_pid, :recording)
@@ -671,6 +793,17 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
       "-c",
       ~s(python -c "#{@connect}" "#{address}" || exit 4; exec python -m http.server #{@port})
     ]
+  end
+
+  # A server that gives every request `status`.
+  defp answering(status) do
+    server =
+      "import http.server as h\n" <>
+        "class A(h.BaseHTTPRequestHandler):\n" <>
+        "  def do_GET(s): s.send_response(#{status}); s.end_headers()\n" <>
+        "h.HTTPServer(('', #{@port}), A).serve_forever()"
+
+    ["python", "-c", server]
   end
 
   defp address(app), do: "#{SpecBuilder.service_name(app.tenant, app.app_template)}:#{@port}"
