@@ -10,6 +10,11 @@ defmodule Homelab.Backups.Targets.LocalDisk do
   A local target protects against losing a volume, not against losing the machine. It
   is the fast path and the one that always works; an off-box target is what survives
   the host.
+
+  Somebody else can be able to write to the folder, a share for example. So nothing in it is
+  written over but only made or deleted, and a link in it is never followed: not when looking,
+  reading, writing or deleting. The configured folder itself can be a link. What is neither a
+  file nor a folder is not opened, because opening a pipe waits for whoever writes to it.
   """
 
   @behaviour Homelab.Backups.Target
@@ -37,30 +42,38 @@ defmodule Homelab.Backups.Targets.LocalDisk do
 
   @impl true
   def open(config, key, _opts \\ []) do
+    root = root!(config)
     dir = object_dir(config, key)
     partial = dir <> @partial
 
-    with :ok <- make_dir(Path.join(partial, @frames_dir)) do
-      {:ok, %{dir: dir, partial: partial, index: 0, bytes: 0}}
+    # One that is there is from a run that is gone, or is not HIAB's.
+    with :ok <- remove(root, partial),
+         :ok <- make_dir(Path.dirname(dir)),
+         :ok <- make_new_dir(partial),
+         :ok <- make_new_dir(Path.join(partial, @frames_dir)) do
+      {:ok, %{root: root, dir: dir, partial: partial, index: 0, bytes: 0}}
     end
   end
 
   @impl true
-  def write(%{partial: partial, index: index, bytes: bytes} = handle, frame) do
+  def write(%{root: root, partial: partial, index: index, bytes: bytes} = handle, frame) do
     path = frame_path(partial, index)
     data = IO.iodata_to_binary(frame)
 
-    case write_synced(path, data) do
-      :ok -> {:ok, %{handle | index: index + 1, bytes: bytes + byte_size(data)}}
+    with :ok <- no_links(root, Path.dirname(path)),
+         :ok <- write_new(path, data) do
+      {:ok, %{handle | index: index + 1, bytes: bytes + byte_size(data)}}
+    else
       {:error, reason} -> {:error, {:write_failed, path, reason}}
     end
   end
 
   @impl true
-  def close(%{dir: dir, partial: partial, bytes: bytes, index: index}) do
+  def close(%{root: root, dir: dir, partial: partial, bytes: bytes, index: index}) do
     # An object that is there already is replaced, as in S3.
-    with :ok <- sync_dir(Path.join(partial, @frames_dir)),
-         :ok <- remove(dir),
+    with :ok <- no_links(root, Path.join(partial, @frames_dir)),
+         :ok <- sync_dir(Path.join(partial, @frames_dir)),
+         :ok <- remove(root, dir),
          :ok <- File.rename(partial, dir),
          :ok <- sync_dir(Path.dirname(dir)) do
       {:ok, %{bytes: bytes, frames: index}}
@@ -70,8 +83,8 @@ defmodule Homelab.Backups.Targets.LocalDisk do
   end
 
   @impl true
-  def abort(%{partial: partial}) do
-    File.rm_rf(partial)
+  def abort(%{root: root, partial: partial}) do
+    _ = remove(root, partial)
     :ok
   end
 
@@ -80,25 +93,47 @@ defmodule Homelab.Backups.Targets.LocalDisk do
   where its disk is mounted, and the disk is not.
   """
   @spec marked?(map()) :: boolean()
-  def marked?(config), do: config |> mark_path() |> File.regular?()
+  def marked?(config), do: config |> mark_path() |> type() == :regular
 
   @doc "Puts the file in the folder that says it is the destination, making the folder."
   @spec mark(map()) :: :ok | {:error, term()}
   def mark(config) do
     with :ok <- make_dir(root!(config)),
-         :ok <- write_synced(mark_path(config), @mark_text),
+         :ok <- write_new(mark_path(config), @mark_text),
          do: sync_dir(root!(config))
   end
 
   defp mark_path(config), do: Path.join(root!(config), @mark)
+
+  # -- what else can be in the folder --
+
+  # Whether every part of `path` below the root is a folder, as far as they exist.
+  defp no_links(root, path) do
+    path
+    |> Path.split()
+    |> Enum.drop(length(Path.split(root)))
+    |> Enum.scan(root, &Path.join(&2, &1))
+    |> Enum.find_value(:ok, fn part ->
+      case type(part) do
+        folder when folder in [:directory, {:error, :enoent}] -> nil
+        {:error, reason} -> {:error, reason}
+        _other -> {:error, :enotdir}
+      end
+    end)
+  end
+
+  # Of what is at `path` itself: a link is a link.
+  defp type(path) do
+    with {:ok, %File.Stat{type: type}} <- File.lstat(path), do: type
+  end
 
   # -- what a power cut leaves --
   #
   # The kernel writes a file, and its name in the directory, some time after it says it
   # has. Each is synced here: the file, and every directory that got a new name.
 
-  defp write_synced(path, data) do
-    with {:ok, file} <- :file.open(path, [:write, :raw, :binary]) do
+  defp write_new(path, data) do
+    with {:ok, file} <- :file.open(path, [:write, :exclusive, :raw, :binary]) do
       written = with :ok <- :file.write(file, data), do: :file.sync(file)
       closed = :file.close(file)
       with :ok <- written, do: closed
@@ -117,6 +152,10 @@ defmodule Homelab.Backups.Targets.LocalDisk do
     end
   end
 
+  defp make_new_dir(dir) do
+    with :ok <- File.mkdir(dir), do: sync_dir(Path.dirname(dir))
+  end
+
   # A filesystem that cannot sync a directory says `:einval`, and there is no other way to
   # ask it. Postgres goes on there too.
   defp sync_dir(dir) do
@@ -132,7 +171,7 @@ defmodule Homelab.Backups.Targets.LocalDisk do
     dir = object_dir(config, key)
     limit = Keyword.fetch!(opts, :frame_size) + Archive.frame_overhead()
 
-    case File.ls(Path.join(dir, @frames_dir)) do
+    case frames(config, key) do
       {:ok, entries} ->
         {:ok,
          entries
@@ -146,36 +185,36 @@ defmodule Homelab.Backups.Targets.LocalDisk do
     end
   end
 
+  defp frames(config, key) do
+    dir = Path.join(object_dir(config, key), @frames_dir)
+    with :ok <- no_links(root!(config), dir), do: File.ls(dir)
+  end
+
   # Whoever can write to the folder can put a file there of any size, and one is read whole.
   defp read_frame(path, index, limit) do
-    with {:ok, read} <- File.open(path, [:read, :raw, :binary], &:file.read(&1, limit + 1)),
+    with type when type in [:regular, :directory] <- type(path),
+         {:ok, read} <- File.open(path, [:read, :raw, :binary], &:file.read(&1, limit + 1)),
          {:ok, bytes} when byte_size(bytes) <= limit <- read do
       bytes
     else
-      {:ok, _larger} -> raise ReadError, reason: {:frame_tampered, index}
       :eof -> ""
       {:error, reason} -> raise ReadError, reason: {:read_failed, reason}
+      _larger_or_not_a_file -> raise ReadError, reason: {:frame_tampered, index}
     end
   end
 
   @impl true
   def stat(config, key) do
-    dir = Path.join(object_dir(config, key), @frames_dir)
-
-    case File.ls(dir) do
+    case frames(config, key) do
       {:ok, entries} ->
-        bytes =
-          entries
-          |> Enum.map(&Path.join(dir, &1))
-          |> Enum.map(fn path ->
-            case File.stat(path) do
-              {:ok, %File.Stat{size: size}} -> size
-              _ -> 0
-            end
-          end)
-          |> Enum.sum()
+        dir = Path.join(object_dir(config, key), @frames_dir)
 
-        {:ok, %{bytes: bytes, frames: length(entries)}}
+        sizes =
+          for entry <- entries,
+              {:ok, %File.Stat{type: :regular, size: size}} <- [File.lstat(Path.join(dir, entry))],
+              do: size
+
+        {:ok, %{bytes: Enum.sum(sizes), frames: length(sizes)}}
 
       {:error, reason} ->
         {:error, {:not_found, key, reason}}
@@ -187,7 +226,7 @@ defmodule Homelab.Backups.Targets.LocalDisk do
     root = root!(config)
     search = if prefix in [nil, ""], do: root, else: Path.join(root, prefix)
 
-    if File.dir?(search) do
+    if File.dir?(search) and no_links(root, search) == :ok do
       {:ok,
        search
        |> archive_dirs()
@@ -211,7 +250,7 @@ defmodule Homelab.Backups.Targets.LocalDisk do
   # the top level found the service directory and none of the archives inside it.
   defp archive_dirs(dir) do
     cond do
-      File.dir?(Path.join(dir, @frames_dir)) ->
+      type(Path.join(dir, @frames_dir)) == :directory ->
         [dir]
 
       true ->
@@ -220,7 +259,7 @@ defmodule Homelab.Backups.Targets.LocalDisk do
             entries
             |> Enum.reject(&String.ends_with?(&1, @partial))
             |> Enum.map(&Path.join(dir, &1))
-            |> Enum.filter(&File.dir?/1)
+            |> Enum.filter(&(type(&1) == :directory))
             |> Enum.flat_map(&archive_dirs/1)
 
           {:error, _} ->
@@ -230,18 +269,21 @@ defmodule Homelab.Backups.Targets.LocalDisk do
   end
 
   @impl true
-  def delete(config, key), do: remove(object_dir(config, key))
+  def delete(config, key), do: remove(root!(config), object_dir(config, key))
 
   @impl true
   def discard(config, key) do
     dir = object_dir(config, key)
-    with :ok <- remove(dir <> @partial), do: remove(dir)
+    with :ok <- remove(root!(config), dir <> @partial), do: remove(root!(config), dir)
   end
 
-  defp remove(dir) do
-    case File.rm_rf(dir) do
-      {:ok, _} -> :ok
-      {:error, reason, _} -> {:error, reason}
+  # A link at `path`, or anywhere in it, is deleted itself.
+  defp remove(root, path) do
+    with :ok <- no_links(root, Path.dirname(path)) do
+      case File.rm_rf(path) do
+        {:ok, _} -> :ok
+        {:error, reason, _} -> {:error, reason}
+      end
     end
   end
 
