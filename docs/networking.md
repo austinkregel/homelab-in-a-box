@@ -1,0 +1,115 @@
+# Networking
+
+How a hostname reaches an app, where certificates come from, and what to check when either does not work.
+
+- [Access modes](#access-modes)
+- [Domains and DNS](#domains-and-dns)
+- [Certificates](#certificates)
+- [Holding pages](#holding-pages)
+
+HIAB runs its own Traefik on ports 80 and 443. It adds the routes for itself and for every app, so there is no proxy configuration to maintain. Traefik is checked every five minutes, and recreated when its settings have changed or it is missing one of its two ports. Certificates survive that.
+
+## Access modes
+
+You choose one for each app when you deploy it, and can change it on the app's **Settings** tab.
+
+| Mode | How the app is reached |
+|---|---|
+| **Reverse proxy** | Through Traefik, at a domain |
+| **Host ports** | On ports of the host, never through Traefik |
+| **Host network** | It shares the host's network, so there is nothing to map or proxy |
+| **Internal only** | Not from outside |
+
+An app behind the reverse proxy also has an **Authentication** setting:
+
+| Setting | Who gets in |
+|---|---|
+| **None** | Anyone who can reach the domain |
+| **SSO** | People your forward-auth service lets in |
+| **LAN only** | Addresses in `10.0.0.0/8`, `172.16.0.0/12` and `192.168.0.0/16` |
+
+![The Network step of a new deployment, with access modes and authentication](images/deploy-3-network.png)
+
+> **SSO is selected for new apps, and it needs a service that HIAB does not provide.** Traefik asks a forward-auth address about every request. It is set in **Settings → Authentication → Forward auth**, and starts out as the address of an Authentik proxy named `authentik-proxy`. While nothing answers there, the app returns an error page (500 or 502) instead of opening. Set the address of your own service, or choose **None** or **LAN only**.
+
+An app behind the proxy can still publish other ports on the host. A git server can serve its web page through Traefik and take `git push` on port 22. The exception is an app with SSO or LAN only: the ports Traefik forwards to are never published, because that would bypass the check.
+
+An app can also have extra routes: another path to a second port, or a second hostname.
+
+## Domains and DNS
+
+**Domains** has three tabs: zones, domains and records.
+
+![The Domains tab, listing five apps with their hostname, certificate and authentication](images/domains.png)
+
+Connect your providers in **Settings → DNS & Domains**:
+
+| | Providers | What HIAB does with it |
+|---|---|---|
+| **Registrar** | Cloudflare, Namecheap | Keeps your list of domains in sync |
+| **Public DNS** | Cloudflare | Creates records for public apps |
+| **Internal DNS** | UniFi, Pi-hole | Creates records that point devices at home to the host's own address |
+
+HIAB creates an app's records as part of deploying it, once the app is healthy. Without a provider, use the wildcard record from [Requirements](requirements.md#a-domain).
+
+**Record address**, on the same page, is the host address that records point to. HIAB detects it. Pick another one if the host has several networks and the detected one is wrong.
+
+## Certificates
+
+Traefik gets one certificate for the base domain and everything one level below it, from Let's Encrypt. The challenge is a DNS record at **Cloudflare**; there is no HTTP challenge.
+
+HIAB uses the first Cloudflare token it finds:
+
+1. `TRAEFIK_DNS_API_TOKEN` in the environment
+2. **ACME DNS API token** in Settings → DNS & Domains
+3. **Cloudflare API token**, on the same page
+
+You need the second one only when the third cannot edit DNS records. The page shows which one is in use.
+
+### No certificate yet
+
+Work down this list. Once Traefik runs, plain HTTP works without a certificate.
+
+| What you see | What to do |
+|---|---|
+| Port 80 does not answer at all | HIAB has no Cloudflare token, so there is no Traefik. Add one. |
+| **Domains** says certificates are on hold | Set the ACME email in Settings → DNS & Domains → TLS certificates. |
+| The base domain does not resolve | Add its DNS record. HIAB waits for it, because Let's Encrypt allows only five failed attempts an hour for a hostname. |
+| All of those are done | Look in `docker logs homelab-traefik`. If it is waiting for the DNS record to spread, see the `TRAEFIK_DNS_*` [variables](configuration.md#certificates). |
+| HTTPS works for HIAB, but not for one app | The app was deployed while certificates were on hold. Deploy it again. The same goes for the [private registry](using.md#private-registries). |
+
+HIAB checks only that the base domain resolves, not where to. Behind a home router the public record is never the host's own address.
+
+### HTTPS is turned on for good
+
+As soon as HIAB sees a valid certificate on the base domain, it redirects HTTP to HTTPS. It does not go back by itself. A certificate that later expires or fails to renew raises an alarm, and the redirect stays.
+
+To undo it, turn off **Settings → General → HTTPS → Enforce HTTPS**.
+
+### How certificates are watched
+
+Traefik orders and renews them. Every six hours, and when you press **Re-check TLS** on the Domains page, HIAB connects to each domain and records what it is served.
+
+| Status | Meaning |
+|---|---|
+| Pending | It has never served a valid certificate |
+| Active | It serves a valid one; the page shows when it expires |
+| Failed | It served a valid one before, and does not now |
+
+A failure is logged and shown on the Activity page at every check until it is solved.
+
+### Changing the ACME email
+
+Let's Encrypt keeps the account under the address it was first registered with. A later change does not move that account.
+
+An install from before this setting existed takes over the address of the account it already has. If the stored account cannot be read, HIAB leaves the running Traefik alone, and the Domains page shows an `acme_account_…` error. Setting the ACME email solves it.
+
+### Other wildcard domains
+
+**Settings → General → Additional wildcard certificates** adds more, such as `*.lab.example.com`. The Cloudflare token needs access to each zone.
+
+## Holding pages
+
+When an app is stopped, starting or being updated, its hostname shows a holding page that reloads when the app is back. The page does not name the app or say what went wrong, because anyone who can resolve the hostname can see it.
+
+By default Traefik also shows one for errors 502 and 504. An app's own error pages are left alone.

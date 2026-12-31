@@ -5,7 +5,7 @@ observability stack HIAB installs from its catalog has them already. The rest of
 page is for a vmalert of your own.
 
 They read the metrics and logs HIAB exports once its OTLP endpoints are set (see
-[PRODUCTION.md](../../PRODUCTION.md#5-observability)). They select on
+[Observability](../../docs/stacks.md#sending-to-a-stack-of-your-own)). They select on
 `service.name="homelab-in-a-box"`, so change that if you set `OTEL_SERVICE_NAME`.
 
 | File | Evaluated against | Alerts |

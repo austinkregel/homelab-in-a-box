@@ -94,8 +94,8 @@ defmodule HomelabWeb.SettingsLive.ImportSection do
 
       <%!-- Read-only, on purpose. These rows are the residue of imports that never
             finished — including the ones the inert space selector left in the wrong space.
-            PRODUCTION.md's policy is that a fix stops the bleeding and never rewrites
-            existing rows, because the platform cannot tell damage from a deliberate
+            The policy in docs/operations.md is that a fix stops the damage and never
+            rewrites existing rows, because the platform cannot tell damage from a deliberate
             choice. So this lists them and offers no button that changes them. --%>
       <.settings_group
         :if={@incomplete_imports != []}

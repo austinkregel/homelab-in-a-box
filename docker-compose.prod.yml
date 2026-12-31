@@ -4,16 +4,19 @@
 # isolated from any shared `homelab-postgres` on the host) via the mounted
 # Docker socket while DATABASE_URL is unset — so this file only runs the app itself.
 #
-# Single node:   docker compose -f docker-compose.prod.yml up -d   (pulls from GHCR)
+# Guide:         docs/install.md
+# Secrets/config: copy .env.example -> .env and fill it in (gitignored).
+# First time:    docker volume create homelab-iab-secrets
+# Start:         docker compose -f docker-compose.prod.yml up -d   (pulls from GHCR)
 # Update:        docker compose -f docker-compose.prod.yml pull && ... up -d
 # Image:         published to ghcr.io by .github/workflows/release.yml on release.
-#                Pin a version with `HOMELAB_IMAGE_TAG=v1.2.3` (defaults to latest).
-# Secrets/config: copy .env.example -> .env and fill it in (gitignored).
+#                Pin one with `HOMELAB_IMAGE_TAG=0.1.0`: the release without its "v".
+#                Defaults to latest, the newest full release.
 #
 # Swarm note: `docker stack deploy` ignores `env_file:`, `container_name:` and
 # `restart:` (it uses the `deploy:` block). To deploy on a swarm, render with
 # `docker compose -f docker-compose.prod.yml config | docker stack deploy -c - homelab`
-# so the .env values are baked in. Also note your socket-proxy has SWARM=0.
+# so the .env values are baked in.
 
 services:
   homelab:
@@ -52,7 +55,7 @@ services:
       PHX_PORT: ${PHX_PORT:-443}
       # The app's own traces, metrics and logs over OTLP/HTTP, to a stack of your own.
       # With none set they go to the observability stack the app installed, when there
-      # is one. See PRODUCTION.md, "Observability".
+      # is one. See docs/stacks.md, "Observability".
       OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:-}
       OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: ${OTEL_EXPORTER_OTLP_METRICS_ENDPOINT:-}
       OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: ${OTEL_EXPORTER_OTLP_LOGS_ENDPOINT:-}
@@ -94,11 +97,10 @@ services:
       restart_policy:
         condition: any
 
-    # --- Integrating with your existing homelab stack -----------------------
-    # To let nginx-proxy-manager route to it, and the app reach your OTLP
-    # endpoints by container name, attach the app to the stack's internal
-    # network instead of publishing ports. Uncomment below (and the external
-    # network at the bottom), then drop the `ports:` mapping above.
+    # --- Reaching an observability stack of your own -------------------------
+    # For the app to reach your OTLP endpoints by container name, attach it to
+    # that stack's network too: replace `networks:` above with this, and
+    # uncomment the external network at the bottom.
     #
     #   networks:
     #     - homelab-iab-internal
@@ -118,9 +120,9 @@ volumes:
   # and keep the DATA — leaving every encrypted row as permanently undecryptable
   # ciphertext, with no way to recover a generated password the operator never saw.
   #
-  # Bootstrap creates this volume on first boot, so `external` costs nothing on a
-  # fresh install. To genuinely start over, use build_from_scratch.sh, which removes
-  # the key and the database together.
+  # Compose does not create an external volume: run `docker volume create
+  # homelab-iab-secrets` once before the first start. To genuinely start over, use
+  # build_from_scratch.sh, which removes the key and the database together.
   homelab-iab-secrets:
     name: homelab-iab-secrets
     external: true
@@ -137,9 +139,8 @@ networks:
   homelab-iab-internal:
     name: homelab-iab-internal
 
-  # Your existing compose stack's internal network (project-prefixed). Uncomment
-  # to let NPM reach this app, and this app reach your OTLP endpoints, without
-  # publishing ports to the host.
+  # The network of your own observability stack (project-prefixed). Uncomment to let
+  # this app reach its OTLP endpoints without publishing ports to the host.
   # stack-internal:
   #   external: true
   #   name: homelab_internal
