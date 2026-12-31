@@ -12,9 +12,14 @@ defmodule Homelab.Backups.Targets.LocalDisk do
   the host.
 
   Somebody else can be able to write to the folder, a share for example. So nothing in it is
-  written over but only made or deleted, and a link in it is never followed: not when looking,
-  reading, writing or deleting. The configured folder itself can be a link. What is neither a
-  file nor a folder is not opened, because opening a pipe waits for whoever writes to it.
+  written over but only made or deleted, and what a path leads through is checked just before
+  it is listed, read, written or deleted. A link in it, below the configured folder, is
+  refused. The configured folder itself can be a link. What is neither a file nor a folder is
+  not opened, because opening a pipe waits for whoever writes to it.
+
+  The check and the use are two steps. Somebody who puts a link in place of a folder between
+  them, during a write for example, can still have HIAB make its file where the link leads, or
+  delete what has the archive's name there. A file that is there already is not written over.
   """
 
   @behaviour Homelab.Backups.Target
