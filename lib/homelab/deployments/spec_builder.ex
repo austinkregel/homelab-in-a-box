@@ -57,9 +57,9 @@ defmodule Homelab.Deployments.SpecBuilder do
   follow-up: it should toggle the web's ingress membership, not a Traefik-per-net.
   """
 
-  alias Homelab.Catalog.EnvSchema
   alias Homelab.Deployments.Deployment
   alias Homelab.Deployments.Access
+  alias Homelab.Deployments.Environment
   alias Homelab.Deployments.GpuSpec
   alias Homelab.Deployments.Netns
   alias Homelab.Infrastructure.CertResolver
@@ -127,7 +127,8 @@ defmodule Homelab.Deployments.SpecBuilder do
 
     ingress_network = Homelab.Infrastructure.internal_network()
 
-    with :ok <- validate_required_env(template, deployment.env_overrides),
+    with {:ok, stored_env} <- Environment.layers(deployment),
+         :ok <- validate_required_env(template, stored_env),
          {:ok, netns_donor} <- resolve_netns_donor(deployment) do
       # Access model: only :host binds host ports; proxy/:service never do, and
       # :host_network has nothing to bind — it is already on the host's ports.
@@ -192,7 +193,7 @@ defmodule Homelab.Deployments.SpecBuilder do
         # Preserve the adopted container's uid:gid (never chown adopted data). nil
         # for greenfield deploys, which run as the image's default user.
         user: template.user,
-        env: build_env(template, tenant, deployment, gpu, netns_children),
+        env: build_env(template, tenant, stored_env, gpu, netns_children),
         volumes: build_volumes(template, tenant, Access.effective_volumes(deployment)),
         ports: ports,
         network: primary_network,
@@ -536,46 +537,22 @@ defmodule Homelab.Deployments.SpecBuilder do
     |> String.replace(~r/[^a-z0-9_.-]/, "_")
   end
 
-  defp build_env(template, tenant, deployment, gpu, netns_children) do
-    base_env = template.default_env || %{}
+  # What the template says, then what HIAB works out for this container, then what was set
+  # on the deployment, by the operator or by HIAB (generated and adopted credentials). See
+  # `EnvVar` for the values from a compose file.
+  #
+  # The deployment's own values are merged here, at the seam that every `build/2` caller
+  # shares, so no way of deploying a container can leave its passwords out.
+  defp build_env(template, tenant, stored_env, gpu, netns_children) do
     oidc_env = if template.auth_integration, do: oidc_env_vars(tenant, template), else: %{}
-    overrides = deployment.env_overrides || %{}
 
-    base_env
+    (template.default_env || %{})
+    |> Map.merge(stored_env.compose)
     |> Map.merge(oidc_env)
     |> Map.merge(gpu_env(gpu))
     |> Map.merge(donor_env(template, tenant, netns_children))
-    |> Map.merge(overrides)
-    |> Map.merge(deployment_secrets(deployment))
+    |> Map.merge(stored_env.set)
   end
-
-  # Generated and adopted credentials, merged LAST so nothing can shadow them.
-  #
-  # This belongs here, not in the callers. It used to live in the release-step handlers
-  # — `DeployContainer` and `AdoptContainer` each merged it onto the spec themselves —
-  # which meant the two IMPERATIVE deploy paths (`start_deployment/1` and `do_deploy/1`)
-  # silently did not. `recreate_deployment/1` is `start_deployment/1`, and that was what
-  # every config save on the deployment page ran. So saving one env var recreated the
-  # container with every generated DB password and every adopted credential missing,
-  # while pressing "Redeploy" (which plans a release) put them back. The behaviour
-  # depended on which button you pressed.
-  #
-  # There are four `build/1` callers; putting the merge at the seam they all share makes
-  # forgetting it impossible rather than merely unlikely.
-  #
-  # An unsaved deployment has no id and therefore no secrets — and `decrypted_secrets/1`
-  # omits anything that fails to decrypt, so a lost key yields a MISSING variable (loud)
-  # rather than a blank one (silent).
-  # Prefers an already-loaded `:secrets` — including an explicit `[]`, which is a caller
-  # stating this deployment has none — and falls back to a query. Not-loaded means look
-  # it up rather than assume nothing, because assuming nothing is the bug being fixed.
-  defp deployment_secrets(%Deployment{secrets: secrets}) when is_list(secrets),
-    do: Homelab.Deployments.Releases.decrypt_secrets(secrets)
-
-  defp deployment_secrets(%Deployment{id: nil}), do: %{}
-
-  defp deployment_secrets(%Deployment{id: id}),
-    do: Homelab.Deployments.Releases.decrypted_secrets(id)
 
   @doc """
   The env a network donor needs so its children are actually reachable.
@@ -592,7 +569,7 @@ defmodule Homelab.Deployments.SpecBuilder do
   Both are derivable from what the plane already knows: its children's ports and the
   networks it created. Gated on `netns_donor_kind` so this stays image-specific
   knowledge about gluetun rather than something imposed on every donor, and merged
-  BEFORE `env_overrides` so an operator who wants to write them by hand always wins.
+  BEFORE what is set on the deployment, so an operator who writes them by hand always wins.
   """
   def donor_env(%{netns_donor_kind: "gluetun"}, tenant, netns_children)
       when netns_children != [] do
@@ -621,7 +598,7 @@ defmodule Homelab.Deployments.SpecBuilder do
   # which GPUs to inject. Under Swarm it is the ONLY injection mechanism (the generic
   # resource merely schedules the task onto a GPU node), so it is not optional there.
   #
-  # Merged BEFORE env_overrides, so an operator can still pin a specific device by
+  # Merged BEFORE what is set on the deployment, so an operator can still pin a device by
   # hand without us clobbering them on the next save.
   defp gpu_env(nil), do: %{}
 
@@ -862,19 +839,8 @@ defmodule Homelab.Deployments.SpecBuilder do
     end
   end
 
-  # Conditions read the effective env, so a mode carried by a template default still
-  # pulls in its branch. Only an OVERRIDE satisfies a requirement.
-  defp validate_required_env(template, overrides) do
-    overrides = overrides || %{}
-    effective_env = Map.merge(template.default_env || %{}, overrides)
-
-    missing =
-      ((template.required_env || []) ++
-         EnvSchema.required_keys(Map.get(template, :env_schema), effective_env))
-      |> Enum.uniq()
-      |> Enum.reject(fn key -> Map.has_key?(overrides, key) end)
-
-    case missing do
+  defp validate_required_env(template, stored_env) do
+    case Environment.missing_required(template, Map.merge(stored_env.compose, stored_env.set)) do
       [] -> :ok
       keys -> {:error, {:missing_required_env, keys}}
     end

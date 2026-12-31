@@ -287,7 +287,7 @@ defmodule HomelabWeb.DeploymentTabsTest do
         insert(:deployment,
           tenant: tenant,
           app_template: template,
-          env_overrides: %{"EXTRA" => "yes"}
+          env_vars: env_vars(%{"EXTRA" => "yes"})
         )
 
       view = open(conn, dep, "environment")

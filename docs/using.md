@@ -34,6 +34,8 @@ A new app is open to your home network only, unless you choose otherwise here. S
 
 **Configure it.** Ports, volumes and environment variables, and under advanced settings memory, CPU, GPU, devices, restart policy and more. When an app needs a database, HIAB offers to add one and generates the password.
 
+A new variable is secret: its value is hidden on the page. Turn off **Secret** for one you want to be able to read at a glance. See [Environment](#environment).
+
 **Review and deploy.**
 
 ![The Review step, with a summary of the app before it is deployed](images/deploy-5-review.png)
@@ -67,6 +69,18 @@ Each app has tabs for its settings, traffic, logs, environment, volumes, backups
 ![The overview of an app called Navidrome](images/app-overview.png)
 
 HIAB compares every app with its container every 20 seconds, and corrects its status. An app has a public route only while it is running.
+
+### Environment
+
+The **Environment** tab lists the app's variables, and where each value comes from: the catalog, a compose file, HIAB itself, or you.
+
+- **Every value set for the app is stored encrypted**, secret or not. The **Secret** switch only decides whether the page hides it. The catalog's own defaults are not encrypted.
+- **Show** reveals a secret. Only administrators have it.
+- **A value HIAB set**, such as a database password, can be changed or removed after a warning. The warning names the other apps that use the same password.
+- **A variable marked Required** can be changed or left blank, but not removed or renamed, because the app is not deployed without it. Every variable of an imported compose file is required.
+- **Saving a value deploys the app again.** Changing only the Secret switch does not.
+
+Encryption covers what HIAB stores. Anyone who can use Docker on the host can still read a running container's environment with `docker inspect`.
 
 ## Backups
 
@@ -230,3 +244,29 @@ A refused request answers `403` with JSON. To use another scope:
 ```bash
 docker exec homelab bin/homelab rpc 'Homelab.Settings.set("oidc_machine_scope", "my-scope")'
 ```
+
+### Environment variables
+
+Creating or changing a deployment takes `env` and `env_remove`. A variable you do not name stays as it is.
+
+```json
+{
+  "deployment": {
+    "env": {
+      "DB_PASSWORD": "a new value",
+      "REGION": { "value": "eu", "secret": false },
+      "API_URL": { "secret": true }
+    },
+    "env_remove": ["OLD_SETTING"]
+  }
+}
+```
+
+- Give a value, or a map with a `value`, a `secret` mark, or both. A mark alone keeps the value.
+- A new variable is secret unless you say otherwise.
+- A change to a deployment that exists is used the next time it is deployed.
+- Removing a variable that is not set is an error, and so is removing a required one or naming one in both. Nothing of a refused request is done.
+
+In an answer, `env` has the variables set for the app, without the catalog's defaults. A secret one has no value: `{"DB_PASSWORD": {"secret": true}, "REGION": {"secret": false, "value": "eu"}}`. One that cannot be decrypted has `"readable": false`.
+
+> **`env_overrides` is gone.** It replaced every variable at once and was stored as readable text. A request that sends it is answered `422`, so change scripts that use it to `env` when you upgrade.

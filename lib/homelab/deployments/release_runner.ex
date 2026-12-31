@@ -50,6 +50,7 @@ defmodule Homelab.Deployments.ReleaseRunner do
   require OpenTelemetry.Tracer, as: Tracer
 
   alias Homelab.Backups.Hold
+  alias Homelab.CrashReports
   alias Homelab.Repo
 
   alias Homelab.Deployments.{
@@ -480,7 +481,7 @@ defmodule Homelab.Deployments.ReleaseRunner do
     end
   rescue
     e in LeaseLostError -> {:lease_lost, e.holder, :step}
-    e -> fail_step(step, ctx, e, Exception.message(e), owner)
+    e -> fail_step(step, ctx, CrashReports.scrub(e), crash_message(e), owner)
   end
 
   # A skipped step is never compensated: `compensate_step/2` advances from
@@ -1340,7 +1341,7 @@ defmodule Homelab.Deployments.ReleaseRunner do
       {:error, reason} -> {:error, reason, format_error(reason)}
     end
   rescue
-    e -> {:error, e, Exception.message(e)}
+    e -> {:error, CrashReports.scrub(e), crash_message(e)}
   end
 
   # The compensation's outcome is the walk's only while its record is written: once the
@@ -1407,6 +1408,10 @@ defmodule Homelab.Deployments.ReleaseRunner do
   end
 
   defp default_owner, do: "release-runner:#{node()}"
+
+  # What a step raised is saved with it and shown on the page, and the step may have been
+  # holding the environment of the deployment.
+  defp crash_message(exception), do: exception |> CrashReports.scrub() |> Exception.message()
 
   defp format_error(reason) when is_binary(reason), do: reason
   defp format_error(reason), do: inspect(reason)

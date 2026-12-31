@@ -4,6 +4,7 @@ defmodule HomelabWeb.DeployWizardLive do
   alias Homelab.Auth.OidcDiscovery
   alias Homelab.Catalog
   alias Homelab.Deployments.Access
+  alias Homelab.Deployments.Environment
   alias Homelab.Deployments.RuntimeSpec
   alias Homelab.Deployments.SpecBuilder
   alias Homelab.Deployments.VolumeSpec
@@ -15,10 +16,10 @@ defmodule HomelabWeb.DeployWizardLive do
   alias Homelab.Catalog.Enrichers.DatabaseDetector
   alias Homelab.Catalog.Enrichers.InfraDetector
   alias Homelab.Catalog.Enrichers.PortRoles
-  alias Homelab.IndexedParams
   alias Homelab.Networking.Hostname
   alias Homelab.Storage
   alias Homelab.Tenants
+  alias HomelabWeb.OneLineInput
   alias HomelabWeb.SecretReveal
 
   require Logger
@@ -177,7 +178,7 @@ defmodule HomelabWeb.DeployWizardLive do
   defp maybe_load_from_params(socket, %{"template_id" => tid}, false = _already_loaded) do
     case Catalog.get_app_template(String.to_integer(tid)) do
       {:ok, template} ->
-        env_vars = build_env_var_list(template.default_env || %{}, template.required_env || [])
+        env_vars = build_env_var_list(template)
 
         socket
         |> assign(:deploy_type, "container")
@@ -337,7 +338,7 @@ defmodule HomelabWeb.DeployWizardLive do
   def handle_event("select_entry", %{"entry" => entry_json}, socket) do
     entry = parse_entry(entry_json)
     template = get_or_create_template_from_entry(entry)
-    env_vars = build_env_var_list(template.default_env || %{}, template.required_env || [])
+    env_vars = build_env_var_list(template)
 
     socket =
       socket
@@ -398,10 +399,7 @@ defmodule HomelabWeb.DeployWizardLive do
             |> assign(:image_override, image_override)
             |> assign(:ports, template.ports || [])
             |> assign(:volumes, template.volumes || [])
-            |> assign(
-              :env_vars,
-              build_env_var_list(template.default_env || %{}, template.required_env || [])
-            )
+            |> assign(:env_vars, build_env_var_list(template))
             |> start_discovery(entry)
 
           params = build_step_params(socket, "network")
@@ -449,7 +447,7 @@ defmodule HomelabWeb.DeployWizardLive do
           |> Enum.flat_map(fn svc -> svc[:env] || [] end)
           |> Enum.uniq_by(fn %{"key" => k} -> k end)
           |> Enum.map(fn %{"key" => k, "value" => v} ->
-            %{"key" => k, "value" => v, "required" => v == ""}
+            %{"key" => k, "value" => v, "required" => v == "", "secret" => true, "listed" => v}
           end)
 
         ports =
@@ -525,7 +523,8 @@ defmodule HomelabWeb.DeployWizardLive do
   end
 
   def handle_event("add_env_var", _params, socket) do
-    env_vars = socket.assigns.env_vars ++ [%{"key" => "", "value" => "", "required" => false}]
+    new = %{"key" => "", "value" => "", "required" => false, "secret" => true}
+    env_vars = socket.assigns.env_vars ++ [new]
     {:noreply, assign(socket, :env_vars, env_vars)}
   end
 
@@ -542,6 +541,17 @@ defmodule HomelabWeb.DeployWizardLive do
   def handle_event("toggle_env_visibility", %{"secret" => idx}, socket) do
     {:noreply,
      assign(socket, :revealed_env, SecretReveal.toggle(socket.assigns.revealed_env, idx))}
+  end
+
+  def handle_event("toggle_env_secret", %{"index" => idx}, socket) do
+    env_vars =
+      List.update_at(
+        socket.assigns.env_vars,
+        String.to_integer(idx),
+        &Map.put(&1, "secret", not env_secret?(&1))
+      )
+
+    {:noreply, assign(socket, :env_vars, env_vars)}
   end
 
   # --- Events: Database suggestions ---
@@ -700,7 +710,8 @@ defmodule HomelabWeb.DeployWizardLive do
 
       env =
         Enum.map(entry.default_env || %{}, fn {k, v} ->
-          %{"key" => k, "value" => v, "required" => false}
+          secret? = Environment.secret_by_default?(entry.env_schema, k)
+          %{"key" => k, "value" => v, "required" => false, "secret" => secret?}
         end)
 
       companion_service = %{
@@ -985,7 +996,6 @@ defmodule HomelabWeb.DeployWizardLive do
     else
       template = socket.assigns.selected_template
 
-      env_overrides = build_env_overrides(params)
       ports = parse_port_params(params["ports"])
       volumes = parse_volume_params(params["volumes"], socket, template)
 
@@ -997,7 +1007,7 @@ defmodule HomelabWeb.DeployWizardLive do
       attrs =
         %{
           tenant_id: String.to_integer(tenant_id),
-          env_overrides: env_overrides,
+          env: env_attrs(socket.assigns.env_vars),
           image_override: socket.assigns[:image_override],
           ports_override: blank_to_nil_list(ports),
           volumes_override: blank_to_nil_list(volumes),
@@ -1026,7 +1036,6 @@ defmodule HomelabWeb.DeployWizardLive do
       {:noreply, put_flash(socket, :error, "Please select a space.")}
     else
       main_template = socket.assigns.selected_template
-      env_overrides = build_env_overrides(params)
       ports = parse_port_params(params["ports"])
       volumes = parse_volume_params(params["volumes"], socket, main_template)
 
@@ -1046,7 +1055,7 @@ defmodule HomelabWeb.DeployWizardLive do
       edits = %{
         volumes: index_by(volumes, "container_path"),
         ports: index_by(ports, "internal"),
-        env: index_by(parse_env_rows(params), "key")
+        env: socket.assigns.env_vars |> Enum.filter(& &1["listed"]) |> index_by("key")
       }
 
       main_result =
@@ -1057,7 +1066,7 @@ defmodule HomelabWeb.DeployWizardLive do
             %{
               tenant_id: String.to_integer(tenant_id),
               app_template_id: main_template.id,
-              env_overrides: env_overrides,
+              env: env_attrs(socket.assigns.env_vars),
               ports_override: blank_to_nil_list(ports),
               volumes_override: blank_to_nil_list(volumes),
               exposure_mode_override: exposure_mode
@@ -1104,7 +1113,7 @@ defmodule HomelabWeb.DeployWizardLive do
           # applied over them. Without this the screen is decorative on the compose path.
           svc_ports = apply_edits(svc[:ports], edits.ports, "internal")
           svc_volumes = apply_edits(svc[:volumes], edits.volumes, "container_path", "path")
-          svc_env = apply_edits(svc[:env], edits.env, "key")
+          svc_env = apply_env_edits(svc[:env], edits.env)
 
           template_attrs = %{
             slug: slug,
@@ -1118,14 +1127,10 @@ defmodule HomelabWeb.DeployWizardLive do
             # Through VolumeSpec, so a companion's folder mounts keep their host paths.
             # A database companion is exactly where dropping them hurts most.
             volumes: VolumeSpec.parse(svc_volumes),
-            default_env:
-              svc_env
-              |> Enum.filter(fn %{"value" => v} -> v != "" end)
-              |> Map.new(fn %{"key" => k, "value" => v} -> {k, v} end),
-            required_env:
-              svc_env
-              |> Enum.filter(fn %{"value" => v} -> v == "" end)
-              |> Enum.map(fn %{"key" => k} -> k end),
+            # A template is shared and is not encrypted, so it has the names of the
+            # variables, and the deployment the values.
+            default_env: %{},
+            required_env: svc_env |> Enum.map(& &1["key"]) |> Enum.uniq(),
             depends_on: svc[:depends_on] || [],
             exposure_mode: compose_exposure_mode(exposure_mode, svc),
             # What the service is allowed to ask the KERNEL for. Dropping these was the
@@ -1143,16 +1148,11 @@ defmodule HomelabWeb.DeployWizardLive do
 
           with {:ok, netns_parent_id} <- netns_parent_id(svc, services_by_name, created),
                {:ok, template} <- resolve_compose_template(slug, template_attrs) do
-            svc_env_overrides =
-              svc_env
-              |> Enum.reject(fn %{"value" => v} -> v == "" end)
-              |> Map.new(fn %{"key" => k, "value" => v} -> {k, v} end)
-
             attrs =
               %{
                 tenant_id: String.to_integer(tenant_id),
                 app_template_id: template.id,
-                env_overrides: svc_env_overrides,
+                env: env_attrs(svc_env),
                 # This compose service's shape belongs to THIS deployment, not to a
                 # template other deployments inherit from.
                 ports_override: blank_to_nil_list(template_attrs.ports),
@@ -1436,14 +1436,7 @@ defmodule HomelabWeb.DeployWizardLive do
     # may already be typing. Rebuilding the env list wholesale from the template threw
     # away everything they had entered -- the form appeared to wipe itself for no
     # reason, mid-keystroke. Ports and volumes were already merged; env was not.
-    env_vars =
-      merge_env_vars(
-        socket.assigns.env_vars,
-        build_env_var_list(
-          updated_template.default_env || %{},
-          updated_template.required_env || []
-        )
-      )
+    env_vars = merge_env_vars(socket.assigns.env_vars, build_env_var_list(updated_template))
 
     existing_port_internals = MapSet.new(socket.assigns.ports, fn p -> p["internal"] end)
 
@@ -2654,7 +2647,7 @@ defmodule HomelabWeb.DeployWizardLive do
                 <.secret_input
                   name={"env[#{idx}][value]"}
                   value={env["value"]}
-                  secret={sensitive_key?(env["key"])}
+                  secret={env_secret?(env)}
                   revealed={MapSet.member?(@revealed_env, idx)}
                   toggle="toggle_env_visibility"
                   toggle_value={idx}
@@ -2664,6 +2657,15 @@ defmodule HomelabWeb.DeployWizardLive do
                     "hl-input hl-mono",
                     env["required"] && env["value"] in [nil, ""] && "border-warning"
                   ]}
+                />
+              </:col>
+              <:col :let={{env, idx}} label="Secret">
+                <.switch
+                  id={"wizard-env-secret-#{idx}"}
+                  checked={env_secret?(env)}
+                  label={"#{if env["key"] == "", do: "New variable", else: env["key"]} is secret"}
+                  phx-click="toggle_env_secret"
+                  phx-value-index={idx}
                 />
               </:col>
               <:action :let={{env, idx}}>
@@ -2817,7 +2819,7 @@ defmodule HomelabWeb.DeployWizardLive do
   end
 
   defp env_count_label(env_vars) do
-    secrets = Enum.count(env_vars, &sensitive_key?(&1["key"]))
+    secrets = Enum.count(env_vars, &env_secret?/1)
     count = count_label(length(env_vars), "variable")
     if secrets > 0, do: "#{count} · #{count_label(secrets, "secret")}", else: count
   end
@@ -3530,12 +3532,6 @@ defmodule HomelabWeb.DeployWizardLive do
             value={to_string(vol["borrowed"] == true)}
           />
         <% end %>
-        <input
-          :for={env <- @env_vars}
-          type="hidden"
-          name={"env_overrides[#{env["key"]}]"}
-          value={env["value"] || ""}
-        />
 
         <section :if={@topo.nodes != []} id="wizard-topology">
           <.section_heading title="Topology" />
@@ -3624,7 +3620,7 @@ defmodule HomelabWeb.DeployWizardLive do
                      and it is the one an operator reads to check that the password the
                      wizard generated is the password the database is about to get. --%>
                 <button
-                  :if={sensitive_key?(env["key"])}
+                  :if={env_secret?(env)}
                   type="button"
                   phx-click="toggle_env_visibility"
                   phx-value-secret={idx}
@@ -3702,7 +3698,10 @@ defmodule HomelabWeb.DeployWizardLive do
   defp auth_title("private"), do: "LAN only"
 
   defp env_shown?(env, idx, revealed_env),
-    do: not sensitive_key?(env["key"]) or MapSet.member?(revealed_env, idx)
+    do: not env_secret?(env) or MapSet.member?(revealed_env, idx)
+
+  # A row that nobody marked is secret.
+  defp env_secret?(env), do: Map.get(env, "secret", true)
 
   # "3000 (Web), 2222:22 (SSH)": the host side appears only for a published port. A role
   # outside the dropdown's list, which a template can carry, is shown as stored.
@@ -3856,12 +3855,6 @@ defmodule HomelabWeb.DeployWizardLive do
           name={"volumes[#{idx}][borrowed]"}
           value={to_string(vol["borrowed"] == true)}
         />
-        <input
-          :for={env <- @env_vars}
-          type="hidden"
-          name={"env_overrides[#{env["key"]}]"}
-          value={env["value"] || ""}
-        />
       </.form>
     </div>
     """
@@ -3893,47 +3886,34 @@ defmodule HomelabWeb.DeployWizardLive do
     params
   end
 
-  defp build_env_var_list(default_env, required_env) do
+  defp build_env_var_list(template) do
+    default_env = template.default_env || %{}
+    required_env = template.required_env || []
+    secret? = &Environment.secret_by_default?(template.env_schema, &1)
+
     required_items =
       Enum.map(required_env, fn key ->
-        %{"key" => key, "value" => Map.get(default_env, key, ""), "required" => true}
+        value = Map.get(default_env, key, "")
+        %{"key" => key, "value" => value, "required" => true, "secret" => secret?.(key)}
       end)
 
     default_items =
       default_env
       |> Enum.reject(fn {key, _} -> key in required_env end)
       |> Enum.map(fn {key, value} ->
-        %{"key" => key, "value" => value, "required" => false}
+        %{"key" => key, "value" => value, "required" => false, "secret" => secret?.(key)}
       end)
 
     required_items ++ default_items
   end
 
-  # The env editor's rows as rows, blanks KEPT — a blank value is not noise here, it is
-  # what marks a variable required. `build_env_overrides/1` drops them because it builds
-  # the override map; the compose path needs the distinction.
-  defp parse_env_rows(params) do
-    params["env"]
-    |> IndexedParams.ordered()
-    |> Enum.map(fn row ->
-      %{"key" => row["key"] || "", "value" => row["value"] || ""}
-    end)
-  end
-
-  defp build_env_overrides(params) do
-    env_overrides = params["env_overrides"] || %{}
-
-    env_from_indexed = params["env"] || %{}
-
-    indexed_env =
-      env_from_indexed
-      |> IndexedParams.ordered()
-      |> Enum.reject(fn e -> (e["key"] || "") == "" end)
-      |> Map.new(fn e -> {e["key"], e["value"] || ""} end)
-
-    Map.merge(indexed_env, env_overrides)
-    |> Enum.reject(fn {_k, v} -> v == "" end)
-    |> Map.new()
+  # The rows as the `env` of a deployment. A variable left blank is not set.
+  defp env_attrs(rows) do
+    for %{"key" => key, "value" => value} = row <- rows,
+        not blank?(key),
+        value not in [nil, ""],
+        into: %{},
+        do: {String.trim(key), %{"value" => value, "secret" => env_secret?(row)}}
   end
 
   defp merge_template_with_enrichment(template, enriched_entry) do
@@ -4136,7 +4116,8 @@ defmodule HomelabWeb.DeployWizardLive do
 
   defp sync_env(params, existing) do
     merge_indexed(existing, params, fn row, p ->
-      row |> put_present(p, "key") |> put_present(p, "value")
+      row = put_present(row, p, "key")
+      if p["value"], do: Map.update!(row, "value", &OneLineInput.typed(&1, p["value"])), else: row
     end)
   end
 
@@ -4184,9 +4165,7 @@ defmodule HomelabWeb.DeployWizardLive do
     end
   end
 
-  # One definition, shared with the API serializer and the deployment page. The copy
-  # that lived here missed `DATABASE_URL`, `*_PASS` and `*_DSN`, and treated
-  # `PUBLIC_KEY` as a secret — see `Homelab.SecretKeys`.
+  # Which of the variables an app and its database share is the password.
   defp sensitive_key?(key), do: Homelab.SecretKeys.sensitive?(key)
 
   defp image_display_name(image) do
@@ -4523,16 +4502,18 @@ defmodule HomelabWeb.DeployWizardLive do
   # of that slug runs, on its next redeploy. Deploying app X in space B changed app X in
   # space A, with nothing said about it.
   #
-  # Reuse an existing row only when it already describes the same image, which keeps
-  # re-importing the same compose file idempotent. A genuinely different stack that
-  # happens to name a service `db` or `redis` gets its own template instead of
-  # overwriting someone else's. Nothing here mutates a shared row.
+  # Reuse an existing row only when it already describes the same image and demands no
+  # variable this service does not have, which keeps re-importing the same compose file
+  # idempotent. A genuinely different stack that happens to name a service `db` or `redis`
+  # gets its own template instead of overwriting someone else's. Nothing here mutates a
+  # shared row.
   defp resolve_compose_template(slug, attrs) do
     case Catalog.get_app_template_by_slug(slug) do
       {:ok, template} ->
-        if template.image == attrs.image,
-          do: {:ok, template},
-          else: create_template(%{attrs | slug: unique_slug(slug)})
+        if template.image == attrs.image and
+             (template.required_env || []) -- attrs.required_env == [],
+           do: {:ok, template},
+           else: create_template(%{attrs | slug: unique_slug(slug)})
 
       {:error, :not_found} ->
         create_template(attrs)
@@ -4561,6 +4542,8 @@ defmodule HomelabWeb.DeployWizardLive do
   # else keeps its shape via `inspect/1`.
   defp deploy_error_message({:missing_required_env, keys}),
     do: "these environment variables have no value: #{Enum.join(keys, ", ")}"
+
+  defp deploy_error_message({:undecryptable_env, keys}), do: Environment.describe_unreadable(keys)
 
   defp deploy_error_message({:release_in_flight, _deployment_id}),
     do:
@@ -4604,6 +4587,23 @@ defmodule HomelabWeb.DeployWizardLive do
         edit -> Map.merge(row, edit)
       end
     end)
+  end
+
+  # A variable is listed once for all the services that have it, with the value of the first.
+  # What was typed over that value goes to the services that have it too: another service
+  # with the same variable and another value, such as the password of a second database,
+  # keeps its own.
+  defp apply_env_edits(rows, edited) do
+    rows
+    |> List.wrap()
+    |> Enum.map(&apply_env_edit(&1, edited[&1["key"]]))
+  end
+
+  defp apply_env_edit(row, nil), do: row
+
+  defp apply_env_edit(row, %{"value" => typed, "listed" => listed} = edit) do
+    row = Map.put(row, "secret", env_secret?(edit))
+    if row["value"] == listed, do: Map.put(row, "value", typed), else: row
   end
 
   defp blank?(nil), do: true
@@ -4706,6 +4706,7 @@ defmodule HomelabWeb.DeployWizardLive do
           category: List.first(entry.categories || []),
           required_env: entry.required_env || [],
           default_env: entry.default_env || %{},
+          env_schema: entry.env_schema,
           volumes: volumes,
           ports: ports,
           # What the app needs from the kernel, and whether it can host other
@@ -4751,6 +4752,7 @@ defmodule HomelabWeb.DeployWizardLive do
       required_volumes: data["required_volumes"] || [],
       default_env: data["default_env"] || %{},
       required_env: data["required_env"] || [],
+      env_schema: Map.get(data, "env_schema", %{}),
       # `encode_entry/1` serializes the WHOLE struct, but this rebuilds it field by field
       # — so anything omitted here silently reverts to its defstruct default. Leaving
       # these five out meant the catalog's Gluetun entry round-tripped through the picker

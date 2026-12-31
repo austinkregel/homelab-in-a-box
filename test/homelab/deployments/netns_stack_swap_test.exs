@@ -354,7 +354,7 @@ defmodule Homelab.Deployments.NetnsStackSwapTest do
                  tenant_id: ctx.tenant.id,
                  app_template_id: lidarr.id,
                  network_parent_id: ctx.donor.id,
-                 env_overrides: %{}
+                 env_vars: []
                })
 
       ReleaseRunner.run(release.id, owner: "t")
@@ -383,7 +383,7 @@ defmodule Homelab.Deployments.NetnsStackSwapTest do
                  tenant_id: ctx.tenant.id,
                  app_template_id: lidarr.id,
                  network_parent_id: ctx.donor.id,
-                 env_overrides: %{}
+                 env_vars: []
                })
 
       NetnsDaemon.plan(ctx.daemon, new_child.id, %{

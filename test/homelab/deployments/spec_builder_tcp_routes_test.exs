@@ -58,11 +58,10 @@ defmodule Homelab.Deployments.SpecBuilderTcpRoutesTest do
         app_template: template,
         app_template_id: template.id,
         status: :pending,
-        env_overrides: %{},
+        env_vars: [],
         domain: nil,
         tcp_routes: [%{"host" => "postgres-media.example.com", "port" => 5432}],
-        network_children: [],
-        secrets: []
+        network_children: []
       },
       overrides
     )

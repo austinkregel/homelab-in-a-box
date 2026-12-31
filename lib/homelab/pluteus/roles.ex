@@ -2,8 +2,8 @@ defmodule Homelab.Pluteus.Roles do
   @moduledoc """
   The four apps of a Pluteus install: what each one runs, and what it is given.
 
-  `template/1` is what every install shares. `deployment/2` and `secrets/2` depend on the
-  install, described by a `t:context/0`.
+  `template/1` is what every install shares. `deployment/2`, `env/2` and `secrets/2` depend
+  on the install, described by a `t:context/0`.
   """
 
   @behaviour Homelab.CuratedStack
@@ -172,15 +172,23 @@ defmodule Homelab.Pluteus.Roles do
       "borrowed" => true
     }
 
+    %{volumes_override: [storage | Enum.map(folders, &mount/1)]}
+  end
+
+  defp settings(:app, %{folders: folders} = context) do
     %{
-      volumes_override: [storage | Enum.map(folders, &mount/1)],
-      env_overrides: %{
-        "ALLOWED_ROOTS" => Enum.join([@storage | Enum.map(folders, &folder_path/1)], ":")
-      }
+      domain: context.domain,
+      volumes_override: template(:app).volumes ++ Enum.map(folders, &mount/1)
     }
   end
 
-  defp settings(:app, %{folders: folders, hosts: hosts} = context) do
+  @impl true
+  def env(role, _context) when role in [:db, :work_db], do: %{}
+
+  def env(:sidecar, %{folders: folders}),
+    do: %{"ALLOWED_ROOTS" => Enum.join([@storage | Enum.map(folders, &folder_path/1)], ":")}
+
+  def env(:app, %{folders: folders, hosts: hosts} = context) do
     env = %{
       "PHX_HOST" => context.domain,
       "SIDECAR_URL" => "http://#{hosts.sidecar}:#{port(:sidecar)}",
@@ -188,12 +196,7 @@ defmodule Homelab.Pluteus.Roles do
       "OIDC_CLIENT_ID" => context.oidc_client_id
     }
 
-    %{
-      domain: context.domain,
-      volumes_override: template(:app).volumes ++ Enum.map(folders, &mount/1),
-      env_overrides:
-        if(folders == [], do: env, else: Map.put(env, "LIBRARY_ROOTS", roots(folders)))
-    }
+    if folders == [], do: env, else: Map.put(env, "LIBRARY_ROOTS", roots(folders))
   end
 
   defp roots(folders),

@@ -113,21 +113,14 @@ defmodule Homelab.Observability.StackRolesTest do
     grafana = StackRoles.deployment(:dashboards, %{@context | grafana_domain: "g.example.test"})
     assert StackRoles.template(:dashboards).exposure_mode == :private
     assert grafana.domain == "g.example.test"
-    assert grafana.env_overrides["GF_SERVER_ROOT_URL"] == "https://g.example.test"
-
-    refute Map.has_key?(
-             StackRoles.deployment(:dashboards, @context).env_overrides,
-             "GF_SERVER_ROOT_URL"
-           )
+    with_address = StackRoles.env(:dashboards, %{@context | grafana_domain: "g.example.test"})
+    assert with_address["GF_SERVER_ROOT_URL"] == "https://g.example.test"
+    refute is_map_key(StackRoles.env(:dashboards, @context), "GF_SERVER_ROOT_URL")
   end
 
   test "Grafana's admin password is made up for each install" do
     [one, other] =
-      for _ <- 1..2,
-          do:
-            StackRoles.deployment(:dashboards, @context).env_overrides[
-              "GF_SECURITY_ADMIN_PASSWORD"
-            ]
+      for _ <- 1..2, do: StackRoles.secrets(:dashboards)["GF_SECURITY_ADMIN_PASSWORD"]
 
     assert String.length(one) == 32
     assert one != other

@@ -23,9 +23,9 @@ defmodule Homelab.Catalog.EnvSchema do
     * `"required_when"` — a map of other variables to the value(s) that switch this one
       on. Every entry must match; a value may be a string or a list of accepted strings.
     * `"enum"` — the values this variable accepts, for rendering a select.
-    * `"secret"` — this variable holds a credential. Declared here but not yet wired to
-      the masking or storage paths, which still guess from the name
-      (`Homelab.SecretKeys.sensitive?/1`).
+    * `"secret"` — whether this variable holds a credential, and so starts out masked. Every
+      value a deployment stores is encrypted whatever this says. A variable that is not
+      described starts out masked too (`Homelab.Deployments.Environment`).
     * `"label"`, `"description"` — what to call it, and what it does.
 
   An empty schema is inert: `required_keys/2` returns `[]` and `required_env` is the
@@ -124,9 +124,18 @@ defmodule Homelab.Catalog.EnvSchema do
   @spec enum(term(), String.t()) :: [String.t()]
   def enum(schema, key), do: schema |> parse() |> get_in([key, "enum"]) || []
 
+  @doc "Whether the schema says that a variable holds a credential, when it says either."
+  @spec secret(term(), String.t()) :: {:ok, boolean()} | :undeclared
+  def secret(schema, key) do
+    case schema |> parse() |> get_in([key, "secret"]) do
+      nil -> :undeclared
+      secret? -> {:ok, secret?}
+    end
+  end
+
   @doc "True when a variable is declared to hold a credential."
   @spec secret?(term(), String.t()) :: boolean()
-  def secret?(schema, key), do: schema |> parse() |> get_in([key, "secret"]) == true
+  def secret?(schema, key), do: secret(schema, key) == {:ok, true}
 
   @doc """
   Rejects a schema whose shape means something other than what its author wrote.

@@ -3,8 +3,7 @@ defmodule Homelab.Deployments.ReadinessTest do
 
   import Homelab.Factory
 
-  alias Homelab.Deployments.Readiness
-  alias Homelab.Deployments.Releases
+  alias Homelab.Deployments.{Environment, EnvVar, Netns, Readiness}
 
   defp check(deployment, key), do: Enum.find(Readiness.checks(deployment), &(&1.key == key))
 
@@ -176,9 +175,9 @@ defmodule Homelab.Deployments.ReadinessTest do
     end
   end
 
-  # This gate reads the donor's EFFECTIVE firewall env. Reading `env_overrides` alone
-  # could never see the platform-derived value — deriving it means putting it in the
-  # spec's env, never in the overrides — so the gate reported a permanent failure for
+  # This gate reads the donor's EFFECTIVE firewall env. Reading what is set on the
+  # deployment alone could never see the platform-derived value — it is only ever in the
+  # spec's env — so the gate reported a permanent failure for
   # every correctly-configured donor and told the operator to re-do something that had
   # already happened. A check that cannot pass trains people to ignore it, and this is
   # the one that catches a real 502.
@@ -235,7 +234,7 @@ defmodule Homelab.Deployments.ReadinessTest do
     test "an operator override that omits the port is a real gap", ctx do
       {:ok, _donor} =
         Homelab.Deployments.update_deployment(ctx.donor, %{
-          env_overrides: %{"FIREWALL_INPUT_PORTS" => "1234"}
+          env: %{"FIREWALL_INPUT_PORTS" => "1234"}
         })
 
       child = tunneled_child(ctx.tenant, ctx.donor)
@@ -374,7 +373,7 @@ defmodule Homelab.Deployments.ReadinessTest do
     end
 
     test "the kill-switch gate names the sibling being dropped", ctx do
-      d = donor(ctx.tenant, %{}, %{env_overrides: %{"FIREWALL_INPUT_PORTS" => "8989"}})
+      d = donor(ctx.tenant, %{}, %{env_vars: env_vars(%{"FIREWALL_INPUT_PORTS" => "8989"})})
       child_of(ctx.tenant, d, "Sonarr", [%{"internal" => 8989}])
       child_of(ctx.tenant, d, "Jackett", [%{"internal" => 9117}])
 
@@ -470,7 +469,7 @@ defmodule Homelab.Deployments.ReadinessTest do
     test "an override naming the custom config is read the same way", ctx do
       d =
         donor(ctx.tenant, %{default_env: %{"VPN_SERVICE_PROVIDER" => "mullvad"}}, %{
-          env_overrides: %{"OPENVPN_CUSTOM_CONFIG" => "/gluetun/custom.conf"}
+          env_vars: env_vars(%{"OPENVPN_CUSTOM_CONFIG" => "/gluetun/custom.conf"})
         })
 
       child_of(ctx.tenant, d, "Sonarr", [%{"internal" => 8989}])
@@ -478,19 +477,65 @@ defmodule Homelab.Deployments.ReadinessTest do
       assert check(d, :netns_donor_vpn_config).status == :gap
     end
 
-    test "a provider that arrives as a secret leaves the question unanswered", ctx do
+    test "a secret provider is read, and not named", ctx do
       d =
         donor(ctx.tenant, %{
           default_env: %{
-            "VPN_SERVICE_PROVIDER" => "mullvad",
+            "VPN_SERVICE_PROVIDER" => "custom",
             "OPENVPN_CUSTOM_CONFIG" => "/gluetun/custom.conf"
           }
         })
 
       child_of(ctx.tenant, d, "Sonarr", [%{"internal" => 8989}])
-      Releases.put_secret(d.id, "VPN_SERVICE_PROVIDER", "custom")
+      :ok = Environment.put_platform(d.id, "VPN_SERVICE_PROVIDER", "mullvad")
 
-      assert check(d, :netns_donor_vpn_config) == nil
+      gate = check(d, :netns_donor_vpn_config)
+      assert gate.status == :gap
+      refute gate.detail =~ "mullvad"
+
+      :ok = Environment.put_platform(d.id, "VPN_SERVICE_PROVIDER", "custom")
+      assert check(d, :netns_donor_vpn_config).status == :pass
+    end
+  end
+
+  describe "an environment the key does not open" do
+    setup do
+      %{tenant: insert(:tenant)}
+    end
+
+    test "is a gap that names the variable", ctx do
+      d =
+        donor(ctx.tenant, %{}, %{
+          env_vars: [
+            %EnvVar{key: "WIREGUARD_PRIVATE_KEY", value: "from-another-key", origin: :operator}
+          ]
+        })
+
+      gate = check(d, :environment)
+      assert gate.status == :gap
+      assert gate.fix_tab == "environment"
+      assert gate.detail =~ "WIREGUARD_PRIVATE_KEY"
+      refute gate.detail =~ "from-another-key"
+    end
+
+    test "leaves what the tunnel lets in unknown, on the child's page too", ctx do
+      d =
+        donor(ctx.tenant, %{}, %{
+          env_vars: [%EnvVar{key: "ANY", value: "from-another-key", origin: :operator}]
+        })
+
+      child_of(ctx.tenant, d, "Sonarr", [%{"internal" => 8989}])
+      [child] = Netns.children(d)
+
+      assert check(d, :netns_donor_firewall) == nil
+      gate = check(Homelab.Deployments.get_deployment!(child.id), :netns_firewall)
+      assert gate.status == :gap
+      assert gate.detail =~ "cannot be read"
+    end
+
+    test "is not mentioned when everything can be read", ctx do
+      d = donor(ctx.tenant, %{}, %{env_vars: env_vars(%{"TOKEN" => "x"})})
+      assert check(d, :environment) == nil
     end
   end
 end

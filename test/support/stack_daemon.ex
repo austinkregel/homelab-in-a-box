@@ -5,7 +5,7 @@ defmodule Homelab.StackDaemon do
   """
 
   import ExUnit.Callbacks, only: [on_exit: 1]
-  import Homelab.Factory, only: [insert: 2]
+  import Homelab.Factory, only: [env_vars: 2, insert: 2]
   import Mox
 
   alias Homelab.Catalog.AppTemplate
@@ -111,6 +111,7 @@ defmodule Homelab.StackDaemon do
           role
           |> StackRoles.deployment(context)
           |> Map.merge(%{tenant: tenant, app_template: template, status: :running})
+          |> Map.put(:env_vars, stack_env(role, context))
           |> Map.put_new(:domain, nil)
         )
 
@@ -118,6 +119,13 @@ defmodule Homelab.StackDaemon do
     end
 
     Stacks.get()
+  end
+
+  defp stack_env(role, context) do
+    role
+    |> StackRoles.env(context)
+    |> Map.merge(StackRoles.secrets(role))
+    |> env_vars(origin: :platform)
   end
 
   @doc "Has HIAB send to `config` since it started."

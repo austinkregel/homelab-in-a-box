@@ -2,8 +2,8 @@ defmodule Homelab.ComputeAgent.Roles do
   @moduledoc """
   The one app of a compute-agent-server install: what it runs, and what it is given.
 
-  `template/1` is what every install shares. `deployment/2` and `secrets/2` depend on the
-  install, described by a `t:context/0`.
+  `template/1` is what every install shares. `deployment/2`, `env/2` and `secrets/2` depend
+  on the install, described by a `t:context/0`.
   """
 
   @behaviour Homelab.CuratedStack
@@ -79,32 +79,30 @@ defmodule Homelab.ComputeAgent.Roles do
     do: %{opts | agent_token: opts.agent_token || DatabaseDetector.generate_secret()}
 
   @impl true
-  def deployment(:server, context) do
+  def deployment(:server, context),
+    do: %{domain: context.domain, restart_policy_override: "unless-stopped"}
+
+  @impl true
+  def env(:server, context) do
     address = "https://#{context.domain}"
 
     %{
-      domain: context.domain,
-      restart_policy_override: "unless-stopped",
-      env_overrides: %{
-        "PORT" => to_string(@port),
-        "SERVER_URL" => address,
-        # Not one of `secrets/2`: whoever sets an agent up has to read it.
-        "AUTH_TOKEN" => context.agent_token,
-        "OIDC_ENABLED" => "true",
-        "OIDC_ISSUER" => context.oidc_issuer,
-        "OIDC_CLIENT_ID" => context.oidc_client_id,
-        "OIDC_BASE_URL" => address,
-        "OIDC_REDIRECT_URI" => address <> callback_path(),
-        "OIDC_SCOPES" => "openid profile email",
-        "OIDC_PERMISSIONS_ENDPOINT" =>
-          String.trim_trailing(context.oidc_issuer, "/") <> "/api/client-permissions",
-        "OIDC_ADMIN_PERMISSION" => context.admin_permission,
-        "OIDC_REQUIRE_ENTITLEMENT" => "true",
-        # Beside the database, which is on the volume already.
-        "AUDIT_LOG_FILE" => "#{@data}/audit.jsonl",
-        "EXEC_ALLOWLIST_STATE_PATH" => "#{@data}/exec-allowlist.json",
-        "LOG_FILE" => "#{@data}/server.log"
-      }
+      "PORT" => to_string(@port),
+      "SERVER_URL" => address,
+      "OIDC_ENABLED" => "true",
+      "OIDC_ISSUER" => context.oidc_issuer,
+      "OIDC_CLIENT_ID" => context.oidc_client_id,
+      "OIDC_BASE_URL" => address,
+      "OIDC_REDIRECT_URI" => address <> callback_path(),
+      "OIDC_SCOPES" => "openid profile email",
+      "OIDC_PERMISSIONS_ENDPOINT" =>
+        String.trim_trailing(context.oidc_issuer, "/") <> "/api/client-permissions",
+      "OIDC_ADMIN_PERMISSION" => context.admin_permission,
+      "OIDC_REQUIRE_ENTITLEMENT" => "true",
+      # Beside the database, which is on the volume already.
+      "AUDIT_LOG_FILE" => "#{@data}/audit.jsonl",
+      "EXEC_ALLOWLIST_STATE_PATH" => "#{@data}/exec-allowlist.json",
+      "LOG_FILE" => "#{@data}/server.log"
     }
   end
 
@@ -112,7 +110,12 @@ defmodule Homelab.ComputeAgent.Roles do
   def callback_path, do: "/auth/callback"
 
   @impl true
-  def secrets(:server, context), do: %{"OIDC_CLIENT_SECRET" => context.oidc_client_secret}
+  def secrets(:server, context) do
+    %{
+      "AUTH_TOKEN" => context.agent_token,
+      "OIDC_CLIENT_SECRET" => context.oidc_client_secret
+    }
+  end
 
   # Traefik has the certificate, so this one stays empty.
   @impl true

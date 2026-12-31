@@ -69,10 +69,9 @@ defmodule Homelab.Deployments.SpecBuilderCertResolverTest do
         app_template: template,
         app_template_id: template.id,
         status: :pending,
-        env_overrides: %{},
+        env_vars: [],
         domain: nil,
-        network_children: [],
-        secrets: []
+        network_children: []
       },
       overrides
     )

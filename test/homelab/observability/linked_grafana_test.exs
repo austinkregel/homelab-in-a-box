@@ -43,15 +43,13 @@ defmodule Homelab.Observability.LinkedGrafanaTest do
 
   describe "changes/1" do
     test "adds the plugins and a volume for HIAB's data sources, beside what is there" do
-      grafana = grafana(env_overrides: %{"GF_PLUGINS_PREINSTALL" => "a-panel", "TZ" => "UTC"})
+      grafana =
+        grafana(env_vars: env_vars(%{"GF_PLUGINS_PREINSTALL" => "a-panel", "TZ" => "UTC"}))
 
       assert {:ok, changes} = LinkedGrafana.changes(grafana)
 
       assert changes == %{
-               env_overrides: %{
-                 "GF_PLUGINS_PREINSTALL" => "a-panel," <> @plugins,
-                 "TZ" => "UTC"
-               },
+               env: %{"GF_PLUGINS_PREINSTALL" => "a-panel," <> @plugins},
                volumes_override: [@data, %{"container_path" => @sources, "type" => "volume"}]
              }
     end
@@ -59,7 +57,7 @@ defmodule Homelab.Observability.LinkedGrafanaTest do
     test "keeps the plugins its template names" do
       grafana = grafana(template: %{default_env: %{"GF_PLUGINS_PREINSTALL" => "a-panel"}})
 
-      assert {:ok, %{env_overrides: %{"GF_PLUGINS_PREINSTALL" => plugins}}} =
+      assert {:ok, %{env: %{"GF_PLUGINS_PREINSTALL" => plugins}}} =
                LinkedGrafana.changes(grafana)
 
       assert plugins == "a-panel," <> @plugins
@@ -76,7 +74,7 @@ defmodule Homelab.Observability.LinkedGrafanaTest do
     test "is nothing for one that was linked before" do
       grafana =
         grafana(
-          env_overrides: %{"GF_PLUGINS_PREINSTALL" => @plugins},
+          env_vars: env_vars(%{"GF_PLUGINS_PREINSTALL" => @plugins}),
           volumes_override: [@data, %{"container_path" => @sources, "type" => "volume"}]
         )
 
@@ -86,11 +84,11 @@ defmodule Homelab.Observability.LinkedGrafanaTest do
     test "goes by the folders Grafana is told of" do
       grafana =
         grafana(
-          env_overrides: %{"GF_PATHS_PROVISIONING" => "/conf", "GF_PATHS_DATA" => "/data/gf"},
+          env_vars:
+            env_vars(%{"GF_PATHS_PROVISIONING" => "/conf", "GF_PATHS_DATA" => "/data/gf"}),
           volumes_override: [%{@data | "container_path" => "/data"}]
         )
 
-      assert LinkedGrafana.folder(grafana) == "/conf/datasources"
       assert {:ok, %{volumes_override: [_, added]}} = LinkedGrafana.changes(grafana)
       assert added["container_path"] == "/conf/datasources"
     end
@@ -106,10 +104,12 @@ defmodule Homelab.Observability.LinkedGrafanaTest do
           do:
             assert(
               {:ok, _} =
-                LinkedGrafana.changes(grafana(volumes_override: [], env_overrides: env))
+                LinkedGrafana.changes(grafana(volumes_override: [], env_vars: env_vars(env)))
             )
 
-      sqlite = grafana(volumes_override: [], env_overrides: %{"GF_DATABASE_TYPE" => "sqlite3"})
+      sqlite =
+        grafana(volumes_override: [], env_vars: env_vars(%{"GF_DATABASE_TYPE" => "sqlite3"}))
+
       assert LinkedGrafana.changes(sqlite) == {:error, :data_in_container}
     end
   end

@@ -39,7 +39,7 @@ defmodule Homelab.Deployments.Datastore.Databases do
   @doc """
   The database names declared by `env`, in declaration order, de-duplicated.
 
-  Returns `{:error, {:invalid_database_name, name}}` for anything outside the
+  Returns `{:error, :invalid_database_name}` for anything outside the
   identifier allow-list, so a shell-injecting name fails the release instead of
   reaching the server.
   """

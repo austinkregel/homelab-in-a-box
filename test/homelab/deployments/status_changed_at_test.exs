@@ -98,7 +98,7 @@ defmodule Homelab.Deployments.StatusChangedAtTest do
     test "an edit that leaves the status leaves it" do
       dep = aged(status: :running, external_id: "c1")
 
-      {:ok, _} = Deployments.update_deployment(dep, %{env_overrides: %{"A" => "1"}})
+      {:ok, _} = Deployments.update_deployment(dep, %{env: %{"A" => "1"}})
 
       assert reload(dep).status_changed_at == dep.status_changed_at
     end

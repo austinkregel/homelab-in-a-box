@@ -7,6 +7,7 @@ defmodule HomelabWeb.CatalogLive do
   alias Homelab.Catalog.Lookup
   alias Homelab.Deployments.Access
   alias Homelab.Deployments.ConfigForm
+  alias Homelab.Deployments.Environment
   alias Homelab.Deployments.VolumeSpec
   alias Homelab.Catalog.MetadataEnricher
   alias Homelab.ComputeAgent
@@ -16,6 +17,7 @@ defmodule HomelabWeb.CatalogLive do
 
   alias Homelab.Tenants
   alias HomelabWeb.CatalogLive.{ComputeAgentStack, ObservabilityStack, PluteusStack}
+  alias HomelabWeb.OneLineInput
   alias HomelabWeb.SecretReveal
 
   # What each stack asks for before it is installed.
@@ -46,6 +48,7 @@ defmodule HomelabWeb.CatalogLive do
       |> assign(:deploy_form, nil)
       |> assign(:deploy_env, %{})
       |> assign(:revealed_env, MapSet.new())
+      |> assign(:deploy_secrets, %{})
       |> assign(:custom_form, to_form(%{"image" => "", "tag" => "latest", "name" => ""}))
       |> assign(:search_loading, false)
       # The registries that answered the last search with an error, and the exit reason
@@ -93,6 +96,7 @@ defmodule HomelabWeb.CatalogLive do
              |> assign(:deploy_form, build_deploy_form(template))
              |> assign(:deploy_env, deploy_env(template))
              |> assign(:revealed_env, MapSet.new())
+             |> assign(:deploy_secrets, %{})
              |> assign(:deploy_ports, template.ports || [])
              |> assign(:deploy_volumes, template.volumes || [])}
 
@@ -249,6 +253,7 @@ defmodule HomelabWeb.CatalogLive do
       |> assign(:deploy_form, deploy_form)
       |> assign(:deploy_env, deploy_env(template))
       |> assign(:revealed_env, MapSet.new())
+      |> assign(:deploy_secrets, %{})
       |> assign(:deploy_ports, template.ports || [])
       |> assign(:deploy_volumes, template.volumes || [])
       |> start_enrichment(entry)
@@ -281,7 +286,7 @@ defmodule HomelabWeb.CatalogLive do
     case Catalog.create_app_template(template_attrs) do
       {:ok, template} ->
         deploy_form =
-          to_form(%{"tenant_id" => "", "domain" => "", "env_overrides" => %{}})
+          to_form(%{"tenant_id" => "", "domain" => "", "env" => %{}})
 
         {:noreply,
          socket
@@ -292,6 +297,7 @@ defmodule HomelabWeb.CatalogLive do
          |> assign(:deploy_form, deploy_form)
          |> assign(:deploy_env, deploy_env(template))
          |> assign(:revealed_env, MapSet.new())
+         |> assign(:deploy_secrets, %{})
          |> assign(:deploy_ports, template.ports || [])
          |> assign(:deploy_volumes, template.volumes || [])
          |> assign(:tab, "curated")}
@@ -318,10 +324,7 @@ defmodule HomelabWeb.CatalogLive do
      socket
      |> assign(:deploy_ports, sync_rows(params["ports"], socket.assigns.deploy_ports))
      |> assign(:deploy_volumes, sync_rows(params["volumes"], socket.assigns.deploy_volumes))
-     |> assign(
-       :deploy_env,
-       Map.merge(socket.assigns.deploy_env, params["env_overrides"] || %{})
-     )}
+     |> assign(:deploy_env, typed_env(socket.assigns.deploy_env, params["env"]))}
   end
 
   def handle_event("add_port", _params, socket) do
@@ -402,6 +405,12 @@ defmodule HomelabWeb.CatalogLive do
      assign(socket, :revealed_env, SecretReveal.toggle(socket.assigns.revealed_env, key))}
   end
 
+  def handle_event("toggle_env_secret", %{"key" => key}, socket) do
+    %{deploy_secrets: secrets, selected_template: template} = socket.assigns
+    secret? = env_secret?(secrets, template, key)
+    {:noreply, assign(socket, :deploy_secrets, Map.put(secrets, key, not secret?))}
+  end
+
   def handle_event(
         "deploy",
         %{"tenant_id" => tenant_id, "exposure_mode" => exposure_mode} = params,
@@ -409,10 +418,14 @@ defmodule HomelabWeb.CatalogLive do
       ) do
     template = socket.assigns.selected_template
 
-    env_overrides =
-      (params["env_overrides"] || %{})
-      |> Enum.reject(fn {_k, v} -> v == "" end)
-      |> Map.new()
+    # A variable left blank is not set.
+    env =
+      for {key, value} <- typed_env(socket.assigns.deploy_env, params["env"]),
+          value not in [nil, ""],
+          into: %{} do
+        secret? = env_secret?(socket.assigns.deploy_secrets, template, key)
+        {key, %{"value" => value, "secret" => secret?}}
+      end
 
     volumes = parse_volume_params(params["volumes"])
 
@@ -446,7 +459,7 @@ defmodule HomelabWeb.CatalogLive do
       tenant_id: String.to_integer(tenant_id),
       app_template_id: template.id,
       domain: domain,
-      env_overrides: env_overrides,
+      env: env,
       ports_override: blank_to_nil_list(ports),
       volumes_override: blank_to_nil_list(volumes),
       exposure_mode_override: exposure_mode
@@ -1184,11 +1197,15 @@ defmodule HomelabWeb.CatalogLive do
                     >
                       <.icon name="hero-x-mark-mini" class="size-4" />
                     </button>
+                    <.env_secret_switch
+                      key={env}
+                      secret={env_secret?(@deploy_secrets, @selected_template, env)}
+                    />
                   </div>
                   <.secret_input
-                    name={"env_overrides[#{env}]"}
+                    name={"env[#{env}]"}
                     value={@deploy_env[env]}
-                    secret={sensitive_key?(env)}
+                    secret={env_secret?(@deploy_secrets, @selected_template, env)}
                     revealed={MapSet.member?(@revealed_env, env)}
                     toggle="toggle_env_visibility"
                     toggle_value={env}
@@ -1214,7 +1231,7 @@ defmodule HomelabWeb.CatalogLive do
                   :for={{key, val} <- @selected_template.default_env || %{}}
                   class="flex flex-col gap-1.5"
                 >
-                  <div class="hl-row flex-nowrap justify-between">
+                  <div class="hl-row flex-nowrap">
                     <span class="hl-mono truncate text-xs text-ink-muted">{key}</span>
                     <button
                       type="button"
@@ -1226,11 +1243,15 @@ defmodule HomelabWeb.CatalogLive do
                     >
                       <.icon name="hero-x-mark-mini" class="size-4" />
                     </button>
+                    <.env_secret_switch
+                      key={key}
+                      secret={env_secret?(@deploy_secrets, @selected_template, key)}
+                    />
                   </div>
                   <.secret_input
-                    name={"env_overrides[#{key}]"}
+                    name={"env[#{key}]"}
                     value={Map.get(@deploy_env, key, val)}
-                    secret={sensitive_key?(key)}
+                    secret={env_secret?(@deploy_secrets, @selected_template, key)}
                     revealed={MapSet.member?(@revealed_env, key)}
                     toggle="toggle_env_visibility"
                     toggle_value={key}
@@ -1273,6 +1294,34 @@ defmodule HomelabWeb.CatalogLive do
       </div>
     </Layouts.app>
     """
+  end
+
+  attr :key, :string, required: true
+  attr :secret, :boolean, required: true
+
+  defp env_secret_switch(assigns) do
+    ~H"""
+    <span class="hl-row ml-auto flex-nowrap text-xs text-ink-muted">
+      Secret
+      <.switch
+        id={"deploy-env-secret-#{@key}"}
+        checked={@secret}
+        label={"#{@key} is secret"}
+        phx-click="toggle_env_secret"
+        phx-value-key={@key}
+      />
+    </span>
+    """
+  end
+
+  # `chosen` has the variables whose switch was moved.
+  defp env_secret?(chosen, template, key),
+    do: Map.get(chosen, key, Environment.secret_by_default?(template.env_schema, key))
+
+  defp typed_env(env, typed) do
+    Map.merge(env, typed || %{}, fn _key, current, posted ->
+      OneLineInput.typed(current, posted)
+    end)
   end
 
   defp compact_source(entry) do
@@ -1423,6 +1472,7 @@ defmodule HomelabWeb.CatalogLive do
       required_volumes: data["required_volumes"] || [],
       default_env: data["default_env"] || %{},
       required_env: data["required_env"] || [],
+      env_schema: Map.get(data, "env_schema", %{}),
       alt_sources: data["alt_sources"] || [],
       stars: data["stars"] || 0,
       pulls: data["pulls"] || 0,
@@ -1436,7 +1486,7 @@ defmodule HomelabWeb.CatalogLive do
     to_form(%{
       "tenant_id" => "",
       "domain" => "",
-      "env_overrides" => deploy_env(template)
+      "env" => deploy_env(template)
     })
   end
 
@@ -1562,6 +1612,7 @@ defmodule HomelabWeb.CatalogLive do
           category: List.first(entry.categories || []),
           required_env: entry.required_env || [],
           default_env: entry.default_env || %{},
+          env_schema: entry.env_schema,
           volumes: volumes,
           ports: ports
         }
@@ -1889,11 +1940,6 @@ defmodule HomelabWeb.CatalogLive do
   # ("Uptime Kuma"), so both are slugified the same way before the lookup.
   defp app_icon(name) when is_binary(name), do: Map.get(@app_icons, slugify(name), "hero-cube")
   defp app_icon(nil), do: "hero-cube"
-
-  # `PASSWORD or SECRET` was a fourth, narrower copy of a rule Homelab.SecretKeys already
-  # owns — it left SMTP_PASS and DATABASE_URL rendering in plain text here while the
-  # deployment page masked them.
-  defp sensitive_key?(key), do: Homelab.SecretKeys.sensitive?(key)
 
   defp humanize_env(env_var) do
     env_var

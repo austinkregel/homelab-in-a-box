@@ -325,8 +325,8 @@ defmodule HomelabWeb.CatalogRedesignTest do
       assert has_element?(view, "#deploy-space option", "Select a space...")
       assert has_element?(view, "#deploy-domain[placeholder='vaultwarden.yourdomain.com']")
       assert has_element?(view, "#deploy-access option[value=host_network]")
-      assert has_element?(view, "#deploy-required-env input[name='env_overrides[ADMIN_TOKEN]']")
-      assert has_element?(view, "#deploy-default-env input[name='env_overrides[DOMAIN]']")
+      assert has_element?(view, "#deploy-required-env input[name='env[ADMIN_TOKEN]']")
+      assert has_element?(view, "#deploy-default-env input[name='env[DOMAIN]']")
       assert has_element?(view, "#deploy-submit[type=submit][form=deploy-form]")
       assert_no_daisy(html)
     end
@@ -355,7 +355,7 @@ defmodule HomelabWeb.CatalogRedesignTest do
         |> form("#deploy-form", %{
           "tenant_id" => to_string(tenant.id),
           "exposure_mode" => "service",
-          "env_overrides" => %{"ADMIN_TOKEN" => "secret"}
+          "env" => %{"ADMIN_TOKEN" => "secret"}
         })
         |> render_submit()
 

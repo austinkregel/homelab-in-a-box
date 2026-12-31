@@ -1,10 +1,11 @@
 defmodule Homelab.Deployments.ReleaseSteps.AdoptCredentialsTest do
   use Homelab.DataCase, async: false
 
+  import ExUnit.CaptureLog
   import Homelab.Factory
 
+  alias Homelab.Deployments.Environment
   alias Homelab.Deployments.ReleaseSteps.AdoptCredentials
-  alias Homelab.Deployments.Releases
 
   defmodule StubOps do
     @behaviour Homelab.Deployments.Migrate.ContainerOps
@@ -59,7 +60,7 @@ defmodule Homelab.Deployments.ReleaseSteps.AdoptCredentialsTest do
     assert {:ok, %{"imported_keys" => keys}} = AdoptCredentials.run(handle, ctx)
     assert keys == ["POSTGRES_PASSWORD"]
 
-    assert Releases.decrypted_secrets(deployment.id) == %{"POSTGRES_PASSWORD" => "s3cret"}
+    assert env_of(deployment) == %{"POSTGRES_PASSWORD" => "s3cret"}
   end
 
   test "zero user env is an honest success" do
@@ -71,18 +72,46 @@ defmodule Homelab.Deployments.ReleaseSteps.AdoptCredentialsTest do
     handle = step(%{"container" => "c1", "image" => "img"})
 
     assert {:ok, %{"imported_keys" => []}} = AdoptCredentials.run(handle, ctx)
-    assert Releases.decrypted_secrets(deployment.id) == %{}
+    assert env_of(deployment) == %{}
+  end
+
+  test "a value the operator set is left alone, and undoing the import leaves it too" do
+    deployment = insert(:deployment, env_vars: env_vars(%{"POSTGRES_PASSWORD" => "typed-since"}))
+
+    Application.put_env(:homelab, :stub_container_env, %{
+      "POSTGRES_PASSWORD" => "s3cret",
+      "POSTGRES_USER" => "app"
+    })
+
+    ctx = %{release: nil, deployment: deployment}
+    Logger.put_module_level(AdoptCredentials, :all)
+    on_exit(fn -> Logger.delete_module_level(AdoptCredentials) end)
+
+    {result, log} =
+      with_log(fn ->
+        AdoptCredentials.run(step(%{"container" => "c1", "image" => "img"}), ctx)
+      end)
+
+    assert {:ok, %{"imported_keys" => ["POSTGRES_USER"]} = handle} = result
+    assert env_of(deployment) == %{"POSTGRES_PASSWORD" => "typed-since", "POSTGRES_USER" => "app"}
+
+    assert log =~ "POSTGRES_PASSWORD"
+    refute log =~ "s3cret"
+    refute log =~ "typed-since"
+
+    assert :ok = AdoptCredentials.compensate(step(handle), ctx)
+    assert env_of(deployment) == %{"POSTGRES_PASSWORD" => "typed-since"}
   end
 
   test "compensate deletes exactly the imported keys" do
     deployment = insert(:deployment)
-    Releases.put_secret(deployment.id, "POSTGRES_PASSWORD", "s3cret")
-    Releases.put_secret(deployment.id, "KEEP_ME", "other")
+    Environment.put_platform(deployment.id, "POSTGRES_PASSWORD", "s3cret")
+    Environment.put_platform(deployment.id, "KEEP_ME", "other")
 
     ctx = %{release: nil, deployment: deployment}
     handle = step(%{"imported_keys" => ["POSTGRES_PASSWORD"]})
 
     assert :ok = AdoptCredentials.compensate(handle, ctx)
-    assert Releases.decrypted_secrets(deployment.id) == %{"KEEP_ME" => "other"}
+    assert env_of(deployment) == %{"KEEP_ME" => "other"}
   end
 end

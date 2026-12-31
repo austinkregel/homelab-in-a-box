@@ -110,9 +110,8 @@ volumes:
   # `external: true` so `docker compose down -v` CANNOT remove it.
   #
   # This volume holds `secret_key_base`, which is the AES key for every encrypted
-  # value in the database — `deployment_secrets` (generated DB passwords, adopted
-  # credentials) and the encrypted rows in `system_settings` (OIDC client secret,
-  # registry tokens).
+  # value in the database — `deployment_env` (every environment variable of every app)
+  # and the encrypted rows in `system_settings` (OIDC client secret, registry tokens).
   #
   # The database volume `homelab-iab-postgres-data` is NOT declared here: the app
   # creates it itself through the Docker socket in `Bootstrap.ensure_volume/1`, so

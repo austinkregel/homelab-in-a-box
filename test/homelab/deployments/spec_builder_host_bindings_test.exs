@@ -36,9 +36,8 @@ defmodule Homelab.Deployments.SpecBuilderHostBindingsTest do
         app_template: template,
         app_template_id: template.id,
         domain: "git.home.example",
-        env_overrides: %{},
-        network_children: [],
-        secrets: []
+        env_vars: [],
+        network_children: []
       },
       overrides
     )

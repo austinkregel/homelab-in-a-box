@@ -239,7 +239,7 @@ defmodule Homelab.Observability.StackRoles do
     do: %{"command" => "wget -qO- http://127.0.0.1:#{port(role)}#{path} > /dev/null"}
 
   @doc """
-  The attributes of the role's deployment, besides its space and template.
+  The attributes of the role's deployment, besides its space, template and variables.
 
   The addresses and the retention belong to this install, so they are on the deployment
   rather than on the template.
@@ -251,19 +251,24 @@ defmodule Homelab.Observability.StackRoles do
     |> Map.put(:volumes_override, volumes(role, context))
   end
 
-  defp settings(:dashboards, %{grafana_domain: domain}) do
+  defp settings(:dashboards, %{grafana_domain: domain}), do: %{domain: domain}
+  defp settings(_role, _context), do: %{}
+
+  @doc "The role's variables that can be read in the UI."
+  @spec env(atom(), map()) :: %{String.t() => String.t()}
+  def env(:dashboards, %{grafana_domain: domain}) do
     url = if domain, do: %{"GF_SERVER_ROOT_URL" => "https://#{domain}"}, else: %{}
-
-    env =
-      Map.merge(url, %{
-        "GF_PLUGINS_PREINSTALL" => grafana_plugins(nil),
-        "GF_SECURITY_ADMIN_PASSWORD" => DatabaseDetector.generate_secret()
-      })
-
-    %{domain: domain, env_overrides: env}
+    Map.put(url, "GF_PLUGINS_PREINSTALL", grafana_plugins(nil))
   end
 
-  defp settings(_role, _context), do: %{}
+  def env(_role, _context), do: %{}
+
+  @doc "The role's variables that are masked in the UI, made for each install."
+  @spec secrets(atom()) :: %{String.t() => String.t()}
+  def secrets(:dashboards),
+    do: %{"GF_SECURITY_ADMIN_PASSWORD" => DatabaseDetector.generate_secret()}
+
+  def secrets(_role), do: %{}
 
   @doc """
   `GF_PLUGINS_PREINSTALL` with the plugins of HIAB's data sources added to `installed`, its

@@ -11,7 +11,7 @@ defmodule Homelab.Pluteus.InstallReleaseTest do
   import Mox
 
   alias Homelab.{Deployments, Pluteus, StackDaemon, Tenants}
-  alias Homelab.Deployments.{Deployment, DeploymentSecret, Release, ReleaseRunner, Releases}
+  alias Homelab.Deployments.{Deployment, EnvVar, Release, ReleaseRunner, Releases}
   alias Homelab.Test.NetnsDaemon
 
   @volumes [
@@ -81,7 +81,7 @@ defmodule Homelab.Pluteus.InstallReleaseTest do
 
     assert NetnsDaemon.containers(context.daemon) == []
     assert Enum.sort(NetnsDaemon.removed_volumes(context.daemon)) == @volumes
-    for schema <- [Deployment, DeploymentSecret, Release], do: assert(Repo.all(schema) == [])
+    for schema <- [Deployment, EnvVar, Release], do: assert(Repo.all(schema) == [])
     assert Tenants.get_tenant_by_slug("media") == {:error, :not_found}
 
     assert_received {:install_undone, reason}

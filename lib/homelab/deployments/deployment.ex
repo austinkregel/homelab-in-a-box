@@ -42,7 +42,6 @@ defmodule Homelab.Deployments.Deployment do
     field :stop_reason, Ecto.Enum, values: @stop_reasons
     field :external_id, :string
     field :domain, :string
-    field :env_overrides, :map, default: %{}
     # Per-deployment overrides (nil = inherit the app_template default).
     # The image is here rather than on the template because templates are SHARED:
     # moving one deployment to a new version must not move every other tenant's.
@@ -110,10 +109,9 @@ defmodule Homelab.Deployments.Deployment do
     belongs_to :network_parent, __MODULE__
     has_many :network_children, __MODULE__, foreign_key: :network_parent_id
 
-    # Generated and adopted credentials, encrypted at rest. `SpecBuilder` merges these
-    # into the container env; declaring the association lets it use a preloaded set and
-    # fall back to a query, so a caller that has them cannot be made to deploy without.
-    has_many :secrets, Homelab.Deployments.DeploymentSecret
+    # Read and written through `Homelab.Deployments.Environment` only, which decrypts them.
+    # It uses a loaded list as it is, so nothing that goes on to write them preloads it.
+    has_many :env_vars, Homelab.Deployments.EnvVar
 
     has_many :domains, Homelab.Networking.Domain
     has_many :dns_records, Homelab.Networking.DnsRecord
@@ -123,7 +121,7 @@ defmodule Homelab.Deployments.Deployment do
   end
 
   @required_fields ~w(tenant_id app_template_id)a
-  @optional_fields ~w(status external_id domain env_overrides image_override ports_override
+  @optional_fields ~w(status external_id domain image_override ports_override
                       volumes_override exposure_mode_override resource_limits_override
                       health_check_override restart_policy_override replicas_override
                       command_override entrypoint_override network_aliases_override

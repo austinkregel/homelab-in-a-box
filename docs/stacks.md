@@ -88,13 +88,7 @@ mkdir -p /srv/music/.pluteus && touch /srv/music/.pluteus/mount-check
 
 ### Replacing the client secret
 
-The client secret, the database passwords and Pluteus's keys are stored encrypted, and the Environment tab does not show them. To replace the client secret, take the number of the app **Pluteus** from its address, `/deployments/<number>`:
-
-```bash
-docker exec homelab bin/homelab rpc '{:ok, _} = Homelab.Deployments.Releases.put_secret(<number>, "OIDC_CLIENT_SECRET", "<new secret>")'
-```
-
-Then deploy the app again. The new secret stays in your shell's history.
+On the **Environment** tab of the app **Pluteus**, press **Edit**, open the ⋯ menu of `OIDC_CLIENT_SECRET` and choose **Change**. HIAB warns you first, because it set the value itself. Enter the new secret and save. The app is deployed again with it.
 
 Do not replace a database password this way. Postgres keeps the one it first started with.
 
@@ -106,10 +100,10 @@ Installs the dashboard that watches and controls the machines running compute-ag
 
 **Administrators can open a shell on every machine.** They are the people with the permission you enter, at that client. The server asks for permissions at `<issuer>/api/client-permissions`, which aut.hair provides, and people who may not use the client cannot sign in. With another provider, set `OIDC_ADMIN_GROUP` in the Environment tab to a group from its `groups` claim.
 
-**Machines** connect to `wss://<address>` with the `AUTH_TOKEN` from the Environment tab. To keep the machines of an earlier server, enter its token in the dialog. This token is not encrypted.
+**Machines** connect to `wss://<address>` with the `AUTH_TOKEN` from the Environment tab, where **Show** reveals it. To keep the machines of an earlier server, enter its token in the dialog.
 
 **Backups** hold everything the server writes: its database and the key to it, the audit log, the command allowlist, device reports and its own log.
 
 **Removing it** leaves its volumes. A new install in the same space is refused until you delete them in **Storage**.
 
-**The client secret** is stored encrypted. Replace it [as for Pluteus](#replacing-the-client-secret), with the number of the app **compute-agent-server**. Everyone has to sign in again after that.
+**The client secret** is replaced [as for Pluteus](#replacing-the-client-secret), on the Environment tab of the app **compute-agent-server**. Everyone has to sign in again after that.

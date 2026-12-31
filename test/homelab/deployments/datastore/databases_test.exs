@@ -48,7 +48,7 @@ defmodule Homelab.Deployments.Datastore.DatabasesTest do
 
     test "a name that could break out of the statement is refused, not escaped" do
       for name <- ["a\"; DROP DATABASE b; --", "a`b", "a'b", "-leading", "a b;c"] do
-        assert {:error, {:invalid_database_name, _}} =
+        assert {:error, :invalid_database_name} =
                  Databases.declared(%{"HOMELAB_DATABASES" => name}),
                "expected #{inspect(name)} to be refused"
       end

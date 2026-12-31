@@ -7,6 +7,7 @@ defmodule HomelabWeb.CatalogLiveTest do
 
   alias Homelab.Catalog.CatalogEntry
   alias Homelab.Catalog.Enrichers.ImageInspectorStub
+  alias Homelab.Deployments.Environment
 
   setup :set_mox_global
   setup :verify_on_exit!
@@ -790,8 +791,8 @@ defmodule HomelabWeb.CatalogLiveTest do
       assert has_element?(view, "#deploy-modal-title", "Deploy Enrichment Test")
       assert has_element?(view, "#deploy-port-0")
       assert has_element?(view, "#deploy-volume-0")
-      assert has_element?(view, ~s(input[name="env_overrides[DB_HOST]"][value="localhost"]))
-      assert has_element?(view, ~s(input[name="env_overrides[DB_PASSWORD]"]))
+      assert has_element?(view, ~s(input[name="env[DB_HOST]"][value="localhost"]))
+      assert has_element?(view, ~s(input[name="env[DB_PASSWORD]"]))
     end
   end
 
@@ -2767,28 +2768,30 @@ defmodule HomelabWeb.CatalogLiveTest do
     test "a template default that holds a credential is masked, and reveals on request", %{
       view: view
     } do
-      assert has_element?(view, ~s(input[name="env_overrides[SMTP_PASS]"][type="password"]))
+      assert has_element?(view, ~s(input[name="env[SMTP_PASS]"][type="password"]))
 
       render_click(view, "toggle_env_visibility", %{"secret" => "SMTP_PASS"})
-      assert has_element?(view, ~s(input[name="env_overrides[SMTP_PASS]"][type="text"]))
+      assert has_element?(view, ~s(input[name="env[SMTP_PASS]"][type="text"]))
 
       render_click(view, "toggle_env_visibility", %{"secret" => "SMTP_PASS"})
-      assert has_element?(view, ~s(input[name="env_overrides[SMTP_PASS]"][type="password"]))
+      assert has_element?(view, ~s(input[name="env[SMTP_PASS]"][type="password"]))
     end
 
     test "a required credential is masked too", %{view: view} do
-      assert has_element?(view, ~s(input[name="env_overrides[ADMIN_TOKEN]"][type="password"]))
+      assert has_element?(view, ~s(input[name="env[ADMIN_TOKEN]"][type="password"]))
 
       render_click(view, "toggle_env_visibility", %{"secret" => "ADMIN_TOKEN"})
-      assert has_element?(view, ~s(input[name="env_overrides[ADMIN_TOKEN]"][type="text"]))
+      assert has_element?(view, ~s(input[name="env[ADMIN_TOKEN]"][type="text"]))
     end
 
     test "SMTP_PASS is masked here, as it already was on the deployment page", %{view: view} do
-      refute has_element?(view, ~s(input[name="env_overrides[SMTP_PASS]"][type="text"])),
+      refute has_element?(view, ~s(input[name="env[SMTP_PASS]"][type="text"])),
              "the local PASSWORD-or-SECRET rule let a *_PASS variable render in the clear"
 
-      assert has_element?(view, ~s(input[name="env_overrides[SMTP_HOST]"][type="text"])),
-             "a hostname is not a credential"
+      # Every new variable is secret until the operator says otherwise.
+      assert has_element?(view, ~s(input[name="env[SMTP_HOST]"][type="password"]))
+      view |> element("#deploy-env-secret-SMTP_HOST") |> render_click()
+      assert has_element?(view, ~s(input[name="env[SMTP_HOST]"][type="text"]))
     end
 
     # Reveal round-trips through the server, which re-renders the whole form. When the
@@ -2796,7 +2799,7 @@ defmodule HomelabWeb.CatalogLiveTest do
     # every input to the template's default.
     test "a typed value survives revealing another variable", %{view: view} do
       render_change(view, "deploy_config_changed", %{
-        "env_overrides" => %{"SMTP_PASS" => "typed-by-hand", "ADMIN_TOKEN" => "tok"},
+        "env" => %{"SMTP_PASS" => "typed-by-hand", "ADMIN_TOKEN" => "tok"},
         "ports" => %{},
         "volumes" => %{}
       })
@@ -2805,15 +2808,15 @@ defmodule HomelabWeb.CatalogLiveTest do
 
       assert has_element?(
                view,
-               ~s(input[name="env_overrides[SMTP_PASS]"][value="typed-by-hand"])
+               ~s(input[name="env[SMTP_PASS]"][value="typed-by-hand"])
              )
 
-      assert has_element?(view, ~s(input[name="env_overrides[ADMIN_TOKEN]"][value="tok"]))
+      assert has_element?(view, ~s(input[name="env[ADMIN_TOKEN]"][value="tok"]))
     end
 
     test "a typed value survives adding a variable", %{view: view} do
       render_change(view, "deploy_config_changed", %{
-        "env_overrides" => %{"SMTP_PASS" => "typed-by-hand"},
+        "env" => %{"SMTP_PASS" => "typed-by-hand"},
         "ports" => %{},
         "volumes" => %{}
       })
@@ -2822,7 +2825,7 @@ defmodule HomelabWeb.CatalogLiveTest do
 
       assert has_element?(
                view,
-               ~s(input[name="env_overrides[SMTP_PASS]"][value="typed-by-hand"])
+               ~s(input[name="env[SMTP_PASS]"][value="typed-by-hand"])
              )
     end
 
@@ -2830,7 +2833,7 @@ defmodule HomelabWeb.CatalogLiveTest do
       render_click(view, "toggle_env_visibility", %{"secret" => "SMTP_PASS"})
       render_click(view, "remove_env_var", %{"key" => "SMTP_PASS"})
 
-      refute has_element?(view, ~s(input[name="env_overrides[SMTP_PASS]"]))
+      refute has_element?(view, ~s(input[name="env[SMTP_PASS]"]))
     end
   end
 
@@ -3157,7 +3160,7 @@ defmodule HomelabWeb.CatalogLiveTest do
   end
 
   describe "deploy with env overrides submitted" do
-    test "submits env_overrides through the deploy form", %{conn: conn, tenant: tenant} do
+    test "submits variables through the deploy form", %{conn: conn, tenant: tenant} do
       Homelab.Mocks.Orchestrator
       |> stub(:deploy, fn _spec -> {:ok, "ctr_envov"} end)
 
@@ -3179,11 +3182,46 @@ defmodule HomelabWeb.CatalogLiveTest do
         |> form("#deploy-form", %{
           "tenant_id" => to_string(tenant.id),
           "domain" => "",
-          "env_overrides" => %{"NEW_VAR_1" => "my_value"}
+          "env" => %{"NEW_VAR_1" => "my_value"}
         })
         |> render_submit()
 
       assert html =~ "deployment started" or html =~ "Deployment"
+    end
+
+    test "stores each variable with the mark its switch shows, and leaves blank ones out", %{
+      conn: conn,
+      tenant: tenant
+    } do
+      stub(Homelab.Mocks.Orchestrator, :deploy, fn _spec -> {:ok, "ctr_marks"} end)
+
+      template =
+        insert(:app_template,
+          default_env: %{"TZ" => "UTC", "GREETING" => "hi", "UNUSED" => ""},
+          required_env: ["ADMIN_TOKEN"],
+          env_schema: %{"GREETING" => %{"secret" => false}}
+        )
+
+      {:ok, view, _html} = live(conn, ~p"/catalog?template=#{template.id}")
+      assert has_element?(view, "#deploy-env-secret-ADMIN_TOKEN[aria-checked=true]")
+      assert has_element?(view, "#deploy-env-secret-TZ[aria-checked=true]")
+      assert has_element?(view, "#deploy-env-secret-GREETING[aria-checked=false]")
+
+      view |> element("#deploy-env-secret-TZ") |> render_click()
+
+      view
+      |> form("#deploy-form", %{
+        "tenant_id" => to_string(tenant.id),
+        "domain" => "",
+        "env" => %{"ADMIN_TOKEN" => "t0ken"}
+      })
+      |> render_submit()
+
+      deployment = Homelab.Repo.get_by!(Homelab.Deployments.Deployment, tenant_id: tenant.id)
+
+      assert env_of(deployment) == %{"ADMIN_TOKEN" => "t0ken", "TZ" => "UTC", "GREETING" => "hi"}
+
+      assert Environment.secret_keys(deployment) == MapSet.new(["ADMIN_TOKEN"])
     end
   end
 

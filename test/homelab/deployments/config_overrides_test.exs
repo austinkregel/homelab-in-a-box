@@ -69,14 +69,13 @@ defmodule Homelab.Deployments.ConfigOverridesTest do
         # go on ITS labels) and looks them up when the association is not loaded, which
         # these sandbox-free struct-in/spec-out tests cannot do.
         network_children: [],
-        secrets: [],
         tenant: tenant(),
         tenant_id: 1,
         app_template: t,
         app_template_id: t.id,
         status: :running,
         domain: "app.homelab.local",
-        env_overrides: %{},
+        env_vars: [],
         extra_routes: [],
         proxy_options: %{}
       },

@@ -59,7 +59,7 @@ defmodule Homelab.Deployments.Datastore.Grants do
 
   @doc """
   Builds the idempotent SQL that makes `app_user` able to reach `database` with
-  `app_password`. Returns `{:error, {:invalid_identifier, …}}` rather than emitting
+  `app_password`. Returns `{:error, {:invalid_identifier, field}}` rather than emitting
   SQL it cannot vouch for.
   """
   @spec build_sql(params()) :: {:ok, String.t()} | {:error, term()}
@@ -174,10 +174,10 @@ defmodule Homelab.Deployments.Datastore.Grants do
   defp validate_identifier(value, field) when is_binary(value) do
     if Regex.match?(@identifier, value),
       do: :ok,
-      else: {:error, {:invalid_identifier, field, value}}
+      else: {:error, {:invalid_identifier, field}}
   end
 
-  defp validate_identifier(value, field), do: {:error, {:invalid_identifier, field, value}}
+  defp validate_identifier(_value, field), do: {:error, {:invalid_identifier, field}}
 
   # MySQL string literal: backslash first, then the quote, or the escapes escape
   # each other.

@@ -14,10 +14,9 @@ defmodule Homelab.Deployments.Readiness do
   container it describes is restarting, which is when it is most worth asking.
   """
 
-  alias Homelab.Deployments.{Access, Deployment, DeploymentSecret, Netns, SpecBuilder}
+  alias Homelab.Deployments.{Access, Deployment, Environment, Netns, SpecBuilder}
   alias Homelab.Backups
   alias Homelab.Backups.Coverage
-  alias Homelab.Repo
 
   @type status :: :pass | :gap
   @type check :: %{
@@ -36,7 +35,7 @@ defmodule Homelab.Deployments.Readiness do
       auth_check(deployment),
       backups_check(deployment),
       resilience_check(deployment)
-    ] ++ netns_checks(deployment)
+    ] ++ environment_checks(deployment) ++ netns_checks(deployment)
   end
 
   @doc "True when every gate passes."
@@ -105,6 +104,18 @@ defmodule Homelab.Deployments.Readiness do
     check(:resilience, "Health & limits", health? and limited?, detail, "settings")
   end
 
+  # Asked only when something is wrong: an app that was deployed has values that were read.
+  defp environment_checks(deployment) do
+    case Environment.unreadable_keys(deployment) do
+      [] ->
+        []
+
+      keys ->
+        detail = Environment.describe_unreadable(keys)
+        [check(:environment, "Environment can be read", false, detail, "environment")]
+    end
+  end
+
   # Two sides of one arrangement, and a deployment is on at most one of them — chains are
   # refused. On neither side, there is nothing here to ask.
   defp netns_checks(%Deployment{network_parent_id: nil} = deployment) do
@@ -154,7 +165,7 @@ defmodule Homelab.Deployments.Readiness do
   # about, so Traefik gets a 502 and neither container logs a thing.
   defp netns_firewall_check(deployment, donor) do
     ports = Netns.declared_ports(deployment)
-    allowed = firewall_ports(donor)
+    allowed = firewall_ports(donor, Netns.children(donor))
 
     cond do
       donor.app_template.netns_donor_kind != "gluetun" ->
@@ -172,6 +183,16 @@ defmodule Homelab.Deployments.Readiness do
           "Reachable through the tunnel",
           true,
           "No ports declared, so nothing needs to be let in.",
+          "settings"
+        )
+
+      allowed == :unknown ->
+        check(
+          :netns_firewall,
+          "Reachable through the tunnel",
+          false,
+          "#{deployment_name(donor)}'s environment cannot be read, so what its firewall lets " <>
+            "in is not known.",
           "settings"
         )
 
@@ -268,9 +289,10 @@ defmodule Homelab.Deployments.Readiness do
   # `netns_firewall_check/2` answers this for one child; from the donor it covers all of
   # them, so it can name a blocked SIBLING that no single child's gate can see.
   defp donor_firewall_check(donor, children) do
-    if gluetun_donor?(donor) do
-      allowed = firewall_ports(donor, children)
+    # Its unreadable environment is a gap of its own.
+    allowed = gluetun_donor?(donor) && firewall_ports(donor, children)
 
+    if is_list(allowed) do
       blocked =
         children
         |> Enum.map(fn child ->
@@ -278,7 +300,7 @@ defmodule Homelab.Deployments.Readiness do
         end)
         |> Enum.reject(fn {_child, missing} -> missing == [] end)
 
-      declared_any? = Enum.any?(children, &(Netns.declared_ports(&1) != []))
+      declared = children |> Enum.flat_map(&Netns.declared_ports/1) |> Enum.uniq() |> Enum.sort()
 
       {pass?, detail} =
         cond do
@@ -288,9 +310,9 @@ defmodule Homelab.Deployments.Readiness do
                "gets no answer and nothing logs it. Re-deploy #{deployment_name(donor)} to apply " <>
                "the derived rules, or set FIREWALL_INPUT_PORTS by hand."}
 
-          declared_any? ->
+          declared != [] ->
             {true,
-             "Lets #{Enum.join(Enum.sort(allowed), ", ")} in, covering every port the " <>
+             "Lets #{Enum.join(declared, ", ")} in, covering every port the " <>
                "containers in its namespace listen on."}
 
           true ->
@@ -362,20 +384,16 @@ defmodule Homelab.Deployments.Readiness do
   # Gluetun reads `OPENVPN_CUSTOM_CONFIG` only when the provider is `custom`; named beside
   # any other it silently dials that provider's built-in server list instead.
   defp donor_vpn_provider_check(donor) do
-    env = configured_env(donor)
-    provider = env["VPN_SERVICE_PROVIDER"]
+    case gluetun_donor?(donor) && Environment.effective(donor) do
+      {:ok, env} -> vpn_provider_check(donor, env, env["VPN_SERVICE_PROVIDER"])
+      _not_asked -> nil
+    end
+  end
 
+  defp vpn_provider_check(donor, env, provider) do
     cond do
-      not gluetun_donor?(donor) ->
-        nil
-
       # With no custom config named there is no question, rather than a passing answer.
-      blank?(env["OPENVPN_CUSTOM_CONFIG"]) ->
-        nil
-
-      # A provider arriving as a secret is merged over the readable value and cannot be
-      # read back, so the answer is unknown rather than a gap.
-      blank?(provider) or secret_key?(donor, "VPN_SERVICE_PROVIDER") ->
+      blank?(env["OPENVPN_CUSTOM_CONFIG"]) or blank?(provider) ->
         nil
 
       String.downcase(String.trim(provider)) == "custom" ->
@@ -388,13 +406,18 @@ defmodule Homelab.Deployments.Readiness do
         )
 
       true ->
+        named =
+          if "VPN_SERVICE_PROVIDER" in Environment.secret_keys(donor),
+            do: "another provider",
+            else: ~s("#{provider}")
+
         check(
           :netns_donor_vpn_config,
           "VPN provider matches its config",
           false,
-          "Names a custom OpenVPN config while VPN_SERVICE_PROVIDER is \"#{provider}\", so " <>
-            "the config's remote line is ignored and the built-in server list for " <>
-            "#{provider} is dialled instead. The tunnel comes up either way and nothing " <>
+          "Names a custom OpenVPN config while VPN_SERVICE_PROVIDER is #{named}, so " <>
+            "the config's remote line is ignored and that provider's built-in server list " <>
+            "is dialled instead. The tunnel comes up either way and nothing " <>
             "reports the difference. Set VPN_SERVICE_PROVIDER to \"custom\", or remove " <>
             "OPENVPN_CUSTOM_CONFIG.",
           "environment"
@@ -402,50 +425,34 @@ defmodule Homelab.Deployments.Readiness do
     end
   end
 
-  # The two layers of `SpecBuilder.build_env/5` that are stored in the clear: the
-  # template's defaults with the operator's overrides on top.
-  defp configured_env(%Deployment{app_template: %{default_env: defaults}, env_overrides: env}),
-    do: Map.merge(defaults || %{}, env || %{})
-
-  defp configured_env(%Deployment{env_overrides: env}), do: env || %{}
-
-  # Whether a key's value arrives as a secret, and is therefore not readable above. Only
-  # the key is read — nothing here decrypts a value in order to render a gate.
-  defp secret_key?(%Deployment{secrets: secrets}, key) when is_list(secrets),
-    do: Enum.any?(secrets, &(&1.key == key))
-
-  defp secret_key?(%Deployment{id: nil}, _key), do: false
-
-  defp secret_key?(%Deployment{id: id}, key),
-    do: Repo.get_by(DeploymentSecret, deployment_id: id, key: key) != nil
-
   defp blank?(value), do: not is_binary(value) or String.trim(value) == ""
 
-  # The donor's effective `FIREWALL_INPUT_PORTS`: what the platform derives, with an
-  # operator override on top — the same merge order `SpecBuilder.build_env/5` uses.
+  # The donor's effective `FIREWALL_INPUT_PORTS`: what the platform derives, with the
+  # deployment's own value on top — the same merge order `SpecBuilder.build_env/5` uses.
+  # `:unknown` when the deployment's variables cannot be read.
   #
-  # This deliberately reads the CONFIGURATION rather than the deployed container. Reading
-  # `env_overrides` alone (as this first did) could never see the derived value at all,
-  # because deriving it means putting it in the spec's env, never in the overrides — so
-  # the gate reported a permanent failure for every correctly-configured donor and told
-  # the operator to re-deploy something that had already happened. A check that cannot
-  # pass trains people to ignore it, and this is the one that catches a real 502.
+  # This deliberately reads the CONFIGURATION rather than the deployed container, and the
+  # derived value as well as the stored one: the platform derives it into the spec and
+  # stores it nowhere.
   #
   # "Configured but not yet applied" is a different question, and `netns_donor_check/2`
   # right above already answers it via `Netns.stale?/2`.
   #
   # The children are passed in so that both views of the firewall derive from the same
   # group rather than from two lookups that can disagree.
-  defp firewall_ports(donor), do: firewall_ports(donor, Netns.children(donor))
-
   defp firewall_ports(donor, children) do
     derived =
       SpecBuilder.donor_env(donor.app_template, donor.tenant, children)
       |> Map.get("FIREWALL_INPUT_PORTS", "")
 
-    (donor.env_overrides || %{})
-    |> Map.get("FIREWALL_INPUT_PORTS", derived)
-    |> to_string()
+    case Environment.layers(donor) do
+      {:ok, %{set: set}} -> set |> Map.get("FIREWALL_INPUT_PORTS", derived) |> port_numbers()
+      {:error, _unreadable} -> :unknown
+    end
+  end
+
+  defp port_numbers(value) do
+    value
     |> String.split(",", trim: true)
     |> Enum.flat_map(fn port ->
       case Integer.parse(String.trim(port)) do

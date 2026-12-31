@@ -65,7 +65,7 @@ HIAB creates these through the Docker socket:
 | Network | `homelab-iab-internal` |
 | Proxy | `homelab-traefik`, when it has a Cloudflare token |
 
-You create the secrets volume yourself so that `docker compose down -v` cannot remove it. It holds the key that encrypts every password and token in the database. **If you lose it, they cannot be recovered.**
+You create the secrets volume yourself so that `docker compose down -v` cannot remove it. It holds the key that encrypts every password, token and app environment variable in the database. **If you lose it, they cannot be recovered.**
 
 If the start fails, the reason is in `docker logs homelab`. HIAB stops rather than run with a setting it cannot use.
 

@@ -25,11 +25,12 @@ defmodule Homelab.Deployments.Datastore.ContainerDatabaseEngine do
   require Logger
 
   alias Homelab.Docker.Client
+  alias Homelab.SecretKeys
 
   @wait_timeout 120_000
 
   @impl true
-  def reconcile(%{sql: nil}), do: {:ok, %{"databases" => [], "reconciled" => false}}
+  def reconcile(%{sql: nil}), do: {:ok, %{"reconciled" => false}}
 
   def reconcile(params) do
     case create(params) do
@@ -53,15 +54,17 @@ defmodule Homelab.Deployments.Datastore.ContainerDatabaseEngine do
 
   defp interpret(0, _log, params) do
     Logger.info(
-      "[datastore_databases] ensured #{Enum.join(params.databases, ", ")} on #{params.host}"
+      "[datastore_databases] ensured #{length(params.databases)} database(s) on #{params.host}"
     )
 
-    {:ok, %{"databases" => params.databases, "reconciled" => true}}
+    {:ok, %{"reconciled" => true}}
   end
 
   # The admin credential is the one thing this cannot repair: if it is rejected, the
   # volume predates homelab's provisioning and needs a human.
-  defp interpret(status, log, _params) do
+  defp interpret(status, log, params) do
+    log = SecretKeys.redact(log, [params.admin_password])
+
     if String.contains?(log, "assword authentication failed") or
          String.contains?(log, "Access denied for user") do
       {:error, {:admin_access_denied, tail(log)}}

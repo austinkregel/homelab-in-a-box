@@ -2,7 +2,10 @@ defmodule HomelabWeb.Api.V1.DeploymentJSONTest do
   use ExUnit.Case, async: true
 
   alias HomelabWeb.Api.V1.DeploymentJSON
-  alias Homelab.Deployments.Deployment
+  import Homelab.Factory, only: [env_vars: 1, env_vars: 2]
+
+  alias Homelab.Catalog.AppTemplate
+  alias Homelab.Deployments.{Deployment, EnvVar}
 
   defp deployment(attrs \\ %{}) do
     defaults = %Deployment{
@@ -12,7 +15,8 @@ defmodule HomelabWeb.Api.V1.DeploymentJSONTest do
       external_id: "ext-123",
       tenant_id: 10,
       app_template_id: 20,
-      env_overrides: %{"FOO" => "bar"},
+      app_template: %AppTemplate{default_env: %{}},
+      env_vars: env_vars(%{"FOO" => "bar"}),
       last_reconciled_at: ~U[2026-06-26 12:00:00Z],
       error_message: nil,
       inserted_at: ~N[2026-06-01 00:00:00],
@@ -57,7 +61,7 @@ defmodule HomelabWeb.Api.V1.DeploymentJSONTest do
                  :external_id,
                  :tenant_id,
                  :app_template_id,
-                 :env_overrides,
+                 :env,
                  :last_reconciled_at,
                  :error_message,
                  :inserted_at,
@@ -65,25 +69,44 @@ defmodule HomelabWeb.Api.V1.DeploymentJSONTest do
                ])
     end
 
-    test "passes through non-sensitive env overrides untouched" do
-      d = deployment(%{env_overrides: %{"APP_ENV" => "production", "PORT" => "8080"}})
+    test "has the variables set on the deployment, and a value for the ones that are not secret" do
+      d =
+        deployment(%{
+          env_vars: env_vars(%{"APP_ENV" => "production", "DB_PASSWORD" => "hunter2"})
+        })
+
       %{data: data} = DeploymentJSON.show(%{deployment: d})
 
-      assert data.env_overrides == %{"APP_ENV" => "production", "PORT" => "8080"}
+      assert data.env == %{
+               "APP_ENV" => %{secret: false, value: "production"},
+               "DB_PASSWORD" => %{secret: true}
+             }
     end
 
-    test "renders nil env_overrides as an empty map" do
-      d = deployment(%{env_overrides: nil})
-      %{data: data} = DeploymentJSON.show(%{deployment: d})
+    test "goes by the mark of a variable, not by its name" do
+      d =
+        deployment(%{
+          env_vars:
+            env_vars(%{"PLAIN" => "really-private"}, secret: true) ++
+              env_vars(%{"PUBLIC_TOKEN" => "fine"}, secret: false)
+        })
 
-      assert data.env_overrides == %{}
+      %{data: data} = DeploymentJSON.show(%{deployment: d})
+      assert data.env["PLAIN"] == %{secret: true}
+      assert data.env["PUBLIC_TOKEN"] == %{secret: false, value: "fine"}
     end
 
-    test "renders empty env_overrides as an empty map" do
-      d = deployment(%{env_overrides: %{}})
-      %{data: data} = DeploymentJSON.show(%{deployment: d})
+    test "says so of a variable that cannot be read" do
+      unreadable = %EnvVar{key: "OLD", value: "from-another-key", origin: :operator}
+      %{data: data} = DeploymentJSON.show(%{deployment: deployment(%{env_vars: [unreadable]})})
+      assert data.env == %{"OLD" => %{secret: true, readable: false}}
+    end
 
-      assert data.env_overrides == %{}
+    test "leaves out what only the template says" do
+      template = %AppTemplate{default_env: %{"TZ" => "UTC"}}
+      d = deployment(%{env_vars: [], app_template: template})
+      %{data: data} = DeploymentJSON.show(%{deployment: d})
+      assert data.env == %{}
     end
 
     test "preserves nil optional fields" do
@@ -110,75 +133,6 @@ defmodule HomelabWeb.Api.V1.DeploymentJSONTest do
     end
   end
 
-  describe "secret redaction in env_overrides" do
-    test "redacts keys containing PASSWORD (case-insensitive)" do
-      d =
-        deployment(%{
-          env_overrides: %{"DB_PASSWORD" => "hunter2", "password" => "p", "MyPasswordX" => "q"}
-        })
-
-      %{data: data} = DeploymentJSON.show(%{deployment: d})
-
-      assert data.env_overrides["DB_PASSWORD"] == "***REDACTED***"
-      assert data.env_overrides["password"] == "***REDACTED***"
-      assert data.env_overrides["MyPasswordX"] == "***REDACTED***"
-    end
-
-    test "redacts keys containing SECRET" do
-      d = deployment(%{env_overrides: %{"CLIENT_SECRET" => "abc", "secret_key_base" => "x"}})
-      %{data: data} = DeploymentJSON.show(%{deployment: d})
-
-      assert data.env_overrides["CLIENT_SECRET"] == "***REDACTED***"
-      assert data.env_overrides["secret_key_base"] == "***REDACTED***"
-    end
-
-    test "redacts keys containing TOKEN" do
-      d = deployment(%{env_overrides: %{"API_TOKEN" => "t", "github_token" => "g"}})
-      %{data: data} = DeploymentJSON.show(%{deployment: d})
-
-      assert data.env_overrides["API_TOKEN"] == "***REDACTED***"
-      assert data.env_overrides["github_token"] == "***REDACTED***"
-    end
-
-    test "redacts KEY but not PUBLIC_KEY" do
-      d =
-        deployment(%{
-          env_overrides: %{
-            "PRIVATE_KEY" => "priv",
-            "API_KEY" => "k",
-            "PUBLIC_KEY" => "pub"
-          }
-        })
-
-      %{data: data} = DeploymentJSON.show(%{deployment: d})
-
-      assert data.env_overrides["PRIVATE_KEY"] == "***REDACTED***"
-      assert data.env_overrides["API_KEY"] == "***REDACTED***"
-      assert data.env_overrides["PUBLIC_KEY"] == "pub"
-    end
-
-    test "leaves non-sensitive keys untouched alongside sensitive ones" do
-      d =
-        deployment(%{
-          env_overrides: %{"APP_ENV" => "prod", "DB_PASSWORD" => "x", "REGION" => "us"}
-        })
-
-      %{data: data} = DeploymentJSON.show(%{deployment: d})
-
-      assert data.env_overrides["APP_ENV"] == "prod"
-      assert data.env_overrides["REGION"] == "us"
-      assert data.env_overrides["DB_PASSWORD"] == "***REDACTED***"
-    end
-
-    test "preserves the full set of keys after redaction" do
-      env = %{"A" => "1", "TOKEN" => "2", "B" => "3"}
-      d = deployment(%{env_overrides: env})
-      %{data: data} = DeploymentJSON.show(%{deployment: d})
-
-      assert Map.keys(data.env_overrides) |> Enum.sort() == ["A", "B", "TOKEN"]
-    end
-  end
-
   describe "index/1" do
     test "wraps a list of deployments under :data" do
       ds = [deployment(%{id: 1}), deployment(%{id: 2})]
@@ -194,12 +148,11 @@ defmodule HomelabWeb.Api.V1.DeploymentJSONTest do
       assert DeploymentJSON.index(%{deployments: []}) == %{data: []}
     end
 
-    test "applies the same data shaping (including redaction) per element" do
-      ds = [deployment(%{id: 1, env_overrides: %{"SECRET" => "s", "OK" => "v"}})]
+    test "applies the same data shaping (including what is secret) per element" do
+      ds = [deployment(%{id: 1, env_vars: env_vars(%{"SECRET" => "s", "OK" => "v"})})]
       %{data: [data]} = DeploymentJSON.index(%{deployments: ds})
 
-      assert data.env_overrides["SECRET"] == "***REDACTED***"
-      assert data.env_overrides["OK"] == "v"
+      assert data.env == %{"SECRET" => %{secret: true}, "OK" => %{secret: false, value: "v"}}
     end
   end
 end

@@ -53,13 +53,12 @@ defmodule Homelab.Deployments.SpecBuilderRoutingTest do
         %Homelab.Deployments.Deployment{
           id: 1,
           network_children: [],
-          secrets: [],
           tenant: tenant,
           tenant_id: tenant.id,
           app_template: template,
           app_template_id: template.id,
           status: :pending,
-          env_overrides: %{},
+          env_vars: [],
           proxy_options: %{},
           domain: "nextcloud.friends.homelab.local"
         },

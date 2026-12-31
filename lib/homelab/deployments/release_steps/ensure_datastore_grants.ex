@@ -31,7 +31,7 @@ defmodule Homelab.Deployments.ReleaseSteps.EnsureDatastoreGrants do
   require Logger
 
   alias Homelab.Deployments
-  alias Homelab.Deployments.{Access, Releases, SpecBuilder}
+  alias Homelab.Deployments.{Access, Environment, SpecBuilder}
   alias Homelab.Deployments.Datastore.Grants
   alias Homelab.Deployments.ReleaseSteps.Conditions
 
@@ -51,10 +51,12 @@ defmodule Homelab.Deployments.ReleaseSteps.EnsureDatastoreGrants do
     with {:ok, datastore} <- load_datastore(step),
          {:ok, app} <- load_app(step, ctx),
          {:ok, engine} <- Grants.engine_for_image(datastore_image(datastore)),
+         {:ok, app_env} <- Environment.effective(app),
+         {:ok, datastore_env} <- Environment.effective(datastore),
          {:ok, creds} <-
            Grants.credentials_from_env(
-             effective_env(app),
-             effective_env(datastore),
+             app_env,
+             datastore_env,
              step.resource_handle["keys"] || %{}
            ),
          {:ok, host} <- reachable_host(datastore) do
@@ -119,16 +121,6 @@ defmodule Homelab.Deployments.ReleaseSteps.EnsureDatastoreGrants do
 
   defp datastore_image(%{image_override: image}) when is_binary(image), do: image
   defp datastore_image(_deployment), do: nil
-
-  # The same merge DeployContainer performs, so we reconcile against exactly the
-  # credentials the containers were handed -- not the template defaults.
-  defp effective_env(datastore) do
-    base = datastore.app_template.default_env || %{}
-
-    base
-    |> Map.merge(datastore.env_overrides || %{})
-    |> Map.merge(Releases.decrypted_secrets(datastore.id))
-  end
 
   defp grants_engine do
     Application.get_env(

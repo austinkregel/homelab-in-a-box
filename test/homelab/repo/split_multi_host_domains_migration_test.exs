@@ -43,7 +43,6 @@ defmodule Homelab.Repo.SplitMultiHostDomainsMigrationTest do
             status: "running",
             domain: domain,
             additional_domains: additional_domains,
-            env_overrides: %{},
             proxy_options: %{},
             extra_routes: [],
             inserted_at: now,

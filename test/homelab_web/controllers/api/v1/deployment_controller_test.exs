@@ -4,6 +4,9 @@ defmodule HomelabWeb.Api.V1.DeploymentControllerTest do
   import Homelab.Factory
   import Mox
 
+  alias Homelab.Deployments.Deployment
+  alias Homelab.Repo
+
   setup :set_mox_global
   setup :verify_on_exit!
 
@@ -103,38 +106,144 @@ defmodule HomelabWeb.Api.V1.DeploymentControllerTest do
   end
 
   describe "GET /api/v1/spaces/:space_id/deployments/:id JSON rendering" do
-    test "redacts sensitive env vars in response", %{conn: conn, tenant: tenant} do
+    test "has no value for a secret variable", %{conn: conn, tenant: tenant} do
       deployment =
         insert(:deployment,
           tenant: tenant,
-          env_overrides: %{
-            "DB_PASSWORD" => "super-secret",
-            "API_TOKEN" => "tok-123",
-            "SECRET_KEY" => "key-456",
-            "PRIVATE_KEY" => "pk-789",
-            "PUBLIC_KEY" => "pub-abc",
-            "NORMAL_VAR" => "visible"
-          }
+          env_vars:
+            env_vars(%{
+              "DB_PASSWORD" => "super-secret",
+              "API_TOKEN" => "tok-123",
+              "SECRET_KEY" => "key-456",
+              "PRIVATE_KEY" => "pk-789",
+              "PUBLIC_KEY" => "pub-abc",
+              "NORMAL_VAR" => "visible"
+            })
         )
 
       conn = get(conn, ~p"/api/v1/spaces/#{tenant.id}/deployments/#{deployment.id}")
       assert %{"data" => data} = json_response(conn, 200)
 
-      env = data["env_overrides"]
-      assert env["DB_PASSWORD"] == "***REDACTED***"
-      assert env["API_TOKEN"] == "***REDACTED***"
-      assert env["SECRET_KEY"] == "***REDACTED***"
-      assert env["PRIVATE_KEY"] == "***REDACTED***"
-      assert env["PUBLIC_KEY"] == "pub-abc"
-      assert env["NORMAL_VAR"] == "visible"
+      for key <- ~w(DB_PASSWORD API_TOKEN SECRET_KEY PRIVATE_KEY),
+          do: assert(data["env"][key] == %{"secret" => true}, key)
+
+      assert data["env"]["PUBLIC_KEY"] == %{"secret" => false, "value" => "pub-abc"}
+      assert data["env"]["NORMAL_VAR"] == %{"secret" => false, "value" => "visible"}
     end
 
-    test "handles nil env_overrides", %{conn: conn, tenant: tenant} do
-      deployment = insert(:deployment, tenant: tenant, env_overrides: nil)
+    test "lists each deployment's own variables", %{conn: conn, tenant: tenant} do
+      a = insert(:deployment, tenant: tenant, env_vars: env_vars(%{"NAME" => "a"}))
+      b = insert(:deployment, tenant: tenant, env_vars: env_vars(%{"NAME" => "b"}))
 
-      conn = get(conn, ~p"/api/v1/spaces/#{tenant.id}/deployments/#{deployment.id}")
-      assert %{"data" => data} = json_response(conn, 200)
-      assert data["env_overrides"] == %{}
+      conn = get(conn, ~p"/api/v1/spaces/#{tenant.id}/deployments")
+      env = for %{"id" => id, "env" => env} <- json_response(conn, 200)["data"], do: {id, env}
+
+      assert Map.new(env) == %{
+               a.id => %{"NAME" => %{"secret" => false, "value" => "a"}},
+               b.id => %{"NAME" => %{"secret" => false, "value" => "b"}}
+             }
+    end
+  end
+
+  describe "the environment in a write" do
+    defp update(conn, deployment, attrs) do
+      put(conn, ~p"/api/v1/spaces/#{deployment.tenant_id}/deployments/#{deployment.id}", %{
+        "deployment" => attrs
+      })
+    end
+
+    test "env sets what it names and leaves the rest", %{conn: conn, tenant: tenant} do
+      deployment =
+        insert(:deployment,
+          tenant: tenant,
+          env_vars: env_vars(%{"DB_PASSWORD" => "old", "KEEP" => "kept"})
+        )
+
+      conn =
+        update(conn, deployment, %{
+          "env" => %{
+            "DB_PASSWORD" => "new",
+            "PORT" => 8080,
+            "REGION" => %{"value" => "eu", "secret" => false}
+          }
+        })
+
+      # A new variable is secret unless it is said not to be.
+      assert json_response(conn, 200)["data"]["env"] == %{
+               "DB_PASSWORD" => %{"secret" => true},
+               "KEEP" => %{"secret" => false, "value" => "kept"},
+               "PORT" => %{"secret" => true},
+               "REGION" => %{"secret" => false, "value" => "eu"}
+             }
+
+      assert env_of(deployment) ==
+               %{"DB_PASSWORD" => "new", "KEEP" => "kept", "PORT" => "8080", "REGION" => "eu"}
+    end
+
+    test "env_remove removes what it names", %{conn: conn, tenant: tenant} do
+      deployment =
+        insert(:deployment, tenant: tenant, env_vars: env_vars(%{"A" => "1", "B" => "2"}))
+
+      conn = update(conn, deployment, %{"env_remove" => ["A"]})
+      assert Map.keys(json_response(conn, 200)["data"]["env"]) == ["B"]
+      assert env_of(deployment) == %{"B" => "2"}
+    end
+
+    test "env_overrides is refused, and nothing of the request is done",
+         %{conn: conn, tenant: tenant} do
+      deployment =
+        insert(:deployment,
+          tenant: tenant,
+          domain: "before.example.com",
+          env_vars: env_vars(%{"A" => "1"})
+        )
+
+      conn =
+        update(conn, deployment, %{
+          "domain" => "after.example.com",
+          "env_overrides" => %{"A" => "sent-by-an-old-client"}
+        })
+
+      body = json_response(conn, 422)
+      assert [message] = body["errors"]["env_overrides"]
+      assert message =~ "send the variables to set as env,"
+      refute inspect(body) =~ "sent-by-an-old-client"
+
+      assert env_of(deployment) == %{"A" => "1"}
+      assert Repo.reload!(deployment).domain == "before.example.com"
+    end
+
+    test "env_overrides is refused for a new deployment too", %{conn: conn, tenant: tenant} do
+      conn =
+        post(conn, ~p"/api/v1/spaces/#{tenant.id}/deployments", %{
+          "deployment" => %{
+            "app_template_id" => insert(:app_template).id,
+            "env_overrides" => %{}
+          }
+        })
+
+      assert [_] = json_response(conn, 422)["errors"]["env_overrides"]
+      assert Repo.all(Deployment) == []
+    end
+
+    test "what makes no sense is refused without its values", %{conn: conn, tenant: tenant} do
+      deployment = insert(:deployment, tenant: tenant, env_vars: env_vars(%{"A" => "1"}))
+
+      for {attrs, field} <- [
+            {%{"env" => %{"B" => ["private-value"]}}, "env"},
+            {%{"env" => %{"B" => %{"valeu" => "private-value"}}}, "env"},
+            {%{"env" => %{"B=C" => "private-value"}}, "env"},
+            {%{"env" => "private-value"}, "env"},
+            {%{"env" => %{"A" => "private-value"}, "env_remove" => ["A"]}, "env"},
+            {%{"env" => %{"B" => "private-value"}, "env_remove" => ["NOT_THERE"]}, "env"},
+            {%{"env_remove" => "A"}, "env_remove"}
+          ] do
+        body = conn |> update(deployment, attrs) |> json_response(422)
+        assert [_ | _] = body["errors"][field], inspect(attrs)
+        refute inspect(body) =~ "private-value"
+      end
+
+      assert env_of(deployment) == %{"A" => "1"}
     end
   end
 

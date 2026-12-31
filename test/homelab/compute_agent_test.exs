@@ -11,7 +11,7 @@ defmodule Homelab.ComputeAgentTest do
   import Mox
 
   alias Homelab.{Backups, ComputeAgent, Deployments}
-  alias Homelab.Deployments.{Deployment, Releases, SpecBuilder}
+  alias Homelab.Deployments.{Deployment, Environment, EnvVar, SpecBuilder}
   alias Homelab.Mocks.{DockerClient, Orchestrator}
 
   setup :verify_on_exit!
@@ -101,11 +101,21 @@ defmodule Homelab.ComputeAgentTest do
     assert kept == ["/app/data"]
   end
 
-  test "the client secret is stored encrypted, and the agents' token where it can be read" do
+  test "the client secret and the agents' token are secret, and what is no credential is not" do
     app = install!()
-    assert Releases.decrypted_secrets(app.id) == %{"OIDC_CLIENT_SECRET" => "from-the-provider"}
-    refute inspect(Repo.all(Deployment), limit: :infinity) =~ "from-the-provider"
-    assert byte_size(app.env_overrides["AUTH_TOKEN"]) >= 24
+    rows = Map.new(Environment.rows(app), &{&1.key, &1})
+
+    for key <- ~w(OIDC_CLIENT_SECRET AUTH_TOKEN),
+        do: assert(%{secret: true, value: nil, from: :platform} = rows[key])
+
+    assert %{secret: false, value: "7", from: :platform} = rows["OIDC_CLIENT_ID"]
+
+    assert %{"OIDC_CLIENT_SECRET" => "from-the-provider", "AUTH_TOKEN" => token} = env_of(app)
+    assert byte_size(token) >= 24
+
+    stored = inspect([Repo.all(Deployment), Repo.all(EnvVar)], limit: :infinity)
+    refute stored =~ "from-the-provider"
+    refute stored =~ token
   end
 
   test "makes a token for each install, or takes the one the agents have" do
@@ -115,8 +125,8 @@ defmodule Homelab.ComputeAgentTest do
     third =
       install!(%{space: insert(:tenant).id, domain: "c.example.test", agent_token: "they-have"})
 
-    refute first.env_overrides["AUTH_TOKEN"] == second.env_overrides["AUTH_TOKEN"]
-    assert third.env_overrides["AUTH_TOKEN"] == "they-have"
+    refute env_of(first)["AUTH_TOKEN"] == env_of(second)["AUTH_TOKEN"]
+    assert env_of(third)["AUTH_TOKEN"] == "they-have"
   end
 
   test "is refused in a space that has it, and over the volumes of an earlier one" do

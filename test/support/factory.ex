@@ -1,7 +1,9 @@
 defmodule Homelab.Factory do
   use ExMachina.Ecto, repo: Homelab.Repo
 
-  alias Homelab.Deployments.SpecBuilder
+  alias Homelab.Crypto
+  alias Homelab.Deployments.{Environment, EnvVar, SpecBuilder}
+  alias Homelab.SecretKeys
 
   def user_factory do
     %Homelab.Accounts.User{
@@ -46,11 +48,33 @@ defmodule Homelab.Factory do
       status: :pending,
       external_id: nil,
       domain: sequence(:domain, &"app-#{&1}.tenant.homelab.local"),
-      env_overrides: %{},
       computed_spec: nil,
       tenant: build(:tenant),
       app_template: build(:app_template)
     }
+  end
+
+  @doc """
+  Variables for `env_vars` of a deployment. Each is marked secret when its name suggests a
+  credential, unless `secret:` in `opts` says; `origin:` is `:operator` by default.
+  """
+  def env_vars(values, opts \\ []) do
+    for {key, value} <- values do
+      %EnvVar{
+        key: key,
+        value: Crypto.encrypt(value),
+        origin: Keyword.get(opts, :origin, :operator),
+        secret: Keyword.get_lazy(opts, :secret, fn -> SecretKeys.sensitive?(key) end)
+      }
+    end
+  end
+
+  @doc "The variables a deployment, or the one with an id, has now, decrypted."
+  def env_of(%{id: id}), do: env_of(id)
+
+  def env_of(id) do
+    {:ok, values} = Environment.values(id)
+    values
   end
 
   def domain_factory do

@@ -12,7 +12,7 @@ defmodule Homelab.Deployments.ReleaseSteps.ProvisionCredentials do
       containers expect (e.g. `"MYSQL_PASSWORD"`).
     * `"targets"` — deployment ids to receive the credentials. The release's own
       deployment (`ctx.deployment`) is the canonical owner whose generated value
-      is reused on retries (`get_or_create_secret/3`), keeping the saga idempotent.
+      is reused on retries (`Environment.get_or_create/3`), keeping the saga idempotent.
 
   No `compensate/2`: credentials are generate-once and harmless to keep — a retried
   release reuses them. They are removed with the deployment row (FK cascade).
@@ -22,9 +22,9 @@ defmodule Homelab.Deployments.ReleaseSteps.ProvisionCredentials do
 
   require Logger
 
-  alias Homelab.Deployments.Releases
+  alias Homelab.Deployments.Environment
 
-  # No specs means the credentials were shared through `env_overrides` already;
+  # No specs means the operator gave both sides the credentials already;
   # generating a second, different password would mismatch the two sides.
   @impl true
   def skip?(step, _ctx) do
@@ -40,25 +40,27 @@ defmodule Homelab.Deployments.ReleaseSteps.ProvisionCredentials do
     specs = Map.get(step.resource_handle, "specs", [])
     targets = Map.get(step.resource_handle, "targets", [app_id])
 
-    provisioned =
-      Enum.map(specs, fn spec ->
-        key = spec["key"]
-        # Canonical, generate-once value lives on the app deployment.
-        value = Releases.get_or_create_secret(app_id, key, fn -> generate(spec) end)
+    with :ok <- each(specs, &provision(&1, app_id, List.delete(targets, app_id))) do
+      Logger.info("[provision_credentials] #{length(specs)} secret(s) for deployment #{app_id}")
+      {:ok, %{"provisioned" => Enum.map(specs, & &1["key"])}}
+    end
+  end
 
-        # Propagate the identical value to the other targets (the companion).
-        for target_id <- targets, target_id != app_id do
-          Releases.put_secret(target_id, key, value)
-        end
+  defp provision(%{"key" => key} = spec, app_id, targets) do
+    # Canonical, generate-once value lives on the app deployment.
+    with {:ok, value} <- Environment.get_or_create(app_id, key, fn -> generate(spec) end) do
+      # Propagate the identical value to the other targets (the companion).
+      each(targets, &Environment.put_platform(&1, key, value))
+    end
+  end
 
-        key
-      end)
-
-    Logger.info(
-      "[provision_credentials] #{length(provisioned)} secret(s) for deployment #{app_id}"
-    )
-
-    {:ok, %{"provisioned" => provisioned}}
+  defp each(list, fun) do
+    Enum.reduce_while(list, :ok, fn item, :ok ->
+      case fun.(item) do
+        :ok -> {:cont, :ok}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
   end
 
   defp generate(%{"kind" => "literal", "value" => value}), do: value

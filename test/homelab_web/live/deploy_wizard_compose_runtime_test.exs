@@ -396,7 +396,7 @@ defmodule HomelabWeb.DeployWizardComposeRuntimeTest do
       assert [port] = imported_template("app").ports
       assert port["external"] == "9090"
 
-      assert imported_deployment("app").env_overrides["TZ"] == "Europe/London"
+      assert env_of(imported_deployment("app"))["TZ"] == "Europe/London"
     end
   end
 

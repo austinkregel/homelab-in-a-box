@@ -9,7 +9,7 @@ defmodule HomelabWeb.CatalogPluteusStackTest do
   import Phoenix.LiveViewTest
 
   alias Homelab.{Deployments, StackDaemon}
-  alias Homelab.Deployments.{FailedInstall, Releases}
+  alias Homelab.Deployments.FailedInstall
   alias Homelab.Mocks.Orchestrator
   alias HomelabWeb.DaisyClasses
 
@@ -120,8 +120,8 @@ defmodule HomelabWeb.CatalogPluteusStackTest do
 
     app = Enum.find(Deployments.list_deployments(), & &1.domain)
     assert path == "/deployments/#{app.id}?tab=releases"
-    assert app.env_overrides["LIBRARY_ROOTS"] == "music:/library/music:90"
-    assert Releases.decrypted_secrets(app.id)["OIDC_CLIENT_SECRET"] == "from-the-provider"
+    assert env_of(app)["LIBRARY_ROOTS"] == "music:/library/music:90"
+    assert env_of(app)["OIDC_CLIENT_SECRET"] == "from-the-provider"
 
     {:ok, view, _html} = live(conn, ~p"/catalog?install=pluteus")
     assert has_element?(view, "#catalog-stack-pluteus", "Installed in Pluteus")

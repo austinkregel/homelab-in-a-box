@@ -8,11 +8,11 @@ defmodule Homelab.CuratedStack do
   """
 
   import Ecto.Query
-  import Homelab.Deployments.StackRows, only: [insert!: 1, space!: 2, template!: 1, value!: 1]
+  import Homelab.Deployments.StackRows, only: [deployment!: 3, space!: 2, template!: 1]
 
   alias Homelab.{Backups, Deployments, Repo, Storage, Tenants}
   alias Homelab.Catalog.AppTemplate
-  alias Homelab.Deployments.{Deployment, FailedInstall, Release, Releases, SpecBuilder, StackRows}
+  alias Homelab.Deployments.{Deployment, FailedInstall, Release, SpecBuilder, StackRows}
   alias Homelab.Docker.Network
   alias Homelab.Services.ActivityLog
   alias Homelab.Tenants.Tenant
@@ -38,7 +38,10 @@ defmodule Homelab.CuratedStack do
   @doc "The attributes of the role's deployment, besides its space and template."
   @callback deployment(role :: atom(), context()) :: map()
 
-  @doc "The role's variables that are stored encrypted."
+  @doc "The role's variables that can be read in the UI."
+  @callback env(role :: atom(), context()) :: %{String.t() => String.t()}
+
+  @doc "The role's variables that are masked in the UI."
   @callback secrets(role :: atom(), context()) :: %{String.t() => String.t()}
 
   @doc "The role's mounts that are left out of backups."
@@ -83,13 +86,13 @@ defmodule Homelab.CuratedStack do
       context = stack.context(opts, space, templates)
 
       deployments =
-        for role <- stack.all(), do: deployment!(stack, role, space, templates[role], context)
+        for role <- stack.all(), do: app!(stack, role, space, templates[role], context)
 
       %{space: space, created_space: created_space, deployments: deployments}
     end)
   end
 
-  defp deployment!(stack, role, space, template, context) do
+  defp app!(stack, role, space, template, context) do
     # The template is shared, and an install in another space can move it to a new version.
     attrs =
       role
@@ -100,12 +103,11 @@ defmodule Homelab.CuratedStack do
         image_override: template.image
       })
 
-    deployment = insert!(Deployment.changeset(%Deployment{}, attrs))
+    deployment =
+      attrs
+      |> deployment!(stack.env(role, context), stack.secrets(role, context))
+      |> Deployments.with_associations()
 
-    for {key, value} <- stack.secrets(role, context),
-        do: value!(Releases.put_secret(deployment.id, key, value))
-
-    deployment = Deployments.with_associations(deployment)
     :ok = Backups.leave_out(deployment, stack.not_backed_up(role, context))
     deployment
   end

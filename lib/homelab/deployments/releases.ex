@@ -1,15 +1,14 @@
 defmodule Homelab.Deployments.Releases do
   @moduledoc """
   Context for deployment releases: building the ordered plan, guarded state-machine
-  transitions (compare-and-set, mirroring `Deployments.transition_status/4`), the
-  in-flight lease, and per-deployment generate-once secrets.
+  transitions (compare-and-set, mirroring `Deployments.transition_status/4`) and the
+  in-flight lease.
   """
 
   import Ecto.Query
 
   alias Homelab.Repo
-  alias Homelab.Crypto
-  alias Homelab.Deployments.{Deployment, Release, ReleaseStep, DeploymentSecret, LeaseLostError}
+  alias Homelab.Deployments.{Deployment, Release, ReleaseStep, LeaseLostError}
 
   @default_lease_seconds 120
 
@@ -742,115 +741,6 @@ defmodule Homelab.Deployments.Releases do
 
   defp lease_run_out(now),
     do: dynamic([r], is_nil(r.lease_expires_at) or r.lease_expires_at < ^now)
-
-  # --- Secrets --------------------------------------------------------------
-
-  @doc """
-  Returns the plaintext secret for `{deployment_id, key}`, generating + persisting
-  it (encrypted) on first call. Idempotent: a retry reuses the stored value.
-  `generator` is a zero-arity fun returning the plaintext to create.
-  """
-  def get_or_create_secret(deployment_id, key, generator) when is_function(generator, 0) do
-    case Repo.get_by(DeploymentSecret, deployment_id: deployment_id, key: key) do
-      %DeploymentSecret{value: value} ->
-        Crypto.decrypt(value)
-
-      nil ->
-        plaintext = generator.()
-
-        %DeploymentSecret{}
-        |> DeploymentSecret.changeset(%{
-          deployment_id: deployment_id,
-          key: key,
-          value: Crypto.encrypt(plaintext)
-        })
-        |> Repo.insert(on_conflict: :nothing, conflict_target: [:deployment_id, :key])
-
-        # Re-read to resolve the race where a concurrent writer won the insert.
-        Repo.get_by!(DeploymentSecret, deployment_id: deployment_id, key: key).value
-        |> Crypto.decrypt()
-    end
-  end
-
-  @doc """
-  Upserts an exact secret value for `{deployment_id, key}` (encrypted). Unlike
-  `get_or_create_secret/3` this overwrites, so a shared credential can be
-  propagated to a companion deployment with the *same* value the app uses.
-  """
-  def put_secret(deployment_id, key, plaintext) do
-    %DeploymentSecret{}
-    |> DeploymentSecret.changeset(%{
-      deployment_id: deployment_id,
-      key: key,
-      value: Crypto.encrypt(plaintext)
-    })
-    |> Repo.insert(
-      on_conflict: {:replace, [:value, :updated_at]},
-      conflict_target: [:deployment_id, :key]
-    )
-  end
-
-  @doc "Deletes the given secret keys for a deployment (for adoption-credentials rollback)."
-  def delete_secrets(deployment_id, keys) when is_list(keys) do
-    {count, _} =
-      DeploymentSecret
-      |> where([s], s.deployment_id == ^deployment_id and s.key in ^keys)
-      |> Repo.delete_all()
-
-    {:ok, count}
-  end
-
-  @doc """
-  All decrypted secrets for a deployment as a `%{key => plaintext}` map.
-
-  A secret that FAILS to decrypt is omitted and logged, never returned as `nil`.
-
-  `Crypto.decrypt/1` returns `nil` when GCM verification fails — which in practice
-  means the `homelab-iab-secrets` volume was recreated or `SECRET_KEY_BASE` changed,
-  and the plaintext is gone for good. This map is merged straight into the container's
-  env by the deploy path, so a `nil` here became an env var with no value handed to the
-  daemon: an app would start against an empty password and either be rejected with a
-  confusing auth error or, worse, treat its store as uninitialised.
-
-  `Crypto`'s own moduledoc warns about exactly this shape for the `:error` atom ("would
-  sail on to be JSON-encoded as the string \\"error\\" and used as a *password*"); the
-  `nil` it returns instead was unfiltered at every call site. Dropping the key means the
-  container is missing a variable it needs, which fails loudly and correctly, instead of
-  being handed a blank one.
-  """
-  def decrypted_secrets(deployment_id) do
-    DeploymentSecret
-    |> where([s], s.deployment_id == ^deployment_id)
-    |> Repo.all()
-    |> decrypt_secrets()
-  end
-
-  @doc """
-  Decrypts already-loaded `DeploymentSecret` rows. See `decrypted_secrets/1` for why a
-  row that fails to decrypt is dropped rather than returned as `nil`.
-  """
-  def decrypt_secrets(secrets) when is_list(secrets) do
-    secrets
-    |> Enum.flat_map(fn secret ->
-      case Crypto.decrypt(secret.value) do
-        nil ->
-          require Logger
-
-          Logger.error(
-            "[releases] secret #{secret.key} for deployment #{secret.deployment_id} could " <>
-              "not be decrypted and is being omitted from the container env. The encryption " <>
-              "key changed (the homelab-iab-secrets volume was recreated, or SECRET_KEY_BASE " <>
-              "differs); this value is unrecoverable and must be re-entered."
-          )
-
-          []
-
-        plaintext ->
-          [{secret.key, plaintext}]
-      end
-    end)
-    |> Map.new()
-  end
 
   # --- helpers --------------------------------------------------------------
 

@@ -1,6 +1,8 @@
 defmodule Homelab.Deployments.SpecBuilderTest do
   use ExUnit.Case, async: true
 
+  import Homelab.Factory, only: [env_vars: 1]
+
   alias Homelab.Deployments.SpecBuilder
   alias Homelab.Networking.Hostname
 
@@ -49,15 +51,13 @@ defmodule Homelab.Deployments.SpecBuilderTest do
         app_template: template,
         app_template_id: template.id,
         status: :pending,
-        env_overrides: %{},
         domain: "nextcloud.friends.homelab.local",
         # Explicitly childless. `SpecBuilder` asks a donor for its children (their routes
         # go on ITS labels) and looks them up when the association is not loaded, so a
         # hand-built struct has to say so rather than send these DB-free tests to Repo.
         network_children: [],
-        # Likewise: SpecBuilder merges deployment secrets into the container env and
-        # looks them up when the association is not loaded.
-        secrets: []
+        # Likewise for its variables.
+        env_vars: []
       },
       overrides
     )
@@ -121,7 +121,7 @@ defmodule Homelab.Deployments.SpecBuilderTest do
       refute Map.has_key?(spec.env, "OIDC_ISSUER")
     end
 
-    test "merges default_env, oidc_env, and env_overrides correctly" do
+    test "merges default_env, oidc_env and what is set on the deployment" do
       tenant = build_tenant()
 
       template =
@@ -132,7 +132,7 @@ defmodule Homelab.Deployments.SpecBuilderTest do
 
       deployment =
         build_deployment(tenant, template, %{
-          env_overrides: %{"DEBUG" => "true", "CUSTOM" => "value"}
+          env_vars: env_vars(%{"DEBUG" => "true", "CUSTOM" => "value"})
         })
 
       assert {:ok, spec} = SpecBuilder.build(deployment)
@@ -217,7 +217,7 @@ defmodule Homelab.Deployments.SpecBuilderTest do
     test "returns error when required env vars are missing" do
       tenant = build_tenant()
       template = build_template(%{required_env: ["DATABASE_URL", "SECRET_KEY"]})
-      deployment = build_deployment(tenant, template, %{env_overrides: %{}})
+      deployment = build_deployment(tenant, template, %{env_vars: []})
 
       assert {:error, {:missing_required_env, missing}} = SpecBuilder.build(deployment)
       assert "DATABASE_URL" in missing
@@ -230,7 +230,7 @@ defmodule Homelab.Deployments.SpecBuilderTest do
 
       deployment =
         build_deployment(tenant, template, %{
-          env_overrides: %{"DATABASE_URL" => "postgres://localhost/db"}
+          env_vars: env_vars(%{"DATABASE_URL" => "postgres://localhost/db"})
         })
 
       assert {:ok, _spec} = SpecBuilder.build(deployment)
@@ -278,7 +278,7 @@ defmodule Homelab.Deployments.SpecBuilderTest do
       template = build_template(%{required_env: ["DATABASE_URL"], env_schema: %{}})
 
       assert {:error, {:missing_required_env, ["DATABASE_URL"]}} =
-               SpecBuilder.build(build_deployment(tenant, template, %{env_overrides: %{}}))
+               SpecBuilder.build(build_deployment(tenant, template, %{env_vars: []}))
     end
 
     test "the unselected mode's keys are not demanded" do
@@ -286,12 +286,13 @@ defmodule Homelab.Deployments.SpecBuilderTest do
 
       deployment =
         build_deployment(tenant, vpn_template("wireguard"), %{
-          env_overrides: %{
-            "VPN_SERVICE_PROVIDER" => "custom",
-            "VPN_TYPE" => "openvpn",
-            "OPENVPN_USER" => "user",
-            "OPENVPN_PASSWORD" => "pw"
-          }
+          env_vars:
+            env_vars(%{
+              "VPN_SERVICE_PROVIDER" => "custom",
+              "VPN_TYPE" => "openvpn",
+              "OPENVPN_USER" => "user",
+              "OPENVPN_PASSWORD" => "pw"
+            })
         })
 
       assert {:ok, _spec} = SpecBuilder.build(deployment)
@@ -302,7 +303,7 @@ defmodule Homelab.Deployments.SpecBuilderTest do
 
       deployment =
         build_deployment(tenant, vpn_template("wireguard"), %{
-          env_overrides: %{"VPN_SERVICE_PROVIDER" => "mullvad", "VPN_TYPE" => "openvpn"}
+          env_vars: env_vars(%{"VPN_SERVICE_PROVIDER" => "mullvad", "VPN_TYPE" => "openvpn"})
         })
 
       assert {:error, {:missing_required_env, missing}} = SpecBuilder.build(deployment)
@@ -315,7 +316,7 @@ defmodule Homelab.Deployments.SpecBuilderTest do
 
       deployment =
         build_deployment(tenant, vpn_template("wireguard"), %{
-          env_overrides: %{"VPN_SERVICE_PROVIDER" => "mullvad"}
+          env_vars: env_vars(%{"VPN_SERVICE_PROVIDER" => "mullvad"})
         })
 
       assert {:error, {:missing_required_env, missing}} = SpecBuilder.build(deployment)
@@ -332,7 +333,7 @@ defmodule Homelab.Deployments.SpecBuilderTest do
           env_schema: @vpn_schema
         })
 
-      deployment = build_deployment(tenant, template, %{env_overrides: %{}})
+      deployment = build_deployment(tenant, template, %{env_vars: []})
 
       assert {:error, {:missing_required_env, missing}} = SpecBuilder.build(deployment)
       assert "WIREGUARD_PRIVATE_KEY" in missing
@@ -349,7 +350,7 @@ defmodule Homelab.Deployments.SpecBuilderTest do
           env_schema: @vpn_schema
         })
 
-      deployment = build_deployment(tenant, template, %{env_overrides: %{}})
+      deployment = build_deployment(tenant, template, %{env_vars: []})
 
       assert {:error, {:missing_required_env, missing}} = SpecBuilder.build(deployment)
       assert Enum.count(missing, &(&1 == "VPN_TYPE")) == 1
@@ -1867,7 +1868,7 @@ defmodule Homelab.Deployments.SpecBuilderTest do
 
       deployment =
         build_deployment(tenant, template, %{
-          env_overrides: %{"NVIDIA_VISIBLE_DEVICES" => "GPU-45cbf7b3"}
+          env_vars: env_vars(%{"NVIDIA_VISIBLE_DEVICES" => "GPU-45cbf7b3"})
         })
 
       {:ok, spec} = SpecBuilder.build(deployment)

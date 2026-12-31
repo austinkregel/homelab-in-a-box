@@ -50,10 +50,10 @@ defmodule Homelab.Deployments.Datastore.GrantsTest do
     # Identifiers are interpolated, not bound, so they are allow-listed. A name that
     # could break out of the backticks must be refused, not escaped-and-hoped.
     test "refuses an identifier that is not a plain name" do
-      assert {:error, {:invalid_identifier, :app_user, _}} =
+      assert {:error, {:invalid_identifier, :app_user}} =
                Grants.build_sql(params(%{app_user: "authair`; DROP DATABASE x; --"}))
 
-      assert {:error, {:invalid_identifier, :database, _}} =
+      assert {:error, {:invalid_identifier, :database}} =
                Grants.build_sql(params(%{database: "auth-hair"}))
     end
 

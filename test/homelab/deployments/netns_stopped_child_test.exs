@@ -197,7 +197,7 @@ defmodule Homelab.Deployments.NetnsStoppedChildTest do
                  tenant_id: ctx.tenant.id,
                  app_template_id: template("lidarr", image: "lidarr:1").id,
                  network_parent_id: ctx.donor.id,
-                 env_overrides: %{}
+                 env_vars: []
                })
 
       assert run(release).status == :running

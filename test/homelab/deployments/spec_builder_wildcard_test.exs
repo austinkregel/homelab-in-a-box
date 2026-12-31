@@ -65,15 +65,13 @@ defmodule Homelab.Deployments.SpecBuilderWildcardTest do
         app_template: template,
         app_template_id: template.id,
         status: :pending,
-        env_overrides: %{},
         domain: "nextcloud.friends.homelab.local",
         # Explicitly childless. `SpecBuilder` asks a donor for its children (their routes
         # go on ITS labels) and looks them up when the association is not loaded, so a
         # hand-built struct has to say so rather than send these DB-free tests to Repo.
         network_children: [],
-        # Likewise: SpecBuilder merges deployment secrets into the container env and
-        # looks them up when the association is not loaded.
-        secrets: []
+        # Likewise for its variables.
+        env_vars: []
       },
       overrides
     )
