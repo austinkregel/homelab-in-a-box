@@ -169,17 +169,19 @@ defmodule Homelab.MailDaemon do
       path == AcmeStore.path() -> AcmeStore.archive(Agent.get(daemon, & &1.certificates))
       String.starts_with?(path, "/containers/json?") -> {:ok, labelled(daemon, path)}
       path == "/info" -> {:ok, %{"Swarm" => %{"LocalNodeState" => "inactive"}}}
-      String.starts_with?(path, "/networks/macvlan") -> {:ok, %{"Driver" => "macvlan"}}
-      String.starts_with?(path, "/networks/overlay") -> {:ok, %{"Driver" => "overlay"}}
-      path == "/networks/docker_gwbridge" -> {:ok, gwbridge()}
-      String.starts_with?(path, "/networks/") -> {:ok, %{"Driver" => "bridge"}}
+      String.starts_with?(path, "/networks/") -> {:ok, path |> Path.basename() |> network()}
       String.starts_with?(path, "/images/") -> {:ok, %{"Id" => "sha256:1"}}
       true -> container(daemon, String.split(path, ["/", "?"], trim: true))
     end
   end
 
-  defp gwbridge,
+  defp network("macvlan" <> _), do: %{"Driver" => "macvlan"}
+  defp network("overlay" <> _), do: %{"Driver" => "overlay"}
+
+  defp network("docker_gwbridge"),
     do: %{"Driver" => "bridge", "IPAM" => %{"Config" => [%{"Gateway" => "172.18.0.1"}]}}
+
+  defp network(_name), do: %{"Driver" => "bridge"}
 
   # Every label that is asked for has to be there, as the daemon does it.
   defp labelled(daemon, path) do

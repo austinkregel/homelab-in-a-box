@@ -249,8 +249,10 @@ defmodule Homelab.Stalwart.InstallDaemonTest do
 
     assert {:ok, done} = Exemptions.follow(nil)
     assert is_list(subjects!(@host, inbox, @other_app))
+    assert sign_in_to_send!(@host, inbox, @other_app) == 235
     assert many_refused!(@host, 50) == %{"550" => 50}
     assert is_list(subjects!(@host, inbox, @other_app))
+    assert sign_in_to_send!(@host, inbox, @other_app) == 235
 
     # Docker takes the first network by name, so this one is the gateway from here on.
     before = seen_from(app)
@@ -263,6 +265,7 @@ defmodule Homelab.Stalwart.InstallDaemonTest do
     assert many_refused!(@host, 50) == %{"550" => 50}
     assert seen_from(app) != before
     assert is_list(subjects!(@host, inbox, @other_app))
+    assert sign_in_to_send!(@host, inbox, @other_app) == 235
   end
 
   defp seen_from(app) do

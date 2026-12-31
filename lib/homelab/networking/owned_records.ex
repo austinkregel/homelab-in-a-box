@@ -33,8 +33,12 @@ defmodule Homelab.Networking.OwnedRecords do
          :ok <- writes_types(provider, specs),
          {:ok, zone} <- zone_for(domain),
          {:ok, wanted} <- validate(specs, owner, domain, zone) do
-      locked(owner, fn -> with :ok <- still_there(owner), do: reconcile(owner, wanted) end)
+      locked(owner, fn -> reconcile_for(owner, wanted) end)
     end
+  end
+
+  defp reconcile_for(owner, wanted) do
+    with :ok <- still_there(owner), do: reconcile(owner, wanted)
   end
 
   # Records of an app that was removed would have nothing left to delete them.

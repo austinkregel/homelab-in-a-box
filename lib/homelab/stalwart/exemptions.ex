@@ -15,8 +15,8 @@ defmodule Homelab.Stalwart.Exemptions do
 
   require Logger
 
-  alias Homelab.{Networking, Repo, Stalwart}
   alias Homelab.Docker.Client
+  alias Homelab.{Networking, Repo, Stalwart}
   alias Homelab.Services.ActivityLog
   alias Homelab.Stalwart.{Cli, Plan, Server}
 

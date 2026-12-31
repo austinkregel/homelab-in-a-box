@@ -220,6 +220,18 @@ defmodule Homelab.LiveMail do
     {String.to_integer(code), text}
   end
 
+  @sign_in """
+  import smtplib, ssl, sys
+
+  host, user, password = sys.argv[1:4]
+  loose = ssl._create_unverified_context()
+  print(smtplib.SMTP_SSL(host, 465, timeout=30, context=loose).login(user, password)[0])
+  """
+
+  @doc "Signs in to send mail, as `app` does on port 465. Returns the code of the answer."
+  def sign_in_to_send!(host, {user, password}, app),
+    do: @sign_in |> app!([host, user, password], app) |> String.to_integer()
+
   @imap """
   import imaplib, ssl, sys
 

@@ -65,13 +65,15 @@ defmodule Homelab.Stalwart.Cli do
       }
     }
 
-    Helpers.with_none_left(Helpers.cli(), fn ->
-      with :ok <- HelperContainer.ensure_image(@image),
-           {:ok, id} <- HelperContainer.create_from(body) do
-        result = output(id, plan)
-        with :ok <- HelperContainer.remove(id), do: result
-      end
-    end)
+    Helpers.with_none_left(Helpers.cli(), fn -> run_once(body, plan) end)
+  end
+
+  defp run_once(body, plan) do
+    with :ok <- HelperContainer.ensure_image(@image),
+         {:ok, id} <- HelperContainer.create_from(body) do
+      result = output(id, plan)
+      with :ok <- HelperContainer.remove(id), do: result
+    end
   end
 
   defp signed_in({:api_key, key}), do: ["STALWART_TOKEN=#{key}"]

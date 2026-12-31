@@ -6,8 +6,8 @@ defmodule Homelab.Stalwart.SetupTest do
   import Homelab.Factory
   import Mox
 
-  alias Homelab.{MailDaemon, StackDaemon, Stalwart}
   alias Homelab.Deployments.ReleaseSteps.SetUpMailServer
+  alias Homelab.{MailDaemon, StackDaemon, Stalwart}
   alias Homelab.Stalwart.{Password, Plan, Roles, Server, Setup, WebAdmin}
 
   setup :verify_on_exit!

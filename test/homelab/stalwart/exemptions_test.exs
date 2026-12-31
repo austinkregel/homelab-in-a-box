@@ -40,16 +40,13 @@ defmodule Homelab.Stalwart.ExemptionsTest do
 
   # The addresses of each time Stalwart was told, and what it was asked to do besides.
   defp told(daemon) do
-    for {["apply" | _], plan} <- MailDaemon.cli_runs(daemon) do
-      case Jason.decode!(plan) do
-        %{"object" => "AllowedIp", "@type" => "reconcile", "value" => rows} ->
-          Enum.sort(for {_, row} <- rows, do: row["address"])
-
-        %{"object" => "Action", "value" => %{"reload" => %{"@type" => type}}} ->
-          type
-      end
-    end
+    for {["apply" | _], plan} <- MailDaemon.cli_runs(daemon), do: asked(Jason.decode!(plan))
   end
+
+  defp asked(%{"object" => "AllowedIp", "@type" => "reconcile", "value" => rows}),
+    do: rows |> Map.values() |> Enum.map(& &1["address"]) |> Enum.sort()
+
+  defp asked(%{"object" => "Action", "value" => %{"reload" => %{"@type" => type}}}), do: type
 
   defp host, do: List.wrap(Networking.host_ip())
 

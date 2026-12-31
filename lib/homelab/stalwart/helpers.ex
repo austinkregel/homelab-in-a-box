@@ -44,28 +44,23 @@ defmodule Homelab.Stalwart.Helpers do
   @doc "Removes the ones that were left, of every kind."
   @spec remove_all() :: :ok | {:error, {:mail_helpers_not_removed, term()}}
   def remove_all do
-    Enum.reduce_while([@setup, @certificate, @cli], :ok, fn purpose, :ok ->
-      case with_none_left(purpose, fn -> :ok end) do
-        :ok -> {:cont, :ok}
-        error -> {:halt, error}
-      end
-    end)
+    each([@setup, @certificate, @cli], &with_none_left(&1, fn -> :ok end))
   end
 
   defp remove(purpose) do
     filters = URI.encode_www_form(Jason.encode!(%{"label" => ["homelab.helper=#{purpose}"]}))
 
     with {:ok, left} <- Client.get("/containers/json?all=true&filters=#{filters}"),
-         :ok <- remove_each(left) do
+         :ok <- each(left, &HelperContainer.remove(&1["Id"])) do
       :ok
     else
       {:error, reason} -> {:error, {:mail_helpers_not_removed, reason}}
     end
   end
 
-  defp remove_each(left) do
-    Enum.reduce_while(left, :ok, fn %{"Id" => id}, :ok ->
-      case HelperContainer.remove(id) do
+  defp each(items, fun) do
+    Enum.reduce_while(items, :ok, fn item, :ok ->
+      case fun.(item) do
         :ok -> {:cont, :ok}
         error -> {:halt, error}
       end

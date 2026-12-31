@@ -174,12 +174,14 @@ defmodule Homelab.Stalwart.Certificate do
 
     mounts = [%{"Type" => "volume", "Source" => volume, "Target" => folder}]
 
-    Helpers.with_none_left(Helpers.certificate(), fn ->
-      with {:ok, helper} <- HelperContainer.create(mounts, Helpers.certificate()) do
-        result = write_with(helper, certificate)
-        with :ok <- HelperContainer.remove(helper), do: result
-      end
-    end)
+    Helpers.with_none_left(Helpers.certificate(), fn -> write_to(mounts, certificate) end)
+  end
+
+  defp write_to(mounts, certificate) do
+    with {:ok, helper} <- HelperContainer.create(mounts, Helpers.certificate()) do
+      result = write_with(helper, certificate)
+      with :ok <- HelperContainer.remove(helper), do: result
+    end
   end
 
   # Each file is replaced in one move, so the mail server never reads half of one.
