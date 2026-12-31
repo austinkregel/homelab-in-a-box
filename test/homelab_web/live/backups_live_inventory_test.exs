@@ -131,4 +131,18 @@ defmodule HomelabWeb.BackupsLiveInventoryTest do
     volumes = open(ctx.conn, ~p"/deployments/#{ctx.app.id}?tab=volumes")
     assert has_element?(volumes, ".hl-state.hl-ink-warning", "Could not be checked")
   end
+
+  test "a backup that was cut still says so when the destination does not answer", ctx do
+    File.write!(Path.join([ctx.root, ctx.job.archive_key, "frames", "00000000"]), "")
+    open(ctx.conn)
+    File.rename!(ctx.root, ctx.root <> ".disk")
+    File.mkdir!(ctx.root)
+    view = open(ctx.conn)
+
+    assert has_element?(view, "#repository-error")
+    refute has_element?(view, "#restore-#{ctx.job.id}")
+    assert has_element?(view, "#backup-archive-#{ctx.job.id}", "a part of it is gone")
+    assert has_element?(view, "#coverage .hl-pill.hl-error", "Unprotected")
+    assert has_element?(view, "#coverage", "None can be restored")
+  end
 end

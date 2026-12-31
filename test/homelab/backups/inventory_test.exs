@@ -416,6 +416,135 @@ defmodule Homelab.Backups.InventoryTest do
     end
   end
 
+  describe "what was known when the destination stops answering" do
+    defp away!(root) do
+      File.rename!(root, root <> ".disk")
+      File.mkdir!(root)
+      assert {:error, {:backup_disk_missing, _}} = Inventory.look()
+      :ok
+    end
+
+    defp back!(root) do
+      File.rm_rf!(root)
+      File.rename!(root <> ".disk", root)
+      :ok
+    end
+
+    defp cut!(root, key),
+      do: File.write!(Path.join([root, key, "frames", "00000000"]), "cut")
+
+    defp state(%{id: id, __struct__: schema}), do: Repo.get(schema, id).archive_state
+
+    test "keeps the good backups that retention kept for the damaged ones", ctx do
+      counts = Retention.settings_keys()
+      {:ok, _} = Settings.set(counts.daily, "3")
+      {:ok, _} = Settings.set(counts.weekly, "0")
+      on_exit(fn -> for key <- Map.values(counts), do: Settings.evict(key) end)
+
+      jobs =
+        for days <- 6..1//-1 do
+          at = DateTime.utc_now() |> DateTime.add(-days, :day) |> DateTime.truncate(:second)
+
+          back_up!(ctx.app, trigger: :scheduled)
+          |> Ecto.Changeset.change(completed_at: at)
+          |> Repo.update!()
+        end
+
+      {good, newest} = Enum.split(jobs, 3)
+
+      {:ok, _} =
+        Backups.put_schedule(ctx.app.id, %{enabled: true, time_of_day: ~T[03:00:00]})
+
+      for job <- newest, do: cut!(ctx.backup_root, job.archive_key)
+      states()
+      assert Retention.prune(ctx.app.id) == []
+
+      away!(ctx.backup_root)
+      back!(ctx.backup_root)
+
+      assert Retention.prune(ctx.app.id) == []
+      states()
+      assert Enum.map(good, &state/1) == [:present, :present, :present]
+    end
+
+    test "leaves a damaged backup damaged, and one that was there unchecked", ctx do
+      [there, damaged] = for _ <- 1..2, do: back_up!(ctx.app)
+      cut!(ctx.backup_root, damaged.archive_key)
+      states()
+
+      away!(ctx.backup_root)
+      assert {state(there), state(damaged)} == {:unchecked, :damaged}
+      assert [%{state: :unchecked, last_completed_at: at}] = Backups.coverage()
+      assert at == there.completed_at
+      assert Backups.request_restore(damaged.id) == {:error, :archive_damaged}
+
+      back!(ctx.backup_root)
+      states()
+      assert {state(there), state(damaged)} == {:present, :damaged}
+    end
+
+    test "leaves one that was gone gone, until a look finds it", ctx do
+      job = back_up!(ctx.app)
+      put_back = take_away!(ctx.backup_root, job.archive_key)
+      states()
+
+      away!(ctx.backup_root)
+      assert state(job) == :missing
+      assert [%{state: :unprotected}] = Backups.coverage()
+
+      back!(ctx.backup_root)
+      put_back.()
+      states()
+      assert state(job) == :present
+      assert [%{state: :protected}] = Backups.coverage()
+    end
+
+    test "follows the key in use", ctx do
+      [job, damaged] = for _ <- 1..2, do: back_up!(ctx.app)
+      cut!(ctx.backup_root, damaged.archive_key)
+      states()
+      kept = File.read!(Keys.key_path())
+      File.rm!(Keys.key_path())
+      Keys.ensure!()
+
+      away!(ctx.backup_root)
+      assert {state(job), state(damaged)} == {:other_key, :damaged}
+
+      File.write!(Keys.key_path(), kept)
+      assert {:error, _} = Inventory.look()
+      assert {state(job), state(damaged)} == {:unchecked, :damaged}
+    end
+
+    for {what, state, reason} <- [
+          {"gone", :missing, :archive_missing},
+          {"damaged", :damaged, :archive_damaged}
+        ] do
+      test "leaves HIAB's own #{what}, until a look finds it whole", ctx do
+        DumpDaemon.use!("a dump")
+        {:ok, backup} = Instance.request_backup()
+        {:ok, running} = Instance.start_run(backup)
+        {:ok, %{status: :completed} = backup} = Instance.run(running)
+        put_back = take_away!(ctx.backup_root, backup.archive_key)
+
+        if unquote(state) == :damaged do
+          File.mkdir_p!(Path.join([ctx.backup_root, backup.archive_key, "frames"]))
+          cut!(ctx.backup_root, backup.archive_key)
+        end
+
+        states()
+        away!(ctx.backup_root)
+        assert state(backup) == unquote(state)
+        assert Instance.protection(DateTime.utc_now()) == {:unprotected, unquote(reason)}
+
+        back!(ctx.backup_root)
+        File.rm_rf!(Path.join(ctx.backup_root, backup.archive_key))
+        put_back.()
+        states()
+        assert Instance.protection(DateTime.utc_now()) == :protected
+      end
+    end
+  end
+
   test "without a destination, nothing is known of the archives", ctx do
     job = back_up!(ctx.app)
     BackupTarget.unconfigure()

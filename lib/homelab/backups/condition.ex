@@ -13,7 +13,8 @@ defmodule Homelab.Backups.Condition do
     * `:other_key` - it was made under another recovery key;
     * `:no_manifest` - its manifest is not there or is damaged, and could not be written
       again. HIAB can restore it, from the copy in its database, and nobody else can;
-    * `:unchecked` - the destination did not say.
+    * `:unchecked` - the destination did not say, and it was not missing or damaged when it
+      last did.
 
   A manifest that is missing or wrong is written again from that copy. This is also how the
   backups get one that were made before there were any.
@@ -32,7 +33,10 @@ defmodule Homelab.Backups.Condition do
 
   @type state :: :present | :missing | :damaged | :other_key | :no_manifest | :unchecked
 
-  @typedoc "What `states/5` has to know of a completed backup: some fields of its row."
+  @typedoc """
+  What `states/5` and `unlisted/2` have to know of a completed backup: some fields of its
+  row. `state` is what is known of it so far.
+  """
   @type recorded :: %{
           schema: module(),
           id: integer(),
@@ -41,7 +45,8 @@ defmodule Homelab.Backups.Condition do
           kind: String.t(),
           place: String.t() | nil,
           completed_at: DateTime.t(),
-          manifest: map()
+          manifest: map(),
+          state: state()
         }
 
   @doc """
@@ -67,11 +72,19 @@ defmodule Homelab.Backups.Condition do
     |> Map.new(fn {backup, state} -> {id(backup), state} end)
   end
 
-  @doc "The states of `backups` when the destination could not be listed."
+  @doc """
+  The states of `backups` when the destination could not be listed. One that was missing or
+  damaged still is: retention keeps older backups in its place, and would delete them if it
+  counted again.
+  """
   @spec unlisted([recorded()], binary() | nil) :: %{tuple() => state()}
   def unlisted(backups, key) do
-    Map.new(backups, fn backup ->
-      {id(backup), if(sealed_under?(backup, key), do: :unchecked, else: :other_key)}
+    Map.new(backups, fn %{state: known} = backup ->
+      cond do
+        known in [:missing, :damaged] -> {id(backup), known}
+        sealed_under?(backup, key) -> {id(backup), :unchecked}
+        true -> {id(backup), :other_key}
+      end
     end)
   end
 

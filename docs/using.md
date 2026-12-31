@@ -117,7 +117,7 @@ An app is **Protected** when everything that should be backed up is in a backup 
 
 No app is protected until you have confirmed in **Settings → Backups** that the recovery key is stored somewhere else, because its backups could not be read if this machine were lost. Until then every app with something to back up is **Unprotected** or says what else is wrong, and the pages say what to do about the key. Backups of your apps run all the same, and can be restored on this machine.
 
-HIAB looks every hour whether the backups are still at the destination, and when you open the **Backups** page. One that is not there cannot be restored, and neither can one that is not the size it was written with, or that needs another recovery key than the one in use. Each says so. **Could not be checked** means that the destination did not answer.
+HIAB looks every hour whether the backups are still at the destination, and when you open the **Backups** page. One that is not there cannot be restored, and neither can one that is not the size it was written with, or that needs another recovery key than the one in use. Each says so. **Could not be checked** means that the destination did not answer. A backup that was gone or damaged before that still says so, until HIAB finds it whole.
 
 HIAB also lists the backups it finds there and has no record of, under the app they are of. It never deletes those.
 
