@@ -8,7 +8,6 @@ defmodule HomelabWeb.SettingsLive do
   alias Homelab.Docker.Client, as: DockerClient
   alias Homelab.Infrastructure.DaemonFacts
   alias Homelab.Networking.Hostname
-  alias Homelab.Deployments
   alias Homelab.Deployments.{Adoption, AdoptionPolicy, PermanentHome, Reclaim}
   alias Homelab.Deployments.{NetworkRange, Releases, RouteMove}
   alias Homelab.Infrastructure.SwarmSettings
@@ -288,7 +287,7 @@ defmodule HomelabWeb.SettingsLive do
      socket
      |> assign(:mail_removing, :removing)
      |> start_async(:remove_mail, fn ->
-       to_the_end(fn -> Deployments.destroy_deployment(deployment) end)
+       to_the_end(fn -> Stalwart.remove(deployment) end)
      end)}
   end
 

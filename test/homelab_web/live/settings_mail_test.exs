@@ -36,6 +36,7 @@ defmodule HomelabWeb.SettingsMailTest do
     |> Server.certificate_changeset(%{certificate_expires_at: expires})
     |> Repo.update!()
 
+    Server.set_up!(Stalwart.server(), "API_key")
     assert Records.publish(Stalwart.server()) == :ok
 
     MailDaemon.answer_cli(context.daemon, fn
@@ -91,9 +92,12 @@ defmodule HomelabWeb.SettingsMailTest do
 
   test "while it is being installed, links to the release", %{conn: conn} do
     deployment = installing!()
+    release!(deployment, :provisioning)
     view = open(conn)
+    assert has_element?(view, "#mail-installing")
     assert has_element?(view, "#mail-release[href='/deployments/#{deployment.id}?tab=releases']")
     refute has_element?(view, "#mail-server")
+    refute has_element?(view, "#mail-remove")
 
     # The page notices by itself when the install is done.
     Stalwart.server()
@@ -103,6 +107,28 @@ defmodule HomelabWeb.SettingsMailTest do
     send(view.pid, :mail_tick)
     _ = render_async(view)
     assert has_element?(view, "#mail-server")
+  end
+
+  test "an install that failed and could not be undone says so, and can be removed",
+       %{conn: conn, daemon: daemon} do
+    deployment = installing!()
+
+    deployment
+    |> release!(:rollback_failed)
+    |> Ecto.Changeset.change(error_message: "volume is in use")
+    |> Repo.update!()
+
+    left = MailDaemon.leave(daemon, "mail-setup")
+    stub(Orchestrator, :undeploy, fn "stalwart" -> :ok end)
+
+    view = open(conn)
+    refute has_element?(view, "#mail-installing")
+    assert has_element?(view, "#mail-not-installed", "volume is in use")
+    assert has_element?(view, "#mail-release[href='/deployments/#{deployment.id}?tab=releases']")
+
+    remove(view)
+    assert has_element?(view, "#mail-empty")
+    assert {:removed, left} in MailDaemon.calls(daemon)
   end
 
   test "shows how it is and what to enter in an app", %{conn: conn} = context do
@@ -144,7 +170,8 @@ defmodule HomelabWeb.SettingsMailTest do
     assert has_element?(view, "#mail-records-table tr", "Missing")
 
     view |> element("#mail-publish") |> render_click()
-    _ = render_async(view)
+    # The publishing, and then the look at what is there that it starts when it ends.
+    for _task <- 1..2, do: render_async(view)
     assert has_element?(view, "#mail-records-row", "6 of 6 in UniFi Network.")
     assert length(FakeDns.records(dns)) == 6
   end

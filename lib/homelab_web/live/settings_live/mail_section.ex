@@ -11,6 +11,7 @@ defmodule HomelabWeb.SettingsLive.MailSection do
   import HomelabWeb.LocalTime
 
   alias Homelab.{Backups, Stalwart}
+  alias Homelab.Deployments.{Release, Releases}
   alias Homelab.Stalwart.{Accounts, Password, Records, Roles, Server}
 
   # What each record is for, to say which one is missing.
@@ -28,6 +29,8 @@ defmodule HomelabWeb.SettingsLive.MailSection do
     * `schedule` - when it is backed up, or nil
     * `backup` - its last backup that has ended, or nil
     * `provider` - what the internal DNS provider is called, or nil
+    * `releasing?` - whether a release of it runs
+    * `failure` - why its last release failed, or nil
   """
   @type state :: map()
 
@@ -35,11 +38,22 @@ defmodule HomelabWeb.SettingsLive.MailSection do
   def load do
     case Stalwart.server() do
       nil ->
-        %{server: nil, schedule: nil, backup: nil, provider: nil}
+        %{
+          server: nil,
+          schedule: nil,
+          backup: nil,
+          provider: nil,
+          releasing?: false,
+          failure: nil
+        }
 
       %Server{deployment_id: id} = server ->
+        release = Releases.driving_release(id)
+
         %{
           server: server,
+          releasing?: release != nil and not Release.terminal?(release),
+          failure: release && release.error_message,
           schedule: Backups.get_schedule(id),
           backup:
             id
@@ -85,8 +99,37 @@ defmodule HomelabWeb.SettingsLive.MailSection do
     """
   end
 
-  # The certificate is copied near the end of the install, and an install that fails takes the
-  # server with it.
+  # The certificate is copied near the end of the install. An install that fails takes the
+  # server with it, unless undoing it fails too.
+  def section(%{state: %{server: %{certificate_expires_at: nil}, releasing?: false}} = assigns) do
+    assigns = assign(assigns, :provider, assigns.state.provider || "your DNS provider")
+
+    ~H"""
+    <div id="mail-section" class="hl-settings">
+      <.notice id="mail-not-installed" tone="error" title="Stalwart was not installed">
+        Its install failed, and HIAB could not undo it. Remove it, or redeploy it from its own
+        page to go on with the install.
+        <.link
+          id="mail-release"
+          navigate={~p"/deployments/#{@state.server.deployment_id}?tab=releases"}
+        >
+          Open its release
+        </.link>
+        <:details :if={@state.failure}>{@state.failure}</:details>
+      </.notice>
+      <.remove_stalwart
+        removing={@removing}
+        provider={@provider}
+        kept="Its volumes stay in Storage until you delete them there."
+        sub={"It takes no mail for #{@state.server.domain} yet."}
+      >
+        Its volumes stay in Storage. Delete them there before you install Stalwart in this space
+        again.
+      </.remove_stalwart>
+    </div>
+    """
+  end
+
   def section(%{state: %{server: %{certificate_expires_at: nil}}} = assigns) do
     ~H"""
     <div id="mail-section" class="hl-settings">
@@ -230,59 +273,76 @@ defmodule HomelabWeb.SettingsLive.MailSection do
         </.setting_row>
       </.settings_group>
 
-      <.settings_group id="mail-danger" title="Danger" danger>
-        <.setting_row
-          id="mail-remove-row"
-          label="Remove Stalwart"
-          help={
-            "Deletes its DNS records, then the app. If #{@provider} refuses, nothing is removed. " <>
-              "The mail stays in Storage until you delete it there."
-          }
-        >
-          <button
-            id="mail-remove"
-            type="button"
-            class="hl-btn hl-btn-danger"
-            phx-click="ask_remove_mail"
-            disabled={@removing == :removing}
-          >
-            {if @removing == :removing, do: "Removing…", else: "Remove Stalwart…"}
-          </button>
-        </.setting_row>
-      </.settings_group>
-
-      <.dialog
-        :if={@removing == :asking}
-        id="remove-mail-dialog"
-        icon="hero-trash"
-        title="Remove Stalwart?"
+      <.remove_stalwart
+        removing={@removing}
+        provider={@provider}
+        kept="The mail stays in Storage until you delete it there."
         sub={"Nothing on your network takes mail for #{@server.domain} after this."}
-        on_cancel="cancel_remove_mail"
       >
-        <p class="hl-muted">
-          Its accounts and their mail stay in Storage. HIAB forgets the two passwords it made, so
-          copy them first if you want to read that mail again.
-        </p>
-        <:actions>
-          <button
-            id="remove-mail-cancel"
-            type="button"
-            class="hl-btn"
-            phx-click="cancel_remove_mail"
-          >
-            Keep it
-          </button>
-          <button
-            id="remove-mail-confirm"
-            type="button"
-            class="hl-btn hl-btn-confirm"
-            phx-click="remove_mail"
-          >
-            Remove Stalwart
-          </button>
-        </:actions>
-      </.dialog>
+        Its accounts and their mail stay in Storage. HIAB forgets the two passwords it made, so
+        copy them first if you want to read that mail again.
+      </.remove_stalwart>
     </div>
+    """
+  end
+
+  attr :removing, :atom, required: true
+  attr :provider, :string, required: true
+  attr :kept, :string, required: true
+  attr :sub, :string, required: true
+  slot :inner_block, required: true, doc: "what the dialog says stays"
+
+  defp remove_stalwart(assigns) do
+    ~H"""
+    <.settings_group id="mail-danger" title="Danger" danger>
+      <.setting_row
+        id="mail-remove-row"
+        label="Remove Stalwart"
+        help={
+          "Deletes its DNS records, then the app. If #{@provider} refuses, nothing is removed. " <>
+            @kept
+        }
+      >
+        <button
+          id="mail-remove"
+          type="button"
+          class="hl-btn hl-btn-danger"
+          phx-click="ask_remove_mail"
+          disabled={@removing == :removing}
+        >
+          {if @removing == :removing, do: "Removing…", else: "Remove Stalwart…"}
+        </button>
+      </.setting_row>
+    </.settings_group>
+
+    <.dialog
+      :if={@removing == :asking}
+      id="remove-mail-dialog"
+      icon="hero-trash"
+      title="Remove Stalwart?"
+      sub={@sub}
+      on_cancel="cancel_remove_mail"
+    >
+      <p class="hl-muted">{render_slot(@inner_block)}</p>
+      <:actions>
+        <button
+          id="remove-mail-cancel"
+          type="button"
+          class="hl-btn"
+          phx-click="cancel_remove_mail"
+        >
+          Keep it
+        </button>
+        <button
+          id="remove-mail-confirm"
+          type="button"
+          class="hl-btn hl-btn-confirm"
+          phx-click="remove_mail"
+        >
+          Remove Stalwart
+        </button>
+      </:actions>
+    </.dialog>
     """
   end
 
@@ -547,8 +607,8 @@ defmodule HomelabWeb.SettingsLive.MailSection do
   end
 
   defp accounts_error({:stalwart_cli_failed, _output}) do
-    "It refused the administrator password below, or is not running. HIAB does not know a " <>
-      "password that was changed in the web admin."
+    "It is not running, or it refused the API key HIAB made in it. The key is called HIAB in the " <>
+      "web admin."
   end
 
   defp accounts_error(reason), do: Stalwart.describe(reason)

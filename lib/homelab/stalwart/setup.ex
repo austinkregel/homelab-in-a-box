@@ -4,12 +4,17 @@ defmodule Homelab.Stalwart.Setup do
 
   Stalwart takes them over its API, which nobody can sign in to yet. So it is started once in
   its recovery mode, with a login made for that start, and once more without, to migrate what
-  it was given. Both are containers with no network that are removed at the end. The app never
-  has that login.
+  it was given and to make the key HIAB signs in with from then on. Both are containers with no
+  network that are removed at the end. The app never has that login.
+
+  It starts by clearing the volumes. When it is done, that is stored, and it never runs again:
+  the volumes have mail in them from then on. Until it is done the app gets no container, see
+  `Homelab.Stalwart.ready_to_run/1`.
   """
 
   alias Homelab.Deployments.{Deployment, SpecBuilder}
   alias Homelab.Docker.{Client, HelperContainer}
+  alias Homelab.Repo
   alias Homelab.Stalwart.{Cli, Helpers, Password, Plan, Roles, Server, WebAdmin}
 
   @web_admin "web-admin.zip"
@@ -17,7 +22,7 @@ defmodule Homelab.Stalwart.Setup do
 
   @doc """
   Sets up the volumes of `deployment`, which has its associations loaded. What an interrupted
-  try left in them is cleared first.
+  try left in them is cleared first. Refused once they are set up.
   """
   @spec run(Deployment.t(), Server.t()) :: :ok | {:error, term()}
   def run(%Deployment{} = deployment, %Server{} = server),
@@ -26,15 +31,33 @@ defmodule Homelab.Stalwart.Setup do
   defp set_up(deployment, server) do
     with {:ok, passwords} <- passwords(server),
          {:ok, web_admin} <- WebAdmin.fetch(),
+         :ok <- not_set_up(server),
          :ok <- seed(deployment, web_admin) do
       web_admin = "#{Roles.config_path()}/#{@web_admin}"
       plan = Plan.build(server, deployment.domain, passwords, web_admin)
       recovery = {@recovery_user, Password.generate()}
       admin = {Server.address(server, Server.admin()), passwords[Server.admin()]}
 
-      with :ok <- apply_in_a_start(deployment, server, recovery_mode(recovery), recovery, plan),
-           do: apply_in_a_start(deployment, server, [], admin, Plan.after_migration())
+      with :ok <-
+             in_a_start(
+               deployment,
+               server,
+               recovery_mode(recovery),
+               &Cli.apply(&1, recovery, plan)
+             ),
+           {:ok, key} <- in_a_start(deployment, server, [], &finish(&1, admin)),
+           do: Server.set_up!(server, key)
     end
+  end
+
+  # Read again: `server` can be from before another release set it up.
+  defp not_set_up(server) do
+    if Repo.reload!(server).set_up_at, do: {:error, :mail_server_set_up}, else: :ok
+  end
+
+  defp finish(container, admin) do
+    with :ok <- Cli.apply(container, admin, Plan.after_migration()),
+         do: Cli.create_api_key(container, admin)
   end
 
   defp recovery_mode({user, password}),
@@ -84,14 +107,13 @@ defmodule Homelab.Stalwart.Setup do
         do: %{"Type" => "volume", "Source" => source, "Target" => target}
   end
 
-  defp apply_in_a_start(deployment, server, env, login, plan) do
+  # Returns what `fun`, which is given the container, does. A failure of anything after it is
+  # one of the whole start.
+  defp in_a_start(deployment, server, env, fun) do
     with {:ok, container} <- start(deployment, server, env) do
-      result =
-        with :ok <- await_healthy(container, 60),
-             :ok <- Cli.apply(container, login, plan),
-             do: stop(container)
-
-      with :ok <- HelperContainer.remove(container), do: result
+      result = with :ok <- await_healthy(container, 60), do: fun.(container)
+      stopped = if match?({:error, _}, result), do: :ok, else: stop(container)
+      with :ok <- HelperContainer.remove(container), :ok <- stopped, do: result
     end
   end
 

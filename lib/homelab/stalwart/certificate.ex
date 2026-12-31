@@ -12,7 +12,7 @@ defmodule Homelab.Stalwart.Certificate do
   alias Homelab.Infrastructure.AcmeCertificates
   alias Homelab.{Repo, Stalwart}
   alias Homelab.Services.ActivityLog
-  alias Homelab.Stalwart.{Cli, Helpers, Password, Plan, Roles, Server}
+  alias Homelab.Stalwart.{Cli, Helpers, Plan, Roles, Server}
 
   @cert "cert.pem"
   @key "key.pem"
@@ -28,8 +28,7 @@ defmodule Homelab.Stalwart.Certificate do
 
     with {:ok, certificate} <- await(deployment.domain, deadline),
          {:ok, _changed?} <- write(deployment, certificate),
-         {:ok, password} <- Password.fetch(deployment.id, Server.admin()),
-         login = {Server.address(server, Server.admin()), password},
+         {:ok, login} <- Server.login(server),
          plan = Plan.certificate(path(@cert), path(@key)),
          :ok <- Cli.apply(deployment.external_id, login, plan),
          :ok <- reload(deployment) do

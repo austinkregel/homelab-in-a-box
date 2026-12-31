@@ -4,23 +4,36 @@ defmodule Homelab.Stalwart.Server do
   known of its certificate. There is one or none, because the mail ports of the host can be
   published once.
 
-  `inbox` is the name of the account HIAB made to take the mail that has no account of its
-  own. `certificate_error` is why the last look for a renewed certificate failed, or nil.
+    * `inbox` - the name of the account HIAB made to take the mail that has no account of its
+      own
+    * `set_up_at` - when its volumes were set up, or nil when they were not. They are cleared
+      only while this is nil, and the app is deployed only while it is not.
+    * `certificate_name` - the hostname in the certificate it was given last, or nil
+    * `certificate_error` - why it did not get the certificate it should have, or nil
+    * `exemption_error` - why the address the apps share may be blocked, or nil. See
+      `Homelab.Stalwart.Exemptions`.
   """
 
   use Ecto.Schema
   import Ecto.Changeset
 
+  alias Homelab.Repo
+  alias Homelab.Stalwart.Password
+
   @type t :: %__MODULE__{}
 
   @admin "admin"
+  @api_key "API key"
 
   schema "mail_servers" do
     field :singleton, :boolean, default: true
     field :domain, :string
     field :inbox, :string
+    field :set_up_at, :utc_datetime
+    field :certificate_name, :string
     field :certificate_expires_at, :utc_datetime
     field :certificate_error, :string
+    field :exemption_error, :string
 
     belongs_to :deployment, Homelab.Deployments.Deployment
 
@@ -35,7 +48,38 @@ defmodule Homelab.Stalwart.Server do
   end
 
   def certificate_changeset(server, attrs),
-    do: cast(server, attrs, [:certificate_expires_at, :certificate_error])
+    do: cast(server, attrs, [:certificate_name, :certificate_expires_at, :certificate_error])
+
+  @doc "Stores that its volumes are set up, and the key HIAB signs in to it with."
+  @spec set_up!(t(), String.t()) :: :ok
+  def set_up!(%__MODULE__{} = server, key) do
+    {:ok, _} =
+      Repo.transact(fn ->
+        :ok = Password.put!(server.deployment_id, @api_key, key)
+        put_set_up_at!(server, DateTime.utc_now(:second))
+      end)
+
+    :ok
+  end
+
+  @doc "Stores that its volumes are not set up any more, before they are deleted."
+  @spec forget_set_up!(t()) :: :ok
+  def forget_set_up!(%__MODULE__{} = server) do
+    {:ok, _} = put_set_up_at!(server, nil)
+    :ok
+  end
+
+  defp put_set_up_at!(server, at),
+    do: server |> change() |> force_change(:set_up_at, at) |> Repo.update()
+
+  @doc """
+  How HIAB signs in to it: with a key of its own, because the administrator can change their
+  password in the web admin.
+  """
+  @spec login(t()) :: {:ok, {:api_key, String.t()}} | {:error, term()}
+  def login(%__MODULE__{deployment_id: id}) do
+    with {:ok, key} <- Password.fetch(id, @api_key), do: {:ok, {:api_key, key}}
+  end
 
   @doc "The name of the account that administers it."
   @spec admin() :: String.t()

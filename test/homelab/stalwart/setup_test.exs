@@ -7,7 +7,8 @@ defmodule Homelab.Stalwart.SetupTest do
   import Mox
 
   alias Homelab.{MailDaemon, StackDaemon, Stalwart}
-  alias Homelab.Stalwart.{Password, Plan, Roles, Setup, WebAdmin}
+  alias Homelab.Deployments.ReleaseSteps.SetUpMailServer
+  alias Homelab.Stalwart.{Password, Plan, Roles, Server, Setup, WebAdmin}
 
   setup :verify_on_exit!
 
@@ -43,7 +44,9 @@ defmodule Homelab.Stalwart.SetupTest do
   test "applies the settings in a recovery start that has no network", context do
     assert run(context) == :ok
 
-    assert [seed, recovery, cli, normal, second_cli] = MailDaemon.containers(context.daemon)
+    assert [seed, recovery, cli, normal, second_cli, key_cli] =
+             MailDaemon.containers(context.daemon)
+
     assert MailDaemon.left(context.daemon) == []
 
     assert seed.files["seed/web-admin.zip"] == @archive
@@ -53,7 +56,10 @@ defmodule Homelab.Stalwart.SetupTest do
     assert normal.body["Env"] == []
     assert normal.body["HostConfig"] == recovery.body["HostConfig"]
     assert second_cli.body["HostConfig"]["NetworkMode"] == "container:#{normal.id}"
-    assert "STALWART_USER=admin@example.test" in second_cli.body["Env"]
+
+    for cli <- [second_cli, key_cli],
+        do: assert("STALWART_USER=admin@example.test" in cli.body["Env"])
+
     assert {:post, "/containers/#{normal.id}/stop?t=30"} in MailDaemon.calls(context.daemon)
 
     assert %{"NetworkMode" => "none", "Mounts" => mounts} = recovery.body["HostConfig"]
@@ -68,13 +74,44 @@ defmodule Homelab.Stalwart.SetupTest do
     assert {:post, "/containers/#{recovery.id}/stop?t=30"} in MailDaemon.calls(context.daemon)
 
     {:ok, password} = Password.fetch(context.deployment.id, "inbox")
-    assert [{["apply" | _], plan}, {["apply" | _], last}] = MailDaemon.cli_runs(context.daemon)
+
+    assert [{["apply" | _], plan}, {["apply" | _], last}, {["create", "ApiKey" | _], _}] =
+             MailDaemon.cli_runs(context.daemon)
+
     assert plan =~ password
     assert last == Plan.after_migration()
   end
 
+  test "stores that it is done, and the key HIAB signs in with, encrypted", context do
+    assert context.server.set_up_at == nil
+    assert run(context) == :ok
+
+    server = Stalwart.server()
+    assert %DateTime{} = server.set_up_at
+    assert Server.login(server) == {:ok, {:api_key, "API_made"}}
+    refute inspect(Repo.all(Password), limit: :infinity) =~ "API_made"
+  end
+
+  test "touches nothing once it is done, whatever the caller read before", context do
+    assert run(context) == :ok
+    before = MailDaemon.containers(context.daemon)
+
+    assert run(context) == {:error, :mail_server_set_up}
+    assert MailDaemon.containers(context.daemon) == before
+    assert {:skip, _} = SetUpMailServer.skip?(%{}, %{deployment: context.deployment})
+  end
+
+  test "is not done when Stalwart makes no key", context do
+    MailDaemon.answer_cli(context.daemon, fn _, _ -> {0, "nothing"} end)
+    assert run(context) == {:error, :no_api_key_printed}
+    assert Stalwart.server().set_up_at == nil
+    assert SetUpMailServer.skip?(%{}, %{deployment: context.deployment}) == :run
+    assert MailDaemon.left(context.daemon) == []
+  end
+
   test "its login is made for that start, and is nowhere else", context do
     assert run(context) == :ok
+    Server.forget_set_up!(Stalwart.server())
     assert run(context) == :ok
 
     logins =

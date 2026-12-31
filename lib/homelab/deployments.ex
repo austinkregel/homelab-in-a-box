@@ -26,6 +26,7 @@ defmodule Homelab.Deployments do
   alias Homelab.Networking.Hostname
   alias Homelab.Observability.Stacks
   alias Homelab.Services.ActivityLog
+  alias Homelab.Stalwart
 
   @route_move_kind "route_move"
 
@@ -1382,10 +1383,6 @@ defmodule Homelab.Deployments do
 
   `opts[:plan]` is stored on the release: `Homelab.Deployments.FailedInstall.plan/2` for an
   install that is to leave nothing behind when it fails.
-
-  `opts[:steps]` are more steps for the app, each with its `:type`, its `:resource_handle`
-  and its `:stage`: `:prepare`, to run once every image is pulled, or `:reachability`, to run
-  once the app is reachable through the proxy.
   """
   def deploy_release(%Deployment{} = app, companions \\ [], opts \\ [])
       when is_list(companions) do
@@ -1447,9 +1444,7 @@ defmodule Homelab.Deployments do
   # containers they had.
   defp plan_companion_release(%Deployment{} = app, companions, replaced, opts) do
     all_companions = companion_set(app, companions)
-
-    {preparing, reaching} =
-      opts |> Keyword.get(:steps, []) |> Enum.split_with(&(&1.stage == :prepare))
+    {preparing, reaching} = Stalwart.release_steps(app.id)
 
     steps =
       prepare_steps() ++
@@ -1464,7 +1459,6 @@ defmodule Homelab.Deployments do
         verify_steps()
 
     plan = opts[:plan] || if(replaced == [], do: %{}, else: %{"kind" => "replace"})
-    plan = if preparing ++ reaching == [], do: plan, else: Map.put(plan, "supersedable", false)
 
     with :ok <- ensure_none_in_flight([app | all_companions] ++ replaced),
          :ok <- refuse_stranded(app, steps) do
@@ -2185,9 +2179,17 @@ defmodule Homelab.Deployments do
   # save and a Start both plan. `kind` is the Releases tab's badge.
   defp plan_replace_release(%Deployment{} = deployment, kind) do
     deployment = with_associations(deployment)
+    {preparing, reaching} = Stalwart.release_steps(deployment.id)
 
     steps =
-      prepare_steps() ++ member_steps([deployment]) ++ workload_steps() ++ ingress_steps()
+      prepare_steps() ++
+        member_steps([deployment]) ++
+        preparing ++
+        workload_steps() ++
+        name_steps() ++
+        reachability_steps() ++
+        reaching ++
+        verify_steps()
 
     plan_and_enqueue(deployment, steps, kind)
   end
@@ -2215,7 +2217,7 @@ defmodule Homelab.Deployments do
   # afterwards either: the row and the running container simply disagreed until someone
   # pressed the button again.
   #
-  # Six cases still refuse, and none is a config save racing itself:
+  # Five cases still refuse, and none is a config save racing itself:
   #
   #   * A release anchored on a DIFFERENT deployment that names this one as a companion
   #     — the "app + its datastore" shape. Superseding it would abandon the app's deploy
@@ -2239,9 +2241,6 @@ defmodule Homelab.Deployments do
   #   * A MOVE onto a route network (`plan_route_move/1`), refused with a reason of its own
   #     because nobody asked for that release. It may have set the app's only container
   #     aside, and one interrupted there has no runner until it is resumed.
-  #
-  #   * One with steps of its own (`deploy_release/3` with `:steps`), which no other release
-  #     of the app has. Its plan says `"supersedable" => false`.
   #
   # A release that is `:rolling_back` refuses too: it has to be left alone to finish
   # undoing itself, and `supersede_release/1` does not move it (`Releases.supersedable?/1`).
@@ -2302,10 +2301,9 @@ defmodule Homelab.Deployments do
   defp handover_refusal(nil, _anchor_id), do: :ok
 
   defp handover_refusal(%{deployment_id: anchor_id} = release, anchor_id) do
-    if kind(release) in @kinds_never_handed_over or release.plan["supersedable"] == false or
-         not Releases.supersedable?(release),
-       do: {:error, {:release_in_flight, anchor_id}},
-       else: :ok
+    if kind(release) in @kinds_never_handed_over or not Releases.supersedable?(release),
+      do: {:error, {:release_in_flight, anchor_id}},
+      else: :ok
   end
 
   # A different anchor — this deployment is a COMPANION in somebody else's release.
@@ -2337,7 +2335,10 @@ defmodule Homelab.Deployments do
 
     # The route network first, as a release does it: a donor's firewall rules are built
     # from its subnet.
-    built = with :ok <- ensure_route_network(deployment), do: SpecBuilder.build(deployment)
+    built =
+      with :ok <- Stalwart.ready_to_run(deployment),
+           :ok <- ensure_route_network(deployment),
+           do: SpecBuilder.build(deployment)
 
     case built do
       {:ok, spec} ->

@@ -30,7 +30,7 @@ defmodule Homelab.MailDaemon do
              copied: nil,
              traefik: {"running", ""},
              refuses_signals?: false,
-             cli: fn _, _ -> {0, ""} end
+             cli: &answer/2
            }
          end}
       )
@@ -39,15 +39,20 @@ defmodule Homelab.MailDaemon do
     stub(DockerClient, :post, &post(daemon, &1, &2, &3))
     stub(DockerClient, :post_stream, fn _path, _opts -> :ok end)
 
-    stub(DockerClient, :delete, fn "/containers/" <> rest, _opts ->
-      [id | _] = String.split(rest, "?")
-      note(daemon, {:removed, id})
+    stub(DockerClient, :delete, fn
+      "/containers/" <> rest, _opts ->
+        [id | _] = String.split(rest, "?")
+        note(daemon, {:removed, id})
 
-      for %{id: found, name: name} <- containers(daemon), id in [found, name] do
-        update(daemon, found, &Map.put(&1, :removed?, true))
-      end
+        for %{id: found, name: name} <- containers(daemon), id in [found, name] do
+          update(daemon, found, &Map.put(&1, :removed?, true))
+        end
 
-      {:ok, ""}
+        {:ok, ""}
+
+      "/volumes/" <> name, _opts ->
+        note(daemon, {:deleted_volume, name})
+        {:ok, ""}
     end)
 
     stub(DockerClient, :upload_archive, fn id, "/", tar ->
@@ -84,6 +89,12 @@ defmodule Homelab.MailDaemon do
 
   @doc "Has the CLI answer with `fun`, given its arguments and its plan."
   def answer_cli(daemon, fun), do: Agent.update(daemon, &%{&1 | cli: fun})
+
+  # What the CLI prints for a new key.
+  defp answer(["create", "ApiKey" | _], _plan),
+    do: {0, "Created ApiKey e\r\n\r\nCredential\r\n  Secret: API_made\r\n"}
+
+  defp answer(_arguments, _plan), do: {0, ""}
 
   @doc "Has Traefik hold `certificates`, made by `Homelab.AcmeStore.certificate/2`."
   def traefik_holds(daemon, certificates),

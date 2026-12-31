@@ -14,6 +14,11 @@ defmodule Homelab.Stalwart.Plan do
   # The checks that ask the DNS of the sender's domain.
   @sender_checks ~w(arcVerify dkimVerify dmarcVerify reverseIpVerify spfEhloVerify spfFromVerify)
 
+  # What `Homelab.Stalwart.Accounts` and `Homelab.Stalwart.Certificate` need.
+  @api_permissions ~w(authenticate
+    sysDomainGet sysDomainQuery sysDomainUpdate sysAccountGet sysAccountQuery
+    sysCertificateGet sysCertificateQuery sysCertificateCreate sysCertificateUpdate)
+
   @doc """
   Everything but the certificate. `passwords` are those of the inbox and of the
   administrator, by account, and `web_admin` is the path of the web admin's archive.
@@ -67,6 +72,21 @@ defmodule Homelab.Stalwart.Plan do
   """
   @spec after_migration() :: String.t()
   def after_migration, do: encode([update("Asn", %{"@type" => "Disabled"})])
+
+  @doc """
+  The key HIAB signs in with. It can do what HIAB does with it and no more: read no mail, and
+  change no account.
+  """
+  @spec api_key() :: String.t()
+  def api_key do
+    Jason.encode!(%{
+      "description" => "HIAB",
+      "permissions" => %{
+        "@type" => "Replace",
+        "permissions" => Map.new(@api_permissions, &{&1, true})
+      }
+    })
+  end
 
   @doc "Has Stalwart read its certificate from its two files."
   @spec certificate(cert :: String.t(), key :: String.t()) :: String.t()

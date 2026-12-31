@@ -1,7 +1,8 @@
 defmodule Homelab.Stalwart.Password do
   @moduledoc """
-  The password HIAB made for an account of the mail server. It is no variable of the app, so
-  it is stored here, encrypted.
+  The password HIAB made for an account of the mail server, or the key it signs in with itself
+  (`Homelab.Stalwart.Server.login/1`), under a name that no account can have. They are no
+  variables of the app, so they are stored here, encrypted.
   """
 
   use Ecto.Schema
@@ -28,6 +29,18 @@ defmodule Homelab.Stalwart.Password do
       account: account,
       value: Crypto.encrypt(generate())
     })
+
+    :ok
+  end
+
+  @doc "Stores `value`, in place of the one `account` has."
+  @spec put!(integer(), String.t(), String.t()) :: :ok
+  def put!(deployment_id, account, value) do
+    Repo.insert!(
+      %__MODULE__{deployment_id: deployment_id, account: account, value: Crypto.encrypt(value)},
+      on_conflict: {:replace, [:value, :updated_at]},
+      conflict_target: [:deployment_id, :account]
+    )
 
     :ok
   end

@@ -78,7 +78,7 @@ defmodule Homelab.Deployments.ReleaseStep do
     :sync_domain,
     :publish_dns,
     :publish_ingress,
-    # A mail server's first release only (`Homelab.Stalwart`): its settings are written into
+    # A mail server only (`Homelab.Stalwart`): once, its settings are written into
     # its volumes before its container exists.
     :set_up_mail_server,
     # ...and once its web admin has a route, and so a certificate, that certificate is copied

@@ -6,11 +6,11 @@ defmodule Homelab.Stalwart do
 
   import Ecto.Query
 
-  alias Homelab.CuratedStack
-  alias Homelab.Deployments.Release
+  alias Homelab.{CuratedStack, Deployments}
+  alias Homelab.Deployments.{Deployment, Release}
   alias Homelab.Docker.Client
   alias Homelab.Repo
-  alias Homelab.Stalwart.{Preflight, Records, Roles, Server}
+  alias Homelab.Stalwart.{Helpers, Preflight, Records, Roles, Server}
   alias Homelab.Tenants.Tenant
 
   @typedoc """
@@ -31,6 +31,48 @@ defmodule Homelab.Stalwart do
   @doc "The mail server that is the deployment `deployment_id`."
   @spec server!(integer()) :: Server.t()
   def server!(deployment_id), do: Repo.get_by!(Server, deployment_id: deployment_id)
+
+  @doc """
+  The steps a release of the deployment `deployment_id` has besides those of every release:
+  the ones for once its image is pulled, and the ones for once its app is reachable through the
+  proxy. None unless it is the mail server. Each skips itself when what it does is done.
+  """
+  @spec release_steps(integer()) :: {[map()], [map()]}
+  def release_steps(deployment_id) do
+    if Repo.exists?(from s in Server, where: s.deployment_id == ^deployment_id) do
+      {[%{stage: :prepare, type: :set_up_mail_server, resource_handle: %{}}],
+       [
+         %{stage: :reachability, type: :copy_mail_certificate, resource_handle: %{}},
+         %{stage: :reachability, type: :publish_mail_records, resource_handle: %{}}
+       ]}
+    else
+      {[], []}
+    end
+  end
+
+  @doc """
+  Whether `deployment` may get a container. A mail server may not before its volumes are set
+  up: without its settings it would let mail out.
+  """
+  @spec ready_to_run(Deployment.t()) :: :ok | {:error, {:mail_server_not_set_up, integer()}}
+  def ready_to_run(%Deployment{id: id}) do
+    if Repo.exists?(from s in Server, where: s.deployment_id == ^id and is_nil(s.set_up_at)),
+      do: {:error, {:mail_server_not_set_up, id}},
+      else: :ok
+  end
+
+  @doc """
+  Prepares the volumes of the deployments `ids` to be deleted, when one is the mail server:
+  removes what a set-up that was stopped left mounted on them, and forgets that they were set
+  up.
+  """
+  @spec release_volumes([integer()]) :: :ok | {:error, term()}
+  def release_volumes(ids) do
+    case Repo.one(from s in Server, where: s.deployment_id in ^ids) do
+      nil -> :ok
+      server -> with :ok <- Helpers.remove_all(), do: Server.forget_set_up!(server)
+    end
+  end
 
   @doc """
   The state of its container: Docker's health check when it is running, and the state Docker
@@ -65,6 +107,14 @@ defmodule Homelab.Stalwart do
     with :ok <- Preflight.check(opts), do: CuratedStack.install(Roles, opts)
   end
 
+  @doc """
+  Removes it, with its DNS records and what a set-up that was stopped left behind. Its volumes
+  stay.
+  """
+  @spec remove(Deployment.t()) :: {:ok, Deployment.t()} | {:error, term()}
+  def remove(%Deployment{} = deployment),
+    do: with(:ok <- Helpers.remove_all(), do: Deployments.destroy_deployment(deployment))
+
   @doc "What went wrong with the mail server, as a sentence."
   @spec describe(term()) :: String.t()
   def describe({:no_certificate_only_for, host}),
@@ -94,6 +144,11 @@ defmodule Homelab.Stalwart do
   def describe({:mail_helpers_not_removed, reason}) do
     "Docker did not remove a container that an earlier try left behind: #{inspect(reason)}."
   end
+
+  def describe(:mail_server_set_up),
+    do: "Its volumes are set up already, and may have mail in them. Nothing was changed."
+
+  def describe(:no_api_key_printed), do: "Stalwart made no API key for HIAB."
 
   def describe({:undeploy_failed, _reason}),
     do: "Docker did not remove the container. Try again when Docker answers."

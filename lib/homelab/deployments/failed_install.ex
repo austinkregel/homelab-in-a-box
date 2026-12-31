@@ -14,7 +14,7 @@ defmodule Homelab.Deployments.FailedInstall do
 
   import Ecto.Query
 
-  alias Homelab.{Backups, Networking, Repo, Storage}
+  alias Homelab.{Backups, Networking, Repo, Stalwart, Storage}
   alias Homelab.Deployments.{Deployment, Release, Releases}
   alias Homelab.Tenants.Tenant
 
@@ -57,9 +57,15 @@ defmodule Homelab.Deployments.FailedInstall do
   Deletes the volumes the install created. One that another app mounts by now is kept. Any
   that cannot be deleted is an error, and the apps stay.
   """
-  @spec delete_volumes(Release.t()) :: :ok | {:error, {:install_volumes_not_deleted, [term()]}}
+  @spec delete_volumes(Release.t()) :: :ok | {:error, term()}
   def delete_volumes(%Release{plan: %{"kind" => "install", "volumes" => volumes}} = release) do
     ids = Releases.deployed_ids(release)
+    with :ok <- Stalwart.release_volumes(ids), do: delete_volumes(volumes, ids)
+  end
+
+  def delete_volumes(%Release{}), do: :ok
+
+  defp delete_volumes(volumes, ids) do
     consumers = Storage.consumer_index()
 
     failures =
@@ -70,8 +76,6 @@ defmodule Homelab.Deployments.FailedInstall do
 
     if failures == [], do: :ok, else: {:error, {:install_volumes_not_deleted, failures}}
   end
-
-  def delete_volumes(%Release{}), do: :ok
 
   # Swarm removes a service before its containers have stopped, and a volume is in use until
   # they have.

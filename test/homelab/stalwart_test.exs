@@ -11,7 +11,8 @@ defmodule Homelab.StalwartTest do
   import Mox
 
   alias Homelab.{Backups, Crypto, CuratedStack, Deployments, MailDaemon, Stalwart}
-  alias Homelab.Deployments.{Deployment, Releases, SpecBuilder}
+  alias Homelab.Deployments.{Deployment, FailedInstall, Releases, SpecBuilder}
+  alias Homelab.Deployments.ReleaseSteps.DeployContainer
   alias Homelab.Mocks.Orchestrator
   alias Homelab.Stalwart.{Password, Roles, Server}
 
@@ -110,10 +111,47 @@ defmodule Homelab.StalwartTest do
 
   defp position(types, type), do: Enum.find_index(types, &(&1 == type))
 
-  test "is not taken over by a release that does not set it up" do
-    {app, _release} = install!()
+  describe "one whose set-up did not end" do
+    setup do
+      {app, release} = install!()
+      release |> Ecto.Changeset.change(status: :rollback_failed) |> Repo.update!()
+      %{app: app, release: release}
+    end
 
-    assert Deployments.reconverge_release(app) == {:error, {:release_in_flight, app.id}}
+    test "is set up by any later release, before its container is created", %{app: app} do
+      for plan <- [&Deployments.redeploy/1, &Deployments.reconverge_release/1] do
+        assert {:ok, release} = plan.(app)
+        types = for step <- Releases.get_release(release.id).steps, do: step.type
+        assert position(types, :pull_image) < position(types, :set_up_mail_server)
+        assert position(types, :set_up_mail_server) < position(types, :app_container)
+        assert position(types, :publish_ingress) < position(types, :copy_mail_certificate)
+        assert position(types, :copy_mail_certificate) < position(types, :publish_mail_records)
+        release |> Ecto.Changeset.change(status: :rolled_back) |> Repo.update!()
+      end
+    end
+
+    test "gets no container without it", %{app: app} do
+      stub(Orchestrator, :deploy, fn _spec -> flunk("it was deployed") end)
+      {:ok, release} = Deployments.redeploy(app)
+      {:ok, release} = Releases.acquire_lease(release, "t", 60)
+      step = Enum.find(Releases.get_release(release.id).steps, &(&1.type == :app_container))
+
+      assert {:error, {:spec_build_failed, {:mail_server_not_set_up, _id}}} =
+               DeployContainer.run(step, %{deployment: app, release: release, lease_owner: "t"})
+    end
+
+    test "loses its helpers before its volumes, which it is no longer set up in",
+         %{daemon: daemon} = context do
+      Server.set_up!(Stalwart.server(), "API_key")
+      left = MailDaemon.leave(daemon, "mail-setup")
+
+      assert FailedInstall.delete_volumes(context.release) == :ok
+
+      assert [{:removed, ^left} | deleted] = MailDaemon.calls(daemon)
+      assert length(deleted) == 3
+      assert Enum.all?(deleted, &match?({:deleted_volume, "homelab-mail-stalwart-" <> _}, &1))
+      assert Stalwart.server().set_up_at == nil
+    end
   end
 
   test "backs up every day" do

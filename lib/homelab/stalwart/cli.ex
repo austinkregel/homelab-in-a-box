@@ -5,13 +5,13 @@ defmodule Homelab.Stalwart.Cli do
   """
 
   alias Homelab.Docker.HelperContainer
-  alias Homelab.Stalwart.{Helpers, Roles}
+  alias Homelab.Stalwart.{Helpers, Plan, Roles}
 
   @image "ghcr.io/stalwartlabs/cli:2.0.2"
   @plan "plan.ndjson"
 
-  @typedoc "Who to sign in as, and with what password."
-  @type login :: {String.t(), String.t()}
+  @typedoc "Who to sign in as and with what password, or a key of the API."
+  @type login :: {String.t(), String.t()} | {:api_key, String.t()}
 
   @doc "The image it runs."
   def image, do: @image
@@ -37,19 +37,27 @@ defmodule Homelab.Stalwart.Cli do
     end
   end
 
-  # The password is in the environment of a container that is gone when this returns, and the
-  # plan can have others.
-  defp run(container, {user, password}, arguments, plan) do
+  @doc "Makes the key of `Homelab.Stalwart.Plan.api_key/0`, which Stalwart shows this once."
+  @spec create_api_key(String.t(), login()) :: {:ok, String.t()} | {:error, term()}
+  def create_api_key(container, login) do
+    with {:ok, output} <-
+           run(container, login, ["create", "ApiKey", "--json", Plan.api_key()], "") do
+      case Regex.run(~r/^\s*Secret:\s+(\S+)/m, output) do
+        [_, key] -> {:ok, key}
+        nil -> {:error, :no_api_key_printed}
+      end
+    end
+  end
+
+  # The password or key is in the environment of a container that is gone when this returns,
+  # and the plan can have others.
+  defp run(container, login, arguments, plan) do
     body = %{
       "Image" => @image,
       "Cmd" => ["--no-color" | arguments],
       # Without a terminal the daemon frames every piece of the output.
       "Tty" => true,
-      "Env" => [
-        "STALWART_URL=http://127.0.0.1:#{Roles.http_port()}",
-        "STALWART_USER=#{user}",
-        "STALWART_PASSWORD=#{password}"
-      ],
+      "Env" => ["STALWART_URL=http://127.0.0.1:#{Roles.http_port()}" | signed_in(login)],
       "Labels" => %{"homelab.helper" => Helpers.cli()},
       "HostConfig" => %{
         "NetworkMode" => "container:#{container}",
@@ -65,6 +73,11 @@ defmodule Homelab.Stalwart.Cli do
       end
     end)
   end
+
+  defp signed_in({:api_key, key}), do: ["STALWART_TOKEN=#{key}"]
+
+  defp signed_in({user, password}),
+    do: ["STALWART_USER=#{user}", "STALWART_PASSWORD=#{password}"]
 
   defp output(id, plan) do
     with :ok <- HelperContainer.put_files(id, [{@plan, plan}]),

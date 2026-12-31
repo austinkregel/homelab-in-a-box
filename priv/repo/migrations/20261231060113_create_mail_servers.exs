@@ -8,8 +8,11 @@ defmodule Homelab.Repo.Migrations.CreateMailServers do
       add :deployment_id, references(:deployments, on_delete: :delete_all), null: false
       add :domain, :string, null: false
       add :inbox, :string, null: false
+      add :set_up_at, :utc_datetime
+      add :certificate_name, :string
       add :certificate_expires_at, :utc_datetime
       add :certificate_error, :text
+      add :exemption_error, :text
 
       timestamps(type: :utc_datetime)
     end

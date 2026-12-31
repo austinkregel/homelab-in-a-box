@@ -140,13 +140,4 @@ defmodule Homelab.Stalwart.Roles do
 
     :ok
   end
-
-  @impl true
-  def steps(_context) do
-    [
-      %{stage: :prepare, type: :set_up_mail_server, resource_handle: %{}},
-      %{stage: :reachability, type: :copy_mail_certificate, resource_handle: %{}},
-      %{stage: :reachability, type: :publish_mail_records, resource_handle: %{}}
-    ]
-  end
 end

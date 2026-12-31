@@ -10,7 +10,7 @@ defmodule Homelab.Stalwart.CertificateTest do
   alias Homelab.Deployments.ReleaseSteps.CopyMailCertificate
   alias Homelab.Mocks.DockerClient
   alias Homelab.Services.{ActivityLog, MailUpkeep}
-  alias Homelab.Stalwart.{Certificate, Password, Roles}
+  alias Homelab.Stalwart.{Certificate, Roles, Server}
 
   setup :set_mox_global
   setup :verify_on_exit!
@@ -34,6 +34,7 @@ defmodule Homelab.Stalwart.CertificateTest do
         Roles.created!(%{server: deployment}, %{domain: "example.test", inbox: "inbox"})
       end)
 
+    Server.set_up!(Stalwart.server(), "API_key")
     %{daemon: daemon, deployment: deployment}
   end
 
@@ -65,17 +66,15 @@ defmodule Homelab.Stalwart.CertificateTest do
       assert MailDaemon.left(context.daemon) == []
     end
 
-    test "has Stalwart read it, signed in as the administrator", context do
+    test "has Stalwart read it, signed in with the key of HIAB", context do
       installed(context, AcmeStore.certificate([@host]))
 
       assert [{["apply" | _], plan}] = MailDaemon.cli_runs(context.daemon)
       assert plan =~ "/etc/stalwart-certificate/cert.pem"
       assert plan =~ "/etc/stalwart-certificate/key.pem"
 
-      {:ok, password} = Password.fetch(context.deployment.id, "admin")
       assert %{body: %{"Env" => env}} = List.last(MailDaemon.containers(context.daemon))
-      assert "STALWART_USER=admin@example.test" in env
-      assert "STALWART_PASSWORD=#{password}" in env
+      assert ["STALWART_URL=" <> _, "STALWART_TOKEN=API_key"] = env
 
       assert hups(context) == 1
       assert %{certificate_expires_at: %DateTime{}, certificate_error: nil} = Stalwart.server()
