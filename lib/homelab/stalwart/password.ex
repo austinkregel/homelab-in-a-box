@@ -8,7 +8,6 @@ defmodule Homelab.Stalwart.Password do
 
   import Ecto.Query
 
-  alias Homelab.Catalog.Enrichers.DatabaseDetector
   alias Homelab.{Crypto, Repo}
   alias Homelab.Deployments.StackRows
 
@@ -27,11 +26,18 @@ defmodule Homelab.Stalwart.Password do
     StackRows.insert!(%__MODULE__{
       deployment_id: deployment_id,
       account: account,
-      value: Crypto.encrypt(DatabaseDetector.generate_secret())
+      value: Crypto.encrypt(generate())
     })
 
     :ok
   end
+
+  @doc """
+  A new password, of letters and digits only. Stalwart takes one that starts with `_` for the
+  hash of another, and then refuses it at sign-in.
+  """
+  @spec generate() :: String.t()
+  def generate, do: Base.encode32(:crypto.strong_rand_bytes(20), case: :lower)
 
   @doc "The password of `account`, decrypted."
   @spec fetch(integer(), String.t()) :: {:ok, String.t()} | {:error, term()}

@@ -5,7 +5,8 @@ defmodule Homelab.Stalwart.Plan do
 
   They keep mail inside the network. A recipient at any other domain is refused, the spam
   filter and the checks of a sender are off because they look the sender up on the internet,
-  and mail that Stalwart makes itself, such as an away reply, has no way out.
+  mail that Stalwart makes itself, such as an away reply, has no way out, and it downloads
+  nothing. Its DNS server is its own loopback address, where there is none.
   """
 
   alias Homelab.Stalwart.{Roles, Server}
@@ -31,9 +32,14 @@ defmodule Homelab.Stalwart.Plan do
         }
       }),
       update("SystemSettings", %{"defaultHostname" => host, "defaultDomainId" => "#domain"}),
-      update("Asn", %{"@type" => "Disabled"}),
-      update("SpamSettings", %{"enable" => false}),
+      # It downloads the rules whether or not the filter is on.
+      update("SpamSettings", %{"enable" => false, "spamFilterRulesUrl" => nil}),
       update("SenderAuth", Map.new(@sender_checks, &{&1, always("disable")})),
+      # It asks a DNS server something at every start, and needs no answer of one.
+      update("DnsResolver", %{
+        "@type" => "Custom",
+        "servers" => %{"0" => %{"address" => "127.0.0.1", "port" => 53, "protocol" => "udp"}}
+      }),
       update("MtaStageRcpt", %{"allowRelaying" => always("false")}),
       update("MtaOutboundStrategy", %{"route" => always("'local'")}),
       # Traefik is the only one that can reach the port, and it says who the client is.
@@ -54,6 +60,13 @@ defmodule Homelab.Stalwart.Plan do
       })
     ])
   end
+
+  @doc """
+  What is given to it once it has started without its recovery mode. That start migrates the
+  settings, which sets `Asn` back to downloading where the world's addresses are from GitHub.
+  """
+  @spec after_migration() :: String.t()
+  def after_migration, do: encode([update("Asn", %{"@type" => "Disabled"})])
 
   @doc "Has Stalwart read its certificate from its two files."
   @spec certificate(cert :: String.t(), key :: String.t()) :: String.t()

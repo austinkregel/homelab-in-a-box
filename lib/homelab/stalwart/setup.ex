@@ -3,11 +3,11 @@ defmodule Homelab.Stalwart.Setup do
   Gives Stalwart its settings before its app starts for the first time.
 
   Stalwart takes them over its API, which nobody can sign in to yet. So it is started once in
-  its recovery mode, with a login made for that start, in a container with no network that is
-  removed at the end. The app never has that login.
+  its recovery mode, with a login made for that start, and once more without, to migrate what
+  it was given. Both are containers with no network that are removed at the end. The app never
+  has that login.
   """
 
-  alias Homelab.Catalog.Enrichers.DatabaseDetector
   alias Homelab.Deployments.{Deployment, SpecBuilder}
   alias Homelab.Docker.{Client, HelperContainer}
   alias Homelab.Stalwart.{Cli, Password, Plan, Roles, Server, WebAdmin}
@@ -27,9 +27,16 @@ defmodule Homelab.Stalwart.Setup do
          :ok <- seed(deployment, web_admin) do
       web_admin = "#{Roles.config_path()}/#{@web_admin}"
       plan = Plan.build(server, deployment.domain, passwords, web_admin)
-      apply_in_recovery(deployment, server, plan)
+      recovery = {@recovery_user, Password.generate()}
+      admin = {Server.address(server, Server.admin()), passwords[Server.admin()]}
+
+      with :ok <- apply_in_a_start(deployment, server, recovery_mode(recovery), recovery, plan),
+           do: apply_in_a_start(deployment, server, [], admin, Plan.after_migration())
     end
   end
+
+  defp recovery_mode({user, password}),
+    do: ["STALWART_RECOVERY_MODE=1", "STALWART_RECOVERY_ADMIN=#{user}:#{password}"]
 
   defp passwords(server) do
     Enum.reduce_while([server.inbox, Server.admin()], {:ok, %{}}, fn account, {:ok, passwords} ->
@@ -75,26 +82,21 @@ defmodule Homelab.Stalwart.Setup do
         do: %{"Type" => "volume", "Source" => source, "Target" => target}
   end
 
-  defp apply_in_recovery(deployment, server, plan) do
-    password = DatabaseDetector.generate_secret()
-
-    with {:ok, container} <- start_recovery(deployment, server, password) do
+  defp apply_in_a_start(deployment, server, env, login, plan) do
+    with {:ok, container} <- start(deployment, server, env) do
       result =
         with :ok <- await_healthy(container, 60),
-             :ok <- Cli.apply(container, {@recovery_user, password}, plan),
+             :ok <- Cli.apply(container, login, plan),
              do: stop(container)
 
       with :ok <- HelperContainer.remove(container), do: result
     end
   end
 
-  defp start_recovery(deployment, server, password) do
+  defp start(deployment, server, env) do
     body = %{
       "Image" => SpecBuilder.image_spec(deployment).image,
-      "Env" => [
-        "STALWART_RECOVERY_MODE=1",
-        "STALWART_RECOVERY_ADMIN=#{@recovery_user}:#{password}"
-      ],
+      "Env" => env,
       "Labels" => %{"homelab.helper" => "mail-setup"},
       "Healthcheck" => %{
         "Test" => Roles.template(:server).health_check["test"],

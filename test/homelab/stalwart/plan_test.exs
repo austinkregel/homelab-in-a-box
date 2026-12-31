@@ -39,8 +39,13 @@ defmodule Homelab.Stalwart.PlanTest do
     assert value(context.operations, "MtaOutboundStrategy") ==
              %{"route" => %{"match" => %{}, "else" => "'local'"}}
 
-    assert value(context.operations, "SpamSettings") == %{"enable" => false}
-    assert value(context.operations, "Asn") == %{"@type" => "Disabled"}
+    assert value(context.operations, "SpamSettings") ==
+             %{"enable" => false, "spamFilterRulesUrl" => nil}
+
+    assert value(decode(Plan.after_migration()), "Asn") == %{"@type" => "Disabled"}
+
+    assert %{"@type" => "Custom", "servers" => servers} = value(context.operations, "DnsResolver")
+    assert [%{"address" => "127.0.0.1"}] = Map.values(servers)
 
     checks = value(context.operations, "SenderAuth")
     assert map_size(checks) == 6

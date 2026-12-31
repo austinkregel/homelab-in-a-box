@@ -7,7 +7,7 @@ defmodule Homelab.Stalwart.SetupTest do
   import Mox
 
   alias Homelab.{MailDaemon, StackDaemon, Stalwart}
-  alias Homelab.Stalwart.{Password, Roles, Setup, WebAdmin}
+  alias Homelab.Stalwart.{Password, Plan, Roles, Setup, WebAdmin}
 
   setup :verify_on_exit!
 
@@ -43,11 +43,18 @@ defmodule Homelab.Stalwart.SetupTest do
   test "applies the settings in a recovery start that has no network", context do
     assert run(context) == :ok
 
-    assert [seed, recovery, cli] = MailDaemon.containers(context.daemon)
+    assert [seed, recovery, cli, normal, second_cli] = MailDaemon.containers(context.daemon)
     assert MailDaemon.left(context.daemon) == []
 
     assert seed.files["seed/web-admin.zip"] == @archive
     assert Jason.decode!(seed.files["seed/config.json"])["path"] == "/var/lib/stalwart/data"
+
+    # Its first start without the recovery mode sets `Asn` back, which looks clients up.
+    assert normal.body["Env"] == []
+    assert normal.body["HostConfig"] == recovery.body["HostConfig"]
+    assert second_cli.body["HostConfig"]["NetworkMode"] == "container:#{normal.id}"
+    assert "STALWART_USER=admin@example.test" in second_cli.body["Env"]
+    assert {:post, "/containers/#{normal.id}/stop?t=30"} in MailDaemon.calls(context.daemon)
 
     assert %{"NetworkMode" => "none", "Mounts" => mounts} = recovery.body["HostConfig"]
 
@@ -61,8 +68,9 @@ defmodule Homelab.Stalwart.SetupTest do
     assert {:post, "/containers/#{recovery.id}/stop?t=30"} in MailDaemon.calls(context.daemon)
 
     {:ok, password} = Password.fetch(context.deployment.id, "inbox")
-    assert [{["apply" | _], plan}] = MailDaemon.cli_runs(context.daemon)
+    assert [{["apply" | _], plan}, {["apply" | _], last}] = MailDaemon.cli_runs(context.daemon)
     assert plan =~ password
+    assert last == Plan.after_migration()
   end
 
   test "its login is made for that start, and is nowhere else", context do
@@ -76,6 +84,12 @@ defmodule Homelab.Stalwart.SetupTest do
 
     assert [first, second] = logins
     assert first != second
+    {:ok, inbox} = Password.fetch(context.deployment.id, "inbox")
+
+    # Stalwart refuses the sign-in when the password starts with `_`.
+    for password <- [String.replace_prefix(first, "recovery:", ""), inbox],
+        do: assert(password =~ ~r/^[a-z2-7]{32}$/)
+
     assert Homelab.Factory.env_of(context.deployment) == %{}
   end
 
