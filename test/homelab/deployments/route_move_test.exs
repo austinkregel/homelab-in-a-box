@@ -37,6 +37,7 @@ defmodule Homelab.Deployments.RouteMoveTest do
   alias Homelab.Services.{GatewayProvisioner, Reconciler}
   alias Homelab.Settings
   alias Homelab.StackDaemon
+  alias Homelab.Tenants
   alias Homelab.Test.NetnsDaemon
 
   setup :set_mox_global
@@ -1147,7 +1148,7 @@ defmodule Homelab.Deployments.RouteMoveTest do
 
     test "still waits once that one was deleted", ctx do
       named = app(ctx.tenant, "web")
-      naming = naming(ctx.home, "checker", "homelab_media_web")
+      naming = naming(ctx.home, "checker", "http://homelab_media_web")
       for app <- [named, naming], do: deployed_before(ctx.daemon, app)
       assert {:ok, _} = Deployments.destroy_deployment(reload(named))
 
@@ -1350,6 +1351,82 @@ defmodule Homelab.Deployments.RouteMoveTest do
     end
   end
 
+  # A release makes the container anew, on the networks HIAB gives the app and no other.
+  describe "an app on a network that a move would drop" do
+    setup ctx do
+      app = app(ctx.tenant, "gitea")
+      %{app: app, old: deployed_before(ctx.daemon, app)}
+    end
+
+    defp attach(daemon, app, network) do
+      networks = container(daemon, reload(app).external_id).networks
+      NetnsDaemon.set_networks(daemon, reload(app).external_id, networks ++ [network])
+    end
+
+    defp change_slug(tenant, slug), do: {:ok, _} = Tenants.update_tenant(tenant, %{slug: slug})
+
+    test "is not moved by itself, and says which network that is", ctx do
+      attach(ctx.daemon, ctx.app, "printer_vlan")
+
+      advance()
+      assert planned(ctx.app) == nil
+      reason = reason(:held, ctx.app)
+      assert reason =~ "Its container is on the network printer_vlan too."
+      assert reason =~ "a move drops that"
+      assert reason =~ "HIAB does not move it by itself while it is there."
+
+      goes_down(ctx.daemon, ctx.app)
+      assert reason(:down, ctx.app) =~ "printer_vlan"
+      assert reason(:down, ctx.app) =~ "press Start"
+    end
+
+    test "is moved once it is off that network", ctx do
+      attach(ctx.daemon, ctx.app, "printer_vlan")
+      advance()
+      assert planned(ctx.app) == nil
+
+      NetnsDaemon.put_on_network(ctx.daemon, ctx.old, Infrastructure.internal_network())
+      networks = container(ctx.daemon, ctx.old).networks -- ["printer_vlan"]
+      NetnsDaemon.set_networks(ctx.daemon, ctx.old, networks)
+      assert move(ctx.app).status == :running
+    end
+
+    # The other apps of the space are on the old network, and reach it there.
+    test "is not moved either when that is its space's, under the slug it had", ctx do
+      change_slug(ctx.tenant, "films")
+
+      advance()
+      assert planned(ctx.app) == nil
+      assert reason(:held, ctx.app) =~ "on the network homelab_tenant_media too"
+    end
+
+    test "is moved by a deploy, which leaves one container of it", ctx do
+      change_slug(ctx.tenant, "films")
+
+      {:ok, release} = Deployments.reconverge_release(reload(ctx.app))
+      assert run(release).status == :running
+
+      assert [%{name: "homelab_films_gitea", state: "running"} = moved] =
+               NetnsDaemon.containers(ctx.daemon)
+
+      assert Enum.sort(moved.networks) ==
+               Enum.sort([RouteNetwork.name(ctx.app), "homelab_tenant_films"])
+
+      assert NetnsDaemon.overlap(ctx.daemon) == []
+    end
+
+    test "has one container when its move fails after the slug was changed", ctx do
+      before = container(ctx.daemon, ctx.old)
+      advance()
+      change_slug(ctx.tenant, "films")
+      breaks_when_moved(ctx.daemon, ctx.app, ["gitea.example.com"])
+
+      assert run(planned(ctx.app)).status == :rolled_back
+      assert NetnsDaemon.containers(ctx.daemon) == [before]
+      assert NetnsDaemon.overlap(ctx.daemon) == []
+    end
+  end
+
   # HIAB and its own containers are on the shared network and belong to no app.
   describe "an app that names HIAB or a container of its own" do
     defp own_containers(daemon, networks \\ []) do
@@ -1358,14 +1435,18 @@ defmodule Homelab.Deployments.RouteMoveTest do
       NetnsDaemon.put_container(daemon, "a1b2c3d4e5f60a1b", "homelab", shared)
       NetnsDaemon.put_container(daemon, "d1", "homelab-iab-postgres", shared)
       NetnsDaemon.put_container(daemon, "d2", "homelab-traefik", shared)
+      NetnsDaemon.put_container(daemon, "d3", "printer-bridge", shared)
     end
 
     for {what, value, says, instead} <- [
           {"HIAB", "http://homelab:4000/api", "Its settings name HIAB itself (homelab).",
            "Use the public address of HIAB"},
           {"HIAB's database", "postgres://homelab-iab-postgres/x",
-           "Its settings name homelab-iab-postgres, a container of HIAB's own",
-           "Take that name out"}
+           "Its settings name homelab-iab-postgres, a container on HIAB's network that no app " <>
+             "of HIAB's made.", "Take that name out"},
+          {"a container the operator put there", "http://printer-bridge:631",
+           "Its settings name printer-bridge, a container on HIAB's network that no app of " <>
+             "HIAB's made.", "Take that name out"}
         ] do
       test "is not moved: #{what}", ctx do
         own_containers(ctx.daemon)
@@ -1414,7 +1495,7 @@ defmodule Homelab.Deployments.RouteMoveTest do
       %{naming: naming, named: named}
     end
 
-    test "is told, once its move failed, which apps have moved since", ctx do
+    test "is told so once its move failed, and nothing about apps that moved since", ctx do
       NetnsDaemon.plan(ctx.daemon, ctx.naming.id, %{exits_after_ms: 0})
       release = move(ctx.naming)
       assert release.status == :rolled_back
@@ -1423,22 +1504,30 @@ defmodule Homelab.Deployments.RouteMoveTest do
       assert failed =~ "Checker did not come up: its new container exited with code 1."
       assert failed =~ "If it needs an app in another space"
       refute failed =~ "{:"
-      refute failed =~ "Since then"
       assert [notice] = notices()
       assert notice =~ "was up when HIAB stopped watching it"
       assert notice =~ "If it needs an app in another space"
 
       assert move(ctx.named).status == :running
-
-      failed = reason(:failed, ctx.naming)
-      assert failed =~ "Since then these apps in other spaces have moved: Web in "
-      assert failed =~ "Check that before you press Move again."
-      refute failed =~ "It is not running now."
+      assert reason(:failed, ctx.naming) == failed
 
       goes_down(ctx.daemon, ctx.naming)
+      assert reason(:failed, ctx.naming) == failed <> " It is not running now."
+    end
+
+    # Its settings were changed after its move failed, so nothing kept the other one back.
+    test "is told which of the apps its settings name have moved since", ctx do
+      other = app(ctx.tenant, "wiki", template: [name: "Wiki"])
+      deployed_before(ctx.daemon, other)
+      NetnsDaemon.plan(ctx.daemon, ctx.naming.id, %{exits_after_ms: 0})
+      move(ctx.naming)
+      for app <- [ctx.named, other], do: assert(move(app).status == :running)
+      :ok = Environment.apply(ctx.naming, [{:put, "UPSTREAM", "homelab_media_web", []}])
+
       failed = reason(:failed, ctx.naming)
-      assert failed =~ "Since then these apps in other spaces have moved: Web in "
-      assert failed =~ "It is not running now."
+      assert failed =~ "An app that its settings name has moved: Web in #{ctx.tenant.name}."
+      assert failed =~ "Change that before you press Move again."
+      refute failed =~ "Wiki"
     end
 
     test "is told nothing of the sort when its move failed before it was started", ctx do
@@ -1446,6 +1535,7 @@ defmodule Homelab.Deployments.RouteMoveTest do
       release = planned(ctx.naming)
       {:ok, _} = Releases.transition_release(release, :failed, [:planning], error: "No image.")
       assert move(ctx.named).status == :running
+      :ok = Environment.apply(ctx.naming, [{:put, "UPSTREAM", "homelab_media_web", []}])
       assert reason(:failed, ctx.naming) == "No image."
     end
   end
@@ -1464,23 +1554,50 @@ defmodule Homelab.Deployments.RouteMoveTest do
 
     defp notices, do: for(%{body: body} <- Repo.all(Notification), do: body)
 
-    test "says the app is down, and names the apps of other spaces that moved before it", ctx do
-      home = insert(:tenant, slug: "home", name: "Home")
-      moved = app(home, "web", template: [name: "Web"])
-      beside = app(ctx.tenant, "wiki", template: [name: "Wiki"])
+    setup do
+      %{home: insert(:tenant, slug: "home", name: "Home")}
+    end
+
+    # The settings get the name while the move is under way: with it there before, the app
+    # is not moved.
+    for {says, value} <- [
+          {"names the app of another space its settings name", "http://homelab_home_web"},
+          {"names no other app when its settings name none", nil}
+        ] do
+      test "says the app is down, and #{says}", ctx do
+        moved = app(ctx.home, "web", template: [name: "Web"])
+        beside = app(ctx.tenant, "wiki", template: [name: "Wiki"])
+        app = app(ctx.tenant, "gitea", template: [name: "Gitea"])
+        for app <- [moved, beside, app], do: deployed_before(ctx.daemon, app)
+        for app <- [moved, beside], do: assert(move(app).status == :running)
+        needs_what_moved(ctx.daemon, app)
+        advance()
+
+        if value = unquote(value),
+          do: :ok = Environment.apply(app, [{:put, "UPSTREAM", value, []}])
+
+        release = run(planned(app))
+        assert release.status == :rolled_back
+        assert container(ctx.daemon, reload(app).external_id).state == "exited"
+
+        assert release.error_message =~ "Gitea is down now."
+
+        assert release.error_message =~ "its settings name has moved: Web in Home." ==
+                 (unquote(value) != nil)
+
+        refute release.error_message =~ "Wiki"
+        assert release.error_message =~ "public address"
+        assert release.error_message =~ "The move failed with: "
+        assert notices() == [release.error_message]
+      end
+    end
+
+    test "says the same on the list as in the notification", ctx do
       app = app(ctx.tenant, "gitea", template: [name: "Gitea"])
-      later = app(home, "blog", template: [name: "Blog"])
-      for app <- [moved, beside, app, later], do: deployed_before(ctx.daemon, app)
-      for app <- [moved, beside], do: assert(move(app).status == :running)
+      deployed_before(ctx.daemon, app)
       needs_what_moved(ctx.daemon, app)
 
       release = move(app)
-      assert release.status == :rolled_back
-      assert container(ctx.daemon, reload(app).external_id).state == "exited"
-
-      assert release.error_message =~ "Gitea is down now."
-      assert release.error_message =~ "These have moved: Web in Home."
-      assert release.error_message =~ "public address"
       assert release.error_message =~ "The move failed with: "
       assert notices() == [release.error_message]
       assert reason(:failed, app) == release.error_message

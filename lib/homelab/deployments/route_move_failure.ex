@@ -11,15 +11,19 @@ defmodule Homelab.Deployments.RouteMoveFailure do
   An app that names one of another space where HIAB can read it is not moved
   (`Homelab.Deployments.CrossSpaceNames`). One that has the name in a file in a volume is,
   and all there is to see of that is a move that failed. So the text says that this may be
-  the cause, and `since/1` which apps it may have been are gone from the network they shared.
+  the cause. It names another app only when the app's settings do, which they can when they
+  were changed since: any other app that has moved is no more likely to be the cause.
   """
 
   import Ecto.Query
 
+  require Logger
+
   alias Homelab.Config
   alias Homelab.Deployments
-  alias Homelab.Deployments.{Deployment, Release, RouteHold}
+  alias Homelab.Deployments.{CrossSpaceNames, Deployment, Release, RouteHold}
   alias Homelab.Deployments.ReleaseSteps.AwaitHealth
+  alias Homelab.Infrastructure
   alias Homelab.Repo
 
   @typedoc "`reason` is kept on the release, and `notice` is the text of the notification."
@@ -79,6 +83,25 @@ defmodule Homelab.Deployments.RouteMoveFailure do
       else: why
   end
 
+  # The settings of the app this release is of, and of those that run behind it.
+  defp named(release) do
+    case CrossSpaceNames.links(Infrastructure.internal_network(), [release.deployment_id]) do
+      {:ok, links} ->
+        named_apps(links[release.deployment_id])
+
+      {:error, reason} ->
+        Logger.warning(
+          "[route_move] whether deployment ##{release.deployment_id} names an app of another " <>
+            "space is not known: #{inspect(reason)}"
+        )
+
+        []
+    end
+  end
+
+  defp named_apps(nil), do: []
+  defp named_apps(%{names: names}), do: names |> Enum.map(& &1.app.id) |> Enum.uniq()
+
   defp other_spaces?(release),
     do: Repo.exists?(from d in Deployment, where: d.tenant_id != ^release.tenant_id)
 
@@ -91,45 +114,60 @@ defmodule Homelab.Deployments.RouteMoveFailure do
     text =
       "#{names} #{is} down now. The move to a network of its own failed, and #{its} previous " <>
         "container did not stay up when HIAB put it back. " <>
-        "#{advice(moved(release, :before), it)} The move failed with: #{why}"
+        "#{advice(release, moved(release, :before, named(release)), it)} The move failed " <>
+        "with: #{why}"
 
     label = label(Deployments.get_deployment!(release.deployment_id))
     %{title: title(label), reason: text, notice: text}
   end
 
-  defp advice([], it), do: "Look in the log for the cause, then start #{it}."
+  defp advice(release, [], it) do
+    if other_spaces?(release),
+      do:
+        "Look in the log for the cause. An app in another space can no longer be reached by " <>
+          "name once it has moved: if a file that HIAB does not see has such a name in it, use " <>
+          "the public address of that app there. Then start #{it}.",
+      else: "Look in the log for the cause, then start #{it}."
+  end
 
-  defp advice(moved, it) do
-    "It may need an app in another space, which it can no longer reach by name once that app " <>
-      "has moved. These have moved: #{list(moved)}. If it needs one of them, use the public " <>
-      "address of that app in its settings. Then start #{it}."
+  defp advice(_release, moved, it) do
+    "#{named_and_moved(moved)} The name does not work any more: use the public address of " <>
+      "that app in its place. Then start #{it}."
   end
 
   @doc """
   What has changed for the app since its move, `release`, failed: the apps of other spaces
-  that moved after it. `nil` when there are none, or when the move failed before it had
-  started the app anew, which then says nothing about what the app needs.
+  that its settings name, by its `links`, and that moved after it. `nil` when there are
+  none, or when the move failed before it had started the app anew.
   """
-  @spec since(Release.t()) :: String.t() | nil
-  def since(release) do
+  @spec since(Release.t(), CrossSpaceNames.links() | nil) :: String.t() | nil
+  def since(release, links) do
     release = Repo.preload(release, :steps)
 
     with [_ | _] <- recorded(release, :set_aside_stack, "set_aside"),
-         [_ | _] = moved <- moved(release, :after) do
-      "Since then these apps in other spaces have moved: #{list(moved)}. If it needs one of " <>
-        "them, it does not come up again once it is stopped or moved, until it uses the " <>
-        "public address of that app. Check that before you press Move again."
+         [_ | _] = moved <- moved(release, :after, named_apps(links)) do
+      "#{named_and_moved(moved)} It may not come up again once it is stopped or moved, until " <>
+        "it uses the public address of that app. Change that before you press Move again."
     else
       [] -> nil
     end
   end
 
+  defp named_and_moved([one]),
+    do: "An app that its settings name has moved: #{RouteHold.in_space(one)}."
+
+  defp named_and_moved(several),
+    do: "Apps that its settings name have moved: #{list(several)}."
+
   defp list(apps), do: apps |> Enum.map(&RouteHold.in_space/1) |> RouteHold.join()
 
   defp label(%{app_template: %{name: name}}), do: name
 
-  # The apps of other spaces that a move took off the shared network before or after this one.
-  defp moved(release, side) do
+  # Those of the apps with `ids` that a move took off the shared network before or after this
+  # one.
+  defp moved(_release, _side, []), do: []
+
+  defp moved(release, side, ids) do
     kind = Deployments.route_move_kind()
 
     side =
@@ -143,7 +181,7 @@ defmodule Homelab.Deployments.RouteMoveFailure do
         join: r in Release,
         on: r.deployment_id == d.id,
         where: fragment("?->>'kind'", r.plan) == ^kind and r.status == :running,
-        where: d.tenant_id != ^release.tenant_id,
+        where: d.id in ^ids,
         where: ^side,
         distinct: d.id,
         order_by: d.id,

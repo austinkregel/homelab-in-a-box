@@ -157,6 +157,14 @@ defmodule Homelab.Deployments.CrossSpaceNamesTest do
       assert [%{what: {:deleted_from, space}, works?: false} = other] = links[naming.id].others
       assert {space, other.name} == {ctx.media.name, "homelab_media_gone"}
     end
+
+    # A database can be called what HIAB would call an app.
+    for text <- ["homelab_media_gone", "postgres://u:p@db:5432/homelab_media_gone"] do
+      test "that is not there any more, but not by #{text}", ctx do
+        naming = app(ctx.home, "checker", default_env: %{"DB" => unquote(text)})
+        assert links([naming]) == {:ok, %{}}
+      end
+    end
   end
 
   describe "an app does not name another" do

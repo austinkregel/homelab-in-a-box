@@ -232,8 +232,8 @@ defmodule Homelab.Docker.Network do
   end
 
   @typedoc """
-  A container or a Swarm service: whether it is on the network asked about (`on?`), and the
-  networks a container is on. `names`, in lower case, are the names it has there; those of
+  A container or a Swarm service: whether it is on the network asked about (`on?`), and
+  every network it is on. `names`, in lower case, are the names it has there; those of
   a container are complete, and `runs_with` is known, once `describe/2` has read it.
   `runs_with` are the values of its environment, its command and its entrypoint.
   """
@@ -255,10 +255,24 @@ defmodule Homelab.Docker.Network do
   @spec survey(String.t()) :: {:ok, [workload()]} | {:error, term()}
   def survey(name) do
     with {:ok, containers} <- list_all_containers(),
-         {:ok, services} <- service_specs(name) do
+         {:ok, services} <- service_specs(name),
+         {:ok, network_names} <- network_names(services) do
       {:ok,
        Enum.map(containers, &container_workload(&1, name)) ++
-         Enum.map(services, fn {service, aliases} -> service_workload(service, aliases) end)}
+         Enum.map(services, fn {service, aliases} ->
+           service_workload(service, aliases, network_names)
+         end)}
+    end
+  end
+
+  # By id, which is how a service names a network.
+  defp network_names([]), do: {:ok, %{}}
+
+  defp network_names(_services) do
+    case Client.get("/networks") do
+      {:ok, networks} when is_list(networks) -> {:ok, Map.new(networks, &{&1["Id"], &1["Name"]})}
+      {:ok, other} -> {:error, {:unexpected_networks_body, other}}
+      {:error, reason} -> {:error, {:networks_unlisted, reason}}
     end
   end
 
@@ -285,8 +299,9 @@ defmodule Homelab.Docker.Network do
     }
   end
 
-  defp service_workload(%{"ID" => id, "Spec" => spec}, aliases) do
+  defp service_workload(%{"ID" => id, "Spec" => spec}, aliases, network_names) do
     container = get_in(spec, ["TaskTemplate", "ContainerSpec"]) || %{}
+    attached = List.wrap(get_in(spec, ["TaskTemplate", "Networks"]))
 
     %{
       id: id,
@@ -294,7 +309,7 @@ defmodule Homelab.Docker.Network do
       labels: spec["Labels"] || %{},
       running?: true,
       on?: aliases != nil,
-      networks: [],
+      networks: for(%{"Target" => id} <- attached, do: Map.get(network_names, id, id)),
       names: downcased([spec["Name"] | List.wrap(aliases)]),
       runs_with:
         env_values(container["Env"]) ++

@@ -1,7 +1,8 @@
 defmodule Homelab.Deployments.RouteHold do
   @moduledoc """
   What to tell the operator about an app whose settings name something it cannot reach from
-  a network of its own (`Homelab.Deployments.CrossSpaceNames`), and what they can do.
+  a network of its own, or whose container is on a network a move would drop
+  (`Homelab.Deployments.CrossSpaceNames`), and what they can do.
 
   HIAB has no way to put an app in another space, so what is left is the public address of
   the other app. One without any gets it from a domain when it speaks HTTP, or from a TCP
@@ -27,6 +28,11 @@ defmodule Homelab.Deployments.RouteHold do
           public_address(links.of),
           "HIAB does not move it by itself until #{those_naming(links)} without that name."
         ]
+      ),
+      if(links.networks != [],
+        do:
+          "#{other_networks(links)} HIAB does not move it by itself while it is there. Take " <>
+            "it off, or deploy it if it can do without: that moves it."
       )
     ])
   end
@@ -48,8 +54,19 @@ defmodule Homelab.Deployments.RouteHold do
           "Change that first, then press Start on its page: Start moves it, and that name " <>
             "stops working for #{join(namers(links))}."
         ]
+      ),
+      if(links.networks != [],
+        do:
+          "#{other_networks(links)} Start moves it. If it can do without, press Start on its page."
       )
     ])
+  end
+
+  defp other_networks(%{networks: networks}) do
+    {noun, those} = if match?([_], networks), do: {"network", "that"}, else: {"networks", "those"}
+
+    "Its container is on the #{noun} #{join(networks)} too. HIAB did not put it there as its " <>
+      "settings are now, and a move drops #{those}."
   end
 
   @doc """
@@ -114,8 +131,8 @@ defmodule Homelab.Deployments.RouteHold do
   defp what(%{app: app, name: name}), do: "#{in_space(app)} (#{name})"
   defp what(%{what: :hiab, name: name}), do: "HIAB itself (#{name})"
 
-  defp what(%{what: :own_container, name: name}),
-    do: "#{name}, a container of HIAB's own that is not meant for apps"
+  defp what(%{what: :no_app, name: name}),
+    do: "#{name}, a container on HIAB's network that no app of HIAB's made"
 
   defp what(%{what: {:deleted_from, space}, name: name}),
     do: "#{name}, an app in #{space} that is not there any more"

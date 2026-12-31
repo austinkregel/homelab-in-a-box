@@ -20,10 +20,14 @@ defmodule Homelab.Deployments.RouteMove do
   `retry_failed/0`, or until any release of it succeeds.
 
   Two apps in different spaces of which one names the other in its settings, and an app that
-  names HIAB or one of its containers (`Homelab.Deployments.CrossSpaceNames`, which says
-  what counts). Neither end is moved, whichever comes first and whatever state either is in:
-  the one that needs the other could not reach it any more, and may not even start again.
+  names HIAB or a container that no app made (`Homelab.Deployments.CrossSpaceNames`, which
+  says what counts). Neither end is moved, whichever comes first and whatever state either is
+  in: the one that needs the other could not reach it any more, and may not even start again.
   They wait for the operator to change the settings of the one, or to deploy either by hand.
+
+  An app whose container is on a network that a release would not put it on, because someone
+  attached it by hand or the slug of its space was changed. A move would drop that network,
+  and what the app is there for is not known.
 
   Nothing is moved before Traefik has been looked at once since HIAB started, which may
   replace it (`GatewayProvisioner.settled?/0`). No app with a route is moved while Traefik
@@ -67,8 +71,8 @@ defmodule Homelab.Deployments.RouteMove do
 
     * `:failed` - its last move failed, and none is made until someone asks
     * `:moving` - its move is in progress
-    * `:held` - it names something a network of its own cuts it off from, or is named by an
-      app of another space
+    * `:held` - it names something a network of its own cuts it off from, is named by an app
+      of another space, or is on a network that a move would drop
     * `:deploying` - another release has it in hand, which moves it
     * `:down`, `:crashed`, `:deploy_failed` - it has to be started, which moves it. The
       container of the last two runs: Docker started it again, or a deploy put it back
@@ -308,10 +312,10 @@ defmodule Homelab.Deployments.RouteMove do
   defp held(:waiting, links) when links != nil, do: :held
   defp held(group, _links), do: group
 
-  defp reason(:failed, deployment, move, _links) do
+  defp reason(:failed, deployment, move, links) do
     sentences([
       move.error_message,
-      RouteMoveFailure.since(move),
+      RouteMoveFailure.since(move, links),
       if(deployment.status in [:stopped, :failed], do: "It is not running now.")
     ])
   end

@@ -221,7 +221,8 @@ defmodule Homelab.Docker.NetworkTest do
 
       stub_described(%{
         "/services" => {:ok, [%{"ID" => "s1", "Spec" => spec}, %{"ID" => "s2", "Spec" => off}]},
-        "/networks/app_net" => {:ok, %{"Id" => "net-id"}}
+        "/networks/app_net" => {:ok, %{"Id" => "net-id"}},
+        "/networks" => {:ok, [%{"Id" => "net-id", "Name" => "app_net"}]}
       })
 
       assert {:ok, workloads} = Network.survey("app_net")
@@ -229,6 +230,8 @@ defmodule Homelab.Docker.NetworkTest do
 
       assert %{id: "s1", on?: true, running?: true, names: ["web", "frontend"]} = service
       assert service.runs_with == ["db", "/init", "--to"]
+      # By its id where Docker does not say what it is called.
+      assert service.networks == ["app_net", "other-id"]
       assert %{id: "s2", on?: false, names: ["off"], labels: %{"a" => "b"}} = off
       assert Network.describe("app_net", [service]) == {:ok, %{"s1" => service}}
     end

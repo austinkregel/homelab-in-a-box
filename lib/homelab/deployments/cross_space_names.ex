@@ -25,13 +25,23 @@ defmodule Homelab.Deployments.CrossSpaceNames do
   the same space answers to. A name that HIAB would give an app of another space, and that
   no app has, is one of an app that was deleted.
 
-  HIAB's own containers are those on the shared network that belong to no app, besides
-  Traefik, which every route network has. One that is on the network of the app's space as
+  A container on the shared network that no app of HIAB's made is HIAB itself, another
+  container of HIAB's, such as its databases, or one the operator put there. Traefik does
+  not count: every route network has it. One that is on the network of the app's space as
   well stays reachable there. HIAB's own names and the aliases of the others are ordinary
-  words, so they count only with an address around them: after `//`, or before a port.
+  words, so they count only with an address around them: after `//`, or before a port. The
+  same goes for the name of an app that was deleted, which can also be that of a database:
+  `homelab_media_web`.
 
   An environment that cannot be decrypted names nothing here. A release of such an app
   fails before it stops anything.
+
+  ## Other networks
+
+  A release builds an app's container for the networks HIAB gives it, so one that is on
+  another network as well loses that. Someone attached it by hand, or it is the network of
+  its space from before the space's slug was changed, which other apps of the space may
+  still be on. Those networks are in `networks`.
   """
 
   import Ecto.Query
@@ -51,22 +61,26 @@ defmodule Homelab.Deployments.CrossSpaceNames do
   @type link :: %{app: Deployment.t(), name: String.t(), works?: boolean(), by: Deployment.t()}
 
   @typedoc """
-  Something named that is no app: HIAB itself, another container of HIAB's, or an app that
-  is not there any more, with the name of the space it was in.
+  Something named that is no app: HIAB itself, a container that no app of HIAB's made, or
+  an app that is not there any more, with the name of the space it was in.
   """
   @type other :: %{
-          what: :hiab | :own_container | {:deleted_from, String.t()},
+          what: :hiab | :no_app | {:deleted_from, String.t()},
           name: String.t(),
           works?: boolean(),
           by: Deployment.t()
         }
 
-  @typedoc "What the deployment `of` names, and the apps that name it."
+  @typedoc """
+  What the deployment `of` names, the apps that name it, and the networks its container is
+  on that a release would not give it.
+  """
   @type links :: %{
           of: Deployment.t(),
           names: [link()],
           named_by: [link()],
-          others: [other()]
+          others: [other()],
+          networks: [String.t()]
         }
 
   # A run of the characters a container's name can have. One after a single slash is part of
@@ -88,16 +102,34 @@ defmodule Homelab.Deployments.CrossSpaceNames do
          by_id = Map.new(workloads, &{&1.id, &1}),
          apps = apps(network, by_id),
          naming = Enum.filter(apps, &(&1.deployment.id in always or counts?(&1))),
-         own = Enum.filter(workloads, &own_container?/1),
-         {:ok, described} <- Network.describe(network, to_describe(naming, apps, by_id) ++ own) do
+         no_apps = Enum.filter(workloads, &no_app?/1),
+         {:ok, described} <-
+           Network.describe(network, to_describe(naming, apps, by_id) ++ no_apps) do
       seen = %{
         apps: Enum.map(apps, &answers_to(&1, described)),
-        own: for(%{id: id} <- own, workload = described[id], do: own_names(workload)),
+        no_apps: for(%{id: id} <- no_apps, workload = described[id], do: names_of(workload)),
         spaces: Repo.all(from t in Tenant, order_by: t.id)
       }
 
-      {:ok, naming |> Enum.flat_map(&found(&1, seen, described)) |> by_deployment()}
+      {:ok,
+       naming
+       |> Enum.flat_map(&(other_networks(&1, network) ++ found(&1, seen, described)))
+       |> by_deployment()}
     end
+  end
+
+  defp other_networks(%{workload: nil}, _shared), do: []
+
+  defp other_networks(%{deployment: deployment, workload: %{networks: networks}}, shared) do
+    given = [
+      shared,
+      SpecBuilder.tenant_network(deployment.tenant),
+      RouteNetwork.name(deployment),
+      # What Docker calls the network of an app on Host network.
+      "host"
+    ]
+
+    for network <- Enum.sort(networks -- given), do: {deployment, {:network, network}}
   end
 
   # A container behind a VPN container has no name of its own on any network, and what it
@@ -152,26 +184,26 @@ defmodule Homelab.Deployments.CrossSpaceNames do
   end
 
   # The task containers of a Swarm service belong to it.
-  defp own_container?(%{kind: :container, on?: true, labels: labels, names: names}) do
+  defp no_app?(%{kind: :container, on?: true, labels: labels, names: names}) do
     not is_map_key(labels, "homelab.deployment_id") and
       not is_map_key(labels, "homelab.managed") and
       not is_map_key(labels, "com.docker.swarm.service.id") and
       Infrastructure.traefik_container() not in names
   end
 
-  defp own_container?(_workload), do: false
+  defp no_app?(_workload), do: false
 
   defp answers_to(%{workload: %{on?: true, id: id}} = app, described),
     do: %{app | names: Enum.uniq(app.names ++ (get_in(described, [id, :names]) || []))}
 
   defp answers_to(app, _described), do: app
 
-  defp own_names(%{id: id, names: [name | aliases]} = workload) do
+  defp names_of(%{id: id, names: [name | aliases]} = workload) do
     itself = SelfContainer.id()
 
     if itself != nil and String.starts_with?(id, itself),
       do: %{what: :hiab, whole: [], addressed: workload.names, workload: workload},
-      else: %{what: :own_container, whole: [name], addressed: aliases, workload: workload}
+      else: %{what: :no_app, whole: [name], addressed: aliases, workload: workload}
   end
 
   defp found(%{deployment: deployment} = app, seen, described) do
@@ -183,7 +215,7 @@ defmodule Homelab.Deployments.CrossSpaceNames do
         running = get_in(described, [member.external_id, :runs_with]) || [],
         found <-
           apps_named(app, others, hosts(stored), hosts(running), ours) ++
-            own_named(app, seen.own, stored, ours) ++ gone(app, seen, hosts(stored)),
+            no_apps_named(app, seen.no_apps, stored, ours) ++ gone(app, seen, addresses(stored)),
         do: {deployment, Map.put(found, :by, member)}
   end
 
@@ -211,11 +243,11 @@ defmodule Homelab.Deployments.CrossSpaceNames do
     do: status == :running and on_shared?(workload)
 
   # Only by the stored settings: what the app's container names is lost to that app alone.
-  defp own_named(%{deployment: deployment} = app, own, stored, ours) do
+  defp no_apps_named(%{deployment: deployment} = app, no_apps, stored, ours) do
     space = SpecBuilder.tenant_network(deployment.tenant)
     {whole, addressed} = {hosts(stored), addresses(stored)}
 
-    for container <- own,
+    for container <- no_apps,
         space not in container.workload.networks,
         name =
           Enum.find(container.whole, &(&1 in whole and &1 not in ours)) ||
@@ -247,6 +279,9 @@ defmodule Homelab.Deployments.CrossSpaceNames do
         links = if stored?, do: add(links, deployment, :names, link), else: links
         add(links, other, :named_by, %{link | app: link.by})
 
+      {deployment, {:network, network}}, links ->
+        add(links, deployment, :networks, network)
+
       {deployment, other}, links ->
         add(links, deployment, :others, other)
     end)
@@ -254,7 +289,13 @@ defmodule Homelab.Deployments.CrossSpaceNames do
 
   defp add(links, deployment, side, link) do
     links
-    |> Map.put_new(deployment.id, %{of: deployment, names: [], named_by: [], others: []})
+    |> Map.put_new(deployment.id, %{
+      of: deployment,
+      names: [],
+      named_by: [],
+      others: [],
+      networks: []
+    })
     |> update_in([deployment.id, side], &(&1 ++ [link]))
   end
 
