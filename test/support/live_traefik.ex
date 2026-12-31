@@ -10,8 +10,8 @@ defmodule Homelab.LiveTraefik do
   import ExUnit.Assertions
 
   alias Homelab.Deployments.SpecBuilder
-  alias Homelab.Infrastructure.TraefikAccess
   alias Homelab.{Infrastructure, LiveApp, LiveStack, SwarmTestDaemon}
+  alias Homelab.Infrastructure.TraefikAccess
 
   @asker "hiabtest-asker"
   @image "python:3-alpine"

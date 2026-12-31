@@ -946,18 +946,20 @@ defmodule HomelabWeb.SettingsLive do
       ),
       do: {:noreply, refresh_route_move(socket)}
 
-  def handle_info({:release_updated, _deployment_id}, socket) do
-    if socket.assigns.route_move_refresh,
-      do: {:noreply, assign(socket, :route_move_refresh, :again)},
-      else: {:noreply, socket}
-  end
+  def handle_info({:release_updated, _id}, %{assigns: %{route_move_refresh: nil}} = socket),
+    do: {:noreply, socket}
 
-  def handle_info(:route_move_refreshed, socket) do
-    if socket.assigns.route_move_refresh == :again and
-         socket.assigns.active_section == "infrastructure",
-       do: {:noreply, refresh_route_move(socket)},
-       else: {:noreply, assign(socket, :route_move_refresh, nil)}
-  end
+  def handle_info({:release_updated, _deployment_id}, socket),
+    do: {:noreply, assign(socket, :route_move_refresh, :again)}
+
+  def handle_info(
+        :route_move_refreshed,
+        %{assigns: %{active_section: "infrastructure", route_move_refresh: :again}} = socket
+      ),
+      do: {:noreply, refresh_route_move(socket)}
+
+  def handle_info(:route_move_refreshed, socket),
+    do: {:noreply, assign(socket, :route_move_refresh, nil)}
 
   defp refresh_route_move(socket) do
     Process.send_after(self(), :route_move_refreshed, @route_move_refresh_ms)

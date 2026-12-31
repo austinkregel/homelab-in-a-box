@@ -1234,16 +1234,18 @@ defmodule Homelab.Infrastructure do
   defp ensure_traefik_current(template) do
     with {:ok, _why} <- replace_traefik_for(template),
          :ok <- pull(template) do
-      one_at_a_time(@traefik, fn ->
-        with {:ok, why} <- replace_traefik_for(template) do
-          Logger.info("Infrastructure: #{why}, creating it anew")
-          put_system_container(@traefik, template)
-        end
-      end)
+      one_at_a_time(@traefik, fn -> replace_traefik(template) end)
     end
     |> case do
       :up_to_date -> {:ok, :already_running}
       result -> result
+    end
+  end
+
+  defp replace_traefik(template) do
+    with {:ok, why} <- replace_traefik_for(template) do
+      Logger.info("Infrastructure: #{why}, creating it anew")
+      put_system_container(@traefik, template)
     end
   end
 
@@ -1358,12 +1360,13 @@ defmodule Homelab.Infrastructure do
     start = fn -> start_existing(container_name) end
 
     with :no_usable_container <- one_at_a_time(container_name, start),
-         :ok <- pull(template) do
-      one_at_a_time(container_name, fn ->
-        with :no_usable_container <- start.(),
-             do: put_system_container(container_name, template)
-      end)
-    end
+         :ok <- pull(template),
+         do: one_at_a_time(container_name, fn -> start_or_put(container_name, template) end)
+  end
+
+  defp start_or_put(container_name, template) do
+    with :no_usable_container <- start_existing(container_name),
+         do: put_system_container(container_name, template)
   end
 
   defp start_existing(container_name) do
