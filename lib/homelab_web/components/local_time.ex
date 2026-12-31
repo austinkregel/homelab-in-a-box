@@ -47,8 +47,10 @@ defmodule HomelabWeb.LocalTime do
     <time
       id={@id}
       datetime={@iso}
-      data-format={@format}
       title={@utc_text}
+      data-at={@iso}
+      data-utc-text={@utc_text}
+      data-format={@format}
       phx-hook=".LocalTime"
       phx-update="ignore"
       {@rest}
@@ -56,8 +58,8 @@ defmodule HomelabWeb.LocalTime do
       {@utc_text}
     </time>
     <script :type={Phoenix.LiveView.ColocatedHook} name=".LocalTime">
-      // The element is phx-update="ignore", so its text is this hook's alone; a patch
-      // still updates its `datetime` attribute and calls `updated`, which rewrites it.
+      // The element is phx-update="ignore", so its text is this hook's alone. Of its
+      // attributes a patch updates the `data-` ones, then calls `updated`.
       const FORMATS = {
         datetime: {dateStyle: "medium", timeStyle: "short"},
         numeric: {year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit"},
@@ -69,9 +71,10 @@ defmodule HomelabWeb.LocalTime do
         mounted() { this.render() },
         updated() { this.render() },
         render() {
-          const at = new Date(this.el.getAttribute("datetime"))
-          const options = FORMATS[this.el.dataset.format]
-          this.el.textContent = new Intl.DateTimeFormat(undefined, options).format(at)
+          const {at, utcText, format} = this.el.dataset
+          this.el.dateTime = at
+          this.el.title = utcText
+          this.el.textContent = new Intl.DateTimeFormat(undefined, FORMATS[format]).format(new Date(at))
         }
       }
     </script>
