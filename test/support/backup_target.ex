@@ -10,6 +10,7 @@ defmodule Homelab.BackupTarget do
   import ExUnit.Callbacks, only: [on_exit: 1, start_supervised!: 1]
 
   alias Homelab.BackupDaemon
+  alias Homelab.Backups.Destination
   alias Homelab.Backups.Keys
   alias Homelab.Backups.TargetConfig
   alias Homelab.Deployments.{Deployment, SpecBuilder}
@@ -37,6 +38,8 @@ defmodule Homelab.BackupTarget do
     Settings.set(keys.root, root, category: "backups")
     Settings.set(keys.compression, Keyword.get(opts, :compression, "none"), category: "backups")
 
+    # As choosing it in Settings does.
+    {:ok, _, _} = Destination.accept()
     Keys.ensure!()
 
     on_exit(fn ->
@@ -44,7 +47,9 @@ defmodule Homelab.BackupTarget do
         do: System.put_env("HOMELAB_SECRETS_DIR", previous_secrets),
         else: System.delete_env("HOMELAB_SECRETS_DIR")
 
-      for key <- [keys.kind, keys.root, keys.compression], do: Settings.evict(key)
+      for key <- [keys.kind, keys.root, keys.compression, "backup_destinations_marked"],
+          do: Settings.evict(key)
+
       File.rm_rf(base)
     end)
 

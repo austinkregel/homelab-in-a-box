@@ -28,6 +28,7 @@ defmodule Homelab.Backups.Retention do
   alias Homelab.Backups
   alias Homelab.Backups.BackupJob
   alias Homelab.Backups.BackupSchedule
+  alias Homelab.Backups.Destination
   alias Homelab.Backups.RestoreRun
   alias Homelab.Backups.StoredManifest
   alias Homelab.Backups.TargetConfig
@@ -168,7 +169,7 @@ defmodule Homelab.Backups.Retention do
     do: {:blocked, "This backup recorded no archive, so there is nothing to delete."}
 
   def delete_archive(%{archive_key: key, target_kind: kind}) do
-    with {:ok, target, config} <- TargetConfig.resolve(),
+    with {:ok, target, config} <- Destination.current(),
          :ok <- same_kind(target.kind(), kind, target),
          :ok <- present(target, config, key),
          :ok <- target.delete(config, StoredManifest.key(key)) do

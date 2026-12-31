@@ -63,6 +63,19 @@ defmodule HomelabWeb.SettingsLive.BackupsSection do
                   <.state id="backup-target-status" tone="error">
                     Not mounted into HIAB's container
                   </.state>
+                <% {:error, {:backup_disk_missing, _root}} -> %>
+                  <.state id="backup-target-status" tone="error">
+                    HIAB's backups are not in this folder. Its disk may not be mounted.
+                  </.state>
+                  <button
+                    type="button"
+                    id="use-backup-folder"
+                    phx-click="use_backup_folder"
+                    data-confirm="Write backups to this folder from now on? The ones made before are not in it."
+                    class="hl-btn hl-btn-sm hl-btn-secondary mt-2"
+                  >
+                    Use this folder
+                  </button>
                 <% {:error, _} -> %>
                   <.state id="backup-target-status" tone="warning">Not configured</.state>
               <% end %>

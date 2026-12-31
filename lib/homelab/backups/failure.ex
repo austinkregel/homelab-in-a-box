@@ -97,6 +97,17 @@ defmodule Homelab.Backups.Failure do
     }
   end
 
+  defp classify({:backup_disk_missing, root}) do
+    %{
+      summary:
+        "#{root} does not have the file HIAB puts where its backups are, so the disk may not " <>
+          "be mounted.",
+      fix:
+        "Mount the disk and restart HIAB. If this is the right folder and it is new, press " <>
+          "Use this folder under Settings → Backups."
+    }
+  end
+
   defp classify({:unknown_target_kind, kind}) do
     %{
       summary: "#{inspect(kind)} is not a destination this instance knows how to write to.",

@@ -8,11 +8,13 @@ defmodule Homelab.Backups.Unfinished do
 
   That is tried when the run fails, and before each later run for as long as it did not
   work. The destination may be another one by then, and HIAB has the credentials of the one
-  it has now, so what is at the other stays noted until that is chosen again.
+  it has now, so what is at the other stays noted until that is chosen again. So does what
+  is on a disk that is not mounted.
   """
 
   import Ecto.Query
 
+  alias Homelab.Backups.Destination
   alias Homelab.Backups.TargetConfig
   alias Homelab.Repo
   alias Homelab.Services.ActivityLog
@@ -42,7 +44,7 @@ defmodule Homelab.Backups.Unfinished do
   end
 
   defp discard(run, %{"kind" => kind, "place" => place, "keys" => keys}) do
-    with {:ok, target, config} <- TargetConfig.resolve(),
+    with {:ok, target, config} <- Destination.current(),
          true <- {target.kind(), TargetConfig.place(config)} == {kind, place} do
       case remove(target, config, keys) do
         :ok -> set(run, nil)

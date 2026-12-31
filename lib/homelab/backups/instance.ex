@@ -26,6 +26,7 @@ defmodule Homelab.Backups.Instance do
 
   alias Homelab.Backups
   alias Homelab.Backups.Archive
+  alias Homelab.Backups.Destination
   alias Homelab.Backups.Failure
   alias Homelab.Backups.Instance.{Backup, Bundle, Database, PostgresTools, Schedule}
   alias Homelab.Backups.Keys
@@ -348,7 +349,7 @@ defmodule Homelab.Backups.Instance do
   end
 
   defp attempt(backup) do
-    with {:ok, target, config} <- TargetConfig.resolve_for_writing(),
+    with {:ok, target, config} <- Destination.claim(),
          {:ok, recovery_key} <- Keys.confirmed(),
          {:ok, server} <- Database.server(),
          {:ok, helper} <-

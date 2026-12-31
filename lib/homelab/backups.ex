@@ -10,6 +10,7 @@ defmodule Homelab.Backups do
   alias Homelab.Backups.BackupSchedule
   alias Homelab.Backups.Contents
   alias Homelab.Backups.Coverage
+  alias Homelab.Backups.Destination
   alias Homelab.Backups.Failure
   alias Homelab.Backups.Hold
   alias Homelab.Backups.Instance
@@ -210,7 +211,7 @@ defmodule Homelab.Backups do
     # unreachable over the network. This is a read for a page that already renders an
     # error state; it must not take the page down with it.
     try do
-      with {:ok, target, config} <- TargetConfig.resolve(),
+      with {:ok, target, config} <- Destination.current(),
            {:ok, objects} <- target.list(config, "") do
         {instance, others} = Enum.split_with(objects, &Instance.object?(&1.key))
 
@@ -882,7 +883,7 @@ defmodule Homelab.Backups do
   # Reasons travel as terms rather than strings so `Failure` can recognise them; an
   # `inspect` at this boundary would leave it matching on prose.
   defp attempt_backup(job, deployment) do
-    with {:ok, target, config} <- TargetConfig.resolve_for_writing(),
+    with {:ok, target, config} <- Destination.claim(),
          {:ok, recovery_key} <- Keys.for_backup(),
          store = &store(&1, job, deployment, target, config, recovery_key),
          {:ok, manifest} <- held(deployment, :backup, &archive(&1, deployment, store)),
@@ -1220,7 +1221,7 @@ defmodule Homelab.Backups do
   # An archive is read back from the kind of destination it was written to.
   defp destination_of(%BackupJob{target_kind: kind}) do
     with {:ok, target} <- TargetConfig.module_for(kind),
-         {:ok, configured, config} <- TargetConfig.resolve() do
+         {:ok, configured, config} <- Destination.current() do
       if configured == target,
         do: {:ok, target, config},
         else: {:error, {:written_elsewhere, target.display_name()}}

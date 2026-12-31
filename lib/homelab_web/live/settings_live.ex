@@ -17,6 +17,7 @@ defmodule HomelabWeb.SettingsLive do
   alias Homelab.Services.BackupScheduler
   alias Homelab.Services.Reconciler
   alias Homelab.Backups
+  alias Homelab.Backups.Destination
   alias Homelab.Backups.Failure
   alias Homelab.Backups.Instance
   alias Homelab.Backups.Keys, as: BackupKeys
@@ -244,6 +245,20 @@ defmodule HomelabWeb.SettingsLive do
       )
 
     {:noreply, socket |> assign(:settings_params, params) |> assign_changes()}
+  end
+
+  def handle_event("use_backup_folder", _params, socket) do
+    socket =
+      case Destination.accept() do
+        {:ok, _target, config} ->
+          put_flash(socket, :info, "Backups will be written to #{config.root}.")
+
+        {:error, reason} ->
+          put_flash(socket, :error, target_error_message(reason))
+      end
+
+    :ok = Backups.announce_destination_change()
+    {:noreply, socket |> assign_backup_target() |> assign(:homelab_data, HomelabData.load())}
   end
 
   def handle_event("generate_recovery_key", _params, socket) do
@@ -1436,10 +1451,11 @@ defmodule HomelabWeb.SettingsLive do
   defp parse_keep(_kind, label, _value), do: {:error, "#{label} is missing."}
 
   defp backup_target_saved(socket) do
+    result = Destination.accept_new()
     :ok = Backups.announce_destination_change()
     socket = socket |> assign_backup_target() |> assign(:homelab_data, HomelabData.load())
 
-    case socket.assigns.backup_target_status do
+    case result do
       {:ok, module, _config} ->
         {:ok, put_flash(socket, :info, "Backups will be written to #{module.display_name()}.")}
 
@@ -1974,7 +1990,7 @@ defmodule HomelabWeb.SettingsLive do
     keys = TargetConfig.settings_keys()
 
     socket
-    |> assign(:backup_target_status, TargetConfig.resolve_for_writing())
+    |> assign(:backup_target_status, Destination.for_writing())
     |> assign(
       :backup_target_form,
       to_form(
@@ -2027,10 +2043,13 @@ defmodule HomelabWeb.SettingsLive do
   end
 
   defp target_error_message({reason, _where} = error)
-       when reason in [:backup_root_not_mounted, :endpoint_not_an_address] do
+       when reason in [:backup_root_not_mounted, :backup_disk_missing, :endpoint_not_an_address] do
     %{summary: summary, fix: fix} = Failure.describe(error)
     String.trim("#{summary} #{fix}")
   end
+
+  defp target_error_message({:target_unavailable, reason}),
+    do: "The destination could not be written to: #{inspect(reason)}"
 
   defp target_error_message(:no_target_configured), do: "No destination is configured."
   defp target_error_message(other), do: "Destination is not usable: #{inspect(other)}"

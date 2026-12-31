@@ -58,7 +58,7 @@ defmodule Homelab.Backups.UnfinishedTest do
   end
 
   defp files(root),
-    do: root |> Path.join("**") |> Path.wildcard() |> Enum.filter(&File.regular?/1)
+    do: root |> Path.join("*/**") |> Path.wildcard() |> Enum.filter(&File.regular?/1)
 
   # A run that has written a part of its archive to the local destination when HIAB stops.
   defp cut_off_locally!(run, keys, %{backup_root: root}) do

@@ -42,7 +42,7 @@ defmodule Homelab.Backups.InstanceTest do
   end
 
   defp stored_files(root),
-    do: root |> Path.join("**") |> Path.wildcard() |> Enum.filter(&File.regular?/1)
+    do: root |> Path.join("*/**") |> Path.wildcard() |> Enum.filter(&File.regular?/1)
 
   describe "a completed backup" do
     test "holds the dump, the key the database's passwords need, and what made it", %{

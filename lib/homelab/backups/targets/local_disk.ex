@@ -22,6 +22,13 @@ defmodule Homelab.Backups.Targets.LocalDisk do
   # whole.
   @partial ".partial"
 
+  @mark "HOMELAB-BACKUPS.txt"
+  @mark_text """
+  HIAB writes its backups to this folder, and looks for this file before it does. Without
+  it, HIAB takes the disk for not mounted and writes nothing here. Keep it with the backups
+  when you move or copy them.
+  """
+
   @impl true
   def kind, do: "local_disk"
 
@@ -65,6 +72,23 @@ defmodule Homelab.Backups.Targets.LocalDisk do
     File.rm_rf(partial)
     :ok
   end
+
+  @doc """
+  Whether `mark/1` was called on this folder. It was not when the folder is only the place
+  where its disk is mounted, and the disk is not.
+  """
+  @spec marked?(map()) :: boolean()
+  def marked?(config), do: config |> mark_path() |> File.regular?()
+
+  @doc "Puts the file in the folder that says it is the destination, making the folder."
+  @spec mark(map()) :: :ok | {:error, term()}
+  def mark(config) do
+    with :ok <- make_dir(root!(config)),
+         :ok <- write_synced(mark_path(config), @mark_text),
+         do: sync_dir(root!(config))
+  end
+
+  defp mark_path(config), do: Path.join(root!(config), @mark)
 
   # -- what a power cut leaves --
   #

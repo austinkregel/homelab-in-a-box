@@ -8,7 +8,7 @@ defmodule Homelab.Backups.Targets.LocalDiskRootTest do
   import Phoenix.LiveViewTest
 
   alias Homelab.Backups
-  alias Homelab.Backups.{Failure, TargetConfig}
+  alias Homelab.Backups.{Destination, Failure, TargetConfig}
   alias Homelab.Backups.Targets.LocalDisk
   alias Homelab.BackupTarget
 
@@ -75,7 +75,7 @@ defmodule Homelab.Backups.Targets.LocalDiskRootTest do
     test "can still be read from, for what is already there" do
       assert {:ok, LocalDisk, %{root: "/not-mounted/backups"}} = TargetConfig.resolve()
 
-      assert TargetConfig.resolve_for_writing() ==
+      assert Destination.for_writing() ==
                {:error, {:backup_root_not_mounted, "/not-mounted/backups"}}
     end
 
@@ -96,6 +96,6 @@ defmodule Homelab.Backups.Targets.LocalDiskRootTest do
     Application.put_env(:homelab, :containerized, false)
     on_exit(fn -> Application.delete_env(:homelab, :containerized) end)
 
-    assert {:ok, LocalDisk, _config} = TargetConfig.resolve_for_writing()
+    assert {:ok, LocalDisk, _config} = Destination.for_writing()
   end
 end
