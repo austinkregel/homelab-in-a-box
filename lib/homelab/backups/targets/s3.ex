@@ -198,7 +198,7 @@ defmodule Homelab.Backups.Targets.S3 do
 
   @impl true
   def list(config, prefix) do
-    root = config |> prefix_of() |> String.trim("/")
+    root = prefix_of(config)
     # With its slash, or another prefix that starts the same would be listed too.
     root = if root == "", do: "", else: root <> "/"
     query = "list-type=2&prefix=#{URI.encode_www_form(root <> prefix)}"
@@ -251,8 +251,8 @@ defmodule Homelab.Backups.Targets.S3 do
   end
 
   defp unfinished_uploads(config, key) do
-    full = config |> prefix_of() |> Path.join(key) |> String.trim_leading("/")
-    url = "#{base_url(config)}?uploads=&prefix=#{URI.encode_www_form(full)}"
+    prefix = config |> object_key(key) |> URI.encode_www_form()
+    url = "#{base_url(config)}?uploads=&prefix=#{prefix}"
 
     case request(config, :get, url, "") do
       {:ok, %{status: 200, body: body}} -> {:ok, parse_uploads(to_string(body), key)}
@@ -324,17 +324,22 @@ defmodule Homelab.Backups.Targets.S3 do
 
   defp object_url(config, key, query \\ nil) do
     path =
-      prefix_of(config)
-      |> Path.join(key)
+      config
+      |> object_key(key)
       |> String.split("/")
-      |> Enum.reject(&(&1 == ""))
       |> Enum.map_join("/", fn segment -> URI.encode(segment, &URI.char_unreserved?/1) end)
 
     url = "#{base_url(config)}/#{path}"
     if query, do: url <> "?" <> query, else: url
   end
 
-  defp prefix_of(config), do: get(config, :prefix, "") || ""
+  defp object_key(config, key), do: without_empty_parts("#{prefix_of(config)}/#{key}")
+
+  # Slashes at an end or side by side are not in any object's key, so what is listed and
+  # looked for is without them too.
+  defp prefix_of(config), do: without_empty_parts(get(config, :prefix, "") || "")
+
+  defp without_empty_parts(path), do: path |> String.split("/", trim: true) |> Enum.join("/")
 
   # -- xml --
 
@@ -342,9 +347,19 @@ defmodule Homelab.Backups.Targets.S3 do
   # responses this module itself asked for, not arbitrary documents.
   defp extract(body, tag) do
     case Regex.run(~r/<#{tag}>([^<]*)<\/#{tag}>/, to_string(body)) do
-      [_, value] -> value
+      [_, value] -> unescape(value)
       _ -> nil
     end
+  end
+
+  @entities %{"amp" => "&", "lt" => "<", "gt" => ">", "quot" => "\"", "apos" => "'"}
+
+  defp unescape(text) do
+    Regex.replace(~r/&(?:#x([0-9a-fA-F]+)|#([0-9]+)|(amp|lt|gt|quot|apos));/, text, fn
+      _, hex, "", "" -> <<String.to_integer(hex, 16)::utf8>>
+      _, "", decimal, "" -> <<String.to_integer(decimal)::utf8>>
+      _, "", "", name -> @entities[name]
+    end)
   end
 
   defp completion_xml(parts) do
@@ -363,7 +378,8 @@ defmodule Homelab.Backups.Targets.S3 do
     ~r/<Contents>.*?<Key>([^<]*)<\/Key>.*?<Size>(\d+)<\/Size>.*?<\/Contents>/s
     |> Regex.scan(body)
     |> Enum.map(fn [_, key, size] ->
-      %{key: String.replace_prefix(key, root, ""), bytes: String.to_integer(size)}
+      key = key |> unescape() |> String.replace_prefix(root, "")
+      %{key: key, bytes: String.to_integer(size)}
     end)
   end
 

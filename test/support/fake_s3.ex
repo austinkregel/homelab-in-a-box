@@ -105,7 +105,7 @@ defmodule Homelab.FakeS3 do
       for {id, %{key: key}} <- Agent.get(store, & &1.uploads),
           String.starts_with?(key, prefix),
           into: "",
-          do: "<Upload><Key>#{key}</Key><UploadId>#{id}</UploadId></Upload>"
+          do: "<Upload><Key>#{escape(key)}</Key><UploadId>#{id}</UploadId></Upload>"
 
     Plug.Conn.resp(
       conn,
@@ -161,12 +161,12 @@ defmodule Homelab.FakeS3 do
     listing =
       for {key, object} <- listed,
           into: "",
-          do: "<Contents><Key>#{key}</Key><Size>#{byte_size(object)}</Size></Contents>"
+          do: "<Contents><Key>#{escape(key)}</Key><Size>#{byte_size(object)}</Size></Contents>"
 
     next =
       if rest != [] do
         {last, _} = List.last(listed)
-        "<NextContinuationToken>#{last}+/=</NextContinuationToken>"
+        "<NextContinuationToken>#{escape(last)}+/=</NextContinuationToken>"
       end
 
     Plug.Conn.resp(
@@ -181,6 +181,12 @@ defmodule Homelab.FakeS3 do
       nil -> Plug.Conn.resp(conn, 404, "")
       object -> give(conn, object, Plug.Conn.get_req_header(conn, "range"))
     end
+  end
+
+  # Stores name a character or give its number, in either form.
+  defp escape(text) do
+    names = %{"&" => "&amp;", "<" => "&lt;", ">" => "&gt;", "\"" => "&#34;", "'" => "&#x27;"}
+    String.replace(text, Map.keys(names), &names[&1])
   end
 
   defp give(conn, object, []), do: Plug.Conn.resp(conn, 200, object)

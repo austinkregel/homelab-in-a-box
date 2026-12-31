@@ -11,7 +11,7 @@ defmodule Homelab.Backups.InventoryTest do
   alias Homelab.Backups.{BackupJob, Coverage, Instance, Inventory, Keys, Mount, Retention}
   alias Homelab.Backups.Instance.Backup
   alias Homelab.Backups.{StoredManifest, TargetConfig}
-  alias Homelab.Backups.Targets.LocalDisk
+  alias Homelab.Backups.Targets.{LocalDisk, S3}
   alias Homelab.BackupTarget
   alias Homelab.Deployments
   alias Homelab.DumpDaemon
@@ -291,6 +291,34 @@ defmodule Homelab.Backups.InventoryTest do
       assert states() == %{ctx.job.archive_key => :recorded}
       assert_receive {:activity_event, %{level: :error, message: "Some backups cannot be" <> _}}
       assert FakeS3.keys(s3) == ["hiab/#{ctx.job.archive_key}"]
+    end
+  end
+
+  # Each with what its objects' keys start with, which is not to change: they are stored.
+  for {prefix, stored} <- [
+        {"", ""},
+        {"/hiab/", "hiab/"},
+        {"homelab//hiab", "homelab/hiab/"},
+        {"a&b", "a&b/"},
+        {"x<y>\"z\"'s", "x<y>\"z\"'s/"},
+        {"a&amp;b", "a&amp;b/"},
+        {"my backups/ü", "my backups/ü/"}
+      ] do
+    test "a backup in a bucket under the prefix #{inspect(prefix)} is found", ctx do
+      s3 = FakeS3.start!(prefix: unquote(prefix), page: 1)
+      FakeS3.configure!(s3)
+      job = back_up!(ctx.app)
+      manifest = StoredManifest.key(job.archive_key)
+      assert FakeS3.keys(s3) == Enum.map([job.archive_key, manifest], &(unquote(stored) <> &1))
+
+      assert states() == %{job.archive_key => :recorded}
+      assert Repo.get(BackupJob, job.id).archive_state == :present
+      assert Backups.check_restorable(Repo.get(BackupJob, job.id)) == :ok
+
+      {:ok, _cut_off} = S3.open(s3, "notes/1")
+      assert FakeS3.uploads(s3) == [unquote(stored) <> "notes/1"]
+      assert S3.discard(s3, "notes/1") == :ok
+      assert FakeS3.uploads(s3) == []
     end
   end
 
