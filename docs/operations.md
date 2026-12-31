@@ -53,6 +53,11 @@ Apps now [come back when Docker or the host restarts](using.md#when-an-app-stops
 - **Set an app that is meant to finish,** such as a one-time job, to **Never** or **On failure**. Docker now starts it again each time it finishes, and HIAB shows it as failed.
 - On Swarm, an app gets the new default the next time you deploy it.
 
+HIAB now takes an app off Traefik when its container [lacks the check its access asks for](networking.md#access-modes).
+
+- **An SSO or LAN only app with an extra route to a second port,** last deployed by v0.0.24 to v0.0.34, is open on that path. After the update it is taken off Traefik, and you get a notification. Deploy it again to add the check and bring it back.
+- **Apps that share the network of another app,** such as a VPN container, are only fully checked once that container was deployed by the new version. Until then, a route that was open before you renamed an app, changed its port or made it internal can stay open if that change was never deployed. Deploy the container once to close it.
+
 ## Locked out
 
 When your sign-in provider is down, or there is no certificate yet, sign in with a one-time token instead. On the host:

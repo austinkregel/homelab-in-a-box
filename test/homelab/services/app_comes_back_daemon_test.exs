@@ -280,31 +280,8 @@ defmodule Homelab.Services.AppComesBackDaemonTest do
   end
 
   test "an app behind another's network is not reached without the check it now needs", ctx do
-    vpn =
-      app!(
-        ctx.space,
-        "vpn",
-        [exposure_mode: :service, command: ["sh", "-c", "sleep infinity"], ports: []],
-        domain: nil
-      )
-
-    films =
-      insert(:deployment,
-        tenant: ctx.space,
-        network_parent_id: vpn.id,
-        domain: "films.example.test",
-        exposure_mode_override: "public",
-        app_template:
-          insert(:app_template,
-            slug: "films",
-            image: @image,
-            health_check: %{},
-            ports: [%{"container" => 80, "protocol" => "tcp"}],
-            volumes: [],
-            default_env: %{},
-            resource_limits: %{}
-          )
-      )
+    vpn = vpn!(ctx.space)
+    films = behind!(vpn, "films", 80, exposure_mode_override: "public")
 
     deploy_stack!(vpn)
     becomes!(films, ctx.visitor, {:running, "200"})
@@ -323,6 +300,100 @@ defmodule Homelab.Services.AppComesBackDaemonTest do
 
     deploy_stack!(vpn)
     becomes!(films, ctx.visitor, {:running, "200"})
+  end
+
+  # How the settings page saves an app whose only route was removed.
+  test "an app made internal without a deploy is not reached at its old name", ctx do
+    app = app!(ctx.space, "inward")
+    becomes!(app, ctx.visitor, {:running, "200"})
+    another = another_container!()
+
+    assert {:ok, _} =
+             Deployments.update_deployment(row(app), %{
+               exposure_mode_override: "service",
+               domain: nil
+             })
+
+    :ok = Reconciler.sync_now(30_000)
+    deploy_of_another_app!(another)
+    not_reached!(app, ctx.visitor)
+    refute ingress() in networks(app)
+    assert alerts(app) == ["Taken off Traefik"]
+  end
+
+  # The VPN container keeps the open routes of the public app until it is deployed again.
+  test "a guarded app behind another's network stays reached when a public one leaves", ctx do
+    vpn = vpn!(ctx.space)
+    feed = %{"host" => "series.example.test", "path_prefix" => "/feed"}
+
+    films =
+      behind!(vpn, "films", 80, exposure_mode_override: "public", additional_domains: [feed])
+
+    series = behind!(vpn, "series", 8080, exposure_mode_override: "private")
+
+    deploy_stack!(vpn)
+    becomes!(films, ctx.visitor, {:running, "200"})
+    becomes!(series, ctx.visitor, {:running, "200"})
+    another = another_container!()
+
+    leave = [
+      fn -> Deployments.update_deployment(row(films), %{domain: "movies.example.test"}) end,
+      fn -> Deployments.destroy_deployment(row(films)) end
+    ]
+
+    for leave <- leave do
+      assert {:ok, _} = leave.()
+      :ok = Reconciler.sync_now(30_000)
+      deploy_of_another_app!(another)
+
+      becomes!(series, ctx.visitor, {:running, "200"})
+      stays!(series, ctx.visitor, {:running, "200"})
+      assert ingress() in networks(vpn)
+      for app <- [vpn, films, series], do: assert(alerts(app) == [])
+    end
+  end
+
+  defp vpn!(space) do
+    app!(
+      space,
+      "vpn",
+      [exposure_mode: :service, command: ["sh", "-c", "sleep infinity"], ports: []],
+      domain: nil
+    )
+  end
+
+  # An app in the network of `vpn` that answers on `port`.
+  defp behind!(vpn, slug, port, attrs) do
+    config = "server { listen #{port}; location / { return 200 up; } }"
+
+    template =
+      insert(:app_template,
+        slug: slug,
+        image: @image,
+        health_check: %{},
+        ports: [%{"internal" => port, "protocol" => "tcp"}],
+        command: [
+          "sh",
+          "-c",
+          "echo '#{config}' > /etc/nginx/conf.d/default.conf; exec nginx -g 'daemon off;'"
+        ],
+        volumes: [],
+        default_env: %{},
+        resource_limits: %{}
+      )
+
+    insert(
+      :deployment,
+      Keyword.merge(
+        [
+          tenant: vpn.tenant,
+          app_template: template,
+          network_parent_id: vpn.id,
+          domain: "#{slug}.example.test"
+        ],
+        attrs
+      )
+    )
   end
 
   defp deploy_stack!(member) do

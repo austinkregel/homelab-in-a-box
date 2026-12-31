@@ -235,6 +235,35 @@ defmodule Homelab.Deployments.ReleaseSteps.GreenfieldTest do
                {:error, {:publish_failed, app.id, :unguarded}}
     end
 
+    test "publishes a guarded app that shares its hostname with a public one in its network" do
+      template = insert(:app_template, required_env: [], default_env: %{}, ports: [])
+
+      vpn =
+        insert(:deployment,
+          app_template: template,
+          exposure_mode_override: "private",
+          domain: "vpn.example.test",
+          routed_port: 8000,
+          external_id: "container-x"
+        )
+
+      insert(:deployment,
+        tenant: vpn.tenant,
+        app_template: template,
+        network_parent_id: vpn.id,
+        exposure_mode_override: "public",
+        domain: "films.example.test",
+        routed_port: 7878,
+        additional_domains: [%{"host" => "vpn.example.test", "path_prefix" => "/api"}]
+      )
+
+      labels = DeployedLabels.of(vpn)
+      stub(Homelab.Mocks.Orchestrator, :get_service, fn _id -> {:ok, %{labels: labels}} end)
+      expect(Homelab.Mocks.Orchestrator, :publish, fn "container-x", _network -> :ok end)
+
+      assert {:ok, %{"published" => true}} = PublishIngress.run(step(%{}), ctx(vpn))
+    end
+
     test "compensation severs the container this step actually published" do
       # Even if the row has since been reset (which a rollback does), the handle still
       # names the container that was made reachable.

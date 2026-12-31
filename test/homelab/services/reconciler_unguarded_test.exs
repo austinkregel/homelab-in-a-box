@@ -263,6 +263,50 @@ defmodule Homelab.Services.ReconcilerUnguardedTest do
     refute_received {:published, _}
   end
 
+  # How the settings page saves an app whose only route was removed.
+  test "an app made internal, its domain removed, is off Traefik though no deploy applied it", %{
+    containers: containers
+  } do
+    app = app!("wiki", :public)
+    deploy!(containers, app)
+
+    {:ok, _} =
+      app.id
+      |> Deployments.get_deployment!()
+      |> Deployments.update_deployment(%{exposure_mode_override: "service", domain: nil})
+
+    sync!()
+
+    assert_received {:unpublished, "wiki"}
+    refute_received {:published, _}
+    assert %DateTime{} = row(app).unguarded_at
+    assert [{"Taken off Traefik", body}] = alerts()
+    assert body =~ "still has the route of its previous access mode"
+  end
+
+  test "a public app whose domain was removed is off Traefik, and that is no alert", %{
+    containers: containers
+  } do
+    app = app!("wiki", :public)
+    deploy!(containers, app)
+    {:ok, _} = Deployments.update_deployment(row(app), %{domain: nil})
+
+    sync!()
+
+    assert_received {:unpublished, "wiki"}
+    assert row(app).unguarded_at == nil
+    assert alerts() == []
+  end
+
+  test "an app that never had a route is not asked for", %{containers: containers} do
+    deploy!(containers, app!("queue", :service, domain: nil))
+
+    sync!()
+
+    refute_received {:unpublished, _}
+    refute_received {:published, _}
+  end
+
   test "an app whose container is gone keeps what was found of it", %{containers: containers} do
     app = app!("wiki", :public)
     deploy!(containers, app)
@@ -282,7 +326,7 @@ defmodule Homelab.Services.ReconcilerUnguardedTest do
       [changed, other] =
         for {id, port} <- [{"films", 7878}, {"series", 8989}] do
           template =
-            insert(:app_template, name: id, health_check: %{}, ports: [%{"container" => port}])
+            insert(:app_template, name: id, health_check: %{}, ports: [%{"internal" => port}])
 
           app!(id, :public,
             app_template: template,
@@ -318,6 +362,22 @@ defmodule Homelab.Services.ReconcilerUnguardedTest do
       assert [{"Taken off Traefik", body}] = alerts()
       assert body =~ "films.example.test: The running version has no SSO check"
       assert body =~ "no app that uses the network of vpn can be reached"
+    end
+
+    test "it stays for the guarded ones when a public one leaves without a deploy", ctx do
+      set_access!(ctx.other, :sso_protected)
+      deploy!(ctx.containers, ctx.donor)
+      rename = &(&1 |> Deployments.update_deployment(%{domain: "movies.example.test"}) |> elem(1))
+
+      for leave <- [rename, &Repo.delete!/1] do
+        ctx.changed.id |> Deployments.get_deployment!() |> leave.()
+        sync!()
+        assert_received {:published, "vpn"}
+        refute_received {:unpublished, "vpn"}
+      end
+
+      assert row(ctx.other).unguarded_at == nil
+      refute "Taken off Traefik" in Enum.map(alerts(), &elem(&1, 0))
     end
 
     test "it is taken off for a route one of them is not to have any more", ctx do

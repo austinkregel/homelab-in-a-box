@@ -63,7 +63,6 @@ defmodule Homelab.Deployments.SpecBuilder do
   alias Homelab.Deployments.GpuSpec
   alias Homelab.Deployments.Netns
   alias Homelab.Infrastructure.CertResolver
-  alias Homelab.Networking.Hostname
 
   @type image_source :: Homelab.Deployments.ImageOrigin.source()
 
@@ -853,13 +852,27 @@ defmodule Homelab.Deployments.SpecBuilder do
   defp build_routing_labels(%Deployment{domain: domain} = deployment, network)
        when is_binary(domain) and domain != "" do
     if Access.proxy_mode?(deployment) do
-      proxy_labels(deployment, domain, network)
+      deployment |> proxy_labels(domain, network) |> name_router_owner(deployment)
     else
       %{}
     end
   end
 
   defp build_routing_labels(_deployment, _network), do: %{}
+
+  # Which deployment each HTTP router is for: a workload that shares its network carries
+  # those of several, and keeps them when one of these is changed or deleted
+  # (`unguarded_apps/2`).
+  #
+  # Outside the `homelab.` prefix, which on Docker Swarm is copied to the task containers:
+  # there a changed route would replace the tasks.
+  @router_owner "homelab-router."
+
+  defp name_router_owner(labels, %Deployment{id: id}) do
+    for %{name: name} <- http_routers(labels),
+        into: labels,
+        do: {@router_owner <> name, to_string(id)}
+  end
 
   defp proxy_labels(deployment, domain, network) do
     router = sanitize_domain(domain)
@@ -1386,51 +1399,91 @@ defmodule Homelab.Deployments.SpecBuilder do
 
   A container keeps the labels it was created with. When the access mode was changed and
   no deploy has applied it, the container runs on with the guard of the previous mode, or
-  none. A router for a name none of the apps has now is one they had before, and nothing
-  says whose, so it has to satisfy each of them that needs a guard.
+  none. The routers it has for an app are the ones labelled as that deployment's, whatever
+  name, path and port they have. Those of a deployment that was deleted or left the
+  namespace are nobody's: nothing listens there any more. A container created before
+  routers had that label is read as `routers_before_owners/4` says.
+
+  An app with no container is not served, so it lacks nothing.
   """
   @spec unguarded_apps(Deployment.t(), map()) :: [Deployment.t()]
   def unguarded_apps(%Deployment{} = deployment, labels) do
-    apps = Enum.filter([deployment | Netns.children(deployment)], &(hosts(&1) != []))
+    children = Netns.children(deployment)
     routers = http_routers(labels)
-    unclaimed = Enum.reject(routers, fn router -> Enum.any?(apps, &names?(&1, router)) end)
+    labelled? = Enum.any?(routers, & &1.owner)
 
-    Enum.filter(apps, fn app ->
-      own = Enum.filter(routers, &names?(app, &1))
-
-      case Access.effective_exposure(app) do
-        :public -> false
-        guard when guard in [:sso_protected, :private] -> open?(own ++ unclaimed, guard)
-        _not_proxied -> own != []
-      end
-    end)
+    for %{external_id: container} = app when is_binary(container) <- [deployment | children],
+        own =
+          if(labelled?,
+            do: Enum.filter(routers, &(&1.owner == to_string(app.id))),
+            else: routers_before_owners(app, routers, labels, children)
+          ),
+        unguarded?(Access.effective_exposure(app), own),
+        do: app
   end
 
-  defp open?(routers, guard), do: Enum.any?(routers, &(guard not in &1.guards))
+  @doc "Whether a workload whose labels are `labels` has an HTTP route, whoever it is for."
+  @spec carries_http_routes?(map()) :: boolean()
+  def carries_http_routes?(labels), do: http_routers(labels) != []
 
-  defp hosts(%Deployment{domain: domain} = app) when is_binary(domain) and domain != "" do
-    additional = Enum.map(app.additional_domains || [], & &1["host"])
-    Enum.map([domain | additional], &Hostname.normalize/1)
+  defp unguarded?(:public, _routers), do: false
+
+  defp unguarded?(guard, routers) when guard in [:sso_protected, :private],
+    do: Enum.any?(routers, &(guard not in &1.guards))
+
+  defp unguarded?(_not_proxied, routers), do: routers != []
+
+  # The routers of `app` on a container whose routers do not say whose they are.
+  #
+  # A container that serves this app alone may have served others that have left its
+  # namespace since. What tells is the access mode the app had when the container was
+  # created, which has always been a label. Every router of a guarded app had its guard,
+  # except that v0.0.24 to v0.0.34 left it out for a path: such a router counts while the
+  # app still has that path.
+  defp routers_before_owners(app, routers, labels, []) do
+    case labels["homelab.exposure"] do
+      "public" ->
+        routers
+
+      mode when mode in ["sso_protected", "private"] ->
+        guard = String.to_existing_atom(mode)
+        Enum.filter(routers, &(guard in &1.guards)) ++ current_routers(app, routers)
+
+      _not_proxied ->
+        []
+    end
   end
 
-  defp hosts(_app), do: []
+  # On a shared one, an app that is guarded must not be taken off for a router that may be
+  # another's, so only those count that the app has exactly so now.
+  defp routers_before_owners(app, routers, _labels, _children), do: current_routers(app, routers)
 
-  defp names?(app, router), do: Enum.any?(router.hosts, &(&1 in hosts(app)))
+  defp current_routers(app, routers) do
+    now =
+      for router <- http_routers(build_routing_labels(app, nil)), do: {router.rule, router.port}
 
-  # The HTTP routers `labels` define, each with the hosts of its rule and the guards it
-  # goes through.
+    Enum.filter(routers, &({&1.rule, &1.port} in now))
+  end
+
+  # The HTTP routers `labels` define, each with the id of the deployment it is for, or nil
+  # on a container from before that was written, the port it sends to and the guards it goes
+  # through.
+  #
+  # Releases before v0.0.24 wrote no `.service`. Traefik then takes the workload's only
+  # service, and that had the router's name.
   defp http_routers(labels) do
     for {key, rule} <- labels,
         ["traefik", "http", "routers", name, "rule"] <- [String.split(key, ".")] do
+      service = labels["traefik.http.routers.#{name}.service"] || name
+
       middlewares =
         String.split(labels["traefik.http.routers.#{name}.middlewares"] || "", ",", trim: true)
 
       %{
-        hosts:
-          for(
-            [_match, host] <- Regex.scan(~r/Host\(`([^`]+)`\)/, rule),
-            do: Hostname.normalize(host)
-          ),
+        name: name,
+        rule: rule,
+        owner: labels[@router_owner <> name],
+        port: labels["traefik.http.services.#{service}.loadbalancer.server.port"],
         guards: Enum.flat_map(middlewares, &guards(labels, &1))
       }
     end

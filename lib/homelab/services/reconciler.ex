@@ -420,12 +420,17 @@ defmodule Homelab.Services.Reconciler do
         restarts = Map.get(service, :restarts, 0)
         # The count starts at 0 again when someone starts the container.
         settled = Map.update(state.settled, id, restarts, &min(&1, restarts))
-        window_ms = recovery_window_ms(state, deployment, restarts)
+        relapse = if restarts > 0, do: relapse_of(state, deployment)
+        window_ms = recovery_window_ms(relapse)
+        told? = keeps_exiting?(deployment) or match?(%{told?: true}, relapse)
 
         if back_up?(deployment, service, window_ms) do
-          recover(%{state | settled: Map.put(settled, id, restarts)}, deployment, window_ms)
+          recover(%{state | settled: Map.put(settled, id, restarts)}, deployment, %{
+            window_ms: window_ms,
+            told?: told? and restarts > 0
+          })
         else
-          report_exits(deployment, service, restarts - settled[id])
+          report_exits(deployment, service, restarts - settled[id], told?)
           %{state | settled: settled}
         end
 
@@ -453,13 +458,28 @@ defmodule Homelab.Services.Reconciler do
   defp ran_for?(_service, _window_ms), do: false
 
   # Written only while the row still names the container that was looked at: a Stop clears it.
-  defp recover(state, deployment, window_ms) do
+  defp recover(state, deployment, recovery) do
     transition(deployment, :running, [:failed, :stopped],
       error: nil,
       container: deployment.external_id
     )
 
-    put_in(state.recoveries[deployment.id], %{at: DateTime.utc_now(), window_ms: window_ms})
+    put_in(state.recoveries[deployment.id], Map.put(recovery, :at, DateTime.utc_now()))
+  end
+
+  # The recovery that did not last: the app went down again soon after it was reported up.
+  defp relapse_of(state, deployment) do
+    down_since =
+      if deployment.status == :running,
+        do: DateTime.utc_now(),
+        else: deployment.status_changed_at
+
+    with %{at: at} = recovery <- state.recoveries[deployment.id],
+         true <- DateTime.diff(down_since, at, :millisecond) < @relapse_ms do
+      recovery
+    else
+      _ -> nil
+    end
   end
 
   # How long a container has to have been running for its app to be reported up again.
@@ -469,27 +489,17 @@ defmodule Homelab.Services.Reconciler do
   # each time. The window doubles while it keeps coming down again soon after, so it soon
   # stays reported down until it has settled. A start by someone counts no restarts, and is
   # judged afresh.
-  defp recovery_window_ms(_state, _deployment, 0), do: stable_ms()
-
-  defp recovery_window_ms(state, deployment, _restarts) do
-    case state.recoveries[deployment.id] do
-      %{at: at, window_ms: window_ms} ->
-        if DateTime.diff(deployment.status_changed_at, at, :millisecond) < @relapse_ms,
-          do: min(window_ms * 2, @relapse_ms),
-          else: stable_ms()
-
-      nil ->
-        stable_ms()
-    end
-  end
+  defp recovery_window_ms(nil), do: stable_ms()
+  defp recovery_window_ms(%{window_ms: window_ms}), do: min(window_ms * 2, @relapse_ms)
 
   # A container that exits every time Docker starts it: `restarts` times since it last
-  # stayed up. Told once, and the row follows the exit code after that. The daemon says the
-  # code only while it waits to start the container again.
+  # stayed up. Told once, also when the app was reported up in between, and the row follows
+  # the exit code after that. The daemon says the code only while it waits to start the
+  # container again.
   #
   # A row that is failed for another reason keeps that reason. The one the event listener
   # writes is the first of the exits counted here.
-  defp report_exits(deployment, service, restarts) do
+  defp report_exits(deployment, service, restarts, told?) do
     code = Map.get(service, :exit_code)
 
     cond do
@@ -497,10 +507,8 @@ defmodule Homelab.Services.Reconciler do
         if code != nil and deployment.error_message != keeps_exiting(code),
           do: fail_for_exits(deployment, code)
 
-      restarts > @restarts_tolerated and
-          (deployment.status != :failed or
-             DockerEventListener.exit_error?(deployment.error_message)) ->
-        if fail_for_exits(deployment, code) == :ok do
+      restarts > @restarts_tolerated and not failed_otherwise?(deployment) ->
+        if fail_for_exits(deployment, code) == :ok and not told? do
           alert(
             :error,
             "Container keeps exiting",
@@ -512,6 +520,11 @@ defmodule Homelab.Services.Reconciler do
       true ->
         :ok
     end
+  end
+
+  defp failed_otherwise?(deployment) do
+    deployment.status == :failed and
+      not DockerEventListener.exit_error?(deployment.error_message)
   end
 
   defp fail_for_exits(deployment, code) do
@@ -744,7 +757,9 @@ defmodule Homelab.Services.Reconciler do
   # Afterwards the apps found without their guard are the ones recorded so. One that was
   # not looked at keeps what was recorded of it.
   defp enforce_ingress_invariant(actual_by_id, leased) do
-    Deployments.list_ingress_deployments()
+    named = Deployments.list_ingress_deployments()
+
+    (named ++ still_routed(actual_by_id, named))
     |> Enum.reject(&Netns.child?/1)
     |> Enum.flat_map(fn deployment ->
       workload = Map.get(actual_by_id, deployment.external_id)
@@ -756,6 +771,19 @@ defmodule Homelab.Services.Reconciler do
     |> Enum.map(& &1.id)
     |> Deployments.clear_unguarded_except()
     |> Enum.each(&broadcast(&1.id, &1.status))
+  end
+
+  # Deployments whose workload has routes though no name is left to route: the domain was
+  # removed, which is how an app is made internal, and no deploy has applied it.
+  defp still_routed(actual_by_id, named) do
+    named = MapSet.new(named, & &1.id)
+
+    Enum.filter(Deployments.list_with_container(), fn deployment ->
+      workload = Map.get(actual_by_id, deployment.external_id)
+
+      deployment.id not in named and workload != nil and
+        SpecBuilder.carries_http_routes?(workload.labels)
+    end)
   end
 
   # Returns the apps the workload would serve without their guard.

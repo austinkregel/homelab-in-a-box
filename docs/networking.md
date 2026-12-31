@@ -38,7 +38,7 @@ An app behind the proxy can still publish other ports on the host. A git server 
 
 An app can also have extra routes: another path to a second port, or a second hostname.
 
-A container gets its check when it is deployed. If you change an app to **SSO** or **LAN only** and that deployment fails, or the change was saved without one (through the API, for example), the old container keeps running without the check. HIAB then takes it off Traefik within 20 seconds, and sends you a notification. The app has no route until a deployment succeeds.
+A container gets its check when it is deployed. If you change an app to **SSO** or **LAN only** and that deployment fails, or the change was saved without one (through the API, for example), the old container keeps running without the check. HIAB then takes it off Traefik within 20 seconds, and sends you a notification. The app has no route until a deployment succeeds. The same goes for the old route of an app you change to **Internal only**.
 
 - **Behind a VPN container,** this takes away the route of every app that uses its network, because Traefik reaches them all through that one container.
 - **The app may still be reachable without the check** if any app in the same space has a TCP route, even a stopped one. Traefik is then on the space's network too, and can reach the app there. Stop the app if that matters, until a deployment succeeds.

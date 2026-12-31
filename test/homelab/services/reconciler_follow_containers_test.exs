@@ -385,6 +385,43 @@ defmodule Homelab.Services.ReconcilerFollowContainersTest do
       assert status(app) == :running
     end
 
+    # One that runs for 25 s every time is reported up again in between.
+    test "is told once, however often it is reported up in between", %{containers: containers} do
+      app = app!(status: :running)
+
+      crash! = fn ->
+        Deployments.transition_status(row(app), :failed, [:running],
+          error: "Container exited with code 3"
+        )
+      end
+
+      crash!.()
+      loop!(containers, 1..5, 3)
+      assert alerts() == ["Container keeps exiting"]
+
+      # Reported up after 10 s, and after 20 s the next time.
+      for restarts <- [6, 16] do
+        container!(containers, "c1", up_s: 25, restarts: restarts)
+        sync!()
+        assert status(app) == :running
+
+        crash!.()
+        loop!(containers, (restarts + 1)..(restarts + 9), 3)
+        assert row(app).error_message =~ "keeps exiting with code 3"
+      end
+
+      assert alerts() == ["Container keeps exiting"]
+
+      # Someone starts it, and it does the same.
+      container!(containers, "c1", up_s: 15, restarts: 0)
+      sync!()
+      assert status(app) == :running
+      crash!.()
+      loop!(containers, 1..5, 3)
+
+      assert length(alerts()) == 2
+    end
+
     test "long after it came back is a new failure, not a relapse", %{containers: containers} do
       app = app!(status: :failed)
       container!(containers, "c1", up_s: 15, restarts: 1)

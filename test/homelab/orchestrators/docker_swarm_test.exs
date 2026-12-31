@@ -366,6 +366,7 @@ defmodule Homelab.Orchestrators.DockerSwarmTest do
         "homelab.tenant" => "home",
         "homelab.app" => "plex",
         "homelab.deployment_id" => "42",
+        "homelab-router.plex-example-test" => "42",
         "traefik.enable" => "true",
         "traefik.swarm.network" => "homelab-iab-internal"
       }
