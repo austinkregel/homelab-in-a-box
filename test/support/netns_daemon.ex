@@ -163,6 +163,13 @@ defmodule Homelab.Test.NetnsDaemon do
     )
   end
 
+  @doc "What the running container `id` reports as its health from now on, in order."
+  def put_health(daemon, id, statuses) do
+    Agent.update(daemon, fn s ->
+      update_in(s.containers[id], &%{&1 | plan: Map.put(&1.plan, :health, statuses), inspects: 0})
+    end)
+  end
+
   @doc "`on_create/3` for the next stop or restart of a container of `deployment_id`."
   def on_stop(daemon, deployment_id, fun),
     do: put_hook(daemon, {:stop, to_string(deployment_id)}, fun)

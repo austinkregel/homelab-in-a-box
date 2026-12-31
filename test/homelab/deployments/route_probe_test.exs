@@ -24,6 +24,23 @@ defmodule Homelab.Deployments.RouteProbeTest do
     :ok
   end
 
+  # The check of a move that found `deployment` up and every route of it answering.
+  defp check(deployment, before \\ []) do
+    answered = Keyword.get(before, :answered, true)
+    up = Keyword.get(before, :up, [deployment.id])
+    routes = RouteProbe.routes(deployment)
+
+    labels =
+      Map.new(routes, &{"traefik.#{&1.protocol}.routers.#{&1.name}.rule", &1.host})
+
+    stub(Homelab.Mocks.Orchestrator, :get_service, fn _id -> {:ok, %{labels: labels}} end)
+
+    RouteProbe.check(deployment, %{
+      "up" => up,
+      "routes" => Enum.map(routes, &RouteProbe.dump(&1, answered))
+    })
+  end
+
   defp stage(answers) do
     TraefikAccessStub.stage(
       Map.merge(
@@ -51,13 +68,13 @@ defmodule Homelab.Deployments.RouteProbeTest do
   end
 
   test "an app that answers over its route network" do
-    assert RouteProbe.check(routed()) == {:ok, ["app.example.com"]}
+    assert check(routed()) == {:ok, ["app.example.com"]}
   end
 
   test "every answer of the app's own counts" do
     for status <- [302, 401, 404, 500, 503] do
       stage(%{reach: fn _host -> {:ok, %{status: status, served_by: :app}} end})
-      assert {:ok, _hosts} = RouteProbe.check(routed()), "#{status}"
+      assert {:ok, _hosts} = check(routed()), "#{status}"
     end
   end
 
@@ -69,7 +86,7 @@ defmodule Homelab.Deployments.RouteProbeTest do
           {:error, :timeout}
         ] do
       stage(%{reach: fn _host -> answer end})
-      assert {:error, message} = RouteProbe.check(routed())
+      assert {:error, message} = check(routed())
       assert message =~ "app.example.com"
     end
   end
@@ -77,7 +94,7 @@ defmodule Homelab.Deployments.RouteProbeTest do
   test "an address outside the route network is not the app's, whatever answers" do
     for address <- ["10.9.5.3", "10.8.4.3", "gitea"] do
       stage(%{backends: fn _protocol, _name -> {:ok, [address]} end})
-      assert {:error, message} = RouteProbe.check(routed())
+      assert {:error, message} = check(routed())
       assert message =~ address
       assert message =~ "10.9.4.0/24"
     end
@@ -86,14 +103,31 @@ defmodule Homelab.Deployments.RouteProbeTest do
   test "a route Traefik has not read yet, or has no container for" do
     for answer <- [{:error, :no_route}, {:ok, []}] do
       stage(%{backends: fn _protocol, _name -> answer end})
-      assert {:error, message} = RouteProbe.check(routed())
+      assert {:error, message} = check(routed())
       assert message =~ "yet"
     end
   end
 
+  test "a route that got no answer before only has to be sent to the route network" do
+    stage(%{reach: fn _host -> {:error, :timeout} end})
+    assert check(routed(), answered: false) == {:ok, ["app.example.com"]}
+
+    stage(%{backends: fn _protocol, _name -> {:ok, ["10.8.4.3"]} end})
+    assert {:error, _message} = check(routed(), answered: false)
+  end
+
+  test "nothing is asked about a container that was not up before" do
+    stage(%{
+      backends: fn _protocol, _name -> {:error, :no_route} end,
+      reach: fn _host -> {:error, :timeout} end
+    })
+
+    assert check(routed(), up: [], answered: false) == {:ok, []}
+  end
+
   test "a route network Docker gives no subnet for" do
     stub(Homelab.Mocks.DockerClient, :get, fn _path, _opts -> {:error, {:not_found, %{}}} end)
-    assert {:error, message} = RouteProbe.check(routed())
+    assert {:error, message} = check(routed())
     assert message =~ "homelab_route_"
   end
 
@@ -107,12 +141,12 @@ defmodule Homelab.Deployments.RouteProbeTest do
     end
 
     test "works when the connection stays open" do
-      assert RouteProbe.check(database(%{})) == {:ok, ["db.example.com"]}
+      assert check(database(%{})) == {:ok, ["db.example.com"]}
     end
 
     test "does not when Traefik drops it" do
       stage(%{hold_open: fn _host -> {:error, {:connection_dropped, :closed}} end})
-      assert {:error, message} = RouteProbe.check(database(%{}))
+      assert {:error, message} = check(database(%{}))
       assert message =~ "db.example.com"
     end
 
@@ -121,10 +155,10 @@ defmodule Homelab.Deployments.RouteProbeTest do
       restricted = database(%{"source_range" => "192.0.2.0/24"})
 
       stage(refuse)
-      assert RouteProbe.check(restricted) == {:ok, ["db.example.com"]}
+      assert check(restricted) == {:ok, ["db.example.com"]}
 
       stage(Map.put(refuse, :backends, fn _protocol, _name -> {:ok, ["10.8.0.2"]} end))
-      assert {:error, _message} = RouteProbe.check(restricted)
+      assert {:error, _message} = check(restricted)
     end
   end
 
@@ -137,6 +171,6 @@ defmodule Homelab.Deployments.RouteProbeTest do
         ],
         do: routed([domain: host, network_parent_id: donor.id, tenant: donor.tenant] ++ attrs)
 
-    assert RouteProbe.check(donor) == {:ok, ["one.example.com"]}
+    assert check(donor) == {:ok, ["one.example.com"]}
   end
 end

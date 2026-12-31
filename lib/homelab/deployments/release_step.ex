@@ -61,6 +61,10 @@ defmodule Homelab.Deployments.ReleaseStep do
     # back, donor first. See `ReleaseSteps.SetAsideStack`.
     :set_aside_stack,
     :remove_previous_stack,
+    # Which routes answer and which containers are up, asked before a move onto a route
+    # network sets them aside: what the move then has to bring back. See
+    # `ReleaseSteps.RecordRoutes`.
+    :record_routes,
     :app_container,
     # A container that joins another deployment's network namespace, and so must be
     # (re)created AFTER the container that owns it — the donor's id is part of the

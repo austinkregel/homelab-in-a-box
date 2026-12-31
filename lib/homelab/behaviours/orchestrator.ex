@@ -46,6 +46,10 @@ defmodule Homelab.Behaviours.Orchestrator do
           # gives up on it (`Access.restarts_allowed/1`). Docker Swarm's updater decides
           # that by itself.
           optional(:restarts_allowed) => pos_integer() | nil,
+          # How long a deploy beside a version set aside waits for the new container to be
+          # up, in milliseconds, or false not to wait. Docker Swarm's updater decides that
+          # by itself and does not read it.
+          optional(:await_up) => pos_integer() | false,
           # The id `pull/1` returned when this deploy's release pulled `:image`. Docker
           # Engine deploys that image without pulling again, and fails the deploy if
           # `:image` names a different image by then. Docker Swarm runs the service on

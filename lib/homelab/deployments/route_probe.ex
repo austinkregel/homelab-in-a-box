@@ -1,8 +1,9 @@
 defmodule Homelab.Deployments.RouteProbe do
   @moduledoc """
-  Whether Traefik reaches a deployment over its route network.
+  Whether Traefik reaches a deployment over its route network, as far as it did before the
+  deployment was moved there.
 
-  Two questions for every route the deployment's container carries, its own and, for a
+  Two questions for the routes the deployment's container carries, its own and, for a
   netns donor, its children's:
 
     1. Does Traefik send the route's traffic to an address on the route network? Traefik's
@@ -18,6 +19,10 @@ defmodule Homelab.Deployments.RouteProbe do
   covers the app.
 
   A child the operator stopped is left out: nothing listens where its route goes.
+
+  `ReleaseSteps.RecordRoutes` says what worked before the move. A route that got no answer
+  then is not asked the second question. Of a container that was not up, Traefik may know
+  nothing at all, because it leaves an unhealthy one out, so neither question is asked of it.
   """
 
   import Bitwise
@@ -29,27 +34,83 @@ defmodule Homelab.Deployments.RouteProbe do
 
   @unreached [502, 504]
 
+  @type route :: %{
+          :protocol => :http | :tcp,
+          :name => String.t(),
+          :host => String.t(),
+          optional(:path) => String.t() | nil,
+          optional(:restricted?) => boolean()
+        }
+
   @doc """
   `{:ok, hosts}` with the hosts whose routes were checked, or `{:error, message}` for the
-  first route that does not work.
+  first route that does not work and has to. `before` is what `RecordRoutes` recorded.
+
+  Only routes on the running container count. A setting saved during the move can add,
+  change or remove one, and that takes effect with the next deploy.
   """
-  @spec check(Deployment.t()) :: {:ok, [String.t()]} | {:error, String.t()}
-  def check(%Deployment{} = deployment) do
+  @spec check(Deployment.t(), map()) :: {:ok, [String.t()]} | {:error, String.t()}
+  def check(%Deployment{} = deployment, %{"up" => up, "routes" => recorded}),
+    do: check_routes(deployment, if(deployment.id in up, do: recorded, else: :not_up))
+
+  defp check_routes(_deployment, :not_up), do: {:ok, []}
+
+  defp check_routes(deployment, recorded) do
+    answered = for %{"answered" => true} = route <- recorded, do: load(route)
+    known = Enum.uniq_by(Enum.map(recorded, &load/1) ++ routes(deployment), &key/1)
+
+    with {:ok, labels} <- labels(deployment),
+         carried = Enum.filter(known, &carried?(&1, labels)),
+         {:ok, subnets} <- subnets(RouteNetwork.name(deployment), carried),
+         :ok <- each(carried, &on_route_network(&1, subnets)),
+         :ok <- each(Enum.filter(carried, &(&1 in answered)), &answers/1) do
+      {:ok, carried |> Enum.map(& &1.host) |> Enum.uniq()}
+    end
+  end
+
+  defp key(route), do: {route.protocol, route.name}
+
+  defp labels(deployment) do
+    case Homelab.Config.orchestrator().get_service(deployment.external_id) do
+      {:ok, %{labels: labels}} -> {:ok, labels}
+      {:error, reason} -> {:error, "The new container cannot be read: #{inspect(reason)}"}
+    end
+  end
+
+  defp carried?(route, labels),
+    do: Map.has_key?(labels, "traefik.#{route.protocol}.routers.#{route.name}.rule")
+
+  @doc "A route as it is kept in a release step's handle, with whether it `answered`."
+  @spec dump(route(), boolean()) :: map()
+  def dump(route, answered) do
+    %{
+      "protocol" => to_string(route.protocol),
+      "name" => route.name,
+      "host" => route.host,
+      "path" => route[:path],
+      "restricted" => route[:restricted?] == true,
+      "answered" => answered
+    }
+  end
+
+  defp load(%{"protocol" => protocol} = route) do
+    %{
+      protocol: String.to_existing_atom(protocol),
+      name: route["name"],
+      host: route["host"],
+      path: route["path"],
+      restricted?: route["restricted"]
+    }
+  end
+
+  @doc "Every route the deployment's container carries, its own and its netns children's."
+  @spec routes(Deployment.t()) :: [route()]
+  def routes(%Deployment{} = deployment) do
     deployment =
       deployment
       |> Deployments.with_associations()
       |> Repo.preload(network_children: [:app_template, :tenant])
 
-    routes = routes(deployment)
-
-    with {:ok, subnets} <- subnets(RouteNetwork.name(deployment)),
-         :ok <- each(routes, &on_route_network(&1, subnets)),
-         :ok <- each(routes, &answers/1) do
-      {:ok, routes |> Enum.map(& &1.host) |> Enum.uniq()}
-    end
-  end
-
-  defp routes(deployment) do
     [deployment | Netns.children(deployment)]
     |> Enum.reject(&Deployment.operator_stopped?/1)
     |> Enum.flat_map(fn member ->
@@ -71,7 +132,9 @@ defmodule Homelab.Deployments.RouteProbe do
     end)
   end
 
-  defp subnets(network) do
+  defp subnets(_network, []), do: {:ok, []}
+
+  defp subnets(network, _routes) do
     case Network.subnets(network) do
       [] -> {:error, "Docker does not say which addresses the network #{network} has."}
       subnets -> {:ok, subnets}
@@ -99,9 +162,14 @@ defmodule Homelab.Deployments.RouteProbe do
     end
   end
 
-  defp answers(%{protocol: :tcp, restricted?: true}), do: :ok
+  @doc """
+  Whether something answers at Traefik for `route`, wherever Traefik sends it. `:ok` too for
+  a route that is not asked.
+  """
+  @spec answers(route()) :: :ok | {:error, String.t()}
+  def answers(%{protocol: :tcp, restricted?: true}), do: :ok
 
-  defp answers(%{protocol: :tcp, host: host}) do
+  def answers(%{protocol: :tcp, host: host}) do
     case access().hold_open(host) do
       :ok -> :ok
       {:error, reason} -> {:error, "Traefik drops connections to #{host}: #{inspect(reason)}"}
@@ -110,9 +178,9 @@ defmodule Homelab.Deployments.RouteProbe do
 
   # A path under the host answers on the same name; one request per host is enough to show
   # that Traefik reaches the container.
-  defp answers(%{protocol: :http, path: path}) when path not in [nil, "", "/"], do: :ok
+  def answers(%{protocol: :http, path: path}) when path not in [nil, "", "/"], do: :ok
 
-  defp answers(%{protocol: :http, host: host}) do
+  def answers(%{protocol: :http, host: host}) do
     case access().reach(host) do
       {:ok, %{served_by: :app, status: status}} when status not in @unreached -> :ok
       {:ok, %{status: status}} -> {:error, "Traefik gets no answer from #{host} (#{status})."}

@@ -1891,6 +1891,11 @@ defmodule Homelab.Deployments do
     |> Enum.flat_map(&route_move_step(&1, deployment))
   end
 
+  # How long a move waits for a container to be up, and then for its routes to answer. Long,
+  # because an app that is given up on is restarted a second time and has not moved.
+  defp route_move_timeout_ms,
+    do: Application.get_env(:homelab, :route_move_timeout_ms, 300_000)
+
   # An app that shares its namespace with nothing, replaced the way a stack is.
   defp single_stack_steps(%Deployment{} = deployment) do
     prepare_steps() ++
@@ -1905,19 +1910,35 @@ defmodule Homelab.Deployments do
   defp route_move_step(%{type: :pull_image} = step, _deployment),
     do: [put_in(step.resource_handle["keep_running"], true)]
 
-  defp route_move_step(%{type: :set_aside_stack} = step, _deployment),
-    do: [put_in(step.resource_handle["refuse_stopped"], true)]
+  # What works is recorded last before anything stops working.
+  defp route_move_step(%{type: :set_aside_stack} = step, deployment) do
+    [
+      %{
+        stage: step.stage,
+        type: :record_routes,
+        resource_handle: Map.put(step.resource_handle, "deployment_id", deployment.id)
+      },
+      put_in(step.resource_handle["refuse_stopped"], true)
+    ]
+  end
 
   defp route_move_step(%{type: :remove_previous_stack} = step, deployment) do
     [
       %{
         stage: step.stage,
         type: :verify_route,
-        resource_handle: %{"deployment_id" => deployment.id}
+        resource_handle: %{
+          "deployment_id" => deployment.id,
+          "timeout_ms" => route_move_timeout_ms()
+        }
       },
       step
     ]
   end
+
+  defp route_move_step(%{type: type} = step, _deployment)
+       when type in [:app_container, :netns_child_container, :await_health],
+       do: [put_in(step.resource_handle["timeout_ms"], route_move_timeout_ms())]
 
   defp route_move_step(step, _deployment), do: [step]
 

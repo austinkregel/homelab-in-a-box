@@ -35,6 +35,7 @@ defmodule Homelab.Deployments.RouteMoveTest do
   alias Homelab.Repo
   alias Homelab.Services.Reconciler
   alias Homelab.Settings
+  alias Homelab.StackDaemon
   alias Homelab.Test.NetnsDaemon
 
   setup :set_mox_global
@@ -75,17 +76,27 @@ defmodule Homelab.Deployments.RouteMoveTest do
   end
 
   # Traefik running, answering for every route it has a container for, except the hosts in
-  # `broken`, which it answers with a 502.
+  # `broken` (a list, or a function that gives one), which it answers with a 502.
   defp stage(daemon, broken \\ []) do
+    broken = if is_function(broken), do: broken, else: fn -> broken end
+
     TraefikAccessStub.stage(%{
       ready: fn -> :ok end,
       backends: fn _protocol, name -> {:ok, NetnsDaemon.backends(daemon, name)} end,
       hold_open: fn _host -> :ok end,
       reach: fn host ->
-        status = if host in broken, do: 502, else: 200
+        status = if host in broken.(), do: 502, else: 200
         {:ok, %{url: "https://#{host}/", status: status, served_by: :app, hold_state: nil}}
       end
     })
+  end
+
+  # Traefik gets no answer from the hosts in `before`, and none from those in `hosts` once a
+  # new container is made for `app`.
+  defp breaks_when_moved(daemon, app, hosts, before \\ []) do
+    moved = :atomics.new(1, [])
+    stage(daemon, fn -> if :atomics.get(moved, 1) == 1, do: hosts, else: before end)
+    NetnsDaemon.on_create(daemon, app.id, fn -> :atomics.put(moved, 1, 1) end)
   end
 
   defp app(tenant, slug, attrs \\ []) do
@@ -252,7 +263,7 @@ defmodule Homelab.Deployments.RouteMoveTest do
       app = app(ctx.tenant, "gitea")
       old = deployed_before(ctx.daemon, app)
       before = container(ctx.daemon, old)
-      stage(ctx.daemon, ["gitea.example.com"])
+      breaks_when_moved(ctx.daemon, app, ["gitea.example.com"])
 
       release = move(app)
 
@@ -273,7 +284,7 @@ defmodule Homelab.Deployments.RouteMoveTest do
     test "is not tried again until someone asks, and then is", ctx do
       app = app(ctx.tenant, "gitea")
       deployed_before(ctx.daemon, app)
-      stage(ctx.daemon, ["gitea.example.com"])
+      breaks_when_moved(ctx.daemon, app, ["gitea.example.com"])
       move(app)
 
       advance()
@@ -293,7 +304,7 @@ defmodule Homelab.Deployments.RouteMoveTest do
       broken = app(ctx.tenant, "gitea")
       fine = app(ctx.tenant, "wiki")
       for app <- [broken, fine], do: deployed_before(ctx.daemon, app)
-      stage(ctx.daemon, ["gitea.example.com"])
+      breaks_when_moved(ctx.daemon, broken, ["gitea.example.com"])
 
       assert move(broken).status == :rolled_back
       assert move(fine).status == :running
@@ -303,7 +314,7 @@ defmodule Homelab.Deployments.RouteMoveTest do
     test "is off the list once any other release moves the app", ctx do
       app = app(ctx.tenant, "gitea")
       deployed_before(ctx.daemon, app)
-      stage(ctx.daemon, ["gitea.example.com"])
+      breaks_when_moved(ctx.daemon, app, ["gitea.example.com"])
       move(app)
 
       {:ok, release} = Deployments.reconverge_release(reload(app))
@@ -311,6 +322,124 @@ defmodule Homelab.Deployments.RouteMoveTest do
       assert listed(:failed) == []
     end
   end
+
+  describe "what did not work before the move" do
+    test "is not asked for afterwards, and the move says what it was", ctx do
+      app = app(ctx.tenant, "gitea")
+      deployed_before(ctx.daemon, app)
+      stage(ctx.daemon, ["gitea.example.com"])
+
+      release = move(app)
+
+      assert release.status == :running
+      assert RouteNetwork.name(app) in container(ctx.daemon, reload(app).external_id).networks
+      assert %{reason_type: "note", reason_message: note} = step(release, :record_routes)
+      assert note =~ "gitea.example.com"
+    end
+
+    test "leaves the routes that did work to answer again", ctx do
+      app = app(ctx.tenant, "gitea", additional_domains: [%{"host" => "git.example.org"}])
+      old = deployed_before(ctx.daemon, app)
+
+      breaks_when_moved(ctx.daemon, app, ["git.example.org", "gitea.example.com"], [
+        "git.example.org"
+      ])
+
+      release = move(app)
+
+      assert release.status == :rolled_back
+      assert release.error_message =~ "gitea.example.com"
+      assert reload(app).external_id == old
+    end
+
+    test "still has to be sent to the app's own network", ctx do
+      app = app(ctx.tenant, "gitea")
+      deployed_before(ctx.daemon, app)
+
+      TraefikAccessStub.stage(%{
+        ready: fn -> :ok end,
+        backends: fn _protocol, _name -> {:ok, ["192.0.2.9"]} end,
+        reach: fn _host -> {:error, :timeout} end
+      })
+
+      release = move(app)
+      assert release.status == :rolled_back
+      assert release.error_message =~ "192.0.2.9"
+    end
+
+    # Traefik leaves an unhealthy container out, so it has no route to say anything about.
+    test "is nothing Traefik knows of, for a container that was not healthy", ctx do
+      app = app(ctx.tenant, "gitea", template: [health_check: %{"path" => "/health"}])
+      deployed_before(ctx.daemon, app)
+      old = reload(app).external_id
+      NetnsDaemon.put_health(ctx.daemon, old, ["unhealthy"])
+      NetnsDaemon.plan(ctx.daemon, app.id, %{health: ["unhealthy"]})
+
+      TraefikAccessStub.stage(%{
+        ready: fn -> :ok end,
+        backends: fn _protocol, _name -> {:error, :no_route} end,
+        reach: fn _host -> {:ok, %{status: 404, served_by: :app}} end
+      })
+
+      release = move(app)
+      assert release.status == :running
+      assert step(release, :await_health).status == :skipped
+      assert container(ctx.daemon, old) == nil
+      assert RouteNetwork.name(app) in container(ctx.daemon, reload(app).external_id).networks
+    end
+  end
+
+  describe "an app that is slow to start" do
+    test "is given the time of a move, not that of a deploy", ctx do
+      app = app(ctx.tenant, "gitea", template: [health_check: %{"path" => "/health"}])
+      deployed_before(ctx.daemon, app)
+      Application.put_env(:homelab, :await_health_timeout_ms, 1)
+      StackDaemon.put_env(:route_move_timeout_ms, 5_000)
+
+      NetnsDaemon.plan(ctx.daemon, app.id, %{
+        health: List.duplicate("starting", 20) ++ ["healthy"]
+      })
+
+      # It answers once before the move, and then not until it has been asked for a while.
+      asked = :counters.new(1, [])
+
+      stage(ctx.daemon, fn ->
+        :counters.add(asked, 1, 1)
+        if :counters.get(asked, 1) in 2..20, do: ["gitea.example.com"], else: []
+      end)
+
+      assert move(app).status == :running
+      assert :counters.get(asked, 1) == 21
+    end
+
+    test "has five minutes", ctx do
+      app = app(ctx.tenant, "gitea")
+      deployed_before(ctx.daemon, app)
+      previous = Application.fetch_env!(:homelab, :route_move_timeout_ms)
+      Application.delete_env(:homelab, :route_move_timeout_ms)
+      on_exit(fn -> Application.put_env(:homelab, :route_move_timeout_ms, previous) end)
+
+      advance()
+
+      for type <- [:app_container, :await_health, :verify_route],
+          do: assert(step(planned(app), type).resource_handle["timeout_ms"] == 300_000)
+    end
+  end
+
+  test "a host changed in the settings during a move does not undo it", ctx do
+    app = app(ctx.tenant, "gitea")
+    deployed_before(ctx.daemon, app)
+
+    NetnsDaemon.on_create(ctx.daemon, app.id, fn ->
+      {:ok, _} = Deployments.update_deployment(reload(app), %{domain: "new.example.com"})
+    end)
+
+    release = move(app)
+    assert release.status == :running
+    assert step(release, :verify_route).resource_handle["hosts"] == ["gitea.example.com"]
+  end
+
+  defp step(release, type), do: Enum.find(release.steps, &(&1.type == type))
 
   describe "one at a time" do
     test "the next app waits for the move in progress", ctx do
@@ -489,6 +618,34 @@ defmodule Homelab.Deployments.RouteMoveTest do
       assert child.netns_parent_external_id == donor.external_id
     end
 
+    test "move when one of them keeps crashing, and the others have to work", ctx do
+      broken =
+        app(ctx.tenant, "radarr",
+          network_parent_id: ctx.donor.id,
+          template: [ports: [%{"internal" => 7878, "role" => "web"}]]
+        )
+
+      {:ok, release} = Deployments.reconverge_release(broken)
+      assert run(release).status == :running
+      NetnsDaemon.stop_container(ctx.daemon, reload(broken).external_id)
+      {:ok, _} = Deployments.update_deployment(reload(broken), %{status: :failed})
+      NetnsDaemon.put_on_network(ctx.daemon, ctx.old, Infrastructure.internal_network())
+      stage(ctx.daemon, ["radarr.example.com"])
+      NetnsDaemon.plan(ctx.daemon, broken.id, %{exits_after_ms: 0})
+
+      release = move(ctx.donor)
+      assert release.status == :running
+      assert %{reason_message: note} = step(release, :record_routes)
+      assert note =~ broken.app_template.name
+      assert note =~ "radarr.example.com"
+
+      donor = reload(ctx.donor)
+      assert RouteNetwork.name(donor) in container(ctx.daemon, donor.external_id).networks
+      assert reload(broken).netns_parent_external_id == donor.external_id
+      assert reload(broken).status != :running
+      assert %{status: :running} = reload(ctx.child)
+    end
+
     test "are refused together while they move", ctx do
       sibling = app(ctx.tenant, "radarr", network_parent_id: ctx.donor.id, status: :stopped)
       sibling |> Deployment.stop_changeset(:operator) |> Repo.update!()
@@ -504,7 +661,7 @@ defmodule Homelab.Deployments.RouteMoveTest do
     end
 
     test "both come back when the child's route does not answer", ctx do
-      stage(ctx.daemon, ["sonarr.example.com"])
+      breaks_when_moved(ctx.daemon, ctx.donor, ["sonarr.example.com"])
       old_child = reload(ctx.child).external_id
 
       assert move(ctx.donor).status == :rolled_back

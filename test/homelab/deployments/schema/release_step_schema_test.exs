@@ -324,6 +324,7 @@ defmodule Homelab.Deployments.ReleaseStepSchemaTest do
                :ensure_databases,
                :set_aside_stack,
                :remove_previous_stack,
+               :record_routes,
                :app_container,
                :netns_child_container,
                :sync_domain,

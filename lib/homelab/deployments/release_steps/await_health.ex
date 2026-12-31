@@ -11,6 +11,9 @@ defmodule Homelab.Deployments.ReleaseSteps.AwaitHealth do
   container without a healthcheck that stops or restarts after it was seen running fails
   the step at once, with `{:stopped_before_up, id, state}` or `{:restarted_before_up, id}`.
 
+  Skipped for a container that a move onto a route network found not up before it began
+  (`RecordRoutes.wait_for/2`).
+
   No `compensate/2`: waiting creates nothing to undo.
   """
 
@@ -20,14 +23,21 @@ defmodule Homelab.Deployments.ReleaseSteps.AwaitHealth do
 
   alias Homelab.Deployments
   alias Homelab.Deployments.Access
+  alias Homelab.Deployments.ReleaseSteps.RecordRoutes
   alias Homelab.Deployments.SpecBuilder
 
   @impl true
+  def skip?(step, ctx),
+    do: RecordRoutes.wait_for(Map.get(ctx, :release), target(step, ctx))
+
+  @impl true
   def run(step, ctx) do
-    deployment_id = Map.get(step.resource_handle, "deployment_id") || ctx.deployment.id
     deadline = System.monotonic_time(:millisecond) + step_timeout_ms(step)
-    poll(deployment_id, deadline, nil)
+    poll(target(step, ctx), deadline, nil)
   end
+
+  defp target(step, ctx),
+    do: Map.get(step.resource_handle, "deployment_id") || ctx.deployment.id
 
   # A per-step override, because not every wait is waiting for the same thing. The default
   # is sized for "this container should come up"; adoption's wait for a network donor is

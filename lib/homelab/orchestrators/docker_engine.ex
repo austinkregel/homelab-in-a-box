@@ -234,8 +234,9 @@ defmodule Homelab.Orchestrators.DockerEngine do
 
   # The deploy of one member of a stack set aside as above. The name is free, so this
   # creates, starts and proves the new container exactly as a replace does, and removes
-  # it again if it is not proven. The previous container is left as it is: bringing it
-  # back is the stack's job, because a child can only be started once its donor runs.
+  # it again if it is not proven, unless the spec says not to wait (`:await_up`). The
+  # previous container is left as it is: bringing it back is the stack's job, because a
+  # child can only be started once its donor runs.
   #
   # A container already holding the name is a replacement an earlier attempt at this
   # same deploy created and never proved (the step is re-run after a crash), so it is
@@ -243,15 +244,21 @@ defmodule Homelab.Orchestrators.DockerEngine do
   defp deploy_beside_set_aside(spec, body) do
     with {:ok, new_id} <- create_in_free_name(spec, body) do
       with {:ok, _} <- attach_then_start(new_id, spec),
-           :ok <-
-             ContainerReplace.await_proven(new_id,
-               restarts_allowed: Map.get(spec, :restarts_allowed)
-             ) do
+           :ok <- await_up(new_id, spec) do
         {:ok, new_id}
       else
         {:error, reason} -> ContainerReplace.remove_unproven_new(new_id, reason)
       end
     end
+  end
+
+  defp await_up(_id, %{await_up: false}), do: :ok
+
+  defp await_up(id, spec) do
+    ContainerReplace.await_proven(id,
+      timeout_ms: spec[:await_up],
+      restarts_allowed: spec[:restarts_allowed]
+    )
   end
 
   defp create_in_free_name(spec, body) do

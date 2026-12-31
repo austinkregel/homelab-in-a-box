@@ -37,15 +37,20 @@ defmodule Homelab.Deployments.ReleaseSteps.EnsureDatabases do
   alias Homelab.Deployments
   alias Homelab.Deployments.{Access, Environment, SpecBuilder}
   alias Homelab.Deployments.Datastore.{Databases, Engine}
+  alias Homelab.Deployments.ReleaseSteps.RecordRoutes
 
   @impl true
   def skip?(step, ctx) do
     with {:ok, datastore} <- load_datastore(step, ctx),
+         :run <- RecordRoutes.wait_for(Map.get(ctx, :release), datastore.id),
          {:ok, _engine} <- Engine.for_image(image(datastore)),
          {:ok, env} <- Environment.effective(datastore),
          {:ok, [_ | _]} <- Databases.declared(env) do
       :run
     else
+      {:skip, why} ->
+        {:skip, why}
+
       {:ok, []} ->
         {:skip, "this datastore declares no #{Databases.declaration_key()}"}
 

@@ -9,6 +9,7 @@ defmodule Homelab.Deployments.ReleaseSteps.SkipConditionsTest do
 
   alias Homelab.Deployments
   alias Homelab.Deployments.ReleaseFacts
+  alias Homelab.Deployments.Releases
   alias Homelab.Deployments.ReleaseStep
 
   alias Homelab.Deployments.ReleaseSteps.{
@@ -225,12 +226,47 @@ defmodule Homelab.Deployments.ReleaseSteps.SkipConditionsTest do
   # `@optional_callbacks skip?: 2` — a handler that performs work unconditionally
   # implements none, and the runner must read that as "run".
   describe "handlers with no skip?/2" do
-    test "the container and health handlers export none" do
-      for module <- [DeployContainer, AwaitHealth] do
-        Code.ensure_loaded!(module)
-        assert function_exported?(module, :run, 2)
-        refute function_exported?(module, :skip?, 2)
+    test "the container handler exports none" do
+      Code.ensure_loaded!(DeployContainer)
+      assert function_exported?(DeployContainer, :run, 2)
+      refute function_exported?(DeployContainer, :skip?, 2)
+    end
+  end
+
+  # Only a move onto a route network records what was up before it.
+  describe "AwaitHealth.skip?/2" do
+    setup do
+      %{app: insert(:deployment)}
+    end
+
+    defp release_recording(app, steps) do
+      {:ok, release} = Releases.plan_release(app, steps ++ [%{type: :await_health}])
+
+      for step <- release.steps, step.type == :record_routes do
+        {:ok, step} = Releases.transition_step(step, :running, [:pending])
+
+        {:ok, _} =
+          Releases.transition_step(step, :completed, [:running], handle: step.resource_handle)
       end
+
+      release
+    end
+
+    test "runs in every release that recorded nothing", %{app: app} do
+      release = release_recording(app, [])
+      assert :run = AwaitHealth.skip?(step(%{}), %{release: release, deployment: app})
+      assert :run = AwaitHealth.skip?(step(%{"deployment_id" => app.id}), %{deployment: app})
+    end
+
+    test "skips only what was recorded as not up", %{app: app} do
+      other = insert(:deployment)
+      recorded = %{type: :record_routes, resource_handle: %{"up" => [app.id], "routes" => []}}
+      release = release_recording(app, [recorded])
+      ctx = %{release: release, deployment: app}
+
+      assert :run = AwaitHealth.skip?(step(%{}), ctx)
+      assert {:skip, why} = AwaitHealth.skip?(step(%{"deployment_id" => other.id}), ctx)
+      assert why =~ "not up before the move"
     end
   end
 end

@@ -43,7 +43,8 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
     for {key, value} <- [
           orchestrator: orchestrator,
           traefik_access: LiveTraefik,
-          verify_route_timeout_ms: 60_000,
+          route_move_timeout_ms: 60_000,
+          route_record_within_ms: 15_000,
           verify_route_interval_ms: 1_000
         ],
         do: StackDaemon.put_env(key, value)

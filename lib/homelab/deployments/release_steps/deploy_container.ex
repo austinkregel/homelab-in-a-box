@@ -36,7 +36,14 @@ defmodule Homelab.Deployments.ReleaseSteps.DeployContainer do
 
   alias Homelab.Deployments
   alias Homelab.Deployments.{Releases, SpecBuilder}
-  alias Homelab.Deployments.ReleaseSteps.{PullImage, RemovePreviousStack, SetAsideStack}
+
+  alias Homelab.Deployments.ReleaseSteps.{
+    PullImage,
+    RecordRoutes,
+    RemovePreviousStack,
+    SetAsideStack
+  }
+
   alias Homelab.Observability.Stacks
 
   @deployable_from [:pending, :deploying, :failed, :stopped]
@@ -51,7 +58,11 @@ defmodule Homelab.Deployments.ReleaseSteps.DeployContainer do
       {:ok, spec} ->
         with {:ok, spec} <- put_pulled_image(spec, Map.get(ctx, :release), deployment.id),
              :ok <- RemovePreviousStack.remove_left_behind([deployment.id]) do
-          spec = Map.put(spec, :on_wait, &Releases.record_step_note(step, &1, lease))
+          spec =
+            spec
+            |> Map.put(:on_wait, &Releases.record_step_note(step, &1, lease))
+            |> put_proof(step, Map.get(ctx, :release), deployment.id)
+
           deploy(spec, ctx, deployment, previous)
         else
           {:error, reason} ->
@@ -83,6 +94,15 @@ defmodule Homelab.Deployments.ReleaseSteps.DeployContainer do
 
       {:error, reason} ->
         {:error, reason}
+    end
+  end
+
+  # How long the deploy waits for the container to be up, for a release that says so.
+  defp put_proof(spec, step, release, deployment_id) do
+    case {RecordRoutes.wait_for(release, deployment_id), step.resource_handle["timeout_ms"]} do
+      {{:skip, _why}, _ms} -> Map.put(spec, :await_up, false)
+      {:run, ms} when is_integer(ms) -> Map.put(spec, :await_up, ms)
+      {:run, nil} -> spec
     end
   end
 

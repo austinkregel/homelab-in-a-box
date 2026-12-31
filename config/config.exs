@@ -66,6 +66,8 @@ config :homelab, :release_step_handlers, %{
   remove_swarm_service: Homelab.Deployments.ReleaseSteps.RemoveSwarmService,
   # ...and its task containers, awaited gone before the container step deploys.
   await_swarm_tasks: Homelab.Deployments.ReleaseSteps.AwaitSwarmTasks,
+  # What works before an app is moved onto its route network, asked right before that.
+  record_routes: Homelab.Deployments.ReleaseSteps.RecordRoutes,
   # The previous containers of a netns stack, or of an app moved onto its route network,
   # set aside before any member is replaced and removed once every new member is proven.
   set_aside_stack: Homelab.Deployments.ReleaseSteps.SetAsideStack,
