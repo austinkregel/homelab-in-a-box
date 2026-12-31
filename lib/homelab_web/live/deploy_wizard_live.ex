@@ -333,7 +333,7 @@ defmodule HomelabWeb.DeployWizardLive do
       |> assign(:env_vars, env_vars)
       |> start_discovery(entry)
 
-    params = build_step_params(socket, "config")
+    params = build_step_params(socket, "network")
     {:noreply, push_patch(socket, to: ~p"/deploy/new?#{params}")}
   end
 
@@ -388,7 +388,7 @@ defmodule HomelabWeb.DeployWizardLive do
             )
             |> start_discovery(entry)
 
-          params = build_step_params(socket, "config")
+          params = build_step_params(socket, "network")
           {:noreply, push_patch(socket, to: ~p"/deploy/new?#{params}")}
 
         {:error, %Ecto.Changeset{} = changeset} ->
