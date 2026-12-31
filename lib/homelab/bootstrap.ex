@@ -10,6 +10,7 @@ defmodule Homelab.Bootstrap do
 
   require Logger
 
+  alias Homelab.Crypto.KeyCheck
   alias Homelab.Docker.Client
 
   # Names are prefixed `homelab-iab-` so this app's self-provisioned Postgres
@@ -78,18 +79,23 @@ defmodule Homelab.Bootstrap do
   end
 
   @doc """
-  Runs Ecto migrations on both repos, then the seed. Called after the Repos are
-  started. Returns what `maybe_seed_from_env/0` returns.
+  Checks the encryption key, runs Ecto migrations on both repos, then the seed. Called
+  after the Repos are started. Returns what `maybe_seed_from_env/0` returns.
 
-  A migration that fails raises a `RuntimeError` naming the repo and the failure, so the
-  boot stops there.
+  The check comes first because migrations and the seed encrypt with that key. A key that
+  is missing or is not the database's (`Homelab.Crypto.KeyCheck`), and a migration that
+  fails, each raise a `RuntimeError`, so the boot stops there.
   """
   @spec run_migrations() :: :ok | {:error, term()}
   def run_migrations do
+    :ok = KeyCheck.verify!()
+
     Logger.info("Bootstrap: running migrations...")
 
     migrate!(Homelab.Repo)
     migrate!(Homelab.ObanRepo)
+
+    :ok = KeyCheck.record!()
 
     maybe_seed_from_env()
   end

@@ -83,6 +83,30 @@ defmodule Homelab.BootMigrationsTest do
     assert error.message =~ "the app stops here"
   end
 
+  # A migration can encrypt what it finds, so with the wrong key none of them may run.
+  test "a key that is not the database's stops the boot before a pending migration runs" do
+    assert MigrationRunner.start_link([]) == :ignore
+    Repo.query!("DROP TABLE #{@app_table}")
+    Repo.query!("DELETE FROM schema_migrations WHERE version = $1", [@app_version])
+
+    for key <- ["not-the-database-key", ""] do
+      Homelab.TestSecretKey.with_key(key, fn ->
+        assert_raise RuntimeError, ~r/secret_key_base/, fn -> MigrationRunner.start_link([]) end
+      end)
+
+      refute table?(Repo, @app_table)
+      refute applied?(Repo, @app_version)
+    end
+  end
+
+  test "a blank key stops the boot of an empty database, which stays empty" do
+    Homelab.TestSecretKey.with_key("", fn ->
+      assert_raise RuntimeError, ~r/secret_key_base/, fn -> MigrationRunner.start_link([]) end
+    end)
+
+    refute table?(Repo, "schema_migrations")
+  end
+
   # The scratch database is made through a connection to the repo's configured database,
   # as the same user, which must be allowed to create databases.
   defp admin_config(repo), do: Application.fetch_env!(:homelab, repo)

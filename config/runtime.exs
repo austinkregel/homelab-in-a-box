@@ -167,9 +167,10 @@ if config_env() == :prod do
   # volume at HOMELAB_SECRETS_DIR) so they survive container restarts. An
   # explicit env var always wins — that is how you supply a Docker/Swarm secret.
   #
-  # This matters because secret_key_base is also the key that encrypts every
-  # credential stored in the database (see Homelab.Settings). If it is
-  # regenerated on each boot, all encrypted settings become undecryptable.
+  # secret_key_base is also the key that encrypts every credential stored in the
+  # database (see Homelab.Crypto), so one is only made when there never was one. A file
+  # that is there and gives no key means the key was lost, and a new one would leave
+  # everything encrypted with it unreadable.
   secrets_dir = System.get_env("HOMELAB_SECRETS_DIR", "/run/secrets")
 
   fetch_or_create_secret = fn name, generate ->
@@ -177,12 +178,29 @@ if config_env() == :prod do
 
     case File.read(path) do
       {:ok, contents} ->
-        case String.trim(contents) do
-          "" -> generate.()
-          value -> value
+        value = String.trim(contents)
+
+        if value == "" do
+          raise """
+          The secret file #{path} is empty.
+
+          It holds the key that encrypts every password and token in the database.
+          Restore it from your backup of the homelab-iab-secrets volume. On a new
+          install with nothing in its database, delete the file and one is made.
+          """
         end
 
-      {:error, _} ->
+        value
+
+      {:error, reason} when reason != :enoent ->
+        raise """
+        Could not read #{path} (#{:file.format_error(reason)}).
+
+        It holds the key that encrypts every password and token in the database, so the
+        app does not start without it. Make the file readable, then start the app again.
+        """
+
+      {:error, :enoent} ->
         value = generate.()
         _ = File.mkdir_p(secrets_dir)
 
@@ -206,10 +224,23 @@ if config_env() == :prod do
   end
 
   secret_key_base =
-    System.get_env("SECRET_KEY_BASE") ||
-      fetch_or_create_secret.("secret_key_base", fn ->
-        Base.encode64(:crypto.strong_rand_bytes(48))
-      end)
+    case System.get_env("SECRET_KEY_BASE") do
+      nil ->
+        fetch_or_create_secret.("secret_key_base", fn ->
+          Base.encode64(:crypto.strong_rand_bytes(48))
+        end)
+
+      value ->
+        if String.trim(value) == "" do
+          raise """
+          environment variable SECRET_KEY_BASE is set but blank.
+          Set it to the key this install was started with, or unset it to use the one in
+          #{Path.join(secrets_dir, "secret_key_base")}.
+          """
+        end
+
+        value
+    end
 
   host =
     System.get_env("PHX_HOST") ||

@@ -21,6 +21,18 @@ defmodule Homelab.Crypto do
   end
 
   @doc """
+  The plaintext of a value produced by `encrypt/1`, or `:error` when the current key does
+  not open it.
+  """
+  @spec read(String.t()) :: {:ok, String.t()} | :error
+  def read(encoded) when is_binary(encoded), do: open(encoded, encryption_key())
+
+  @doc "`read/1` with the key that `secret_key_base` gives instead of the current one."
+  @spec read(String.t(), String.t()) :: {:ok, String.t()} | :error
+  def read(encoded, secret_key_base) when is_binary(encoded) and is_binary(secret_key_base),
+    do: open(encoded, derive(secret_key_base))
+
+  @doc """
   Decrypts a value produced by `encrypt/1`, or returns `nil` if it cannot be
   decrypted with the current key.
 
@@ -32,63 +44,59 @@ defmodule Homelab.Crypto do
   on to be JSON-encoded as the string "error" and used as a *password*, turning a
   key mismatch into an unexplainable 401 from a registry. Fail loudly, return nil.
 
-  A value that is not even well-formed also returns nil rather than raising. This used
-  to be `Base.decode64!/1` plus a bare binary pattern match, so a truncated or garbage
-  row raised `ArgumentError: non-alphabet character found` — from inside `SpecBuilder`,
-  which took down the whole deploy with a base64 error naming neither the secret nor
-  the deployment. Every caller already handles nil; unparseable and undecryptable are
-  the same answer to them.
+  A value that is not even well-formed also returns nil rather than raising: a truncated
+  row and one encrypted with another key are the same answer to every caller.
   """
   def decrypt(encoded) when is_binary(encoded) do
-    with {:ok, decoded} <- Base.decode64(encoded),
-         <<iv::binary-16, tag::binary-16, ciphertext::binary>> <- decoded do
-      decrypt_payload(iv, tag, ciphertext)
-    else
-      _ ->
-        Logger.error(
-          "[Crypto] A stored secret is not a well-formed encrypted payload and cannot be " <>
-            "decrypted. It was most likely written by a different version or corrupted at rest."
-        )
-
-        nil
-    end
-  end
-
-  defp decrypt_payload(iv, tag, ciphertext) do
-    case :crypto.crypto_one_time_aead(
-           :aes_256_gcm,
-           encryption_key(),
-           iv,
-           ciphertext,
-           "",
-           tag,
-           false
-         ) do
-      plaintext when is_binary(plaintext) ->
+    case read(encoded) do
+      {:ok, plaintext} ->
         plaintext
 
       :error ->
         Logger.error("""
         [Crypto] A stored secret could not be decrypted with the current \
-        secret_key_base. It was encrypted with a different key — most likely the \
-        `homelab-iab-secrets` volume was recreated, or SECRET_KEY_BASE changed. \
-        Secrets saved before that point are unrecoverable and must be re-entered \
-        (Settings → Registries / Identity).\
+        secret_key_base. It was encrypted with a different key, or damaged where it is \
+        stored. If you have the key it was encrypted with, \
+        Homelab.Crypto.Rekey.run/1 moves it to the current one. If not, enter it again.\
         """)
 
         nil
     end
   end
 
-  defp encryption_key do
-    base =
-      Application.get_env(:homelab, HomelabWeb.Endpoint)[:secret_key_base] ||
-        raise """
-        secret_key_base is not configured, so stored secrets cannot be \
-        encrypted or decrypted. Set SECRET_KEY_BASE (production) or ensure the \
-        endpoint config provides :secret_key_base.\
-        """
-
-    :crypto.hash(:sha256, base)
+  @doc """
+  Raises when there is no `secret_key_base` to encrypt with, or a blank one, which would
+  encrypt with a key that anyone can work out.
+  """
+  @spec require_key!() :: :ok
+  def require_key! do
+    _ = encryption_key()
+    :ok
   end
+
+  defp open(encoded, key) do
+    with {:ok, <<iv::binary-16, tag::binary-16, ciphertext::binary>>} <- Base.decode64(encoded),
+         plaintext when is_binary(plaintext) <-
+           :crypto.crypto_one_time_aead(:aes_256_gcm, key, iv, ciphertext, "", tag, false) do
+      {:ok, plaintext}
+    else
+      _ -> :error
+    end
+  end
+
+  defp encryption_key do
+    base = Application.get_env(:homelab, HomelabWeb.Endpoint)[:secret_key_base] || ""
+
+    if String.trim(base) == "" do
+      raise """
+      secret_key_base is missing or blank, so stored secrets cannot be \
+      encrypted or decrypted. Set SECRET_KEY_BASE (production) or ensure the \
+      endpoint config provides :secret_key_base.\
+      """
+    end
+
+    derive(base)
+  end
+
+  defp derive(secret_key_base), do: :crypto.hash(:sha256, secret_key_base)
 end

@@ -7,7 +7,7 @@
 | Unauthenticated REST API | `/api/v1/*` | Add auth plug before exposing publicly |
 | Vault stub | `Homelab.Storage.Secrets` | Falls back to Settings; `:vault_unavailable` until wired |
 | Docker socket | Container mount | High privilege; consider socket-proxy pattern from homelab repo |
-| Encryption at rest | `Homelab.Settings` | Derived from `SECRET_KEY_BASE` — protect in prod |
+| Encryption at rest | `Homelab.Crypto` | Keyed off `SECRET_KEY_BASE`, which `Homelab.Crypto.KeyCheck` checks on every boot before anything is encrypted |
 
 ## Secrets handling
 

@@ -3,6 +3,7 @@
 - [Upgrades](#upgrades)
 - [Locked out](#locked-out)
 - [HIAB's own backup](#hiabs-own-backup)
+- [The encryption key](#the-encryption-key)
 - [Health](#health)
 - [Orphans](#orphans)
 - [Swarm](#swarm)
@@ -64,6 +65,30 @@ docker run --rm -v homelab-iab-secrets:/secrets:ro -v "$PWD":/out alpine \
 `pg_dump` warns about circular foreign keys in three TimescaleDB tables. The dump is still written.
 
 The second file holds the keys to everything. Store it like a password.
+
+## The encryption key
+
+HIAB encrypts the passwords and tokens in its database with one key, `secret_key_base`. It comes from `SECRET_KEY_BASE`, or from the file of that name in the `homelab-iab-secrets` volume when the variable is unset.
+
+Every start checks the key before it touches the database. HIAB stops, and `docker logs homelab` says why, when:
+
+- `SECRET_KEY_BASE` is set to nothing, or the key file is empty or cannot be read
+- the key is not the one the database was encrypted with
+
+Put the right key back and start it again. There is no way to skip the check: anything saved with a wrong key would be lost once the right one is back.
+
+**To change the key,** [back up HIAB](#hiabs-own-backup), stop it, set the new key, and move the database to it before you start HIAB again:
+
+```bash
+docker compose -f docker-compose.prod.yml stop
+docker compose -f docker-compose.prod.yml run --rm homelab \
+  eval 'Homelab.Crypto.Rekey.run("<old secret_key_base>")'
+docker compose -f docker-compose.prod.yml up -d
+```
+
+It moves every value or none. If it names values that neither key opens, start HIAB with the old key, enter or remove those, and try again.
+
+If the old key is gone, what it encrypted is gone too. Restore the secrets volume from your backup.
 
 ## Health
 

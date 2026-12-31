@@ -90,7 +90,7 @@ The ACME email has no variable. Set it in **Settings → DNS & Domains → TLS c
 | `PORT` | `4000` | The port inside the container. |
 | `PHX_SERVER` | `true` | |
 | `DOCKER_SOCKET` | `/var/run/docker.sock` | The path inside the container. A blank value stops the start. |
-| `SECRET_KEY_BASE` | Made once and kept in the secrets volume | **It must never change**: it encrypts every password and token in the database. Set it only to manage it as a Docker or Swarm secret. |
+| `SECRET_KEY_BASE` | Made once and kept in the secrets volume | It encrypts every password and token in the database, and HIAB does not start with a different one. To change it, see [The encryption key](operations.md#the-encryption-key). Set it only to manage it as a Docker or Swarm secret. A blank value stops the start. |
 | `HOMELAB_SECRETS_DIR` | `/run/secrets` | |
 
 ### Storage and importing
