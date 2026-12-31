@@ -61,15 +61,23 @@ HIAB deletes an app's route network when it deletes the app or the app no longer
 
 ### Apps from an earlier version
 
-Before route networks, every app with a domain was on `homelab-iab-internal`, together with the apps of other spaces and HIAB's databases. So was an app without a domain, if an early version deployed it and it was not deployed again since. After an update HIAB moves those apps by itself, one at a time. **Each one restarts once.** An app and the VPN container it runs behind move together. An app that is stopped stays stopped, and moves when you deploy it again. An app without a domain gets no network of its own: it is on its space's network only.
+Before route networks, every app with a domain was on `homelab-iab-internal`, together with the apps of other spaces and HIAB's databases. So was an app without a domain, if an early version deployed it and it was not deployed again since. After an update HIAB moves those apps by itself, one at a time. **Each one restarts once.** An app and the VPN container it runs behind move together. An app that is stopped stays stopped, and moves when you start or deploy it again. An app without a domain gets no network of its own: it is on its space's network only.
+
+A move deploys the app with its settings as they are now. One you saved and did not deploy yet takes effect with it.
 
 While an app moves, HIAB refuses to deploy, stop, restart or delete it, and the same goes for every app that moves with it. A setting you save is kept: deploy the app when the move is done. If HIAB itself stops during a move, it finishes the move when it is back.
 
-Before it stops anything, HIAB checks which of the app's addresses answer. It counts the app as moved once those answer through Traefik on the new network, and waits up to five minutes for that, so an app that starts slowly has time. If one does not, HIAB puts the previous container back on the network it was on, and sends a notification with the reason. It does not try that app again by itself. An app that did not work before the move is moved without waiting for it to work, and the release says so.
+Before it stops anything, HIAB checks which of the app's addresses answer. It counts the app as moved once those answer through Traefik on the new network, and waits up to five minutes for that, so an app that starts slowly has time. If one does not, HIAB starts the previous container again, on the network it was on, and watches whether it stays up. The notification has the reason, and says so if the app is down now. HIAB does not try that app again by itself. An app that did not work before the move is moved without waiting for it to work, and the release says so.
 
-**Settings → Infrastructure → App networks** lists the apps that wait, the ones that failed and why, and the ones that moved in the last seven days. When you have solved the cause, press **Move again**, or deploy the app. The list is gone when there is nothing left to move.
+**Settings → Infrastructure → App networks** lists the apps that have not moved with what each one waits for, the ones that failed and why, and the ones that moved in the last seven days. An app that is down moves when you press **Start** on its page, and an unhealthy one once it is healthy. When you have solved the cause of a failed move, press **Move again**, or deploy the app. The list is gone when there is nothing left to move.
 
-An app that reached one in another space by its container's name can no longer do so after the move. Use the other app's public address, or put both in one space.
+#### Apps that use an app in another space
+
+An app that reached one in another space by its container's name can no longer do so after either has moved. Use the other app's public address, or put both in one space.
+
+When the environment variables or the command of an app have such a name in them, HIAB moves neither of the two by itself, and the list shows both as **Not moved**. They move once the name is gone from the settings. Deploying one by hand moves it too, and the name stops working then.
+
+HIAB cannot see a name in a file inside a volume. An app that needs the other one to start then goes down when it moves, and its previous container cannot start again either. The notification says that the app is down and which apps in other spaces moved before it. Change the address in that file, then press **Start**.
 
 ### When Docker runs out of network addresses
 
@@ -79,7 +87,7 @@ Every network takes a range of addresses out of a fixed supply. With Docker's ow
 all predefined address pools have been fully subnetted
 ```
 
-The app that was running keeps running. To make room, delete networks you no longer need with `docker network rm`, or give Docker smaller ranges and more of them, in `/etc/docker/daemon.json` on the host:
+The app that was running keeps running. An app that is stopped and has not [moved](#apps-from-an-earlier-version) yet cannot be started either, because starting it moves it. To make room, delete networks you no longer need with `docker network rm`, or give Docker smaller ranges and more of them, in `/etc/docker/daemon.json` on the host:
 
 ```json
 {
@@ -91,7 +99,7 @@ The app that was running keeps running. To make room, delete networks you no lon
 
 This allows 256 networks. Choose a `base` that nothing else on your home network or VPN uses. If the file already has settings, add this one to them.
 
-Restart Docker to apply it, with `sudo systemctl restart docker` on most systems. **That restarts every running container on the host.** Networks that exist keep their addresses. Then deploy the app again, or press **Move again** if it was a [move](#apps-from-an-earlier-version) that failed. HIAB never changes this file itself.
+Restart Docker to apply it, with `sudo systemctl restart docker` on most systems. **That stops every running container on the host.** Your apps start again by themselves, except one that you gave [a restart policy](using.md#when-an-app-stops-by-itself) of **Never** or **On failure**. Networks that exist keep their addresses. Then deploy the app again, or press **Move again** if it was a [move](#apps-from-an-earlier-version) that failed. HIAB never changes this file itself.
 
 On Docker Swarm, apps use overlay networks. Those have a supply of their own, which is set when the swarm is made, with [`docker swarm init --default-addr-pool`](https://docs.docker.com/reference/cli/docker/swarm/init/).
 

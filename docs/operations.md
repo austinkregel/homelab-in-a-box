@@ -29,7 +29,7 @@ The first update to a release that gives each app a network of its own restarts 
 
 ### From 0.1.0-rc.7 or earlier
 
-The first start encrypts the environment variables of every app. **There is no way back:** the older version cannot use the database afterwards. Those versions do not back themselves up, so copy the app database and the secrets volume by hand before you upgrade. To return to the older version, restore both.
+The first start encrypts the environment variables of every app. **There is no way back:** the older version cannot use the database afterwards. Those versions do not back themselves up, so copy the app database and the secrets volume by hand before you upgrade. To return to the older version, restore both. Apps that had [moved to a network of their own](networking.md#apps-from-an-earlier-version) keep running then, but show as failed with `Container not found`. Press **Start** on each, or deploy it.
 
 ```bash
 docker exec homelab-iab-postgres pg_dump -U homelab homelab_prod | gzip > homelab-$(date +%F).sql.gz
