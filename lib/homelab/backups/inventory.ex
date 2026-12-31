@@ -29,6 +29,7 @@ defmodule Homelab.Backups.Inventory do
   alias Homelab.Backups.ForgottenArchive
   alias Homelab.Backups.Instance
   alias Homelab.Backups.Keys
+  alias Homelab.Backups.Looks
   alias Homelab.Backups.Origin
   alias Homelab.Backups.StoredManifest
   alias Homelab.Repo
@@ -58,12 +59,11 @@ defmodule Homelab.Backups.Inventory do
 
   @doc "Looks, and returns what is there."
   @spec look() :: {:ok, [map()]} | {:error, term()}
-  def look do
-    # Two at once would each record what they find.
-    :global.trans({__MODULE__, self()}, &compare/0, [node()])
-  end
+  def look, do: Looks.next()
 
-  defp compare do
+  @doc "What `look/0` does, for `Homelab.Backups.Looks`, which runs it."
+  @spec compare() :: {:ok, [map()]} | {:error, term()}
+  def compare do
     # Read first: a backup that completes while the listing is read is not in either.
     recorded = recorded()
     key = recovery_key()
@@ -78,6 +78,13 @@ defmodule Homelab.Backups.Inventory do
         note(recorded, Condition.unlisted(recorded, key))
         {:error, reason}
     end
+  end
+
+  @doc "Notes that whether the archives are there is not known."
+  @spec unlisted() :: :ok
+  def unlisted do
+    recorded = recorded()
+    note(recorded, Condition.unlisted(recorded, recovery_key()))
   end
 
   # nil without one. Nothing at the destination opens then.

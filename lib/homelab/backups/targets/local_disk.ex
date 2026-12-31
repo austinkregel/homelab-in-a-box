@@ -124,7 +124,18 @@ defmodule Homelab.Backups.Targets.LocalDisk do
 
   # Of what is at `path` itself: a link is a link.
   defp type(path) do
-    with {:ok, %File.Stat{type: type}} <- File.lstat(path), do: type
+    with {:ok, %File.Stat{type: type}} <- lstat(path), do: type
+  end
+
+  # The functions of `File` have one process of the VM do these two, and a disk that does not
+  # answer would keep it, and with it every other use of a file. Here the caller waits itself.
+  defp lstat(path) do
+    with {:ok, info} <- :file.read_link_info(path, [:raw, time: :posix]),
+         do: {:ok, File.Stat.from_record(info)}
+  end
+
+  defp ls(dir) do
+    with {:ok, names} <- :prim_file.list_dir(dir), do: {:ok, Enum.map(names, &to_string/1)}
   end
 
   # -- what a power cut leaves --
@@ -187,7 +198,7 @@ defmodule Homelab.Backups.Targets.LocalDisk do
 
   defp frames(config, key) do
     dir = Path.join(object_dir(config, key), @frames_dir)
-    with :ok <- no_links(root!(config), dir), do: File.ls(dir)
+    with :ok <- no_links(root!(config), dir), do: ls(dir)
   end
 
   # Whoever can write to the folder can put a file there of any size, and one is read whole.
@@ -211,7 +222,7 @@ defmodule Homelab.Backups.Targets.LocalDisk do
 
         sizes =
           for entry <- entries,
-              {:ok, %File.Stat{type: :regular, size: size}} <- [File.lstat(Path.join(dir, entry))],
+              {:ok, %File.Stat{type: :regular, size: size}} <- [lstat(Path.join(dir, entry))],
               do: size
 
         {:ok, %{bytes: Enum.sum(sizes), frames: length(sizes)}}
@@ -226,7 +237,8 @@ defmodule Homelab.Backups.Targets.LocalDisk do
     root = root!(config)
     search = if prefix in [nil, ""], do: root, else: Path.join(root, prefix)
 
-    if File.dir?(search) and no_links(root, search) == :ok do
+    # With the dot it is what a link leads to, which only the root can be.
+    if no_links(root, search) == :ok and type(search <> "/.") == :directory do
       {:ok,
        search
        |> archive_dirs()
@@ -254,7 +266,7 @@ defmodule Homelab.Backups.Targets.LocalDisk do
         [dir]
 
       true ->
-        case File.ls(dir) do
+        case ls(dir) do
           {:ok, entries} ->
             entries
             |> Enum.reject(&String.ends_with?(&1, @partial))

@@ -47,6 +47,8 @@ defmodule Homelab.Application do
       },
       # Oban starts after migrations so its job table exists.
       {Oban, Application.fetch_env!(:homelab, Oban)},
+      # For the backup services below, and for the pages that show backups.
+      Homelab.Backups.Looks,
       %{
         id: Homelab.ServicesSupervisor,
         type: :supervisor,

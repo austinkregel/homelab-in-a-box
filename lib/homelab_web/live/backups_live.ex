@@ -39,6 +39,9 @@ defmodule HomelabWeb.BackupsLive do
       # same deployments.
       |> assign(:coverage, Backups.coverage())
       |> assign(:snapshots, :loading)
+      # Whether the repository is being read: `:no`, `:yes`, or `:again` when something
+      # changed since and it has to be read once more.
+      |> assign(:reading, :no)
       |> assign(:show_backup_dropdown, false)
       # The backup a restore is waiting on confirmation for, with the paths it replaces.
       |> assign(:confirm_restore, nil)
@@ -48,10 +51,10 @@ defmodule HomelabWeb.BackupsLive do
 
   @impl true
   def handle_async(:snapshots, {:ok, snapshots}, socket),
-    do: {:noreply, assign(socket, :snapshots, snapshots)}
+    do: {:noreply, snapshots_read(socket, snapshots)}
 
   def handle_async(:snapshots, {:exit, reason}, socket),
-    do: {:noreply, assign(socket, :snapshots, {:error, reason})}
+    do: {:noreply, snapshots_read(socket, {:error, reason})}
 
   # Written by looking at the repository, which this page may be doing.
   @impl true
@@ -79,8 +82,18 @@ defmodule HomelabWeb.BackupsLive do
   end
 
   # The destination can take minutes to answer, or not to.
-  defp reload_snapshots(socket),
-    do: start_async(socket, :snapshots, fn -> Backups.repo_snapshots() end)
+  defp reload_snapshots(%{assigns: %{reading: :no}} = socket) do
+    socket
+    |> assign(:reading, :yes)
+    |> start_async(:snapshots, fn -> Backups.repo_snapshots() end)
+  end
+
+  defp reload_snapshots(socket), do: assign(socket, :reading, :again)
+
+  defp snapshots_read(%{assigns: %{reading: reading}} = socket, snapshots) do
+    socket = assign(socket, snapshots: snapshots, reading: :no)
+    if reading == :again, do: reload_snapshots(socket), else: socket
+  end
 
   defp reload_jobs(socket) do
     socket
