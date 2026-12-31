@@ -1,0 +1,277 @@
+defmodule HomelabWeb.SettingsHomelabDataTest do
+  @moduledoc """
+  The Homelab data group of Settings › Backups: whether HIAB's own database and secrets are
+  backed up, when, and Back up now.
+  """
+  use HomelabWeb.ConnCase, async: false
+
+  import Mox
+  import Phoenix.LiveViewTest
+
+  alias Homelab.Backups.{Instance, Keys, TargetConfig}
+  alias Homelab.Backups.Instance.{Backup, Database}
+  alias Homelab.BackupTarget
+  alias Homelab.DumpDaemon
+  alias Homelab.FakeS3
+  alias Homelab.Repo
+  alias Homelab.Services.{BackupScheduler, BackupSupervisor}
+  alias Homelab.Settings
+  alias HomelabWeb.DaisyClasses
+
+  setup :set_mox_global
+
+  setup do
+    Homelab.Mocks.Orchestrator
+    |> stub(:list_services, fn -> {:ok, []} end)
+    |> stub(:driver_id, fn -> "docker" end)
+    |> stub(:display_name, fn -> "Docker" end)
+
+    Homelab.Mocks.Gateway
+    |> stub(:driver_id, fn -> "traefik" end)
+    |> stub(:display_name, fn -> "Traefik" end)
+
+    target = BackupTarget.configure_local(daemon: false)
+    on_exit(fn -> Settings.evict("backup_recovery_key_escrowed") end)
+    {:ok, target}
+  end
+
+  defp open(conn) do
+    {:ok, view, _html} = live(conn, ~p"/settings?section=backups")
+    view
+  end
+
+  defp run!(put \\ []) do
+    if is_nil(Process.whereis(DumpDaemon)), do: DumpDaemon.use!("a dump")
+
+    if is_nil(Process.whereis(Homelab.Backups.RunSupervisor)),
+      do: start_supervised!({Task.Supervisor, name: Homelab.Backups.RunSupervisor})
+
+    DumpDaemon.put([exit: {0, ""}] ++ put)
+    {:ok, backup} = Instance.request_backup()
+    {:ok, running} = Instance.start_run(backup)
+    {:ok, ended} = Instance.run(running)
+    ended
+  end
+
+  # Both the database and the secrets say `word`, in `tone`.
+  defp assert_state(view, tone, word) do
+    for row <- ~w(database secrets),
+        do: assert(has_element?(view, "#homelab-data-#{row} .hl-pill.hl-#{tone}", word))
+  end
+
+  describe "what is backed up" do
+    test "is the volumes, when HIAB runs its database", %{conn: conn} do
+      Application.put_env(:homelab, :provision_database, true)
+      on_exit(fn -> Application.delete_env(:homelab, :provision_database) end)
+      view = open(conn)
+
+      assert has_element?(view, "#homelab-data-database .hl-mono", "homelab-iab-postgres-data")
+      assert has_element?(view, "#homelab-data-secrets .hl-mono", "homelab-iab-secrets")
+      assert has_element?(view, "#homelab-data-database .hl-setting-help", ~r/^\s*Database · \d/)
+      assert has_element?(view, "#homelab-data-secrets .hl-setting-help", ~r/^\s*Secrets · \d/)
+    end
+
+    test "is the host and the database, when the operator runs it", %{conn: conn} do
+      %{host: host, database: database} = Database.connection()
+
+      assert conn
+             |> open()
+             |> has_element?("#homelab-data-database .hl-mono", "#{host}/#{database}")
+    end
+
+    test "is the environment's key, when it is set there", %{conn: conn} do
+      previous = System.get_env("SECRET_KEY_BASE")
+      System.put_env("SECRET_KEY_BASE", "a key")
+
+      on_exit(fn ->
+        if previous,
+          do: System.put_env("SECRET_KEY_BASE", previous),
+          else: System.delete_env("SECRET_KEY_BASE")
+      end)
+
+      assert conn |> open() |> has_element?("#homelab-data-secrets .hl-mono", "SECRET_KEY_BASE")
+    end
+  end
+
+  describe "before it can run" do
+    test "says there is no destination", %{conn: conn} do
+      BackupTarget.unconfigure()
+      view = open(conn)
+
+      assert_state(view, "warning", "No destination")
+      assert has_element?(view, "#homelab-data-next", "None scheduled")
+      assert has_element?(view, "#back-up-hiab[disabled]")
+      # The schedule is on, and shows so, before there is anywhere to write.
+      assert has_element?(view, "#homelab-data-enabled[checked]")
+    end
+
+    test "says the recovery key is not stored, until it is confirmed", %{conn: conn} do
+      view = open(conn)
+      assert_state(view, "warning", "Recovery key not stored")
+      assert has_element?(view, "#back-up-hiab[disabled]")
+
+      view |> element("#reveal-recovery-key") |> render_click()
+      view |> element("#confirm-recovery-key-escrow") |> render_click()
+
+      assert_state(view, "warning", "Not backed up yet")
+      assert has_element?(view, "#homelab-data-next time#homelab-data-next-at")
+      assert has_element?(view, "#back-up-hiab:not([disabled])")
+    end
+  end
+
+  describe "once it can run" do
+    setup do
+      :ok = Keys.mark_escrowed()
+    end
+
+    test "names where the backup goes", %{conn: conn, backup_root: root} do
+      view = open(conn)
+      assert has_element?(view, "#homelab-data-now .hl-setting-help", root)
+
+      s3 = FakeS3.start!()
+      FakeS3.configure!(s3)
+      assert conn |> open() |> has_element?("#homelab-data-now", "backups at #{s3.endpoint}")
+    end
+
+    test "is protected by a completed backup, with its time", %{conn: conn} do
+      backup = run!()
+      view = open(conn)
+
+      assert_state(view, "success", "Protected")
+      at = DateTime.to_iso8601(backup.completed_at)
+      assert has_element?(view, "#homelab-data-last-at[data-at='#{at}']")
+      refute has_element?(view, "#homelab-data-failure")
+      assert DaisyClasses.find(view |> element("#homelab-data") |> render()) == []
+    end
+
+    test "says why the last backup failed, beside the last one that worked", %{conn: conn} do
+      worked = run!()
+      run!(exit: {1, "pg_dump: error: out of disk\n"})
+      view = open(conn)
+
+      assert_state(view, "error", "Last backup failed")
+      assert has_element?(view, "#homelab-data-failure", "Dumping HIAB's database failed.")
+      assert has_element?(view, "#homelab-data-failure", "out of disk")
+      at = DateTime.to_iso8601(worked.completed_at)
+      assert has_element?(view, "#homelab-data-last-at[data-at='#{at}']")
+
+      # The page is told, so it follows a later run without being opened again.
+      run!()
+      assert_state(view, "success", "Protected")
+      refute has_element?(view, "#homelab-data-failure")
+    end
+
+    test "says so when the schedule is off", %{conn: conn} do
+      run!()
+      {:ok, _} = Instance.put_schedule(%{enabled: false})
+      view = open(conn)
+
+      assert_state(view, "warning", "Schedule off")
+      assert has_element?(view, "#homelab-data-next", "None scheduled")
+      assert has_element?(view, "#homelab-data-enabled:not([checked])")
+    end
+  end
+
+  describe "the schedule" do
+    setup do
+      :ok = Keys.mark_escrowed()
+    end
+
+    test "is saved from the page's save bar", %{conn: conn} do
+      view = open(conn)
+      assert has_element?(view, "#homelab-data-time[data-utc='04:00']")
+
+      params = %{"instance_backup" => %{"enabled" => "true", "time_of_day" => "05:30"}}
+      view |> element("#settings-form") |> render_change(params)
+      assert has_element?(view, "#settings-savebar", "Time of the backup of HIAB")
+      assert Instance.schedule().time_of_day == ~T[04:00:00]
+
+      view |> element("#settings-form") |> render_submit(params)
+      assert Instance.schedule().time_of_day == ~T[05:30:00]
+      assert has_element?(view, "#homelab-data-time[data-utc='05:30']")
+      assert has_element?(view, "#homelab-data-next-at[data-at*='T05:30:00Z']")
+      refute has_element?(view, "#settings-savebar", "Time of the backup of HIAB")
+    end
+
+    test "is turned off there too, and a cleared time keeps the saved one", %{conn: conn} do
+      view = open(conn)
+      params = %{"instance_backup" => %{"enabled" => "false", "time_of_day" => ""}}
+      view |> element("#settings-form") |> render_submit(params)
+
+      assert %{enabled: false, time_of_day: ~T[04:00:00]} = Instance.schedule()
+      assert has_element?(view, "#homelab-data-next", "None scheduled")
+    end
+
+    test "refuses a time that is not one, and keeps what was typed", %{conn: conn} do
+      view = open(conn)
+      params = %{"instance_backup" => %{"enabled" => "true", "time_of_day" => "25:99"}}
+      view |> element("#settings-form") |> render_submit(params)
+
+      assert has_element?(view, "#flash-error", "The schedule was not saved")
+      assert has_element?(view, "#homelab-data-time[data-utc='25:99']")
+      assert Instance.schedule().time_of_day == ~T[04:00:00]
+    end
+
+    test "is left alone by a save of something else", %{conn: conn, base: base} do
+      view = open(conn)
+      root = Path.join(base, "elsewhere")
+
+      view
+      |> element("#settings-form")
+      |> render_submit(%{"target" => %{"kind" => "local_disk", "root" => root}})
+
+      assert Settings.get(TargetConfig.settings_keys().root) == root
+      assert has_element?(view, "#homelab-data-now .hl-setting-help", root)
+      assert Instance.schedule().enabled
+    end
+  end
+
+  describe "Back up now" do
+    setup do
+      :ok = Keys.mark_escrowed()
+      DumpDaemon.use!("a dump")
+      :ok
+    end
+
+    test "runs a backup, and the button follows it", %{conn: conn} do
+      test = self()
+
+      DumpDaemon.put(
+        during: fn ->
+          send(test, {:dumping, self()})
+
+          receive do
+            :go -> :ok
+          end
+        end
+      )
+
+      start_supervised!({BackupSupervisor, enabled: false, interval: :timer.hours(1)})
+      view = open(conn)
+      view |> element("#back-up-hiab") |> render_click()
+
+      assert_receive {:dumping, run}, 5_000
+      _ = :sys.get_state(view.pid)
+      assert has_element?(view, "#back-up-hiab[disabled]", "Backing up…")
+
+      ref = Process.monitor(run)
+      send(run, :go)
+      assert_receive {:DOWN, ^ref, :process, ^run, _}, 5_000
+      _ = :sys.get_state(BackupScheduler)
+
+      assert has_element?(view, "#back-up-hiab:not([disabled])", "Back up now")
+      assert_state(view, "success", "Protected")
+      assert %Backup{status: :completed, trigger: :manual} = Repo.one(Backup)
+    end
+
+    test "says why when it can't be asked for any more", %{conn: conn} do
+      start_supervised!({BackupSupervisor, enabled: false, interval: :timer.hours(1)})
+      view = open(conn)
+      BackupTarget.unconfigure()
+      view |> element("#back-up-hiab") |> render_click()
+
+      assert has_element?(view, "#flash-error", "No backup destination is configured")
+      assert Repo.all(Backup) == []
+    end
+  end
+end

@@ -52,7 +52,7 @@ defmodule Homelab.Bootstrap do
   dev/test) or when infrastructure has been provisioned successfully.
   """
   def ensure_infrastructure do
-    if provision_database?() do
+    if provisions_database?() do
       Logger.info("Bootstrap: provisioning infrastructure...")
 
       with :ok <- ensure_network(),
@@ -311,9 +311,17 @@ defmodule Homelab.Bootstrap do
     end
   end
 
-  # Set by config/runtime.exs in production when DATABASE_URL is unset: the app then
-  # runs its own Postgres instead of using one the operator manages.
-  defp provision_database? do
+  @doc "The volume the database HIAB runs is in."
+  def postgres_volume, do: @postgres_volume
+
+  @doc "The volume HIAB's secrets are in."
+  def secrets_volume, do: @secrets_volume
+
+  @doc """
+  Whether HIAB runs its own Postgres instead of using one the operator manages. Set by
+  config/runtime.exs in production when DATABASE_URL is unset.
+  """
+  def provisions_database? do
     Application.get_env(:homelab, :provision_database, false)
   end
 

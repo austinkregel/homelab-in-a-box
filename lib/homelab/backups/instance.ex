@@ -205,6 +205,23 @@ defmodule Homelab.Backups.Instance do
   @doc "The newest backup that completed, or nil."
   def last_completed, do: Backup |> where(status: :completed) |> newest()
 
+  @doc "The newest run that ended, if it failed, or nil."
+  def last_failure do
+    case Backup |> where([b], b.status in [:completed, :failed]) |> newest() do
+      %Backup{status: :failed} = failed -> failed
+      _ -> nil
+    end
+  end
+
+  @doc "`:pending` or `:running` while a backup is waiting or running, or nil."
+  @spec in_flight() :: :pending | :running | nil
+  def in_flight do
+    Backup
+    |> where([b], b.status in [:pending, :running])
+    |> select([b], b.status)
+    |> Repo.one()
+  end
+
   defp newest(query), do: query |> order_by(desc: :id) |> limit(1) |> Repo.one()
 
   @doc "The backups waiting to run."
@@ -316,7 +333,9 @@ defmodule Homelab.Backups.Instance do
     }
   end
 
-  defp secret_key_base,
+  @doc "The key that opens the passwords in HIAB's database."
+  @spec secret_key_base() :: String.t()
+  def secret_key_base,
     do: Application.fetch_env!(:homelab, HomelabWeb.Endpoint)[:secret_key_base]
 
   defp store_manifest(target, config, key, manifest) do

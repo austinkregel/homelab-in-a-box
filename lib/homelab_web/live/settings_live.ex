@@ -14,9 +14,11 @@ defmodule HomelabWeb.SettingsLive do
   alias Homelab.Observability.{ReplacedApps, Stack, StackLink, Stacks}
   alias Homelab.Orchestrators.DockerSwarm
   alias Homelab.SelfRestart
+  alias Homelab.Services.BackupScheduler
   alias Homelab.Services.Reconciler
   alias Homelab.Backups
   alias Homelab.Backups.Failure
+  alias Homelab.Backups.Instance
   alias Homelab.Backups.Keys, as: BackupKeys
   alias Homelab.Backups.Retention
   alias Homelab.Backups.TargetConfig
@@ -27,6 +29,7 @@ defmodule HomelabWeb.SettingsLive do
     CatalogSection,
     DnsSection,
     GeneralSection,
+    HomelabData,
     ImportSection,
     InfrastructureSection,
     LinkStack,
@@ -57,6 +60,8 @@ defmodule HomelabWeb.SettingsLive do
 
   @impl true
   def mount(_params, _session, socket) do
+    if connected?(socket), do: Phoenix.PubSub.subscribe(Homelab.PubSub, Instance.topic())
+
     tenants = Tenants.list_active_tenants()
 
     socket =
@@ -277,11 +282,31 @@ defmodule HomelabWeb.SettingsLive do
          socket
          |> assign(:recovery_key_escrowed?, true)
          |> assign(:revealed_recovery_key, nil)
+         |> assign(:homelab_data, HomelabData.load())
          |> put_flash(:info, "Recovery key marked as stored.")}
 
       {:error, changeset} ->
         {:noreply, put_flash(socket, :error, Settings.describe_refusal(changeset))}
     end
+  end
+
+  # The button follows the backup, not the click: a click only queues one.
+  def handle_event("back_up_hiab", _params, socket) do
+    socket =
+      case Instance.request_backup() do
+        {:ok, _backup} ->
+          BackupScheduler.check_now()
+          socket
+
+        {:error, :in_flight} ->
+          socket
+
+        {:error, reason} ->
+          %{summary: summary, fix: fix} = Failure.describe(reason)
+          put_flash(socket, :error, "#{summary} #{fix}")
+      end
+
+    {:noreply, assign(socket, :homelab_data, HomelabData.load())}
   end
 
   # The issuer on screen, typed or saved: the check is how an operator finds out whether
@@ -839,6 +864,11 @@ defmodule HomelabWeb.SettingsLive do
 
   def handle_info(:refresh_observability, socket), do: {:noreply, socket}
 
+  def handle_info(:instance_backup_changed, %{assigns: %{active_section: "backups"}} = socket),
+    do: {:noreply, socket |> assign(:homelab_data, HomelabData.load()) |> assign_changes()}
+
+  def handle_info(:instance_backup_changed, socket), do: {:noreply, socket}
+
   defp settings_groups(%{active_section: section} = assigns), do: groups(section, assigns)
 
   defp groups("general", a) do
@@ -1014,6 +1044,18 @@ defmodule HomelabWeb.SettingsLive do
       PendingChanges.group(:backup_retention, "retention", [
         PendingChanges.required("keep_daily", "Daily backups kept", a.backup_keep.daily),
         PendingChanges.required("keep_weekly", "Weekly backups kept", a.backup_keep.weekly)
+      ]),
+      PendingChanges.group(:instance_backup, "instance_backup", [
+        PendingChanges.checkbox(
+          "enabled",
+          "Back up HIAB daily",
+          to_string(a.homelab_data.enabled?)
+        ),
+        PendingChanges.required(
+          "time_of_day",
+          "Time of the backup of HIAB",
+          a.homelab_data.time_of_day
+        )
       ])
     ]
   end
@@ -1357,6 +1399,25 @@ defmodule HomelabWeb.SettingsLive do
     end
   end
 
+  defp save_group(%{id: :instance_backup}, params, socket) do
+    # A time that was cleared is not a change, so the saved one stays.
+    attrs = Map.reject(params, fn {_name, value} -> value == "" end)
+
+    case Instance.put_schedule(attrs) do
+      {:ok, schedule} ->
+        message =
+          if schedule.enabled,
+            do: "HIAB backs itself up daily.",
+            else: "Daily backups of HIAB are off."
+
+        {:ok, socket |> assign(:homelab_data, HomelabData.load()) |> put_flash(:info, message)}
+
+      {:error, changeset} ->
+        message = Homelab.ChangesetErrors.to_sentence(changeset)
+        {:error, put_flash(socket, :error, "The schedule was not saved: #{message}")}
+    end
+  end
+
   defp parse_keep(kind, label, value) when is_binary(value) do
     case Retention.parse_count(kind, value) do
       {:ok, count} -> {:ok, count}
@@ -1368,7 +1429,7 @@ defmodule HomelabWeb.SettingsLive do
 
   defp backup_target_saved(socket) do
     :ok = Backups.announce_destination_change()
-    socket = assign_backup_target(socket)
+    socket = socket |> assign_backup_target() |> assign(:homelab_data, HomelabData.load())
 
     case socket.assigns.backup_target_status do
       {:ok, module, _config} ->
@@ -1762,6 +1823,7 @@ defmodule HomelabWeb.SettingsLive do
     |> assign(:recovery_key_escrowed?, BackupKeys.escrowed?())
     |> assign(:revealed_recovery_key, nil)
     |> assign(:backup_keep, Retention.keep_counts())
+    |> assign(:homelab_data, HomelabData.load())
     |> assign_backup_target()
   end
 
@@ -2104,6 +2166,8 @@ defmodule HomelabWeb.SettingsLive do
   end
 
   defp section_content(%{active_section: "backups"} = assigns) do
+    assigns = assign(assigns, :groups, settings_groups(assigns))
+
     ~H"""
     <BackupsSection.section
       backup_target_status={@backup_target_status}
@@ -2125,6 +2189,11 @@ defmodule HomelabWeb.SettingsLive do
       keep_daily={shown(@settings_params, "retention", "keep_daily", to_string(@backup_keep.daily))}
       keep_weekly={
         shown(@settings_params, "retention", "keep_weekly", to_string(@backup_keep.weekly))
+      }
+      homelab_data={@homelab_data}
+      instance_backup_enabled?={checkbox_shown(@settings_params, @groups, "enabled") == "true"}
+      instance_backup_time={
+        shown(@settings_params, "instance_backup", "time_of_day", @homelab_data.time_of_day)
       }
     />
     """
