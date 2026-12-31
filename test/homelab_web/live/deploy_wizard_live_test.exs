@@ -1800,6 +1800,125 @@ defmodule HomelabWeb.DeployWizardLiveTest do
         assert is_binary(html)
       end
     end
+
+    test "applying suggestions never copies HIAB's own OIDC client into the app", %{
+      conn: conn,
+      template: template
+    } do
+      issuer =
+        serve_discovery(%{"authorization_endpoint" => "https://auth.example.com/authorize"})
+
+      Homelab.Settings.set("oidc_issuer", issuer)
+      Homelab.Settings.set("oidc_client_id", "hiab-client")
+      Homelab.Settings.set("oidc_client_secret", "hiab-secret", encrypt: true)
+
+      stage_inspection(
+        {:ok,
+         ImageInspectorStub.metadata(%{
+           env: [
+             %{"key" => "OIDC_ISSUER", "value" => ""},
+             %{"key" => "OIDC_CLIENT_ID", "value" => ""},
+             %{"key" => "OIDC_CLIENT_SECRET", "value" => ""}
+           ]
+         })}
+      )
+
+      {:ok, view, _html} = live(conn, ~p"/deploy/new?step=config&template_id=#{template.id}")
+      settle_enrichment(view)
+
+      render_click(view, "apply_all_infra", %{})
+
+      assert has_element?(view, ~s(#wizard-env-rows input[value="#{issuer}"]))
+      refute has_element?(view, ~s(#wizard-env-rows input[value="hiab-client"]))
+      refute has_element?(view, ~s(#wizard-env-rows input[value="hiab-secret"]))
+    end
+
+    test "fills authorize and discovery variables from the issuer's discovery document", %{
+      conn: conn,
+      template: template
+    } do
+      issuer =
+        serve_discovery(%{
+          "authorization_endpoint" => "https://auth.example.com/application/o/authorize/"
+        })
+
+      Homelab.Settings.set("oidc_issuer", issuer)
+
+      stage_inspection(
+        {:ok,
+         ImageInspectorStub.metadata(%{
+           env: [
+             %{"key" => "OAUTH_AUTHORIZE_URL", "value" => ""},
+             %{"key" => "OIDC_DISCOVERY_URL", "value" => ""}
+           ]
+         })}
+      )
+
+      {:ok, view, _html} = live(conn, ~p"/deploy/new?step=config&template_id=#{template.id}")
+      settle_enrichment(view)
+
+      render_click(view, "apply_all_infra", %{})
+
+      assert has_element?(
+               view,
+               ~s(#wizard-env-rows input[value="https://auth.example.com/application/o/authorize/"])
+             )
+
+      assert has_element?(
+               view,
+               ~s(#wizard-env-rows input[value="#{issuer}/.well-known/openid-configuration"])
+             )
+    end
+
+    test "says why the authorize URL is unknown when discovery fails", %{
+      conn: conn,
+      template: template
+    } do
+      bypass = Bypass.open()
+
+      Bypass.expect_once(bypass, "GET", "/.well-known/openid-configuration", fn conn ->
+        Plug.Conn.resp(conn, 404, "")
+      end)
+
+      Homelab.Settings.set("oidc_issuer", "http://localhost:#{bypass.port}")
+
+      stage_inspection(
+        {:ok,
+         ImageInspectorStub.metadata(%{
+           env: [
+             %{"key" => "OIDC_ISSUER", "value" => ""},
+             %{"key" => "OAUTH_AUTHORIZE_URL", "value" => ""}
+           ]
+         })}
+      )
+
+      {:ok, view, _html} = live(conn, ~p"/deploy/new?step=config&template_id=#{template.id}")
+      settle_enrichment(view)
+
+      assert render(view) =~ "discovery document returned HTTP 404"
+    end
+
+    test "a blank issuer starts no discovery request", %{conn: conn, template: template} do
+      Homelab.Settings.set("oidc_issuer", "")
+
+      {:ok, view, _html} = live(conn, ~p"/deploy/new?step=config&template_id=#{template.id}")
+      settle_enrichment(view)
+
+      assert :sys.get_state(view.pid).socket.assigns.oidc_discovery == nil
+    end
+  end
+
+  defp serve_discovery(fields) do
+    bypass = Bypass.open()
+    issuer = "http://localhost:#{bypass.port}"
+
+    Bypass.expect_once(bypass, "GET", "/.well-known/openid-configuration", fn conn ->
+      conn
+      |> Plug.Conn.put_resp_content_type("application/json")
+      |> Plug.Conn.resp(200, Jason.encode!(Map.put(fields, "issuer", issuer)))
+    end)
+
+    issuer
   end
 
   describe "add_companion_entry event" do
