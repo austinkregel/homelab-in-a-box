@@ -154,13 +154,19 @@ defmodule Homelab.Backups.Destination do
   end
 
   defp mark(LocalDisk, config) do
-    case if(LocalDisk.marked?(config), do: :ok, else: LocalDisk.mark(config)) do
+    case if(LocalDisk.marked?(config), do: :ok, else: put_mark(config)) do
       :ok -> remember(TargetConfig.place(config))
       {:error, reason} -> {:error, {:target_unavailable, reason}}
     end
   end
 
   defp mark(_target, _config), do: :ok
+
+  # Another backup can have put it there since. A link or a folder of that name is no mark.
+  defp put_mark(config) do
+    with {:error, :eexist} = taken <- LocalDisk.mark(config),
+         do: if(LocalDisk.marked?(config), do: :ok, else: taken)
+  end
 
   defp marked do
     case Settings.get(@marked) do
@@ -169,9 +175,12 @@ defmodule Homelab.Backups.Destination do
     end
   end
 
+  # One at a time, as each adds to the places it read.
   defp remember(place) do
-    places = marked()
+    :global.trans({__MODULE__, self()}, fn -> add(place, marked()) end, [node()])
+  end
 
+  defp add(place, places) do
     if place not in places,
       do: {:ok, _} = Settings.set(@marked, Jason.encode!([place | places]), category: "backups")
 

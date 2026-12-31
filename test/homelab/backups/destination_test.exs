@@ -208,6 +208,40 @@ defmodule Homelab.Backups.DestinationTest do
     end
   end
 
+  describe "a folder that several mark at once" do
+    # Who comes second finds the file made, or the setting written, after it looked.
+    # `accept/0` asks the database nothing before it looks, which would put them in a row.
+    test "is marked for each of them", ctx do
+      for _ <- 1..10 do
+        forget_mark!(ctx.root)
+
+        accepts =
+          for _ <- 1..8 do
+            Task.async(fn ->
+              receive do: (:go -> Destination.accept())
+            end)
+          end
+
+        for %{pid: pid} <- accepts, do: send(pid, :go)
+        assert [{:ok, LocalDisk, %{root: _}}] = accepts |> Task.await_many() |> Enum.uniq()
+      end
+
+      assert Jason.decode!(Settings.get(@marks)) == [TargetConfig.place(ctx.config)]
+    end
+
+    for {what, make} <- [
+          {"link", quote(do: &File.ln_s!("/nowhere", &1))},
+          {"folder", quote(do: &File.mkdir!/1)}
+        ] do
+      test "is not marked when a #{what} has the file's name", ctx do
+        forget_mark!(ctx.root)
+        unquote(make).(Path.join(ctx.root, "HOMELAB-BACKUPS.txt"))
+        assert Destination.claim() == {:error, {:target_unavailable, :eexist}}
+        assert Settings.get(@marks) == nil
+      end
+    end
+  end
+
   test "S3 has nothing to mark" do
     s3 = FakeS3.start!()
     FakeS3.configure!(s3)
