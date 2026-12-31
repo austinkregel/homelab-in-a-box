@@ -28,7 +28,7 @@ Spaces keep things tidy. They do not keep people apart: everyone who can sign in
 
 ![The Application step, with registry search, a custom image and the catalog](images/deploy-2-application.png)
 
-**Choose where it is reached.** Set the space, the hostname, and who can open it. Picking an app from the catalog takes you straight to Configure, so press **Back** to get to this step.
+**Choose where it is reached.** Set the space, the hostname, and who can open it. A compose file takes you straight to Configure, so press **Back** to get to this step.
 
 A new app is open to your home network only, unless you choose otherwise here. See [Access modes](networking.md#access-modes).
 

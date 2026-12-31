@@ -213,17 +213,15 @@ defmodule HomelabWeb.DeployWizardLiveTest do
   end
 
   describe "select_custom event" do
-    test "custom image with valid image navigates to config", %{conn: conn} do
+    test "a custom image goes on to the network step", %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/deploy/new?step=app&type=container")
 
       view
       |> form("form[phx-submit=select_custom]", %{"image" => "nginx:latest", "name" => "My Nginx"})
       |> render_submit()
 
-      html = render(view)
-
-      assert html =~ "Ports" or html =~ "Volumes" or html =~ "my-nginx" or html =~ "My Nginx" or
-               html =~ "nginx"
+      assert has_element?(view, "#wizard-step-network")
+      refute has_element?(view, "#wizard-step-config")
     end
 
     test "a new app opens on LAN only", %{conn: conn} do
@@ -232,8 +230,6 @@ defmodule HomelabWeb.DeployWizardLiveTest do
       view
       |> form("form[phx-submit=select_custom]", %{"image" => "nginx:latest", "name" => "My Nginx"})
       |> render_submit()
-
-      view |> element("#wizard-back") |> render_click()
 
       assert has_element?(view, "#wizard-auth-private", "Selected")
       refute has_element?(view, "#wizard-auth-sso_protected", "Selected")
@@ -1628,7 +1624,7 @@ defmodule HomelabWeb.DeployWizardLiveTest do
   end
 
   describe "select_entry event" do
-    test "selecting an entry from the app step loads template and moves to config", %{conn: conn} do
+    test "picking an app goes on to the network step, then to its configuration", %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/deploy/new?step=app&type=container")
 
       entry_json =
@@ -1645,10 +1641,44 @@ defmodule HomelabWeb.DeployWizardLiveTest do
         })
 
       render_click(view, "select_entry", %{"entry" => entry_json})
-      _ = :sys.get_state(view.pid)
 
-      html = render(view)
-      assert html =~ "Ports" or html =~ "Volumes" or html =~ "WizardTestApp" or html =~ "config"
+      assert has_element?(view, "#wizard-step-network")
+      refute has_element?(view, "#wizard-step-config")
+
+      view |> element("#wizard-next") |> render_click()
+
+      assert has_element?(view, "#wizard-step-config")
+      assert has_element?(view, ~s(#wizard-step-config input[value="/data"]))
+      assert has_element?(view, ~s(#wizard-step-config input[value="SECRET_KEY"]))
+    end
+
+    test "the domain set on the network step fills the app's own address", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/deploy/new?step=app&type=container")
+
+      entry_json =
+        Jason.encode!(%{
+          "name" => "AddressApp",
+          "source" => "dockerhub",
+          "full_ref" => "addressapp:latest",
+          "categories" => [],
+          "required_ports" => [],
+          "required_volumes" => [],
+          "default_env" => %{},
+          "required_env" => ["APP_URL"]
+        })
+
+      render_click(view, "select_entry", %{"entry" => entry_json})
+
+      view
+      |> form("#network-form", %{"network" => %{"domain" => "app.example.com"}})
+      |> render_change()
+
+      view |> element("#wizard-next") |> render_click()
+
+      assert has_element?(
+               view,
+               ~s(#wizard-step-config input[value="https://app.example.com"])
+             )
     end
 
     test "discovery after select_entry populates env vars and ports", %{conn: conn} do
@@ -1689,7 +1719,8 @@ defmodule HomelabWeb.DeployWizardLiveTest do
         })
 
       render_click(view, "select_entry", %{"entry" => entry_json})
-      html = settle_enrichment(view)
+      settle_enrichment(view)
+      html = view |> element("#wizard-next") |> render_click()
 
       assert html =~ "9090" or html =~ "Metrics"
       assert html =~ "/config" or html =~ "Config volume"
