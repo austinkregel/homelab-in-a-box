@@ -92,7 +92,7 @@ A backup is one encrypted archive of everything an app keeps in its volumes and 
 
 A local folder has to be mounted into HIAB's container at the same path. The compose file does that for `/srv/homelab/backups`. HIAB refuses any folder that would disappear with its container.
 
-HIAB puts a file `HOMELAB-BACKUPS.txt` in the folder, and writes backups only where that file is. When it is missing, the disk may not be mounted, and backups fail instead of filling the empty folder. Mount the disk and restart HIAB. If you have put in a new disk, press **Use this folder** under **Settings → Backups**.
+HIAB puts a file `HOMELAB-BACKUPS.txt` in the folder, and writes backups only where that file is. When it is missing, the disk may not be mounted, and backups fail instead of filling the empty folder. Mount the disk and restart HIAB. If it is the right folder, for example on a new disk, press **Use this folder** under **Settings → Backups**.
 
 An S3 key has to be allowed to list, read, write and delete objects in the bucket, and to list and abort multipart uploads. What a backup that fails or is cut off had written is removed. When that does not work, HIAB tries again before the next backup. In a folder, a backup that is not finished has a name ending in `.partial`.
 
@@ -113,7 +113,7 @@ HIAB stops the app while it reads the files, so a database is never copied half-
 
 **Action needed** means backups of this app fail until you settle it, because the folder may be the empty one that a missing disk left behind. Mount the disk, or answer on the app's **Volumes** tab. That tab also shows what is in a backup, and its ⋯ menu leaves a mount out or puts it back.
 
-An app is **Protected** when everything that should be backed up is in a backup that can be restored, and **Partly protected** when only some of it is. HIAB looks every hour whether the backups are still at the destination, and when you open the **Backups** page. One that is not there cannot be restored. **Could not be checked** means that the destination did not answer.
+An app is **Protected** when everything that should be backed up is in a backup that can be restored, and **Partly protected** when only some of it is. HIAB looks every hour whether the backups are still at the destination, and when you open the **Backups** page. One that is not there cannot be restored, and neither can one that is not the size it was written with, or that needs another recovery key than the one in use. Each says so. **Could not be checked** means that the destination did not answer.
 
 HIAB also lists the backups it finds there and has no record of, under the app they are of. It never deletes those.
 
