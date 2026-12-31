@@ -195,42 +195,36 @@ defmodule Homelab.Catalog.Enrichers.InfraDetector do
   def resolve_oidc(matched_keys, _env_map, discovery) do
     issuer = Homelab.Settings.get("oidc_issuer") || ""
 
-    well_known =
-      if issuer != "",
-        do: String.trim_trailing(issuer, "/") <> "/.well-known/openid-configuration",
-        else: ""
+    urls = %{
+      issuer: issuer,
+      well_known: well_known_url(issuer),
+      authorize: authorize_url(discovery)
+    }
 
-    authorize =
-      case discovery do
-        {:ok, %{authorization_endpoint: endpoint}} when is_binary(endpoint) -> endpoint
-        _ -> ""
-      end
-
-    Map.new(matched_keys, fn key ->
-      ukey = String.upcase(key)
-
-      value =
-        cond do
-          String.contains?(ukey, "DISCOVERY") or String.contains?(ukey, "WELL_KNOWN") ->
-            well_known
-
-          String.contains?(ukey, "ISSUER") or String.contains?(ukey, "PROVIDER_URL") ->
-            issuer
-
-          String.contains?(ukey, "REDIRECT") or String.contains?(ukey, "CALLBACK") ->
-            ""
-
-          authorize_key?(ukey) ->
-            authorize
-
-          true ->
-            ""
-        end
-
-      {key, value}
-    end)
+    matched_keys
+    |> Map.new(fn key -> {key, oidc_value(String.upcase(key), urls)} end)
     |> Map.reject(fn {_k, v} -> v == "" end)
   end
+
+  defp oidc_value(ukey, urls) do
+    cond do
+      String.contains?(ukey, ["DISCOVERY", "WELL_KNOWN"]) -> urls.well_known
+      String.contains?(ukey, ["ISSUER", "PROVIDER_URL"]) -> urls.issuer
+      String.contains?(ukey, ["REDIRECT", "CALLBACK"]) -> ""
+      authorize_key?(ukey) -> urls.authorize
+      true -> ""
+    end
+  end
+
+  defp well_known_url(""), do: ""
+
+  defp well_known_url(issuer),
+    do: String.trim_trailing(issuer, "/") <> "/.well-known/openid-configuration"
+
+  defp authorize_url({:ok, %{authorization_endpoint: endpoint}}) when is_binary(endpoint),
+    do: endpoint
+
+  defp authorize_url(_discovery), do: ""
 
   @doc false
   def resolve_mail(matched_keys, _env_map, _domain) do
