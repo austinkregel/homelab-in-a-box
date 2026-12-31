@@ -498,18 +498,10 @@ defmodule Homelab.Backups.Failure do
     }
   end
 
-  defp classify({:timescaledb_missing, version}) do
+  defp classify({:restore_would_fail, {:helper_failed, _status, output}}) do
     %{
-      summary: "The backup needs TimescaleDB #{version}, and this server does not have it.",
-      fix:
-        "Use a server that has it, or unset DATABASE_URL and OBAN_DATABASE_URL so HIAB runs its own."
-    }
-  end
-
-  defp classify({:timescaledb_needs_superuser, user}) do
-    %{
-      summary: "The backup needs TimescaleDB, which only a superuser can restore.",
-      fix: "Make the database user #{user} a superuser until the restore is done."
+      summary: "This database server cannot take the backup. Nothing was changed.",
+      fix: last_line(output)
     }
   end
 

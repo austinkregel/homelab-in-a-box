@@ -159,14 +159,14 @@ The command says why, and has changed nothing.
 | It says | |
 |---|---|
 | This HIAB is in use | It only restores into an empty database. See below. |
-| There is more in the database than HIAB's own tables | Something else uses it too, in any schema. Give HIAB a database of its own. |
+| There is more in the database than HIAB's own tables | Something else uses it too, in any schema. Give HIAB a database of its own. A backup of HIAB from a database it shared has only HIAB's tables in it. |
 | Something else is connected to HIAB's database | Stop HIAB: `docker compose -f docker-compose.prod.yml stop` |
 | HIAB's database did not answer | The password of the database HIAB runs is in the secrets volume. If you lost that volume, empty the database, as below. With your own database, check `DATABASE_URL`. |
 | Another restore of HIAB into this database is running | Wait for it, or stop its container, which `docker ps` shows with `homelab-run` in its name. |
 | `SECRET_KEY_BASE` is set, and is not the key this backup's passwords need | Take it out of `.env`, or set it to the one you had. |
 | The backup was made by a newer HIAB | Set `HOMELAB_IMAGE_TAG` to the release that made it, or a newer one. |
 | The backup is from a newer PostgreSQL | Only with your own database. Use the same major version or a newer one. |
-| The backup needs TimescaleDB | Your own server has to offer the version it names, and only a superuser can restore it. |
+| This database server cannot take the backup | Only with your own database. The line below it is what PostgreSQL said. |
 
 **To empty the database HIAB runs,** which deletes every space, app and setting in it:
 

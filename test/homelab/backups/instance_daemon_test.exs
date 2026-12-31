@@ -11,7 +11,7 @@ defmodule Homelab.Backups.InstanceDaemonTest do
   import Homelab.Factory
 
   alias Homelab.Backups.{Archive, Instance, Keys}
-  alias Homelab.Backups.Instance.{Bundle, PostgresTools}
+  alias Homelab.Backups.Instance.{Bundle, Database, PostgresTools}
   alias Homelab.Backups.Targets.LocalDisk
   alias Homelab.BackupTarget
   alias Homelab.DaemonPostgres
@@ -85,7 +85,6 @@ defmodule Homelab.Backups.InstanceDaemonTest do
     {about, sql} = back_up!() |> sql!(config, 17)
 
     assert about["postgres_major"] == 17
-    assert about["timescaledb"] == "2.17.2"
     assert sql =~ "Orchard"
     assert sql =~ "metric_samples"
     refute sql =~ "4242.125"
@@ -111,9 +110,47 @@ defmodule Homelab.Backups.InstanceDaemonTest do
     {about, sql} = back_up!() |> sql!(config, 16)
 
     assert about["postgres_major"] == 16
-    assert about["timescaledb"] == nil
     assert sql =~ "Orchard"
     refute sql =~ "4242.125"
+  end
+
+  # Tables of another application in the same database: in a schema HIAB's user cannot
+  # read, and in `public`, with an extension that only a superuser can create.
+  test "a database that is shared with another application, without what is not HIAB's", ctx do
+    server = DaemonPostgres.start!("postgres:17-alpine")
+
+    DaemonPostgres.query!(server, [
+      "CREATE ROLE plain LOGIN PASSWORD 'plain'",
+      "CREATE ROLE shop",
+      "CREATE DATABASE plain OWNER plain"
+    ])
+
+    DaemonPostgres.query!(Keyword.put(server, :database, "plain"), [
+      "CREATE EXTENSION pageinspect",
+      "CREATE SCHEMA shop AUTHORIZATION shop",
+      "CREATE TABLE shop.orders (note text)",
+      "INSERT INTO shop.orders VALUES ('six hedgehogs')",
+      "REVOKE ALL ON SCHEMA shop FROM PUBLIC",
+      "CREATE TABLE public.recipes (note text)",
+      "INSERT INTO public.recipes VALUES ('hedgehog soup')"
+    ])
+
+    server
+    |> Keyword.merge(username: "plain", password: "plain", database: "plain")
+    |> DaemonPostgres.use!()
+    |> DaemonPostgres.migrate!()
+
+    insert(:tenant, name: "Orchard")
+    {_about, sql} = back_up!() |> sql!(ctx.config, 17)
+
+    assert sql =~ "Orchard"
+    refute sql =~ "hedgehog"
+    refute sql =~ "shop"
+    refute sql =~ "recipes"
+    refute sql =~ "EXTENSION"
+
+    made = for [_, table] <- Regex.scan(~r/^CREATE TABLE public\.(\w+)/m, sql), do: table
+    assert Enum.sort(made) == Database.tables() -- ["recipes"]
   end
 
   describe "over TLS" do
@@ -146,6 +183,11 @@ defmodule Homelab.Backups.InstanceDaemonTest do
           }
         )
 
+      DaemonPostgres.query!(
+        Keyword.put(server, :ssl, verify: :verify_none),
+        "CREATE TABLE schema_migrations (version bigint)"
+      )
+
       authorities = Enum.map_join(trusting[:cacerts], &pem(:Certificate, &1))
       %{connection: connection(server), authorities: authorities}
     end
@@ -176,7 +218,7 @@ defmodule Homelab.Backups.InstanceDaemonTest do
 
     defp dump(connection) do
       {:ok, helper} = PostgresTools.create(connection, 17, "instance-backup")
-      result = PostgresTools.dump(helper)
+      result = PostgresTools.dump(helper, ["schema_migrations"])
       :ok = HelperContainer.remove(helper)
       result
     end

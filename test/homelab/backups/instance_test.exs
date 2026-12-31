@@ -11,7 +11,7 @@ defmodule Homelab.Backups.InstanceTest do
 
   alias Homelab.Backups
   alias Homelab.Backups.{Archive, Instance, Keys, TargetConfig}
-  alias Homelab.Backups.Instance.{Backup, Bundle}
+  alias Homelab.Backups.Instance.{Backup, Bundle, Database}
   alias Homelab.Backups.Targets.LocalDisk
   alias Homelab.BackupTarget
   alias Homelab.DumpDaemon
@@ -68,7 +68,6 @@ defmodule Homelab.Backups.InstanceTest do
                Repo.query!("SELECT current_setting('server_version_num')::int / 10000")
 
       assert about["postgres_major"] == major
-      assert about["timescaledb"] == nil
 
       tar = chunks |> Bundle.dump_tar(head) |> Enum.join()
       assert :erl_tar.extract({:binary, tar}, [:memory]) == {:ok, [{~c"database.dump", @dump}]}
@@ -162,11 +161,21 @@ defmodule Homelab.Backups.InstanceTest do
       assert "PGSSLMODE=disable" in body["Env"]
     end
 
-    test "leaves out the metric samples and the chunks they are in" do
+    test "names each of HIAB's own tables, and leaves out the metric samples" do
+      Repo.query!("CREATE TABLE recipes (id int)")
       run!()
 
+      dumped =
+        for [_, table] <- Regex.scan(~r/--table='public\."(\w+)"'/, DumpDaemon.script()),
+            do: table
+
+      assert dumped == Database.tables() -- ["recipes"]
       assert DumpDaemon.script() =~ "--exclude-table-data=public.metric_samples "
-      assert DumpDaemon.script() =~ "--exclude-table-data='_timescaledb_internal._hyper_*' "
+    end
+
+    # A table without a schema of HIAB's would be in no backup.
+    test "knows every table that HIAB's migrations make" do
+      assert Database.tables() -- Database.own_table_names() == []
     end
 
     test "verifies a TLS server the way HIAB does" do

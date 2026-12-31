@@ -16,12 +16,12 @@ defmodule Homelab.Backups.Instance.Database do
           tls?: boolean()
         }
 
-  @type server :: %{
-          major: pos_integer(),
-          size_bytes: non_neg_integer(),
-          timescaledb: String.t() | nil,
-          superuser?: boolean()
-        }
+  @type server :: %{major: pos_integer(), size_bytes: non_neg_integer()}
+
+  @type timescaledb :: :installed | :creatable | :none
+
+  # A HIAB that was last started before a table was renamed still has it.
+  @former_tables ["deployment_secrets"]
 
   @doc "How the Repo connects, from its configuration."
   @spec connection(keyword()) :: connection()
@@ -41,36 +41,101 @@ defmodule Homelab.Backups.Instance.Database do
   def server do
     query = """
     SELECT current_setting('server_version_num')::int / 10000,
-           pg_database_size(current_database()),
-           (SELECT extversion FROM pg_extension WHERE extname = 'timescaledb'),
-           (SELECT rolsuper FROM pg_roles WHERE rolname = current_user)
+           pg_database_size(current_database())
     """
 
     case Repo.query(query) do
-      {:ok, %{rows: [[major, size_bytes, timescaledb, superuser?]]}} ->
-        {:ok,
-         %{
-           major: major,
-           size_bytes: size_bytes,
-           timescaledb: timescaledb,
-           superuser?: superuser?
-         }}
+      {:ok, %{rows: [[major, size_bytes]]}} ->
+        {:ok, %{major: major, size_bytes: size_bytes}}
 
       {:error, reason} ->
         {:error, {:database_unanswered, Exception.message(reason)}}
     end
   end
 
-  @doc "The versions of TimescaleDB the server can make in this database."
-  @spec timescaledb_versions() :: [String.t()]
-  def timescaledb_versions do
-    names("SELECT version::text FROM pg_available_extension_versions WHERE name = 'timescaledb'")
+  @doc """
+  Whether tables here can be split by time with TimescaleDB: it is `:installed` in this
+  database, `:creatable` by the user HIAB connects as, or `:none`. A server that did not
+  load its library at its start cannot create it, and has none of its settings.
+  """
+  @spec timescaledb() :: timescaledb()
+  def timescaledb do
+    query = """
+    SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'timescaledb'),
+           EXISTS (SELECT 1 FROM pg_settings WHERE name LIKE 'timescaledb.%')
+           AND EXISTS (
+             SELECT 1 FROM pg_available_extensions a
+               JOIN pg_available_extension_versions v
+                 ON v.name = a.name AND v.version = a.default_version
+               JOIN pg_roles r ON r.rolname = current_user
+              WHERE a.name = 'timescaledb'
+                AND (r.rolsuper
+                     OR ((v.trusted OR NOT v.superuser)
+                         AND has_database_privilege(current_database(), 'CREATE')))
+           )
+    """
+
+    case Repo.query!(query) do
+      %{rows: [[true, _]]} -> :installed
+      %{rows: [[false, true]]} -> :creatable
+      %{rows: [[false, false]]} -> :none
+    end
   end
 
   @doc "The tables of the database's `public` schema."
   @spec tables() :: [String.t()]
   def tables,
     do: names("SELECT tablename::text FROM pg_tables WHERE schemaname = 'public' ORDER BY 1")
+
+  @doc """
+  The names of every table HIAB has or has had, whether this database has them or not. The
+  database can be shared with another application, so what HIAB dumps and drops goes by
+  these.
+  """
+  @spec own_table_names() :: [String.t()]
+  def own_table_names do
+    {:ok, modules} = :application.get_key(:homelab, :modules)
+
+    schemas =
+      for module <- modules,
+          Code.ensure_loaded?(module) and function_exported?(module, :__schema__, 1),
+          table = module.__schema__(:source),
+          do: table
+
+    ["schema_migrations", restore_marker() | @former_tables] ++ schemas
+  end
+
+  @doc "HIAB's own tables that are in this database."
+  @spec own_tables() :: [String.t()]
+  def own_tables do
+    names = own_table_names()
+    Enum.filter(tables(), &(&1 in names))
+  end
+
+  @doc """
+  Whether the `schema_migrations` here is HIAB's. Another application can have one, and a
+  `users` beside it.
+  """
+  @spec migrated_by_hiab?() :: boolean()
+  def migrated_by_hiab? do
+    columns = """
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'schema_migrations' AND column_name = 'version'
+    """
+
+    ours = "SELECT 1 FROM public.schema_migrations WHERE version::text = ANY ($1) LIMIT 1"
+
+    Repo.query!(columns).num_rows == 1 and
+      Repo.query!(ours, [Enum.map(known_migrations(), &to_string/1)]).num_rows == 1
+  end
+
+  @doc "The migrations this version of HIAB has."
+  @spec known_migrations() :: [integer()]
+  def known_migrations do
+    for path <- Repo |> Ecto.Migrator.migrations_path() |> Path.join("*.exs") |> Path.wildcard(),
+        {version, "_" <> _name} <- [path |> Path.basename() |> Integer.parse()],
+        do: version
+  end
 
   @doc """
   What is in the database besides `tables` of its `public` schema: tables, views,

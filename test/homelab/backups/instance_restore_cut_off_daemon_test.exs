@@ -40,15 +40,16 @@ defmodule Homelab.Backups.InstanceRestoreCutOffDaemonTest do
     :ok = Keys.mark_escrowed()
     insert(:tenant, name: "Orchard", slug: "orchard")
 
-    # The last thing a dump does is fill its materialized views, and this one takes ten
-    # minutes anywhere but here.
+    # The space takes twenty seconds to be put in anywhere but here: once when the restore is
+    # tried, and once when it is done.
     DaemonPostgres.query!(lost, """
-    CREATE MATERIALIZED VIEW late AS SELECT 1 AS one
-      FROM pg_sleep(CASE WHEN current_database() = 'hiab' THEN 0 ELSE 600 END)
+    ALTER TABLE tenants ADD CONSTRAINT slow CHECK (
+      pg_sleep(CASE WHEN current_database() = 'hiab' THEN 0 ELSE 20 END)::text IS NOT NULL
+    )
     """)
 
     slow = back_up!()
-    DaemonPostgres.query!(lost, "DROP MATERIALIZED VIEW late")
+    DaemonPostgres.query!(lost, "ALTER TABLE tenants DROP CONSTRAINT slow")
     whole = back_up!()
 
     DaemonPostgres.query!(lost, "CREATE DATABASE new")
@@ -100,8 +101,10 @@ defmodule Homelab.Backups.InstanceRestoreCutOffDaemonTest do
       {:DOWN, ^ref, _, _, reason} -> flunk("The restore crashed: #{inspect(reason)}")
     after
       100 ->
-        if attempts == 0, do: flunk("The restore never got to its last statement")
-        if Repo.query!(asleep, [@session]).num_rows == 0, do: await_sleep(ref, attempts - 1)
+        if attempts == 0, do: flunk("The restore never got to filling the database")
+
+        unless Database.restore_unfinished?() and Repo.query!(asleep, [@session]).num_rows == 1,
+          do: await_sleep(ref, attempts - 1)
     end
   end
 

@@ -366,7 +366,7 @@ defmodule Homelab.Backups.Instance do
       try do
         :ok = track_helper(backup, helper)
 
-        with :ok <- PostgresTools.dump(helper),
+        with :ok <- PostgresTools.dump(helper, Database.own_tables()),
              {:ok, manifest} <- archive(backup, server, helper, target, config, recovery_key) do
           {:ok, manifest, target_kind: target.kind(), destination: TargetConfig.place(config)}
         end
@@ -405,8 +405,7 @@ defmodule Homelab.Backups.Instance do
   defp about(server) do
     Map.merge(StoredManifest.about(now()), %{
       "migrations" => Database.migrations(),
-      "postgres_major" => server.major,
-      "timescaledb" => server.timescaledb
+      "postgres_major" => server.major
     })
   end
 

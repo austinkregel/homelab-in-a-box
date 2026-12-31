@@ -82,6 +82,33 @@ defmodule Homelab.Backups.InstanceRestoreTest do
       end
     end
 
+    # They have the names of HIAB's, and are not.
+    test "is not one of another application that has users and migrations too" do
+      for version <- ["bigint", "varchar"] do
+        assert {:error, {:found, found}} =
+                 Repo.transaction(fn ->
+                   for table <- Database.tables(),
+                       do: Repo.query!(~s(DROP TABLE "#{table}" CASCADE))
+
+                   Repo.query!("CREATE TABLE users (id serial PRIMARY KEY, name text)")
+                   Repo.query!("CREATE TABLE schema_migrations (version #{version} PRIMARY KEY)")
+                   Repo.query!("INSERT INTO schema_migrations VALUES ('20190101000000')")
+                   Repo.rollback({:found, Restore.check()})
+                 end)
+
+        assert found ==
+                 {:error, {:database_not_hiabs, ["public.schema_migrations", "public.users"]}}
+      end
+
+      assert {:error, {:found, {:error, {:database_not_hiabs, ["public.users"]}}}} =
+               Repo.transaction(fn ->
+                 for table <- Database.tables() -- ["users"],
+                     do: Repo.query!(~s(DROP TABLE "#{table}" CASCADE))
+
+                 Repo.rollback({:found, Restore.check()})
+               end)
+    end
+
     test "says what it found, up to ten of them" do
       Repo.query!("CREATE SCHEMA shop")
       for n <- 10..21, do: Repo.query!("CREATE TABLE shop.t#{n} (id int)")

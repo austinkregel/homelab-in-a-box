@@ -26,6 +26,7 @@ defmodule Homelab.Backups.InstanceRestoreDaemonTest do
     TargetConfig
   }
 
+  alias Homelab.Backups.Failure
   alias Homelab.Backups.Instance.{Backup, Database, PostgresTools, Restore}
   alias Homelab.Backups.Targets.LocalDisk
   alias Homelab.BackupTarget
@@ -378,28 +379,11 @@ defmodule Homelab.Backups.InstanceRestoreDaemonTest do
       }
     end
 
-    test "by a server that does not have the TimescaleDB it needs", ctx do
-      "postgres:17-alpine" |> DaemonPostgres.start!() |> new_machine!(ctx.base)
-
-      assert restore(ctx.backup.manifest, ctx.target, ctx.config, ctx.key) ==
-               {:error, {:timescaledb_missing, "2.17.2"}}
-
-      assert Database.tables() == []
-      refute Keys.provisioned?()
-    end
-
     test "by an older server", ctx do
       "postgres:16-alpine" |> DaemonPostgres.start!() |> new_machine!(ctx.base)
 
       assert restore(ctx.backup.manifest, ctx.target, ctx.config, ctx.key) ==
                {:error, {:postgres_older, 17, 16}}
-    end
-
-    test "to a user who cannot restore TimescaleDB", ctx do
-      ctx.timescaledb |> plain_user!() |> new_machine!(ctx.base)
-
-      assert restore(ctx.backup.manifest, ctx.target, ctx.config, ctx.key) ==
-               {:error, {:timescaledb_needs_superuser, "plain"}}
     end
 
     test "while something else uses the database", ctx do
@@ -436,35 +420,86 @@ defmodule Homelab.Backups.InstanceRestoreDaemonTest do
     assert Database.tables() == []
   end
 
-  test "SQL that fails part way leaves an empty database, and can be tried again", ctx do
+  # `Database.migrations/0` takes two connections.
+  defp migrated, do: Repo.query!("SELECT version FROM schema_migrations ORDER BY 1").rows
+
+  # The statements run on the database as it is, so the server says itself what it cannot do.
+  test "a backup that this database cannot take is refused with nothing changed", ctx do
     {:ok, key} = Keys.read()
     lost = DaemonPostgres.start!("postgres:17-alpine")
     lost |> DaemonPostgres.use!() |> DaemonPostgres.migrate!()
     fill!()
 
-    # The last thing a dump does is fill its materialized views, and this one can only be
-    # filled here.
-    DaemonPostgres.query!(lost, """
-    CREATE MATERIALIZED VIEW late AS
-      SELECT 1 / (CASE WHEN current_database() = 'hiab' THEN 1 ELSE 0 END) AS one
-    """)
+    DaemonPostgres.query!(lost, [
+      "CREATE EXTENSION citext",
+      "ALTER TABLE tenants ADD COLUMN motto citext"
+    ])
 
     broken = back_up!()
-    DaemonPostgres.query!(lost, "DROP MATERIALIZED VIEW late")
-    whole = back_up!()
 
     DaemonPostgres.query!(lost, "CREATE DATABASE new")
-    new_machine!(Keyword.put(lost, :database, "new"), ctx.base)
+    new = Keyword.put(lost, :database, "new")
+    DaemonPostgres.first_start!(new)
+    new_machine!(new, ctx.base)
+    had = {Database.tables(), migrated()}
 
-    assert {:error, {:database_not_restored, {:helper_failed, _, output}}} =
-             restore(broken.manifest, LocalDisk, ctx.config, key)
+    {:ok, server} = Restore.check()
 
-    assert output =~ "division by zero"
-    assert Database.tables() == [Database.restore_marker()]
+    assert {:error, {:restore_would_fail, {:helper_failed, _, output}} = reason} =
+             Restore.prepare(broken.manifest, LocalDisk, ctx.config, key, server)
+
+    assert output =~ ~s(type "public.citext" does not exist)
+    assert Failure.describe(reason).summary =~ "Nothing was changed."
+    assert {Database.tables(), migrated()} == had
+    refute Keys.provisioned?()
     assert helpers!() == []
 
-    assert {:ok, %{spaces: 1}} =
-             restore(whole.manifest, LocalDisk, ctx.config, key)
+    # With what it lacked, the same database takes it.
+    DaemonPostgres.query!(new, "CREATE EXTENSION citext")
+    assert {:ok, %{spaces: 1}} = restore(broken.manifest, LocalDisk, ctx.config, key)
+  end
+
+  describe "a backup from TimescaleDB" do
+    setup do
+      {:ok, key} = Keys.read()
+      server = DaemonPostgres.start!(DaemonPostgres.timescaledb())
+      server |> DaemonPostgres.use!() |> DaemonPostgres.migrate!()
+      fill!()
+      %{key: key, backup: back_up!(), timescaledb: server}
+    end
+
+    defp metrics do
+      insert_metric!()
+      %{rows: [[count]]} = Repo.query!("SELECT count(*) FROM metric_samples")
+      count
+    end
+
+    test "goes onto a server without it, for a user who is not a superuser", ctx do
+      "postgres:17-alpine" |> DaemonPostgres.start!() |> plain_user!() |> new_machine!(ctx.base)
+
+      assert {:ok, %{apps: 2}} = restore(ctx.backup.manifest, LocalDisk, ctx.config, ctx.key)
+      assert metrics() == 1
+    end
+
+    test "is split by time again for a user who is not a superuser", ctx do
+      ctx.timescaledb |> plain_user!() |> new_machine!(ctx.base)
+      assert Database.timescaledb() == :installed
+
+      assert {:ok, %{apps: 2}} = restore(ctx.backup.manifest, LocalDisk, ctx.config, ctx.key)
+      assert hypertables() == ["metric_samples"]
+      assert metrics() == 1
+    end
+
+    test "is split by time where the extension has to be made first", ctx do
+      DaemonPostgres.query!(ctx.timescaledb, "CREATE DATABASE bare TEMPLATE template0")
+      ctx.timescaledb |> Keyword.put(:database, "bare") |> new_machine!(ctx.base)
+      assert Database.timescaledb() == :creatable
+
+      assert {:ok, %{apps: 2}} = restore(ctx.backup.manifest, LocalDisk, ctx.config, ctx.key)
+      assert Database.timescaledb() == :installed
+      assert hypertables() == ["metric_samples"]
+      assert metrics() == 1
+    end
   end
 
   describe "a table of somebody else's in another schema, that uses TimescaleDB," do
@@ -516,7 +551,7 @@ defmodule Homelab.Backups.InstanceRestoreDaemonTest do
       add_readings!(ctx.shared)
 
       # The look that comes in the same transaction as the drop, without the one before it.
-      assert PostgresTools.clear(plan.helper, own, "2.17.2") ==
+      assert PostgresTools.clear(plan.helper, own) ==
                {:error, {:database_not_hiabs, ["garden.readings"]}}
 
       assert Restore.finish(plan) == {:error, {:database_not_hiabs, ["garden.readings"]}}

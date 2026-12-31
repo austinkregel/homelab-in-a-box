@@ -21,7 +21,7 @@ defmodule Homelab.Backups.Instance.Bundle do
 
   @typedoc """
   `hiab_version` and `migrations` say how new the HIAB that made the backup is, and
-  `postgres_major` and `timescaledb` what server its database was on.
+  `postgres_major` how new the server its database was on.
   """
   @type about :: %{String.t() => term()}
 

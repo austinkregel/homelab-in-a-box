@@ -25,13 +25,9 @@ defmodule Homelab.Backups.Instance.PostgresTools do
   @dump "database.dump"
   @restore "restore.sql"
 
-  # A hypertable's rows are in chunks of their own, which excluding the table does not
-  # name. A server without TimescaleDB has none, and pg_dump accepts a pattern that
-  # matches nothing.
-  @without_metrics [
-    "--exclude-table-data=public.metric_samples",
-    "--exclude-table-data='_timescaledb_internal._hyper_*'"
-  ]
+  # The rows of a table that TimescaleDB splits are in tables of its own, which are not
+  # among HIAB's.
+  @metrics "metric_samples"
 
   @doc "The image that has the client programs for a server of `major`."
   def image(major), do: "postgres:#{major}-alpine"
@@ -40,7 +36,7 @@ defmodule Homelab.Backups.Instance.PostgresTools do
   def application_name(purpose), do: "homelab-" <> purpose
 
   @doc """
-  Creates the container, ready for `dump/1` or `load/2`. `purpose` and the database are in
+  Creates the container, ready for `dump/2` or `load/2`. `purpose` and the database are in
   its labels, for `remove_left/1`.
   """
   @spec create(Database.connection(), pos_integer(), String.t()) ::
@@ -135,13 +131,18 @@ defmodule Homelab.Backups.Instance.PostgresTools do
     )
   end
 
-  @doc "Dumps the database to a file in the container, leaving out the metric samples."
-  @spec dump(String.t()) :: :ok | {:error, term()}
-  def dump(id) do
+  @doc """
+  Dumps `tables` to a file in the container, without the metric samples. Nothing else that
+  is in the database goes with them, so no extension has to be there to restore it.
+  """
+  @spec dump(String.t(), [String.t()]) :: :ok | {:error, term()}
+  def dump(id, tables) do
     script = """
     set -eu
     chmod 600 #{@dir}/pgpass
-    pg_dump --format=custom --compress=0 --no-password #{Enum.join(@without_metrics, " ")} \\
+    pg_dump --format=custom --compress=0 --no-password --strict-names \\
+      #{Enum.map_join(tables, " ", &"--table='public.#{quoted(&1)}'")} \\
+      --exclude-table-data=public.#{@metrics} \\
       --file=#{@dir}/#{@dump}
     """
 
@@ -178,14 +179,19 @@ defmodule Homelab.Backups.Instance.PostgresTools do
 
   @doc """
   Puts a dump, given as the tar `source/1` read it as, in the container and has
-  `pg_restore` turn it into SQL for `restore/3`. Reads the whole dump and changes nothing.
+  `pg_restore` turn it into SQL for `rehearse/4` and `restore/3`. Reads the whole dump and
+  changes nothing.
   """
   @spec load(String.t(), Enumerable.t()) :: :ok | {:error, term()}
   def load(id, tar) do
-    # Everything is made anew by the user HIAB connects as, whoever owned it before.
+    # Everything is made anew by the user HIAB connects as, whoever owned it before. A table
+    # that TimescaleDB splits has a trigger of the extension's. It is left out, and
+    # `restore/3` has the extension that is here split the table again.
     script = """
     set -eu
-    pg_restore --no-owner --no-privileges --no-comments \\
+    pg_restore --list #{@dir}/#{@dump} > #{@dir}/contents
+    sed -i '/ TRIGGER public #{@metrics} ts_insert_blocker /d' #{@dir}/contents
+    pg_restore --use-list=#{@dir}/contents --no-owner --no-privileges --no-comments \\
       --file=#{@dir}/#{@restore} #{@dir}/#{@dump}
     rm #{@dir}/#{@dump}
     """
@@ -203,37 +209,46 @@ defmodule Homelab.Backups.Instance.PostgresTools do
   end
 
   @doc """
-  Empties the database of `tables`. With `timescaledb`, the version the dump needs, the
-  extension is made anew too: its catalog has rows about the tables that were here.
+  Does all that `clear/2` and `restore/3` do, as one transaction that is rolled back. So
+  whatever this server or this user cannot do is found out with nothing changed.
+  """
+  @spec rehearse(String.t(), [String.t()], Database.timescaledb(), String.t()) ::
+          :ok | {:error, term()}
+  def rehearse(id, tables, timescaledb, after_sql) do
+    files = [
+      {"begin.sql", "BEGIN;\n"},
+      {"clear.sql", clearing(tables)},
+      {"after.sql", restoring(timescaledb, after_sql)},
+      {"rollback.sql", "ROLLBACK;\n"}
+    ]
 
-  Dropping the extension drops the rows of every table that uses it, in any schema. So the
-  same transaction first looks whether the database has anything else in it, and changes
-  nothing when it has: `{:database_not_hiabs, others}`.
+    case psql(id, files, ["begin.sql", "clear.sql", @restore, "after.sql", "rollback.sql"], "") do
+      {:ok, _output} -> :ok
+      {:error, reason} -> {:error, not_cleared(reason, :restore_would_fail)}
+    end
+  end
+
+  @doc """
+  Empties the database of `tables`. The same transaction first looks whether the database
+  has anything else in it, and changes nothing when it has: `{:database_not_hiabs, others}`.
 
   It also puts `Homelab.Backups.Instance.Database.restore_marker/0` in the database, which
   `restore/3` takes out.
   """
-  @spec clear(String.t(), [String.t()], String.t() | nil) :: :ok | {:error, term()}
-  def clear(id, tables, timescaledb) do
-    drop = [
-      only(tables),
-      for(table <- tables, do: "DROP TABLE public.#{quoted(table)} CASCADE;\n"),
-      if(timescaledb, do: "DROP EXTENSION IF EXISTS timescaledb CASCADE;\n", else: ""),
-      "CREATE TABLE #{marker()} (emptied_at timestamptz NOT NULL DEFAULT now());\n"
-    ]
-
-    case psql(id, [{"clear.sql", drop}], ["clear.sql"]) do
-      {:ok, _output} -> create_extension(id, timescaledb)
-      {:error, reason} -> {:error, not_cleared(reason)}
+  @spec clear(String.t(), [String.t()]) :: :ok | {:error, term()}
+  def clear(id, tables) do
+    case transaction(id, [{"clear.sql", clearing(tables)}], ["clear.sql"]) do
+      {:ok, _output} -> :ok
+      {:error, reason} -> {:error, not_cleared(reason, :database_not_emptied)}
     end
   end
 
-  defp create_extension(_id, nil), do: :ok
-
-  # A session that has had one version of the extension cannot create another.
-  defp create_extension(id, version) do
-    create = "CREATE EXTENSION timescaledb VERSION '#{version}';\n"
-    with {:ok, _output} <- psql(id, [{"extension.sql", create}], ["extension.sql"]), do: :ok
+  defp clearing(tables) do
+    [
+      only(tables),
+      for(table <- tables, do: "DROP TABLE public.#{quoted(table)} CASCADE;\n"),
+      "CREATE TABLE #{marker()} (emptied_at timestamptz NOT NULL DEFAULT now());\n"
+    ]
   end
 
   defp marker, do: "public.#{Database.restore_marker()}"
@@ -254,42 +269,49 @@ defmodule Homelab.Backups.Instance.PostgresTools do
     """
   end
 
-  defp not_cleared({:database_not_restored, {:helper_failed, _status, output} = reason}) do
+  defp not_cleared({:database_not_restored, {:helper_failed, _status, output} = reason}, failed) do
     case Regex.run(~r/#{@others}(\[.*\])/, output) do
       [_, others] -> {:database_not_hiabs, Jason.decode!(others)}
-      nil -> {:database_not_emptied, reason}
+      nil -> {failed, reason}
     end
   end
 
-  defp not_cleared(reason), do: reason
+  defp not_cleared(reason, _failed), do: reason
 
   defp quoted(name), do: ~s("#{String.replace(name, ~s("), ~s(""))}")
 
   @doc """
   Runs the SQL `load/2` made and then `after_sql`, as one transaction, in a database
-  `clear/3` emptied: either both are in the database afterwards, or neither. Returns what
+  `clear/2` emptied: either both are in the database afterwards, or neither. Has TimescaleDB
+  split the metric samples by time where it can (`Database.timescaledb/0`). Returns what
   `after_sql` printed: nothing, unless it says `\\o` first, because what the dump's own
   statements return is discarded.
   """
-  @spec restore(String.t(), String.t() | nil, String.t()) :: {:ok, String.t()} | {:error, term()}
+  @spec restore(String.t(), Database.timescaledb(), String.t()) ::
+          {:ok, String.t()} | {:error, term()}
   def restore(id, timescaledb, after_sql) do
-    before = if timescaledb, do: "SELECT timescaledb_pre_restore();\n", else: ""
-    finish = if timescaledb, do: "SELECT timescaledb_post_restore();\n", else: ""
-
-    # The dump's SQL empties the search path, and these name nothing by its schema.
-    after_sql = "RESET search_path;\n#{finish}#{after_sql}DROP TABLE #{marker()};\n"
-    files = [{"before.sql", before}, {"after.sql", after_sql}]
-    psql(id, files, ["before.sql", @restore, "after.sql"])
+    after_sql = restoring(timescaledb, after_sql)
+    transaction(id, [{"after.sql", after_sql}], [@restore, "after.sql"])
   end
 
-  # Each call is one session and one transaction.
-  defp psql(id, files, order) do
+  # The dump's SQL empties the search path, and these name nothing by its schema.
+  defp restoring(timescaledb, after_sql),
+    do: "RESET search_path;\n#{split(timescaledb)}#{after_sql}DROP TABLE #{marker()};\n"
+
+  defp split(:none), do: ""
+  defp split(:creatable), do: "CREATE EXTENSION timescaledb CASCADE;\n" <> split(:installed)
+  defp split(:installed), do: "SELECT create_hypertable('#{@metrics}', 'recorded_at');\n"
+
+  defp transaction(id, files, order), do: psql(id, files, order, "--single-transaction")
+
+  # Each call is one session.
+  defp psql(id, files, order, transaction) do
     files = for {name, sql} <- files, do: {in_dir(name), IO.iodata_to_binary(sql)}
 
     script = """
     set -eu
     chmod 600 #{@dir}/pgpass
-    psql --no-psqlrc --quiet --no-password --set=ON_ERROR_STOP=1 --single-transaction \\
+    psql --no-psqlrc --quiet --no-password --set=ON_ERROR_STOP=1 #{transaction} \\
       --tuples-only --no-align --output=/dev/null \\
       #{Enum.map_join(order, " ", &"--file=#{@dir}/#{&1}")}
     """

@@ -9,8 +9,8 @@ defmodule Homelab.Backups.Instance.Restore do
 
     * `check/0` - this install is one a backup can be restored into: its database holds
       none of the operator's records, nobody else is using it, and its secrets are kept.
-    * `prepare/5` - the backup is whole and opens with the recovery key, this HIAB and this
-      server can take it, and its dump has been turned into SQL.
+    * `prepare/5` - the backup is whole and opens with the recovery key, this HIAB can take
+      it, and so can this server: its SQL was run there from end to end, and rolled back.
     * `finish/1` - the database is emptied, the keys are put in the secrets directory, and
       then the database is filled, in one transaction. One that fails or is cut off leaves
       the database empty and marked as such, so the command can be run again and HIAB does
@@ -37,13 +37,10 @@ defmodule Homelab.Backups.Instance.Restore do
   alias Homelab.Infrastructure
   alias Homelab.Repo
 
-  # A HIAB that was last started before a table was renamed still has it.
-  @former_tables ["deployment_secrets"]
-
   @in_flight_releases "('planning', 'provisioning', 'rolling_back')"
   @sweep_armed "key = 'reconciler_sweep_mode' AND value = 'armed'"
 
-  @enforce_keys [:about, :secret_key_base, :recovery_key, :helper]
+  @enforce_keys [:about, :secret_key_base, :recovery_key, :helper, :timescaledb]
   defstruct @enforce_keys
 
   @type t :: %__MODULE__{}
@@ -102,23 +99,15 @@ defmodule Homelab.Backups.Instance.Restore do
   # setup before anyone has seen it. So an empty database is one with no records an
   # operator made, and nothing in any schema that is not HIAB's.
   defp empty do
-    case {Database.others(hiab_tables()), Database.tables() -- [Database.restore_marker()]} do
-      {[_ | _] = others, _tables} -> {:error, {:database_not_hiabs, others}}
-      {[], []} -> :ok
-      {[], _tables} -> no_records()
+    others = Database.others(Database.own_table_names())
+    own = Database.own_tables() -- [Database.restore_marker()]
+
+    cond do
+      others != [] -> {:error, {:database_not_hiabs, others}}
+      own == [] -> :ok
+      Database.migrated_by_hiab?() -> no_records()
+      true -> {:error, {:database_not_hiabs, Enum.map(own, &"public.#{&1}")}}
     end
-  end
-
-  defp hiab_tables do
-    {:ok, modules} = :application.get_key(:homelab, :modules)
-
-    schemas =
-      for module <- modules,
-          Code.ensure_loaded?(module) and function_exported?(module, :__schema__, 1),
-          table = module.__schema__(:source),
-          do: table
-
-    ["schema_migrations", Database.restore_marker() | @former_tables] ++ schemas
   end
 
   defp no_records do
@@ -152,8 +141,8 @@ defmodule Homelab.Backups.Instance.Restore do
 
   @doc """
   Reads the whole of the backup `manifest` describes, checks that it can be restored here,
-  and has its SQL ready in a container. Changes nothing. A plan that is not finished has to
-  be discarded (`discard/1`).
+  and has its SQL ready in a container, tried on the database. Changes nothing. A plan that
+  is not finished has to be discarded (`discard/1`).
   """
   @spec prepare(map(), module(), map(), binary(), Database.server()) ::
           {:ok, t()} | {:error, term()}
@@ -164,19 +153,22 @@ defmodule Homelab.Backups.Instance.Restore do
          :ok <- known_version(about),
          :ok <- same_secret(secret),
          :ok <- server_fits(about, server),
+         timescaledb = Database.timescaledb(),
          {:ok, helper} <-
            PostgresTools.create(Database.connection(), server.major, "instance-restore") do
       plan = %__MODULE__{
         about: about,
         secret_key_base: secret,
         recovery_key: recovery_key,
-        helper: helper
+        helper: helper,
+        timescaledb: timescaledb
       }
 
-      case PostgresTools.load(helper, Bundle.dump_tar(chunks, head)) do
-        :ok ->
-          {:ok, plan}
-
+      with :ok <- PostgresTools.load(helper, Bundle.dump_tar(chunks, head)),
+           own = Database.own_tables(),
+           :ok <- PostgresTools.rehearse(helper, own, plan.timescaledb, after_sql()) do
+        {:ok, plan}
+      else
         {:error, reason} ->
           _ = discard(plan)
           {:error, reason}
@@ -192,15 +184,9 @@ defmodule Homelab.Backups.Instance.Restore do
   end
 
   defp known_version(about) do
-    if about["migrations"] -- migrations() == [],
+    if about["migrations"] -- Database.known_migrations() == [],
       do: :ok,
       else: {:error, {:backup_newer, about["hiab_version"], version()}}
-  end
-
-  defp migrations do
-    for path <- Repo |> Ecto.Migrator.migrations_path() |> Path.join("*.exs") |> Path.wildcard(),
-        {version, "_" <> _name} <- [path |> Path.basename() |> Integer.parse()],
-        do: version
   end
 
   defp version, do: to_string(Application.spec(:homelab, :vsn))
@@ -214,24 +200,10 @@ defmodule Homelab.Backups.Instance.Restore do
     end
   end
 
-  defp server_fits(%{"postgres_major" => from, "timescaledb" => timescaledb}, server) do
-    cond do
-      server.major < from ->
-        {:error, {:postgres_older, from, server.major}}
+  defp server_fits(%{"postgres_major" => from}, %{major: major}) when major < from,
+    do: {:error, {:postgres_older, from, major}}
 
-      is_nil(timescaledb) ->
-        :ok
-
-      timescaledb not in Database.timescaledb_versions() ->
-        {:error, {:timescaledb_missing, timescaledb}}
-
-      not server.superuser? ->
-        {:error, {:timescaledb_needs_superuser, Database.connection().user}}
-
-      true ->
-        :ok
-    end
-  end
+  defp server_fits(_about, _server), do: :ok
 
   @doc "Removes the container of a plan, and the copy of the database in it."
   @spec discard(t()) :: :ok | {:error, term()}
@@ -245,15 +217,11 @@ defmodule Homelab.Backups.Instance.Restore do
   """
   @spec finish(t()) :: {:ok, summary()} | {:error, term()}
   def finish(%__MODULE__{about: about} = plan) do
-    timescaledb = about["timescaledb"]
-
     with :ok <- empty(),
          :ok <- not_in_use(),
-         own = Enum.filter(Database.tables(), &(&1 in hiab_tables())),
-         :ok <- PostgresTools.clear(plan.helper, own, timescaledb),
+         :ok <- PostgresTools.clear(plan.helper, Database.own_tables()),
          {:ok, set_aside} <- install_keys(plan),
-         {:ok, output} <-
-           PostgresTools.restore(plan.helper, timescaledb, report() <> settle()),
+         {:ok, output} <- PostgresTools.restore(plan.helper, plan.timescaledb, after_sql()),
          :ok <- key_fits(plan) do
       {:ok, summary(output, about, set_aside)}
     end
@@ -266,7 +234,7 @@ defmodule Homelab.Backups.Instance.Restore do
     if Database.on_new_connection(fn -> KeyCheck.passes?(plan.secret_key_base) end) do
       :ok
     else
-      with :ok <- PostgresTools.clear(plan.helper, Database.tables(), plan.about["timescaledb"]),
+      with :ok <- PostgresTools.clear(plan.helper, Database.own_tables()),
            do: {:error, :backup_key_does_not_fit}
     end
   end
@@ -321,6 +289,8 @@ defmodule Homelab.Backups.Instance.Restore do
   end
 
   defp secrets_dir, do: Path.dirname(Keys.key_path())
+
+  defp after_sql, do: report() <> settle()
 
   @report "restored="
 
