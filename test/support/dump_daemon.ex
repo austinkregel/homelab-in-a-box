@@ -150,8 +150,7 @@ defmodule Homelab.DumpDaemon do
     end
   end
 
-  @doc "The tar the daemon makes of a dump of `bytes`."
-  def tar(bytes) do
+  defp tar(bytes) do
     path = Path.join(System.tmp_dir!(), "hiab-dump-#{System.unique_integer([:positive])}.tar")
 
     try do

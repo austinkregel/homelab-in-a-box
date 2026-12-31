@@ -71,7 +71,7 @@ defmodule Homelab.Backups.InstanceTest do
       assert about["timescaledb"] == nil
 
       tar = chunks |> Bundle.dump_tar(head) |> Enum.join()
-      assert tar == DumpDaemon.tar(@dump)
+      assert :erl_tar.extract({:binary, tar}, [:memory]) == {:ok, [{~c"database.dump", @dump}]}
     end
 
     test "is found and opened from the destination and the recovery key alone", %{config: config} do
