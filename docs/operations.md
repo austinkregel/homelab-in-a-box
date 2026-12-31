@@ -137,6 +137,16 @@ SELECT id, name, type, scope FROM dns_records
 
 If `provider_record_id` is empty, the provider still has the right version. Otherwise enter the record again.
 
+### UniFi records named after a Cloudflare zone id
+
+For a domain that Cloudflare also holds, HIAB named the UniFi record `app.<zone id>` instead of `app.example.com`, so nothing resolved it. List them on the host:
+
+```bash
+docker exec homelab bin/homelab rpc 'IO.inspect(Homelab.Release.MalformedDnsKeys.list(), limit: :infinity)'
+```
+
+It only reads. Delete the ones it shows in UniFi. Deploying an app again creates its record under the right name.
+
 ### App templates without volume and port details
 
 Deploying from the Catalog page saved your changes to the template that all spaces share, and lost details on the way. A host folder became an empty volume, and a UDP port became TCP. Find them:
