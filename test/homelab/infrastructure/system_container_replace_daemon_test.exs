@@ -76,6 +76,41 @@ defmodule Homelab.Infrastructure.SystemContainerReplaceDaemonTest do
     assert {:error, {:not_found, _}} = Client.get("/containers/homelab-traefik-previous/json")
   end
 
+  test "a new Traefik publishes both 80 and 443" do
+    assert {:ok, :started} = Infrastructure.ensure_traefik()
+
+    assert published_ports() == %{"80/tcp" => ["80"], "443/tcp" => ["443"]}
+  end
+
+  # The template's Cmd and Env, and both bindings, but 443 not exposed: Docker before 29
+  # runs it without 443.
+  test "a running Traefik without 443 is replaced by one that has it, and that one is kept" do
+    assert {:ok, :started} = Infrastructure.ensure_traefik()
+    assert {:ok, %{"Config" => config}} = Client.get("/containers/homelab-traefik/json")
+    assert {:ok, _} = Client.delete("/containers/homelab-traefik?force=true")
+
+    old =
+      running_old_traefik!(
+        cmd: config["Cmd"],
+        env: config["Env"],
+        port_bindings: %{
+          "80/tcp" => [%{"HostPort" => "80"}],
+          "443/tcp" => [%{"HostPort" => "443"}]
+        }
+      )
+
+    assert published_ports() == %{"80/tcp" => ["80"]}
+
+    assert {:ok, :started} = Infrastructure.ensure_traefik()
+
+    assert {:ok, %{"Id" => new}} = Client.get("/containers/homelab-traefik/json")
+    assert new != old
+    assert published_ports() == %{"80/tcp" => ["80"], "443/tcp" => ["443"]}
+
+    assert {:ok, :already_running} = Infrastructure.ensure_traefik()
+    assert {:ok, %{"Id" => ^new}} = Client.get("/containers/homelab-traefik/json")
+  end
+
   # Port 80 is held by another container, so the new Traefik is created and cannot
   # start. The old one, which binds no host port, is put back and running.
   test "a replacement that cannot start leaves the old Traefik running under its name" do
@@ -101,11 +136,24 @@ defmodule Homelab.Infrastructure.SystemContainerReplaceDaemonTest do
     assert [%{"Id" => ^old}] = containers
   end
 
-  defp running_old_traefik!(port_bindings: port_bindings) do
+  # The host ports Traefik is published on, by container port.
+  defp published_ports do
+    assert {:ok, %{"NetworkSettings" => %{"Ports" => ports}}} =
+             Client.get("/containers/homelab-traefik/json")
+
+    for {port, [_ | _] = bindings} <- ports, into: %{} do
+      {port, bindings |> Enum.map(& &1["HostPort"]) |> Enum.uniq()}
+    end
+  end
+
+  defp running_old_traefik!(opts) do
+    port_bindings = Keyword.fetch!(opts, :port_bindings)
+
     assert {:ok, %{"Id" => id}} =
              Client.post("/containers/create?name=homelab-traefik", %{
                "Image" => @image,
-               "Cmd" => ["--log.level=INFO"],
+               "Cmd" => Keyword.get(opts, :cmd, ["--log.level=INFO"]),
+               "Env" => Keyword.get(opts, :env, []),
                "Labels" => %{"homelab.system" => "true", "homelab.system.role" => "reverse-proxy"},
                "HostConfig" => %{
                  "NetworkMode" => Infrastructure.internal_network(),

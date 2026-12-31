@@ -8,6 +8,8 @@ defmodule Homelab.Accounts do
   alias Homelab.Accounts.User
   alias Homelab.Settings
 
+  @breakglass_sub_prefix "breakglass:"
+
   @doc """
   Gets a single user by id.
   """
@@ -38,9 +40,12 @@ defmodule Homelab.Accounts do
 
   An unknown `sub` is only provisioned when one of these says yes:
 
-    * **it is the first user.** Somebody has to be able to get in, and they become the
-      `:admin` — otherwise a fresh install is born with no administrator and no way to
-      appoint one.
+    * **they are the first person to sign in.** Somebody has to be able to get in, and
+      they become the `:admin` — otherwise a fresh install is born with no administrator
+      and no way to appoint one. The break-glass admin and service accounts are not
+      people and do not count: break-glass is a way into an install before the issuer
+      works, and whoever used it is the person about to sign in. When
+      `oidc_allowed_emails` is set, the first person has to be on it too.
     * **`oidc_allowed_emails` matches.** Comma- or newline-separated; an entry is either
       a full address or a domain written `@example.com`. Case-insensitive. A domain entry
       matches the address's domain exactly, never as a suffix, so `@example.com` does not
@@ -79,7 +84,7 @@ defmodule Homelab.Accounts do
 
   defp provision_from_oidc(oidc_attrs) do
     cond do
-      not Repo.exists?(User) ->
+      first_person?() and (allowed_emails() == [] or email_allowed?(oidc_attrs.email)) ->
         %User{}
         |> User.changeset(Map.put(oidc_attrs, :role, :admin))
         |> Repo.insert()
@@ -100,6 +105,15 @@ defmodule Homelab.Accounts do
     end
   end
 
+  defp first_person? do
+    import Ecto.Query
+
+    not Repo.exists?(
+      from u in User,
+        where: u.role != :service and not like(u.sub, ^"#{@breakglass_sub_prefix}%")
+    )
+  end
+
   defp provisioning_allowed?(email) do
     Settings.get("oidc_auto_provision") == "true" or email_allowed?(email)
   end
@@ -108,19 +122,22 @@ defmodule Homelab.Accounts do
     email = String.downcase(String.trim(email))
     domain = email |> String.split("@") |> List.last()
 
-    "oidc_allowed_emails"
-    |> Settings.get("")
-    |> to_string()
-    |> String.split([",", "\n"], trim: true)
-    |> Enum.map(&(&1 |> String.trim() |> String.downcase()))
-    |> Enum.reject(&(&1 == ""))
-    |> Enum.any?(fn
+    Enum.any?(allowed_emails(), fn
       "@" <> allowed_domain -> allowed_domain == domain
       allowed_email -> allowed_email == email
     end)
   end
 
   defp email_allowed?(_), do: false
+
+  defp allowed_emails do
+    "oidc_allowed_emails"
+    |> Settings.get("")
+    |> to_string()
+    |> String.split([",", "\n"], trim: true)
+    |> Enum.map(&(&1 |> String.trim() |> String.downcase()))
+    |> Enum.reject(&(&1 == ""))
+  end
 
   @doc """
   Gets or creates the local break-glass admin user.
@@ -131,7 +148,7 @@ defmodule Homelab.Accounts do
   same operator always maps to the same row across break-glass logins.
   """
   def get_or_create_breakglass_admin(label \\ "breakglass") when is_binary(label) do
-    sub = "breakglass:#{label}"
+    sub = @breakglass_sub_prefix <> label
 
     case get_user_by_sub(sub) do
       nil ->

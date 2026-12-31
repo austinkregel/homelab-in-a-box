@@ -121,7 +121,7 @@ Until setup is finished, every boot writes each seeding variable you set again, 
 
 Sign-in is OIDC only. Who is allowed through is a separate question from who your provider will authenticate, because most issuers are not an access boundary — a public Google or GitHub app will mint a token for anyone alive.
 
-**The first person to sign in becomes `admin`.** After that, an unknown user is provisioned only if:
+**The first person to sign in becomes `admin`**, whether or not [break-glass](#locked-out) was used before. If `oidc_allowed_emails` is set, that person has to be on it. After that, an unknown user is provisioned only if:
 
 - their email matches `oidc_allowed_emails` (Settings → Authentication; comma- or newline-separated, either a full address or a domain written `@example.com`), or
 - `oidc_auto_provision` is on — the right choice when your issuer is a private IdP that only holds accounts it should.
@@ -150,7 +150,7 @@ docker exec homelab bin/homelab rpc 'IO.puts(Homelab.Auth.BreakGlass.arm!())'
 
 Copy the printed token and sign in at `/auth/break-glass`. A **successful** login deletes the token file, so the same token can never be used twice; a failed attempt does not consume it, so a typo can't lock you out. With no token file, the route 404s — the feature does not exist until you arm it.
 
-Compose binds `127.0.0.1:4000` for precisely this: when Traefik or certificate issuance is what's broken, SSH-tunnel to that port to reach the break-glass page.
+Compose binds `127.0.0.1:4000` for precisely this: when Traefik or certificate issuance is what's broken, SSH-tunnel to that port (`ssh -L 4000:127.0.0.1:4000 <host>`) and open `http://localhost:4000/auth/break-glass`. The whole UI works there.
 
 Every use, success or failure, lands in the activity log.
 
@@ -166,7 +166,7 @@ This runs entirely on **DNS-01 against Cloudflare**; there is no HTTP-01 fallbac
 2. **ACME DNS API token** in Settings → DNS & Domains
 3. The **Cloudflare API token** already on that page for registrar sync and DNS records
 
-(3) means that configuring Cloudflare in the UI is enough — it is the same credential Let's Encrypt needs. Traefik re-checks every five minutes and recreates itself on config drift, so a token pasted into Settings brings ingress up within that window with no restart. Certificates survive the recreate; `/letsencrypt` is a named volume.
+(3) means that configuring Cloudflare in the UI is enough — it is the same credential Let's Encrypt needs. Traefik re-checks every five minutes and recreates itself on config drift or when it is missing one of its two ports, so a token pasted into Settings brings ingress up within that window with no restart. Certificates survive the recreate; `/letsencrypt` is a named volume.
 
 Set a dedicated token under (2) only when the Cloudflare token you already store *cannot* edit DNS records — a registrar-only token is often read-only, and Let's Encrypt will reject it.
 

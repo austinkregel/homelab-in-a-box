@@ -225,6 +225,10 @@ if config_env() == :prod do
 
   config :homelab, HomelabWeb.Endpoint,
     url: [host: host, port: url_port, scheme: scheme],
+    # The origins the LiveView socket accepts. Loopback is the published 127.0.0.1:4000,
+    # usually reached through an SSH tunnel, and it is the only way in while there is no
+    # Traefik. No port is named: a tunnel's local end can be any port.
+    check_origin: ["//#{host}", "//localhost", "//127.0.0.1"],
     http: [
       ip: {0, 0, 0, 0, 0, 0, 0, 0}
     ],

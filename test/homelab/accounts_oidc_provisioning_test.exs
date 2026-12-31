@@ -56,6 +56,77 @@ defmodule Homelab.AccountsOidcProvisioningTest do
     end
   end
 
+  # Break-glass is how an install is entered before its issuer works, so it runs before
+  # anyone has signed in.
+  describe "the first person, after a break-glass sign-in" do
+    setup do
+      {:ok, breakglass} = Accounts.get_or_create_breakglass_admin()
+      %{breakglass: breakglass}
+    end
+
+    test "is an administrator, and the break-glass admin stays one", %{breakglass: breakglass} do
+      assert {:ok, user} = Accounts.get_or_create_from_oidc(oidc("first", "owner@example.com"))
+
+      assert user.role == :admin
+      assert user.id != breakglass.id
+      assert Accounts.get_user(breakglass.id).role == :admin
+    end
+
+    test "is only the first — the next unknown sub is refused" do
+      assert {:ok, _} = Accounts.get_or_create_from_oidc(oidc("first", "owner@example.com"))
+
+      log =
+        capture_log(fn ->
+          assert {:error, :not_allowed} =
+                   Accounts.get_or_create_from_oidc(oidc("second", "stranger@example.com"))
+        end)
+
+      assert log =~ ~s(OIDC provisioning refused for sub="second")
+    end
+
+    test "counts whatever label break-glass was used under" do
+      {:ok, _} = Accounts.get_or_create_breakglass_admin("ops")
+
+      assert {:ok, user} = Accounts.get_or_create_from_oidc(oidc("first", "owner@example.com"))
+      assert user.role == :admin
+    end
+  end
+
+  describe "the first person, after a service account" do
+    test "is an administrator" do
+      {:ok, _} = Accounts.get_or_create_service_account(%{"client_id" => "agent"})
+
+      assert {:ok, user} = Accounts.get_or_create_from_oidc(oidc("first", "owner@example.com"))
+      assert user.role == :admin
+    end
+  end
+
+  describe "the first person, with an allowlist set" do
+    setup do
+      {:ok, _} = Accounts.get_or_create_breakglass_admin()
+      Settings.set("oidc_allowed_emails", "owner@example.com")
+      :ok
+    end
+
+    test "is an administrator when they are on it" do
+      assert {:ok, user} = Accounts.get_or_create_from_oidc(oidc("first", "owner@example.com"))
+      assert user.role == :admin
+    end
+
+    test "is refused when they are not, and does not use up the first sign-in" do
+      log =
+        capture_log(fn ->
+          assert {:error, :not_allowed} =
+                   Accounts.get_or_create_from_oidc(oidc("eve", "eve@attacker.example"))
+        end)
+
+      assert log =~ ~s(OIDC provisioning refused for sub="eve")
+
+      assert {:ok, user} = Accounts.get_or_create_from_oidc(oidc("first", "owner@example.com"))
+      assert user.role == :admin
+    end
+  end
+
   describe "a known sub" do
     test "is always let through — the gate is about provisioning, not sign-in" do
       insert(:user, role: :admin)
