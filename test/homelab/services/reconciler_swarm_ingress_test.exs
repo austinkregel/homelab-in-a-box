@@ -67,23 +67,26 @@ defmodule Homelab.Services.ReconcilerSwarmIngressTest do
     :ok = Reconciler.sync_now(10_000)
   end
 
-  # The service `svc1`, attached to the ingress network and to its space's, and one task.
-  defp swarm(task_state \\ "running") do
+  # The service `svc1` of the deployment `id`, attached to its route network and to its
+  # space's, and one task.
+  defp swarm(%{id: id}, task_state \\ "running") do
+    route_network = "homelab_route_#{id}"
+
     SwarmDouble.start(
       service: %{
         "ID" => "svc1",
         "Version" => %{"Index" => 9},
         "Spec" => %{
           "Name" => "blog",
-          "Labels" => %{"homelab.managed" => "true"},
+          "Labels" => %{"homelab.managed" => "true", "traefik.swarm.network" => route_network},
           "TaskTemplate" => %{
             "ContainerSpec" => %{"Image" => "blog:1"},
-            "Networks" => [%{"Target" => "acme-net-id"}, %{"Target" => "ingress-id"}]
+            "Networks" => [%{"Target" => "acme-net-id"}, %{"Target" => "route-id"}]
           }
         }
       },
       tasks: [SwarmDouble.task("t1", task_state, "running", "2026-12-17T20:00:00Z")],
-      networks: %{Homelab.Infrastructure.internal_network() => "ingress-id"}
+      networks: %{route_network => "route-id"}
     )
   end
 
@@ -95,12 +98,12 @@ defmodule Homelab.Services.ReconcilerSwarmIngressTest do
       # Swarm reports, so the pass reaches the publish either way.
       Application.put_env(:homelab, :reconciler, stable_ms: 0)
       dep = routed(ctx, status: :running, external_id: "svc1")
-      swarm = swarm()
+      swarm = swarm(dep)
 
       sync!()
       :ok = Reconciler.sync_now(10_000)
 
-      # Neither pass took the service off the ingress network or added it again.
+      # Neither pass took the service off its route network or added it again.
       assert Repo.reload!(dep).status == :running
       assert SwarmDouble.posted(swarm) == []
     end
@@ -109,7 +112,7 @@ defmodule Homelab.Services.ReconcilerSwarmIngressTest do
     test "is not reported up again by the reconciler once it was reported down", ctx do
       Application.put_env(:homelab, :reconciler, stable_ms: 0)
       dep = routed(ctx, status: :failed, external_id: "svc1")
-      swarm()
+      swarm(dep)
 
       sync!()
 
@@ -124,7 +127,7 @@ defmodule Homelab.Services.ReconcilerSwarmIngressTest do
       dep = routed(ctx, status: :stopped, external_id: "svc1")
       {:ok, release} = Releases.plan_release(dep, [%{type: :app_container}])
       {:ok, _} = Releases.acquire_lease(release, "release-owner", 120)
-      swarm = swarm()
+      swarm = swarm(dep)
 
       sync!()
 
@@ -132,8 +135,8 @@ defmodule Homelab.Services.ReconcilerSwarmIngressTest do
     end
 
     test "is cut again once no release holds it", ctx do
-      routed(ctx, status: :stopped, external_id: "svc1")
-      swarm = swarm()
+      dep = routed(ctx, status: :stopped, external_id: "svc1")
+      swarm = swarm(dep)
 
       sync!()
 

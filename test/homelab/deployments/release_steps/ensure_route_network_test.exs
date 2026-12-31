@@ -1,0 +1,172 @@
+defmodule Homelab.Deployments.ReleaseSteps.EnsureRouteNetworkTest do
+  @moduledoc """
+  A release makes an app's route network and puts Traefik on it before it touches a
+  container, and stops there, saying why, when it cannot.
+  """
+
+  use Homelab.DataCase, async: false
+
+  import Homelab.Factory
+  import Mox
+
+  alias Homelab.Deployments
+  alias Homelab.Deployments.{ReleaseRunner, Releases}
+  alias Homelab.Docker.Network
+
+  @moduletag :capture_log
+
+  setup :set_mox_global
+  setup :verify_on_exit!
+
+  # The answer Docker 27.5.1 gives once its address pools have no subnet left.
+  @exhausted "all predefined address pools have been fully subnetted"
+
+  setup do
+    Application.put_env(:homelab, :ingress_proxy_ensurer, fn -> {:ok, :already_running} end)
+    on_exit(fn -> Application.delete_env(:homelab, :ingress_proxy_ensurer) end)
+    Process.put(:docker_client, Homelab.Mocks.DockerClient)
+    test = self()
+
+    stub(Homelab.Mocks.Orchestrator, :pull, fn %{image: image} -> {:ok, "sha256:" <> image} end)
+
+    stub(Homelab.Mocks.Orchestrator, :deploy, fn spec ->
+      send(test, {:event, {:deploy, spec.routing_networks}})
+      {:ok, "new"}
+    end)
+
+    stub(Homelab.Mocks.Orchestrator, :get_service, fn id ->
+      {:ok, %{id: id, state: :running, health: :healthy, labels: %{}}}
+    end)
+
+    stub(Homelab.Mocks.Orchestrator, :publish, fn _id, _network -> :ok end)
+
+    Homelab.Mocks.DnsProvider
+    |> stub(:list_records, fn _zone -> {:ok, []} end)
+    |> stub(:create_record, fn _zone, _record -> {:ok, %{id: "r1"}} end)
+
+    app =
+      insert(:deployment,
+        app_template:
+          insert(:app_template,
+            exposure_mode: :public,
+            required_env: [],
+            volumes: [],
+            ports: [%{"internal" => 8080, "role" => "web"}]
+          ),
+        domain: "blog.example.com",
+        status: :running,
+        external_id: "old"
+      )
+
+    %{app: app, network: "homelab_route_#{app.id}"}
+  end
+
+  # A plain daemon with no route network yet, and Traefik on the system network only.
+  # `answers` gives what a create and a connect say.
+  defp daemon(answers) do
+    test = self()
+    {:ok, made} = Agent.start_link(fn -> false end)
+
+    stub(Homelab.Mocks.DockerClient, :get, fn
+      "/services", _opts ->
+        {:error, {:http_error, 503, %{"message" => "This node is not a swarm manager."}}}
+
+      "/info", _opts ->
+        {:ok, %{"Swarm" => %{"LocalNodeState" => "inactive"}}}
+
+      "/containers/homelab-traefik/json", _opts ->
+        {:ok,
+         %{
+           "Id" => "traefik-id",
+           "NetworkSettings" => %{"Networks" => %{"homelab-iab-internal" => %{}}}
+         }}
+
+      "/networks/homelab_route_" <> _ = path, _opts ->
+        if Agent.get(made, & &1),
+          do: {:ok, %{"Name" => path, "Driver" => "bridge"}},
+          else: {:error, {:not_found, %{}}}
+
+      _path, _opts ->
+        {:error, {:not_found, %{}}}
+    end)
+
+    stub(Homelab.Mocks.DockerClient, :post, fn
+      "/networks/create", %{"Name" => name}, _opts ->
+        send(test, {:event, {:create, name}})
+        answer = Keyword.get(answers, :create, {:ok, %{}})
+        Agent.update(made, fn _ -> match?({:ok, _}, answer) end)
+        answer
+
+      "/networks/" <> rest, %{"Container" => "traefik-id"}, _opts ->
+        send(test, {:event, {:traefik, rest}})
+        Keyword.get(answers, :connect, {:ok, %{}})
+    end)
+  end
+
+  defp events do
+    receive do
+      {:event, event} -> [event | events()]
+    after
+      0 -> []
+    end
+  end
+
+  defp run(app) do
+    {:ok, release} = Deployments.reconverge_release(app)
+    ReleaseRunner.run(release.id, owner: "t")
+    Releases.get_release(release.id)
+  end
+
+  test "the network is there, with Traefik on it, before the app's container starts", ctx do
+    daemon([])
+    run(ctx.app)
+
+    network = ctx.network
+    connect = network <> "/connect"
+    assert [{:create, ^network}, {:traefik, ^connect}, {:deploy, [^network]} | _] = events()
+  end
+
+  test "with no address left, the release says so in Docker's words and how to fix it", ctx do
+    daemon(create: {:error, {:http_error, 400, %{"message" => @exhausted}}})
+    release = run(ctx.app)
+
+    assert release.status == :rolled_back
+    assert release.error_message =~ @exhausted
+    assert release.error_message =~ Network.address_pools_doc()
+
+    # The app is as it was: nothing was deployed or put on another network.
+    assert events() == [{:create, ctx.network}]
+    app = Deployments.get_deployment!(ctx.app.id)
+    assert {app.external_id, app.status} == {"old", :running}
+  end
+
+  test "a Traefik that cannot join the network fails the release with that reason", ctx do
+    daemon(connect: {:error, {:http_error, 500, %{"message" => "context deadline exceeded"}}})
+    release = run(ctx.app)
+
+    assert release.status == :rolled_back
+    assert release.error_message =~ "traefik_not_connected"
+    assert release.error_message =~ "context deadline exceeded"
+
+    refute Enum.any?(events(), &match?({:deploy, _}, &1))
+    app = Deployments.get_deployment!(ctx.app.id)
+    assert {app.external_id, app.status} == {"old", :running}
+  end
+
+  test "the page it names has that section" do
+    [_url, page, anchor] =
+      Regex.run(~r{/blob/main/(docs/.+\.md)#(.+)$}, Network.address_pools_doc())
+
+    headings =
+      for "#" <> heading <- page |> File.read!() |> String.split("\n") do
+        heading
+        |> String.trim_leading("#")
+        |> String.trim()
+        |> String.downcase()
+        |> String.replace(~r/[^a-z0-9 -]/, "")
+        |> String.replace(" ", "-")
+      end
+
+    assert anchor in headings
+  end
+end

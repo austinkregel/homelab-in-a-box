@@ -109,8 +109,8 @@ defmodule Homelab.Behaviours.Orchestrator do
             }) :: {:ok, image_id :: String.t()} | {:error, term()}
 
   @doc """
-  Grants external reachability by attaching the WORKLOAD to the shared ingress
-  network — the one Traefik resolves backends on. Idempotent.
+  Grants external reachability by attaching the WORKLOAD to the network Traefik
+  resolves it on, its route network (`Deployments.RouteNetwork`). Idempotent.
 
   These two used to take a NETWORK name, and were handed `homelab_<tenant>_<app>_net`
   — a per-deployment network nothing is ever attached to (`SpecBuilder`'s moduledoc
@@ -125,13 +125,12 @@ defmodule Homelab.Behaviours.Orchestrator do
 
   The NETWORK stays a parameter rather than becoming a constant inside the driver. It
   is whatever that label names, and a workload is routinely on several networks at
-  once — its private tenant network, the ingress network, and anything the operator has
-  multi-homed it onto. Hardcoding one name would make a second ingress, or a workload
-  reached over a different private network, inexpressible.
+  once — its private tenant network, its route network, and anything the operator has
+  multi-homed it onto.
 
   Not every routed deployment can be attached, either: a container living in ANOTHER
   container's network namespace has no endpoint of its own, and the daemon rejects the
-  connect outright. Its route is served by its donor. `Deployments.publish_deployment/1`
+  connect outright. Its route is served by its donor. `Deployments.publish_deployment/2`
   is what knows the difference.
   """
   @callback publish(service_id(), network :: String.t()) :: :ok | {:error, term()}

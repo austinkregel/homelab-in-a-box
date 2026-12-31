@@ -11,8 +11,9 @@ defmodule Homelab.Services.Reconciler do
        container still on the restart policy that used to be the default gets the current one.
     2. **Times out** deploys stuck in `:deploying` that never reached `:running`, and
        marks them `:failed`.
-    3. **Enforces the ingress invariant**: a deployment that should have a route is on
-       the ingress network, whether it is up or not, and one that should not is off it. On
+    3. **Enforces the ingress invariant**: a deployment that should have a route is on the
+       network Traefik reaches it on, whether it is up or not, and one that should not is
+       off it. On
        Docker Swarm it is on it only while it is `:running`. A netns donor is on it for as
        long as it carries a routed child. A container that would serve an app without the
        SSO or LAN only check its access mode asks for is off it, and admins are told once.
@@ -45,7 +46,7 @@ defmodule Homelab.Services.Reconciler do
   alias Homelab.Accounts
   alias Homelab.Backups.Hold
   alias Homelab.Deployments
-  alias Homelab.Deployments.{Access, Netns, ReleaseRunner, Releases, SpecBuilder}
+  alias Homelab.Deployments.{Access, Netns, ReleaseRunner, Releases, RouteNetwork, SpecBuilder}
   alias Homelab.Notifications
   alias Homelab.Orchestrators.{DockerEngine, DockerSwarm}
   alias Homelab.Services.{ActivityLog, DockerEventListener}
@@ -792,7 +793,7 @@ defmodule Homelab.Services.Reconciler do
 
     cond do
       unguarded != [] ->
-        case Deployments.unpublish_deployment(deployment) do
+        case Deployments.unpublish_deployment(deployment, workload.labels) do
           :ok ->
             report_unguarded(deployment, unguarded)
 
@@ -804,17 +805,29 @@ defmodule Homelab.Services.Reconciler do
         end
 
       not ingress_desired?(deployment) ->
-        Deployments.unpublish_deployment(deployment)
+        deployment
+        |> Deployments.unpublish_deployment(workload.labels)
+        |> log_not_enforced(deployment)
 
-      attached?(workload) or workload.state == :restarting ->
+      attached?(deployment, workload) or workload.state == :restarting ->
         :ok
 
       true ->
-        Deployments.ensure_ingress_membership(deployment, workload.labels)
+        deployment
+        |> Deployments.ensure_ingress_membership(workload.labels)
+        |> log_not_enforced(deployment)
     end
 
     unguarded
   end
+
+  defp log_not_enforced({:error, reason}, deployment) do
+    Logger.warning(
+      "[Reconciler] route of deployment ##{deployment.id} not enforced: #{inspect(reason)}"
+    )
+  end
+
+  defp log_not_enforced(_enforced, _deployment), do: :ok
 
   # Told once for each app. Not while a release is about to replace the workload: a save
   # changes the access mode first and plans its deploy after.
@@ -845,8 +858,10 @@ defmodule Homelab.Services.Reconciler do
   # endpoint with no run behind it, which outlives the container and keeps the network from
   # being removed. That is also why one known to be attached is not asked for again: it may
   # have exited since it was listed.
-  defp attached?(workload),
-    do: Homelab.Infrastructure.internal_network() in Map.get(workload, :networks, [])
+  defp attached?(deployment, workload) do
+    network = RouteNetwork.of_labels(workload.labels) || RouteNetwork.name(deployment)
+    network in Map.get(workload, :networks, [])
+  end
 
   # Whether the app is up does not decide this on Docker Engine. Traefik leaves out a
   # container that is not running or not healthy yet by itself, and looks a container's
@@ -900,7 +915,7 @@ defmodule Homelab.Services.Reconciler do
           Enum.reduce(orphans, %{}, fn container, acc ->
             case Map.get(prior, container.id) do
               nil ->
-                sever_orphan_route(orchestrator, container)
+                sever_orphan_route(container)
 
                 alert(
                   :warning,
@@ -973,16 +988,17 @@ defmodule Homelab.Services.Reconciler do
       end
   end
 
-  # Severs by detaching the ORPHAN ITSELF from the ingress network.
-  #
-  # This used to disconnect Traefik from `homelab_<tenant>_<app>_net`, a network nothing
-  # is ever attached to — so an orphaned container carrying live Traefik labels kept
-  # serving traffic while the alert said "its public route was severed".
-  defp sever_orphan_route(orchestrator, %{id: container_id}) when is_binary(container_id) do
-    orchestrator.unpublish(container_id, Homelab.Infrastructure.internal_network())
+  # Severs by detaching the ORPHAN ITSELF from the network its Traefik label names, which is
+  # where Traefik reaches it: its route network, or the system network for a container
+  # created before route networks existed or carrying no label.
+  defp sever_orphan_route(%{id: container_id} = container) when is_binary(container_id) do
+    network =
+      RouteNetwork.of_labels(container.labels) || Homelab.Infrastructure.internal_network()
+
+    Deployments.sever_route(container_id, container.labels, network)
   end
 
-  defp sever_orphan_route(_orchestrator, _container), do: :ok
+  defp sever_orphan_route(_container), do: :ok
 
   # 5. External-bypass audit (alert once per deployment)
   defp audit_external_bypass(state) do

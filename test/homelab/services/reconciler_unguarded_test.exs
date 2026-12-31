@@ -45,13 +45,27 @@ defmodule Homelab.Services.ReconcilerUnguardedTest do
 
     Process.put(:docker_client, Homelab.Mocks.DockerClient)
 
-    # Traefik is on its own network only: no TCP route asks for another.
-    stub(Homelab.Mocks.DockerClient, :get, fn "/containers/homelab-traefik/json", _opts ->
-      {:ok,
-       %{
-         "Id" => "traefik-id",
-         "NetworkSettings" => %{"Networks" => %{Infrastructure.internal_network() => %{}}}
-       }}
+    # Every route network exists, none is left over, and Traefik joins the ones it is
+    # asked to.
+    stub(Homelab.Mocks.DockerClient, :get, fn
+      "/containers/homelab-traefik/json", _opts ->
+        {:ok,
+         %{
+           "Id" => "traefik-id",
+           "NetworkSettings" => %{"Networks" => %{Infrastructure.internal_network() => %{}}}
+         }}
+
+      "/networks/homelab_route_" <> _id, _opts ->
+        {:ok, %{"Name" => "a route network"}}
+
+      "/networks?filters=" <> _route_networks, _opts ->
+        {:ok, []}
+    end)
+
+    stub(Homelab.Mocks.DockerClient, :post, fn "/networks/homelab_route_" <> _connect,
+                                               %{"Container" => "traefik-id"},
+                                               _opts ->
+      {:ok, %{}}
     end)
 
     start_supervised!({Reconciler, interval: :manual})

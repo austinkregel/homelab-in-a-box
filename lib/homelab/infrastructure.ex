@@ -5,6 +5,9 @@ defmodule Homelab.Infrastructure do
   """
 
   require Logger
+  alias Homelab.Deployments
+  alias Homelab.Deployments.Netns
+  alias Homelab.Deployments.RouteNetwork
   alias Homelab.Deployments.SpecBuilder
   alias Homelab.Docker.Client
   alias Homelab.Docker.ContainerReplace
@@ -16,10 +19,13 @@ defmodule Homelab.Infrastructure do
   alias Homelab.Services.ActivityLog
 
   @system_label "homelab.system"
-  # The plane's own backbone (system services + the Traefik<->deployment routing
-  # fabric). Namespaced `homelab-iab-` so it never collides with an existing
-  # stack's `homelab-internal`. Keep in sync with the orchestrators' routing net.
+  # The plane's own backbone: HIAB, its two Postgres servers, the registries and Traefik.
+  # No app joins it; an app and Traefik meet on the app's own route network
+  # (`Homelab.Deployments.RouteNetwork`). Namespaced `homelab-iab-` so it never collides
+  # with an existing stack's `homelab-internal`.
   @network "homelab-iab-internal"
+
+  @traefik "homelab-traefik"
 
   # The catch-all router, its errors middleware and its service all carry this one name.
   # Traefik namespaces the three separately, so one name is not a collision; it is what
@@ -173,6 +179,9 @@ defmodule Homelab.Infrastructure do
 
   @doc "The shared internal Docker network all system services sit on."
   def internal_network, do: @network
+
+  @doc "The name of the container HIAB runs Traefik in."
+  def traefik_container, do: @traefik
 
   @doc "The label marking a container as a homelab system service."
   def system_label, do: @system_label
@@ -810,10 +819,13 @@ defmodule Homelab.Infrastructure do
   """
   @spec recreate_gateway() :: {:ok, term()} | {:error, term()}
   def recreate_gateway do
-    with {:ok, template} <- build_traefik_template() do
-      result = put_system_container("homelab-traefik", template)
+    with {:ok, template} <- build_traefik_template(),
+         {:ok, _started} = started <- put_system_container(@traefik, template) do
       _ = ensure_self_ingress()
-      result
+
+      # The new container is on the system network only, and every app's route runs over a
+      # network of its own.
+      with :ok <- sync_traefik_networks(), do: started
     end
   end
 
@@ -1463,7 +1475,7 @@ defmodule Homelab.Infrastructure do
 
   # Traefik's id and the networks it is on, `:absent` when there is no Traefik container.
   defp traefik_attachments do
-    case Client.get("/containers/homelab-traefik/json") do
+    case Client.get("/containers/#{@traefik}/json") do
       {:ok, %{"Id" => id, "NetworkSettings" => %{"Networks" => networks}}}
       when is_map(networks) ->
         {:ok, id, networks}
@@ -1493,61 +1505,87 @@ defmodule Homelab.Infrastructure do
   end
 
   @doc """
-  Re-attaches currently-running, ingress-published workloads to the shared ingress
-  network after Traefik starts.
+  Puts Traefik and every running routed workload on the networks they meet on, after
+  Traefik starts.
 
   Fail-closed: it deliberately does NOT re-attach unready, failed or orphaned
   deployments — that is the reconciler's job to enforce continuously. Nor is one whose
   container lacks the guard its access mode asks for (`:unguarded`); that is no failure
   here, because it is off the network on purpose.
 
-  This used to connect TRAEFIK to each deployment's own `homelab_<t>_<a>_net`, a
-  network nothing is ever attached to, so it did nothing at all. Traefik itself is
-  permanently on `homelab-iab-internal` (`NetworkMode` at container create), so the
-  side that can actually be missing is the WORKLOAD's.
-
-  A deployment left off the ingress network serves nothing on its route, so every
-  deployment and every tenant network is attempted, and `:ok` means all of them are where
-  Traefik needs them. Otherwise `{:error, {:traefik_networks_not_synced, failures}}`:
-  `sync_traefik_tenant_networks/0`'s failures, after one `{ingress_network,
+  A deployment left off its network serves nothing on its route, so every deployment and
+  every network is attempted, and `:ok` means all of them are where Traefik needs them.
+  Otherwise `{:error, {:traefik_networks_not_synced, failures}}`: one `{route_network,
   {:deployment_not_published, deployment_id, reason}}` for each deployment that could not
-  join the ingress network.
+  be published, then `sync_traefik_route_networks/0`'s and
+  `sync_traefik_tenant_networks/0`'s failures.
   """
   def sync_traefik_networks do
     unpublished =
-      for deployment <- Homelab.Deployments.list_published_running(),
-          {:error, reason} <- [Homelab.Deployments.publish_deployment(deployment)],
-          do: {@network, {:deployment_not_published, deployment.id, reason}}
+      for deployment <- Deployments.list_published_running(),
+          {:error, reason} <- [Deployments.publish_deployment(deployment)],
+          do: {RouteNetwork.name(deployment), {:deployment_not_published, deployment.id, reason}}
 
-    tenant_failures =
-      case sync_traefik_tenant_networks() do
-        :ok -> []
-        {:error, {:traefik_networks_not_synced, failures}} -> failures
-      end
+    not_synced(
+      unpublished ++
+        failures(sync_traefik_route_networks()) ++ failures(sync_traefik_tenant_networks())
+    )
+  end
 
-    case unpublished ++ tenant_failures do
-      [] -> :ok
-      failures -> {:error, {:traefik_networks_not_synced, failures}}
+  defp failures(:ok), do: []
+  defp failures({:error, {:traefik_networks_not_synced, failures}}), do: failures
+
+  defp not_synced([]), do: :ok
+  defp not_synced(failures), do: {:error, {:traefik_networks_not_synced, failures}}
+
+  @doc """
+  Puts Traefik on the route network of every deployment that carries a route, and removes
+  the route networks no deployment routes over any more
+  (`Homelab.Deployments.RouteNetwork`).
+
+  A route network left behind by a route switched off or a deployment deleted loses Traefik
+  first, then goes once no container is on it. One that still holds a container is reported,
+  `{network, {:network_in_use, network, names}}`, and not torn down.
+
+  Every network is attempted. Returns `:ok` or `{:error, {:traefik_networks_not_synced,
+  failures}}` listing `{network, reason}`; `{:route_networks, reason}` when the networks
+  could not be listed.
+  """
+  def sync_traefik_route_networks do
+    # The networks are listed before the deployments are read: a release creates a route
+    # network after the deployment's row exists, so every network listed here that a
+    # deployment wants has its row in the read that follows.
+    case Network.names_starting(RouteNetwork.prefix()) do
+      {:ok, existing} ->
+        wanted = MapSet.new(Deployments.list_route_carriers(), &RouteNetwork.name/1)
+
+        not_synced(
+          for network <- existing,
+              {:error, reason} <- [sync_route_network(network, MapSet.member?(wanted, network))],
+              do: {network, reason}
+        )
+
+      {:error, reason} ->
+        not_synced([{:route_networks, reason}])
     end
   end
 
+  defp sync_route_network(network, true), do: connect_traefik_to_network(network)
+  defp sync_route_network(network, false), do: RouteNetwork.remove(network)
+
   @doc """
-  Attaches Traefik to the tenant networks that TCP routes need and to the observability
-  stack's, whose vmagent scrapes Traefik's metrics there, and detaches it from the ones
-  that need it no longer.
+  Attaches Traefik to the observability stack's space network, whose vmagent scrapes
+  Traefik's metrics there, and detaches it from every other space network.
 
-  This is the inverse of how an HTTP route is made reachable, and deliberately so. An
-  HTTP-routed workload joins the shared ingress network; a TCP-routed one — in practice a
-  datastore — must not, because ingress is one flat segment carrying every tenant's routed
-  workloads, and a database placed there is reachable at L3 by all of them with no proxy,
-  no SNI and no certificate in the way. Moving Traefik instead inverts what is granted:
-  Traefik already reaches every routed workload, so a tenant network is no new capability
-  for it, while the datastore gains reach to nothing.
+  A TCP-routed workload created before route networks existed is still reached on its
+  space's network, which its label names, so Traefik stays there until a release moves it
+  onto its route network. When a workload's label cannot be read, Traefik stays too, and
+  the failure is reported.
 
-  The desired set is recomputed whole rather than diffed against what asked for it, so a
-  removed TCP route detaches Traefik on the next sync without needing to have recorded why
-  it was attached. Only TENANT networks are considered — the ingress network and the
-  proxy's own attachments are never candidates for removal here.
+  The desired set is recomputed whole rather than diffed against what asked for it, so
+  Traefik leaves a network on the next sync without anything having recorded why it was
+  there. Only TENANT networks are considered: the system network and the proxy's own
+  attachments are never candidates for removal here.
 
   Every network is attempted. Returns `:ok`, or `{:error, {:traefik_networks_not_synced,
   failures}}` listing `{network, reason}` for each network Traefik could not be moved onto
@@ -1555,12 +1593,8 @@ defmodule Homelab.Infrastructure do
   for the prune.
   """
   def sync_traefik_tenant_networks do
-    desired =
-      Homelab.Deployments.list_tcp_routed()
-      |> Enum.filter(& &1.tenant)
-      |> Enum.map(&SpecBuilder.tenant_network(&1.tenant))
-      |> Enum.concat(Stacks.scrape_networks())
-      |> MapSet.new()
+    {routed_over, unread} = tenant_networks_routed_over()
+    desired = MapSet.new(routed_over ++ Stacks.scrape_networks())
 
     connected = Enum.map(desired, &{&1, connect_traefik_to_network(&1)})
 
@@ -1575,10 +1609,26 @@ defmodule Homelab.Infrastructure do
           [{:prune, {:error, {:traefik_unreadable, reason}}}]
       end
 
-    case for({network, {:error, reason}} <- connected ++ pruned, do: {network, reason}) do
-      [] -> :ok
-      failures -> {:error, {:traefik_networks_not_synced, failures}}
-    end
+    not_synced(
+      unread ++ for({network, {:error, reason}} <- connected ++ pruned, do: {network, reason})
+    )
+  end
+
+  # The space networks a running TCP-routed workload's label still names, and a
+  # `{network, reason}` for each workload whose label could not be read. A netns child's
+  # route is on its donor's container.
+  defp tenant_networks_routed_over do
+    Deployments.list_tcp_routed()
+    |> Enum.filter(& &1.tenant)
+    |> Enum.reduce({[], []}, fn deployment, {networks, unread} ->
+      network = SpecBuilder.tenant_network(deployment.tenant)
+
+      case Deployments.running_route_network(Netns.donor(deployment) || deployment) do
+        {:ok, ^network} -> {[network | networks], unread}
+        {:ok, _other} -> {networks, unread}
+        {:error, reason} -> {[network | networks], unread ++ [{network, reason}]}
+      end
+    end)
   end
 
   # Traefik's CURRENT tenant-network memberships. Matched on the `homelab_tenant_` prefix

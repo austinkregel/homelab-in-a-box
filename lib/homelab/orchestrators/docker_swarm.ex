@@ -1339,8 +1339,7 @@ defmodule Homelab.Orchestrators.DockerSwarm do
 
   defp build_networks(spec) do
     # Aliases go on the PRIMARY network only: that is where the rest of an adopted stack
-    # lives, and it is the name its siblings resolve. Putting them on the shared routing
-    # network would let two tenants' services claim the same name.
+    # lives, and it is the name its siblings resolve.
     primary = [
       case Map.get(spec, :network_aliases, []) do
         [] -> %{"Target" => spec.network}
@@ -1350,20 +1349,9 @@ defmodule Homelab.Orchestrators.DockerSwarm do
 
     bridges = Enum.map(Map.get(spec, :bridge_networks, []), &%{"Target" => &1})
 
-    # ONLY a routed workload joins ingress.
-    #
-    # This used to also join on `service_mode` — i.e. every deployment whose access is
-    # "Internal only". That is the exact opposite of what the mode means: the UI says "no
-    # external access" and the service was placed on `homelab-iab-internal`, the network
-    # Traefik and every routed workload of every tenant share, reachable at L3 from any
-    # of them. It contradicted `SpecBuilder`'s stated model and the Engine driver, which
-    # has a test forbidding exactly this.
-    #
-    # It then joined on `traefik.enable`, which cannot decide it either: a TCP-routed
-    # datastore carries that label and must stay off ingress for the same reason a
-    # `:service` one must. `routing_networks` is the spec saying which networks Traefik
-    # needs to reach this workload on, rather than the driver inferring it from a label
-    # that now means two things.
+    # `routing_networks` is the spec's own statement of which networks Traefik must be
+    # able to reach this workload on: the route network of a routed one, and nothing for a
+    # workload whose access is "Internal only". The driver does not infer it from a label.
     routing = Enum.map(Map.get(spec, :routing_networks, []), &%{"Target" => &1})
 
     primary ++ bridges ++ routing

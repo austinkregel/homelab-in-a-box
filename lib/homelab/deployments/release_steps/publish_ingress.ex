@@ -1,6 +1,6 @@
 defmodule Homelab.Deployments.ReleaseSteps.PublishIngress do
   @moduledoc """
-  Asserts that the app's workload is on the shared ingress network — the idempotent
+  Asserts that the app's workload is on its route network, and Traefik with it — the idempotent
   action that makes a release externally reachable, run after the app reaches healthy.
   Mirrors the reconciler's ingress invariant.
 
@@ -77,9 +77,9 @@ defmodule Homelab.Deployments.ReleaseSteps.PublishIngress do
     end
   end
 
-  # Through `Deployments.unpublish_deployment/1` rather than the driver directly, so the
+  # Through `Deployments.unpublish_deployment/2` rather than the driver directly, so the
   # "can this workload be attached at all?" rule lives in exactly one place. A container
-  # in another container's namespace was never on the ingress network and the daemon
+  # in another container's namespace was never on a route network and the daemon
   # refuses to detach it.
   defp published_container(step, deployment) do
     case step.resource_handle["external_id"] do

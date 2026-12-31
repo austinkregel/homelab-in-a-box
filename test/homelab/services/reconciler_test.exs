@@ -426,11 +426,21 @@ defmodule Homelab.Services.ReconcilerTest do
     # leaving an endpoint behind that outlives the container.
     test "an app already attached, or waiting to be started again, is not attached again" do
       record_orchestrator_io(self())
-      attached = [Homelab.Infrastructure.internal_network(), "homelab_tenant_acme"]
+
+      # On its own route network, and on the shared one its label names if it was created
+      # before there were route networks.
+      own = fn network ->
+        %{
+          labels: %{"homelab.managed" => "true", "traefik.docker.network" => network},
+          networks: [network, "homelab_tenant_acme"]
+        }
+      end
+
+      shared = Homelab.Infrastructure.internal_network()
 
       list!([
-        routed!("up", :public, :running, %{health: :healthy, networks: attached}),
-        routed!("stopped", :public, :stopped, %{state: :stopped, networks: attached}),
+        routed!("up", :public, :running, Map.put(own.("homelab_route_7"), :health, :healthy)),
+        routed!("stopped", :public, :stopped, Map.put(own.(shared), :state, :stopped)),
         routed!("looping", :public, :failed, %{state: :restarting, networks: []}),
         routed!("detached", :public, :running, %{health: :healthy, networks: ["other"]})
       ])
@@ -455,6 +465,38 @@ defmodule Homelab.Services.ReconcilerTest do
       assert_received {:unpublished, "internal"}
       assert_received {:unpublished, "internal-stopped"}
       refute_received {:published, _}
+    end
+
+    # The access was changed to internal and the container has not been replaced yet: it
+    # still carries the label, and its route network is where Traefik reaches it.
+    test "a route switched off is cut on the network the container's label names" do
+      record_orchestrator_io(self())
+      test_pid = self()
+
+      app =
+        insert(:deployment,
+          app_template: insert(:app_template, exposure_mode: :service),
+          status: :running,
+          external_id: "c1",
+          domain: "off.acme.test"
+        )
+
+      route_network = "homelab_route_#{app.id}"
+
+      Homelab.Mocks.Orchestrator
+      |> stub(:list_services, fn ->
+        labels = %{"homelab.managed" => "true", "traefik.docker.network" => route_network}
+        {:ok, [svc("c1", %{labels: labels})]}
+      end)
+      |> stub(:unpublish, fn id, network ->
+        send(test_pid, {:unpublished, id, network})
+        :ok
+      end)
+
+      start_and_sync!()
+
+      assert_received {:unpublished, "c1", ^route_network}
+      refute_received {:published, "c1"}
     end
 
     # A gluetun donor holds no name of its own — every domain in the stack belongs to a
@@ -662,6 +704,30 @@ defmodule Homelab.Services.ReconcilerTest do
       # Second pass: grace elapsed -> removed.
       :ok = Reconciler.sync_now()
       assert_receive {:undeployed, "rogue1"}, 2_000
+    end
+
+    test "an orphan's route is cut on the network its label names" do
+      record_orchestrator_io(self())
+      test_pid = self()
+
+      Homelab.Mocks.Orchestrator
+      |> stub(:list_services, fn ->
+        orphan = orphan_svc("rogue1")
+        labels = Map.put(orphan.labels, "traefik.docker.network", "homelab_route_7")
+        {:ok, [%{orphan | labels: labels}, orphan_svc("rogue2")]}
+      end)
+      |> stub(:unpublish, fn id, network ->
+        send(test_pid, {:unpublished, id, network})
+        :ok
+      end)
+
+      start_and_sync!()
+
+      assert_received {:unpublished, "rogue1", "homelab_route_7"}
+
+      # One with no such label is one from before route networks existed.
+      ingress = Homelab.Infrastructure.internal_network()
+      assert_received {:unpublished, "rogue2", ^ingress}
     end
 
     test "default (sever-only) severs and lists the orphan but never removes it" do

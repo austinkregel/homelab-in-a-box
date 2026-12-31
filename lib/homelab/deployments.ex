@@ -15,8 +15,10 @@ defmodule Homelab.Deployments do
   alias Homelab.Deployments.Deployment
   alias Homelab.Deployments.Environment
   alias Homelab.Deployments.Netns
+  alias Homelab.Deployments.RouteNetwork
   alias Homelab.Deployments.SpecBuilder
   alias Homelab.Deployments.{Access, Reclaim, Release, ReleaseRunner, Releases}
+  alias Homelab.Infrastructure
   alias Homelab.Networking.Hostname
   alias Homelab.Observability.Stacks
   alias Homelab.Services.ActivityLog
@@ -433,12 +435,9 @@ defmodule Homelab.Deployments do
   end
 
   @doc """
-  Makes a proxy-mode deployment publicly reachable by attaching its workload to the
-  shared ingress network. No-op unless it's a proxy mode with a domain, or the
-  workload has no container yet.
-
-  This used to connect TRAEFIK to `homelab_<tenant>_<app>_net`, a per-deployment
-  network nothing is ever attached to — so it changed nothing and reported success.
+  Makes a proxy-mode deployment publicly reachable by attaching its workload to its
+  route network. No-op unless it's a proxy mode with a domain, or the workload has no
+  container yet.
 
   Returns as `ensure_ingress_membership/2` does, and takes the same `labels`.
   """
@@ -449,7 +448,7 @@ defmodule Homelab.Deployments do
   def publish_deployment(%Deployment{} = deployment, labels) do
     deployment = Repo.preload(deployment, [:tenant, :app_template])
 
-    # Keyed on the deployment's OWN name — the route a release grants. A donor's ingress
+    # Keyed on the deployment's OWN name — the route a release grants. A donor's route
     # membership belongs to its children and is granted by `ensure_ingress_membership/2`.
     if ingress_published?(deployment) do
       ensure_ingress_membership(deployment, labels)
@@ -459,11 +458,14 @@ defmodule Homelab.Deployments do
   end
 
   @doc """
-  Attaches a workload to the shared ingress network when it must hold an endpoint there:
-  a proxy-mode deployment with a domain, or a netns donor carrying a routed child's
-  labels. Matches `SpecBuilder`'s `bridge_networks` rule, so a donor with no routed child
-  stays single-homed. Idempotent — the driver reads "already exists in network" as
-  success.
+  Attaches a workload to the network its route runs over when it must hold an endpoint
+  there: a proxy-mode deployment with a domain, or a netns donor carrying a routed child's
+  labels. A donor with no routed child stays single-homed. Idempotent — the driver reads
+  "already exists in network" as success.
+
+  The network is the one the running workload's Traefik label names, which is where Traefik
+  looks for it. For its own route network, the network is made and Traefik put on it first
+  (`RouteNetwork.prepare/1`), so both ends are there.
 
   Every attach outside a container's creation goes through here. A workload that would
   serve an app without the guard its access mode asks for is not attached, and the answer
@@ -492,17 +494,41 @@ defmodule Homelab.Deployments do
 
   defp attach_if_guarded(deployment, labels) do
     if SpecBuilder.unguarded_apps(deployment, labels) == [],
-      do: Homelab.Config.orchestrator().publish(deployment.external_id, ingress_network()),
+      do: attach(deployment, RouteNetwork.of_labels(labels) || RouteNetwork.name(deployment)),
       else: :unguarded
   end
+
+  defp attach(deployment, network) do
+    with :ok <- prepare_route_network(network),
+         do: Homelab.Config.orchestrator().publish(deployment.external_id, network)
+  end
+
+  defp prepare_route_network(network),
+    do: if(RouteNetwork.route_network?(network), do: RouteNetwork.prepare(network), else: :ok)
 
   defp workload_labels(_deployment, labels) when is_map(labels), do: {:ok, labels}
 
   defp workload_labels(%Deployment{id: id, external_id: external_id}, nil) do
     case Homelab.Config.orchestrator().get_service(external_id) do
-      {:ok, %{labels: labels}} -> {:ok, labels}
+      {:ok, %{labels: labels}} -> {:ok, labels || %{}}
       {:error, :not_found} -> {:error, {:workload_not_found, id, external_id}}
       {:error, reason} -> {:error, {:workload_unreadable, id, reason}}
+    end
+  end
+
+  @doc """
+  The network Traefik reaches the deployment's running workload on, from its label: its
+  own route network, or for a workload created before those existed, the system network or
+  (a TCP route) its space's. `{:ok, nil}` when it has no workload, or one with no route.
+  """
+  @spec running_route_network(Deployment.t()) :: {:ok, String.t() | nil} | {:error, term()}
+  def running_route_network(%Deployment{external_id: nil}), do: {:ok, nil}
+
+  def running_route_network(%Deployment{} = deployment) do
+    case workload_labels(deployment, nil) do
+      {:ok, labels} -> {:ok, RouteNetwork.of_labels(labels)}
+      {:error, {:workload_not_found, _id, _external_id}} -> {:ok, nil}
+      {:error, reason} -> {:error, reason}
     end
   end
 
@@ -556,41 +582,71 @@ defmodule Homelab.Deployments do
   A container living in another container's namespace does not: the daemon refuses
   `/networks/<n>/connect` on it with a 403. It is still proxy-mode with a domain — a
   tunneled *arr app behind gluetun is exactly that — but its route is served by its
-  DONOR, which SpecBuilder multi-homes onto ingress at create time via
+  DONOR, which SpecBuilder multi-homes onto its route network at create time via
   `bridge_networks`. There is nothing for an attach to do.
   """
   def attachable?(%Deployment{} = deployment) do
     not Netns.child?(deployment) and not Access.host_network_mode?(deployment)
   end
 
-  # The network Traefik resolves backends on — the same one `SpecBuilder` writes into the
-  # workload's `traefik.docker.network` label. Passed to the driver rather than assumed
-  # by it, so a workload reached over a different network stays expressible.
-  defp ingress_network, do: Homelab.Infrastructure.internal_network()
-
   @doc """
-  Severs a deployment's public path by detaching its workload from the shared ingress
-  network — Traefik loses the backend address and stops routing to it.
+  Severs a deployment's public path by detaching its workload from the network its route
+  runs over — Traefik loses the backend address and stops routing to it. Traefik itself
+  stays on that network until `Infrastructure.sync_traefik_route_networks/0` finds that no
+  route needs it.
 
   Detaching something already detached is a no-op, so this also cleans up a stale route
-  after an access-mode change.
+  after an access-mode change. A workload whose labels carry TCP routes only is left
+  attached (`RouteNetwork.tcp_only?/1`), and no workload is ever taken off its space's
+  network, which is how it reaches its own datastores.
 
   NOT safe at a netns donor carrying a routed child's labels: that endpoint is its
   children's only address and is restored only by re-creating the container. Callers on
   a transient path must check `carries_child_routes?/1` first.
-  """
-  def unpublish_deployment(%Deployment{external_id: nil}), do: :ok
 
-  def unpublish_deployment(%Deployment{} = deployment) do
+  `labels` as for `ensure_ingress_membership/2`.
+  """
+  def unpublish_deployment(deployment, labels \\ nil)
+  def unpublish_deployment(%Deployment{external_id: nil}, _labels), do: :ok
+
+  def unpublish_deployment(%Deployment{} = deployment, labels) do
     deployment = Repo.preload(deployment, [:tenant, :app_template])
 
-    # Same asymmetry as publishing: a workload with no endpoint of its own was never on
-    # the ingress network, so there is nothing to detach and the daemon would refuse.
+    # Same asymmetry as publishing: a workload with no endpoint of its own was never on a
+    # route network, so there is nothing to detach and the daemon would refuse.
     if attachable?(deployment) do
-      Homelab.Config.orchestrator().unpublish(deployment.external_id, ingress_network())
+      case workload_labels(deployment, labels) do
+        {:ok, labels} ->
+          sever_route(
+            deployment.external_id,
+            labels,
+            RouteNetwork.of_labels(labels) || RouteNetwork.name(deployment)
+          )
+
+        {:error, {:workload_not_found, _id, _external_id}} ->
+          :ok
+
+        {:error, reason} ->
+          {:error, reason}
+      end
     else
       :ok
     end
+  end
+
+  @doc """
+  Detaches the workload `external_id` from `network` when that severs an HTTP route and
+  nothing else: `network` is a route network or the system network, and `labels` carry more
+  than TCP routes. Otherwise `:ok` with nothing done.
+  """
+  @spec sever_route(String.t(), map(), String.t()) :: :ok | {:error, term()}
+  def sever_route(external_id, labels, network) do
+    severable? =
+      RouteNetwork.route_network?(network) or network == Infrastructure.internal_network()
+
+    if severable? and not RouteNetwork.tcp_only?(labels),
+      do: Homelab.Config.orchestrator().unpublish(external_id, network),
+      else: :ok
   end
 
   @doc """
@@ -685,22 +741,42 @@ defmodule Homelab.Deployments do
     |> Repo.all()
   end
 
-  @doc """
-  Deployments carrying at least one TCP route, preloaded.
-
-  These are the deployments Traefik has to reach on a TENANT network rather than on
-  ingress. A TCP-routed datastore deliberately stays off the ingress network — that
-  network is one flat segment shared with every other tenant's routed workload, so
-  putting a database on it would open the database to all of them at L3, bypassing
-  Traefik entirely. Traefik joins the tenant network instead, which grants reach to the
-  one process that already reaches every routed workload and grants the datastore
-  nothing. `Infrastructure.sync_traefik_networks/0` is what acts on this.
-  """
+  @doc "Deployments carrying at least one TCP route, preloaded."
   def list_tcp_routed do
     Deployment
     |> where([d], fragment("cardinality(?) > 0", d.tcp_routes))
     |> preload([:tenant, :app_template])
     |> Repo.all()
+  end
+
+  @doc """
+  Every deployment whose own container Traefik reaches (`SpecBuilder.carries_route?/1`), in
+  any status, preloaded: the ones that have a route network.
+
+  The query narrows the rows to those with a domain or a TCP route, and the netns donors of
+  such a child; whether each really is routed has no SQL form.
+  """
+  @spec list_route_carriers() :: [Deployment.t()]
+  def list_route_carriers do
+    named =
+      dynamic(
+        [d],
+        (not is_nil(d.domain) and d.domain != "") or
+          fragment("cardinality(?) > 0", d.tcp_routes)
+      )
+
+    donors =
+      Deployment
+      |> where(^named)
+      |> where([d], not is_nil(d.network_parent_id))
+      |> select([d], d.network_parent_id)
+
+    Deployment
+    |> where(^dynamic([d], ^named or d.id in subquery(donors)))
+    |> order_by([d], asc: d.id)
+    |> preload([:tenant, :app_template, network_children: :app_template])
+    |> Repo.all()
+    |> Enum.filter(&SpecBuilder.carries_route?/1)
   end
 
   @doc "All non-nil external_ids across every deployment, for orphan detection."
@@ -884,8 +960,8 @@ defmodule Homelab.Deployments do
       {:ok, :replace, _anchor_id} ->
         steps =
           prepare_steps() ++
+            member_steps([deployment]) ++
             [
-              pull_image_step(deployment),
               %{
                 stage: :prepare,
                 type: :remove_swarm_service,
@@ -978,11 +1054,25 @@ defmodule Homelab.Deployments do
   defp do_destroy(deployment) do
     case undeploy_container(deployment) do
       :ok ->
+        remove_route_network(deployment)
         deployment |> Repo.delete() |> announce_deployment_change()
 
       {:error, reason} ->
         _ = update_status(deployment, :failed, error: "Undeploy failed: #{inspect(reason)}")
         {:error, {:undeploy_failed, reason}}
+    end
+  end
+
+  # A network that could not be removed does not keep the deployment: once the row is gone
+  # no route wants the network, and `Infrastructure.sync_traefik_route_networks/0` removes
+  # it. On Swarm that is the usual way, since a removed service's task holds its networks
+  # until it has stopped.
+  defp remove_route_network(%Deployment{} = deployment) do
+    if SpecBuilder.carries_route?(deployment) do
+      network = RouteNetwork.name(deployment)
+
+      with {:error, reason} <- RouteNetwork.remove(network),
+           do: Logger.info("[deployments] #{network} not removed yet: #{inspect(reason)}")
     end
   end
 
@@ -1217,7 +1307,7 @@ defmodule Homelab.Deployments do
 
     steps =
       prepare_steps() ++
-        Enum.map(all_companions ++ [app], &pull_image_step/1) ++
+        member_steps(all_companions ++ [app]) ++
         Enum.flat_map(all_companions, &dependency_steps(app, &1)) ++
         workload_steps() ++
         name_steps() ++
@@ -1304,7 +1394,7 @@ defmodule Homelab.Deployments do
 
   A donor with routed children is routed even with no domain of its own — the ordinary
   gluetun shape, where every name in the stack belongs to a child. `SpecBuilder` emits
-  `traefik.enable` and multi-homes such a donor onto the ingress network, because a
+  `traefik.enable` and puts such a donor on a route network, because a
   child has no endpoint for Traefik to discover and its route resolves to the DONOR's
   address.
   """
@@ -1314,7 +1404,7 @@ defmodule Homelab.Deployments do
 
   @doc """
   True when a routed child's public path runs through this deployment's container, so
-  the donor holds an ingress endpoint that is not its own route. See
+  the donor holds a route network endpoint that is not its own route. See
   `Homelab.Deployments.Netns`. Reads preloaded `:network_children` when present.
   """
   def carries_child_routes?(%Deployment{} = deployment),
@@ -1400,11 +1490,26 @@ defmodule Homelab.Deployments do
     end
   end
 
-  # One deployment's image, pulled in the prepare stage. Every release plans one for each
-  # container it deploys, and that container step deploys the image it pulled. See
-  # `ReleaseSteps.PullImage`.
+  # What every container a release deploys needs before anything is stopped or replaced: its
+  # image, which the container step then deploys (`ReleaseSteps.PullImage`), and its route
+  # network with Traefik on it (`ReleaseSteps.EnsureRouteNetwork`), so that a container
+  # with a route starts with both ends of it in place. All the images come first.
+  defp member_steps(members) do
+    Enum.map(members, &pull_image_step/1) ++ Enum.map(members, &route_network_step/1)
+  end
+
   defp pull_image_step(%Deployment{} = member) do
     %{stage: :prepare, type: :pull_image, resource_handle: %{"deployment_id" => member.id}}
+  end
+
+  # Public (but undocumented) for `Adoption`, the third planner.
+  @doc false
+  def route_network_step(%Deployment{} = member) do
+    %{
+      stage: :prepare,
+      type: :ensure_route_network,
+      resource_handle: %{"deployment_id" => member.id}
+    }
   end
 
   # One container living in the donor's namespace, created after the donor exists
@@ -1451,8 +1556,8 @@ defmodule Homelab.Deployments do
     ]
   end
 
-  # Granting REACHABILITY: attaching the workload to the shared ingress network so
-  # Traefik can resolve it. The condition is `PublishIngress.skip?/2`.
+  # Granting REACHABILITY: attaching the workload to its route network so Traefik can
+  # resolve it. The condition is `PublishIngress.skip?/2`.
   defp reachability_steps do
     [%{stage: :reachability, type: :publish_ingress, resource_handle: %{}}]
   end
@@ -1602,10 +1707,8 @@ defmodule Homelab.Deployments do
     # Every member's image is pulled before the donor is touched. Re-creating the donor
     # cuts the running children off from its namespace, so a child image that cannot be
     # pulled has to fail the release while the old donor and children still run.
-    pull_steps = Enum.map([donor | children], &pull_image_step/1)
-
     prepare_steps() ++
-      pull_steps ++
+      member_steps([donor | children]) ++
       [set_aside_step(donor, children)] ++
       workload_steps() ++
       Enum.flat_map(children, &namespace_steps/1) ++
@@ -1745,7 +1848,7 @@ defmodule Homelab.Deployments do
     deployment = with_associations(deployment)
 
     steps =
-      prepare_steps() ++ [pull_image_step(deployment)] ++ workload_steps() ++ ingress_steps()
+      prepare_steps() ++ member_steps([deployment]) ++ workload_steps() ++ ingress_steps()
 
     plan_and_enqueue(deployment, steps, kind)
   end
@@ -1885,7 +1988,11 @@ defmodule Homelab.Deployments do
   defp do_deploy(deployment) do
     ensure_traefik_if_needed(deployment)
 
-    case SpecBuilder.build(deployment) do
+    # The route network first, as a release does it: a donor's firewall rules are built
+    # from its subnet.
+    built = with :ok <- ensure_route_network(deployment), do: SpecBuilder.build(deployment)
+
+    case built do
       {:ok, spec} ->
         case Homelab.Config.orchestrator().deploy(Stacks.label_log_lines(spec)) do
           {:ok, external_id} ->
@@ -1928,6 +2035,17 @@ defmodule Homelab.Deployments do
         update_status(deployment, :failed, error: inspect(reason))
         {:error, reason}
     end
+  end
+
+  @doc """
+  Makes the route network of a deployment that carries a route and puts Traefik on it
+  (`RouteNetwork.prepare/1`). `:ok` with nothing done for one that carries none.
+  """
+  @spec ensure_route_network(Deployment.t()) :: :ok | {:error, term()}
+  def ensure_route_network(%Deployment{} = deployment) do
+    if SpecBuilder.carries_route?(with_associations(deployment)),
+      do: deployment |> RouteNetwork.name() |> RouteNetwork.prepare(),
+      else: :ok
   end
 
   defp ensure_traefik_if_needed(%{domain: domain}) when is_binary(domain) and domain != "" do

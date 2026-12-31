@@ -51,6 +51,7 @@ defmodule Homelab.Deployments.AdoptionApplyTest do
     assert Enum.map(release.steps, & &1.type) == [
              :ensure_ingress_proxy,
              :provision_credentials,
+             :ensure_route_network,
              :backup_verify,
              :quiesce_old,
              :migrate_volume,
@@ -68,6 +69,7 @@ defmodule Homelab.Deployments.AdoptionApplyTest do
     # The cutover is the workload stage; the routing tail keeps the same stages every
     # other planner emits.
     assert Enum.map(release.steps, & &1.stage) == [
+             :prepare,
              :prepare,
              :prepare,
              :workload,

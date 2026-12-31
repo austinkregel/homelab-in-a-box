@@ -236,6 +236,9 @@ defmodule Homelab.Services.DockerEventListener do
   # so a deploy that then failed would roll back to its own failing spec. A task's
   # networks come from its service's spec, and the reconciler's ingress invariant,
   # which leaves a deployment alone while a release holds it, is what changes them.
+  #
+  # For a container the event's attributes carry its labels, which name the network its
+  # route runs over.
   defp routes_follow_events?(attrs), do: not Map.has_key?(attrs, "com.docker.swarm.service.id")
 
   # A bare start no longer means "running". The container exists but is not yet

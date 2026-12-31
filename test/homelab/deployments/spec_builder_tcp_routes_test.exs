@@ -145,17 +145,20 @@ defmodule Homelab.Deployments.SpecBuilderTcpRoutesTest do
   end
 
   describe "which network Traefik resolves the backend on" do
-    # The invariant this feature had to avoid breaking: a datastore must NOT be put on
-    # the shared ingress network, where every other tenant's routed workload could reach
-    # it at L3 with no proxy in the way. Traefik joins the tenant network instead.
-    test "a TCP-only deployment stays off ingress and labels its tenant network" do
-      {:ok, spec} = SpecBuilder.build(build_deployment())
+    # A datastore must not be on a network another space's app is on, where it could be
+    # reached with no proxy in the way.
+    test "a TCP-only deployment is reached on its own route network" do
+      deployment = build_deployment()
+      {:ok, spec} = SpecBuilder.build(deployment)
 
-      assert spec.routing_networks == []
-      assert spec.labels["traefik.docker.network"] == "homelab_tenant_media"
+      route_network = "homelab_route_#{deployment.id}"
+      assert spec.routing_networks == [route_network]
+      assert spec.labels["traefik.docker.network"] == route_network
+      assert spec.network == "homelab_tenant_media"
+      refute inspect(spec, limit: :infinity) =~ Homelab.Infrastructure.internal_network()
     end
 
-    test "a deployment that is also HTTP-routed resolves on ingress for both" do
+    test "a deployment that is also HTTP-routed resolves on the one network for both" do
       deployment =
         build_deployment(
           %{domain: "app.example.com"},
@@ -164,8 +167,9 @@ defmodule Homelab.Deployments.SpecBuilderTcpRoutesTest do
 
       {:ok, spec} = SpecBuilder.build(deployment)
 
-      assert spec.routing_networks == ["homelab-iab-internal"]
-      assert spec.labels["traefik.docker.network"] == "homelab-iab-internal"
+      route_network = "homelab_route_#{deployment.id}"
+      assert spec.routing_networks == [route_network]
+      assert spec.labels["traefik.docker.network"] == route_network
     end
   end
 

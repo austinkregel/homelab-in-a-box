@@ -360,6 +360,9 @@ defmodule Homelab.Infrastructure.AcmeEmailTest do
       "/info", _opts ->
         {:ok, %{"Swarm" => %{"LocalNodeState" => "inactive"}}}
 
+      "/networks?filters=" <> _route_networks, _opts ->
+        {:ok, []}
+
       "/containers/homelab-traefik/json", _opts ->
         {:ok,
          %{

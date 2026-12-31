@@ -1,6 +1,6 @@
 defmodule Homelab.Deployments.ReleaseSteps.EnsureIngressProxy do
   @moduledoc """
-  Ensures the shared ingress proxy (Traefik) exists before a routed release builds
+  Ensures the ingress proxy (Traefik) exists before a routed release builds
   anything that depends on it. Carries `do_deploy/1`'s `ensure_traefik_if_needed/1`
   into the saga, which had no equivalent at all — a release planned by
   `deploy_release/2` published ingress onto a proxy nobody had ensured was running.
@@ -38,10 +38,10 @@ defmodule Homelab.Deployments.ReleaseSteps.EnsureIngressProxy do
   ## What actually backstops this — NOT what this moduledoc used to claim
 
   It used to say "actual reachability is still gated by `PublishIngress`, which does
-  fail closed." That is false. `publish_deployment/1` -> `DockerEngine.publish/2`
-  CREATES the ingress network itself (`ensure_network/1`) and attaches the container to
-  it. It fails closed on the ATTACHMENT, and never checks that Traefik exists or is on
-  that network. A missing proxy passes it every time.
+  fail closed." That is false. `publish_deployment/2` makes the route network, puts
+  Traefik on it when there is a Traefik, and attaches the container to it. It fails
+  closed on the ATTACHMENT, and never checks that Traefik exists. A missing proxy passes
+  it every time.
 
   What is true is narrower, and worth stating exactly because it is the whole safety
   argument:
@@ -51,7 +51,7 @@ defmodule Homelab.Deployments.ReleaseSteps.EnsureIngressProxy do
       it still happens at container-create time via
       `DockerEngine.maybe_connect_routing_network/2`, which returns
       `{:network_attach_failed, _, _}` rather than swallowing it.
-    * So "the workload is on the ingress network" is guaranteed. "Something is
+    * So "the workload is on its route network" is guaranteed. "Something is
       listening on the other end of it" is not guaranteed by anything in the plan.
 
   A missing proxy is therefore a real and reachable outcome of a green release, which

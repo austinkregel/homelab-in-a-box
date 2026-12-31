@@ -162,10 +162,90 @@ defmodule Homelab.Docker.Network do
     with {:ok, attrs} <- attrs(),
          {:error, reason} <- Client.post("/networks/create", Map.put(attrs, "Name", name)),
          :not_found <- inspect_network(name) do
-      {:error, {:network_create_failed, reason}}
+      {:error, create_failure(name, reason)}
     else
       {:ok, _created_or_found} -> :ok
       {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # What dockerd says when its address pools have no subnet left for another network: the
+  # first on Docker 27.5.1, the second on older releases.
+  @out_of_addresses [
+    "all predefined address pools have been fully subnetted",
+    "could not find an available, non-overlapping IPv4 address pool"
+  ]
+
+  @address_pools_doc "https://github.com/austinkregel/homelab-in-a-box/blob/main/docs/" <>
+                       "networking.md#when-docker-runs-out-of-network-addresses"
+
+  defp create_failure(name, {:http_error, _status, %{"message" => message}} = reason)
+       when is_binary(message) do
+    if Enum.any?(@out_of_addresses, &String.contains?(message, &1)),
+      do: {:no_addresses_left, name, message, @address_pools_doc},
+      else: {:network_create_failed, reason}
+  end
+
+  defp create_failure(_name, reason), do: {:network_create_failed, reason}
+
+  @doc "The page that says how to give Docker more addresses."
+  @spec address_pools_doc() :: String.t()
+  def address_pools_doc, do: @address_pools_doc
+
+  @doc """
+  The names of every container on `name`, running or stopped. The network's own inspect
+  lists the running ones only.
+  """
+  @spec containers(String.t()) :: {:ok, [String.t()]} | {:error, term()}
+  def containers(name) do
+    filters = URI.encode_www_form(Jason.encode!(%{"network" => [name]}))
+
+    case Client.get("/containers/json?all=true&filters=#{filters}") do
+      {:ok, containers} when is_list(containers) ->
+        {:ok, Enum.map(containers, &container_name/1)}
+
+      {:ok, other} ->
+        {:error, {:unexpected_containers_body, other}}
+
+      {:error, reason} ->
+        {:error, {:network_containers_unknown, name, reason}}
+    end
+  end
+
+  defp container_name(%{"Names" => ["/" <> name | _]}), do: name
+  defp container_name(%{"Id" => id}), do: id
+
+  @doc """
+  Removes a network nothing is on. Gone already is done.
+
+  `{:error, {:network_in_use, name, containers}}` when a container is on it, running or
+  stopped, and the network stays: a stopped container cannot start once a network it is on
+  is gone. Swarm refuses to remove a network a service uses, which comes back as
+  `{:network_remove_failed, name, reason}`.
+  """
+  @spec remove_unused(String.t()) :: :ok | {:error, term()}
+  def remove_unused(name) do
+    case containers(name) do
+      {:ok, []} -> remove(name)
+      {:ok, names} -> {:error, {:network_in_use, name, names}}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @doc "The names of the networks whose name starts with `prefix`."
+  @spec names_starting(String.t()) :: {:ok, [String.t()]} | {:error, term()}
+  def names_starting(prefix) do
+    filters = URI.encode_www_form(Jason.encode!(%{"name" => [prefix]}))
+
+    case Client.get("/networks?filters=#{filters}") do
+      {:ok, networks} when is_list(networks) ->
+        {:ok, networks |> Enum.map(& &1["Name"]) |> Enum.filter(&String.starts_with?(&1, prefix))}
+
+      {:ok, other} ->
+        {:error, {:unexpected_networks_body, other}}
+
+      {:error, reason} ->
+        {:error, {:networks_unlisted, reason}}
     end
   end
 

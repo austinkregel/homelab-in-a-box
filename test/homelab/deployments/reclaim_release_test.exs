@@ -17,6 +17,7 @@ defmodule Homelab.Deployments.ReclaimReleaseTest do
 
   alias Homelab.Deployments
   alias Homelab.Deployments.{Reclaim, Release, ReleaseRunner, Releases}
+  alias Homelab.Docker.PlainEngineClient
 
   setup :set_mox_global
   setup :verify_on_exit!
@@ -65,6 +66,10 @@ defmodule Homelab.Deployments.ReclaimReleaseTest do
 
       "/containers/json?all=true&filters=" <> _rest, _opts ->
         {:ok, Enum.map(Agent.get(swarm, & &1.tasks), &%{"Id" => &1})}
+
+      # The app's route network, and no Traefik.
+      path, opts ->
+        PlainEngineClient.get(path, opts)
     end)
 
     stub(Homelab.Mocks.DockerClient, :delete, fn "/services/" <> id, _opts ->
@@ -197,6 +202,10 @@ defmodule Homelab.Deployments.ReclaimReleaseTest do
         end
 
         {:ok, Enum.map(tasks, &%{"Id" => &1})}
+
+      # The app's route network, and no Traefik.
+      path, opts ->
+        PlainEngineClient.get(path, opts)
     end)
 
     assert {:ok, release} = reclaim_and_run(ctx.deployment)
@@ -220,6 +229,10 @@ defmodule Homelab.Deployments.ReclaimReleaseTest do
         started = Deployments.start_deployment(Deployments.get_deployment!(ctx.deployment.id))
         send(test_pid, {:started, started})
         {:ok, []}
+
+      # The app's route network, and no Traefik.
+      path, opts ->
+        PlainEngineClient.get(path, opts)
     end)
 
     assert {:ok, release} = reclaim_and_run(ctx.deployment)

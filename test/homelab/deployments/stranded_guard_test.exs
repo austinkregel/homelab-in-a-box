@@ -20,6 +20,7 @@ defmodule Homelab.Deployments.StrandedGuardTest do
 
   alias Homelab.Deployments
   alias Homelab.Deployments.{Reclaim, Release, ReleaseRunner, Releases}
+  alias Homelab.Docker.PlainEngineClient
 
   setup :set_mox_global
   setup :verify_on_exit!
@@ -63,6 +64,10 @@ defmodule Homelab.Deployments.StrandedGuardTest do
         if URI.decode(filters) =~ @service_id,
           do: {:ok, Enum.map(Agent.get(swarm, & &1.tasks), &task_container/1)},
           else: {:ok, []}
+
+      # The app's route network, and no Traefik.
+      path, opts ->
+        PlainEngineClient.get(path, opts)
     end)
 
     stub(Homelab.Mocks.DockerClient, :delete, fn "/services/" <> id, _opts ->
@@ -345,9 +350,7 @@ defmodule Homelab.Deployments.StrandedGuardTest do
     # `GET /services` answers 503 on a daemon that is not part of a swarm, and a deployment
     # cannot be stranded on a swarm that does not exist.
     test "a plain Engine daemon plans as usual", ctx do
-      stub(Homelab.Mocks.DockerClient, :get, fn "/services", _opts ->
-        {:error, {:http_error, 503, %{"message" => "This node is not a swarm manager."}}}
-      end)
+      stub(Homelab.Mocks.DockerClient, :get, &PlainEngineClient.get/2)
 
       assert {:ok, %Release{}} =
                plan_and_run(fn -> Deployments.start_deployment(reload(ctx.deployment)) end)

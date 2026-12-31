@@ -6,6 +6,7 @@ defmodule Homelab.Services.DockerEventListenerTest do
 
   alias Homelab.Backups.Hold
   alias Homelab.Deployments
+  alias Homelab.Docker.PlainEngineClient
   alias Homelab.Services.{ActivityLog, DockerEventListener}
   alias Homelab.Test.DeployedLabels
 
@@ -63,6 +64,7 @@ defmodule Homelab.Services.DockerEventListenerTest do
 
     resp = fake_stream_resp()
     stub(Homelab.Mocks.DockerClient, :stream_events, fn _filters, _opts -> {:ok, resp} end)
+    stub(Homelab.Mocks.DockerClient, :get, &PlainEngineClient.get/2)
 
     pid = start_supervised!({DockerEventListener, [docker_client: Homelab.Mocks.DockerClient]})
 

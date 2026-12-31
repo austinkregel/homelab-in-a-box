@@ -2,7 +2,7 @@ defmodule Homelab.Infrastructure.TraefikNetworkAttachTest do
   @moduledoc """
   Attaching Traefik to a network, and detaching it, reports what the daemon did.
 
-  Traefik reaches a TCP-routed datastore on its tenant network, so a Traefik that is not
+  Traefik reaches a routed app on the app's route network, so a Traefik that is not
   on that network routes nowhere: the route fails while HIAB reports the proxy ensured.
   The daemon's answers (Engine 27.5, API 1.47) do not separate "already in the state
   asked for" from a failure by status: a container already on the network answers 403
@@ -48,6 +48,13 @@ defmodule Homelab.Infrastructure.TraefikNetworkAttachTest do
         [read | rest] -> {read, rest}
       end)
     end)
+  end
+
+  defp tcp_routed do
+    insert(:deployment,
+      tenant: insert(:tenant, slug: "acme"),
+      tcp_routes: [%{"host" => "db.example.com", "port" => 5432}]
+    )
   end
 
   describe "connect_traefik_to_network/1" do
@@ -139,16 +146,11 @@ defmodule Homelab.Infrastructure.TraefikNetworkAttachTest do
     end
 
     test "a Traefik started but kept off a TCP route's network is that error" do
-      tenant = insert(:tenant, slug: "acme")
-
-      insert(:deployment,
-        tenant: tenant,
-        tcp_routes: [%{"host" => "db.example.com", "port" => 5432}]
-      )
+      net = "homelab_route_#{tcp_routed().id}"
 
       # No Traefik until it is created; from then on, one on the ingress network only.
       {:ok, created} = Agent.start_link(fn -> false end)
-      refusal = {:not_found, %{"message" => "network #{@net} not found"}}
+      refusal = {:not_found, %{"message" => "network #{net} not found"}}
 
       stub(Homelab.Mocks.DockerClient, :get, fn
         "/info", _opts ->
@@ -161,6 +163,9 @@ defmodule Homelab.Infrastructure.TraefikNetworkAttachTest do
 
         "/containers/traefik-id/json", _opts ->
           {:ok, %{"State" => %{"Running" => true}}}
+
+        "/networks?filters=" <> _route_networks, _opts ->
+          {:ok, [%{"Name" => net}]}
 
         "/networks/" <> name, _opts ->
           {:ok, %{"Name" => name}}
@@ -180,12 +185,12 @@ defmodule Homelab.Infrastructure.TraefikNetworkAttachTest do
         "/containers/traefik-id/start", _body, _opts ->
           {:ok, %{}}
 
-        "/networks/" <> @net <> "/connect", %{"Container" => "traefik-id"}, _opts ->
+        "/networks/" <> _connect, %{"Container" => "traefik-id"}, _opts ->
           {:error, refusal}
       end)
 
       assert {:error,
-              {:traefik_networks_not_synced, [{@net, {:traefik_not_connected, @net, ^refusal}}]}} =
+              {:traefik_networks_not_synced, [{^net, {:traefik_not_connected, ^net, ^refusal}}]}} =
                Infrastructure.ensure_traefik()
     end
   end
@@ -230,15 +235,23 @@ defmodule Homelab.Infrastructure.TraefikNetworkAttachTest do
     end
   end
 
-  describe "sync_traefik_networks/0" do
-    test "returns the tenant networks Traefik could not join" do
-      tenant = insert(:tenant, slug: "acme")
+  # A database with a TCP route that was created before route networks existed: its
+  # running container's label still names its space's network.
+  describe "sync_traefik_tenant_networks/0" do
+    setup do
+      deployment = tcp_routed()
+      {:ok, deployment} = Homelab.Deployments.update_deployment(deployment, %{external_id: "db"})
+      %{deployment: deployment}
+    end
 
-      insert(:deployment,
-        tenant: tenant,
-        tcp_routes: [%{"host" => "db.example.com", "port" => 5432}]
-      )
+    defp running_with(network) do
+      stub(Homelab.Mocks.Orchestrator, :get_service, fn "db" ->
+        {:ok, %{id: "db", labels: %{"traefik.docker.network" => network}}}
+      end)
+    end
 
+    test "returns the space networks Traefik could not join" do
+      running_with(@net)
       inspects([traefik_on(["homelab-iab-internal"])])
       refusal = {:not_found, %{"message" => "network #{@net} not found"}}
 
@@ -248,7 +261,29 @@ defmodule Homelab.Infrastructure.TraefikNetworkAttachTest do
 
       assert {:error,
               {:traefik_networks_not_synced, [{@net, {:traefik_not_connected, @net, ^refusal}}]}} =
-               Infrastructure.sync_traefik_networks()
+               Infrastructure.sync_traefik_tenant_networks()
+    end
+
+    test "takes Traefik off the space's network once the database has its route network", ctx do
+      running_with("homelab_route_#{ctx.deployment.id}")
+
+      inspects([traefik_on(["homelab-iab-internal", @net])])
+
+      expect(Homelab.Mocks.DockerClient, :post, fn "/networks/" <> @net <> "/disconnect", _, _ ->
+        {:ok, %{}}
+      end)
+
+      assert :ok = Infrastructure.sync_traefik_tenant_networks()
+    end
+
+    test "keeps Traefik on the space's network, and says so, when the label is unreadable" do
+      stub(Homelab.Mocks.Orchestrator, :get_service, fn "db" -> {:error, :timeout} end)
+      inspects([traefik_on(["homelab-iab-internal", @net])])
+
+      # No disconnect is expected: Mox fails the test on one.
+      assert {:error,
+              {:traefik_networks_not_synced, [{@net, {:workload_unreadable, _id, :timeout}}]}} =
+               Infrastructure.sync_traefik_tenant_networks()
     end
   end
 end

@@ -15,20 +15,23 @@ defmodule Homelab.Deployments.SpecBuilder do
 
     * **App network** (`homelab_tenant_<tenant>`) — a PRIVATE, tenant-scoped network
       that every container in the tenant sits on. This is where a web tier reaches
-      its datastores. Traefik joins it only for a TCP route or to be scraped by the
-      observability stack (`Infrastructure.sync_traefik_tenant_networks/0`), and routes
-      only what asks for it, so a datastore on it is not publicly reachable. It is each
-      container's primary `NetworkMode`.
-    * **Ingress network** (`Infrastructure.internal_network/0`, `homelab-iab-internal`)
-      — the shared network Traefik lives on. Only a ROUTED tier (a proxy
-      `exposure_mode` WITH a domain, i.e. `traefik.enable=true`) is additionally
-      attached to it, by the orchestrator. The routing label (`traefik.swarm.network`
-      under Swarm, `traefik.docker.network` otherwise — never both) points here so
-      Traefik resolves the backend over ingress.
+      its datastores. Traefik joins it only to be scraped by the observability stack
+      (`Infrastructure.sync_traefik_tenant_networks/0`), and routes only what asks for
+      it, so a datastore on it is not publicly reachable. It is each container's primary
+      `NetworkMode`.
+    * **Route network** (`Homelab.Deployments.RouteNetwork`, `homelab_route_<id>`) — a
+      network of one deployment's own, shared with Traefik only. A deployment with a
+      route, HTTP or TCP, is additionally attached to it by the orchestrator. The routing
+      label (`traefik.swarm.network` under Swarm, `traefik.docker.network` otherwise —
+      never both) points here so Traefik resolves the backend over it.
 
-  So: `web` is dual-homed (app net + ingress); `:service` datastores stay on the app
-  net only. Sharing a datastore across apps is done by multi-homing it onto the
-  consuming app's network — never by exposing it publicly.
+  So: `web` is dual-homed (app net + its route net); a `:service` datastore with no TCP
+  route stays on the app net only. Sharing a datastore across apps is done by
+  multi-homing it onto the consuming app's network — never by exposing it publicly.
+
+  No deployment is attached to the system network (`Infrastructure.internal_network/0`),
+  which carries HIAB, its databases, the registries and Traefik: every container on a
+  network can reach every port of every other one there.
 
   ### Host networking
 
@@ -44,17 +47,11 @@ defmodule Homelab.Deployments.SpecBuilder do
     * `ports: []` — there is no mapping to make; the container listens on the host's
       ports directly. Docker discards `PortBindings` in host mode with a warning.
     * `network_aliases: []` — a network-scoped alias is a user-defined-network feature.
-    * no ingress/bridge attachment — a container in the host namespace has no endpoint
+    * no route/bridge attachment — a container in the host namespace has no endpoint
       on any other network and cannot be connected to one.
 
   That last point is why host networking is exclusive with the proxy modes and not a
   flag on top of them: Traefik's Docker provider has no backend IP to route to.
-
-  NOTE: the older per-deployment network (`deployment_network/2`) is retained only
-  for the vestigial `publish`/`unpublish` calls (Traefik was never actually on those
-  nets); routing is now enforced by Traefik's Docker provider over the shared
-  ingress. Gating a route on deployment *status* (vs container-running) is a
-  follow-up: it should toggle the web's ingress membership, not a Traefik-per-net.
   """
 
   alias Homelab.Deployments.Deployment
@@ -62,6 +59,7 @@ defmodule Homelab.Deployments.SpecBuilder do
   alias Homelab.Deployments.Environment
   alias Homelab.Deployments.GpuSpec
   alias Homelab.Deployments.Netns
+  alias Homelab.Deployments.RouteNetwork
   alias Homelab.Infrastructure.CertResolver
 
   @type image_source :: Homelab.Deployments.ImageOrigin.source()
@@ -126,8 +124,6 @@ defmodule Homelab.Deployments.SpecBuilder do
     template = deployment.app_template
     tenant = deployment.tenant
 
-    ingress_network = Homelab.Infrastructure.internal_network()
-
     with {:ok, stored_env} <- Environment.layers(deployment),
          :ok <- validate_required_env(template, stored_env),
          {:ok, netns_donor} <- resolve_netns_donor(deployment) do
@@ -142,16 +138,14 @@ defmodule Homelab.Deployments.SpecBuilder do
       # netns section of the moduledoc.
       netns_children = if netns_child?, do: [], else: Netns.children(deployment)
       routed_children = Enum.filter(netns_children, &routed?/1)
-      http_routed_children = Enum.filter(netns_children, &http_routed?/1)
 
       ports = host_bindings(deployment)
 
       # Network model (see moduledoc): the PRIMARY network is the tenant-scoped
-      # PRIVATE app network — web ↔ its datastores talk here, and Traefik never
-      # joins it. A routed web tier is *additionally* attached to the shared INGRESS
-      # network by the orchestrator (on `traefik.enable`); a `:service` datastore
-      # stays on the app network only, so it is never publicly reachable. Traefik
-      # reaches the web over the ingress network, named in the routing label below.
+      # PRIVATE app network — web ↔ its datastores talk here, and nothing is routed
+      # over it. A routed deployment is *additionally* attached to its own ROUTE
+      # network by the orchestrator, which Traefik shares and the routing label below
+      # names; a datastore with no route stays on the app network only.
       #
       # `:host_network` replaces the primary with Docker's predefined `host` network:
       # no tenant isolation, because there is no network to isolate it on.
@@ -165,8 +159,8 @@ defmodule Homelab.Deployments.SpecBuilder do
           true -> tenant_network(tenant)
         end
 
-      %{bridge: bridge_networks, routing: routing_network, on_ingress?: on_ingress?} =
-        network_roles(deployment, http_routed_children, host_network?, tenant, ingress_network)
+      %{bridge: bridge_networks, label: routing_network, routing: routing_networks} =
+        network_roles(deployment, routed_children, host_network?)
 
       base_labels = build_labels(template, tenant, deployment)
 
@@ -194,26 +188,22 @@ defmodule Homelab.Deployments.SpecBuilder do
         # Preserve the adopted container's uid:gid (never chown adopted data). nil
         # for greenfield deploys, which run as the image's default user.
         user: template.user,
-        env: build_env(template, tenant, stored_env, gpu, netns_children),
+        env: build_env(template, tenant, stored_env, gpu, donor_env(deployment, netns_children)),
         volumes: build_volumes(template, tenant, Access.effective_volumes(deployment)),
         ports: ports,
         network: primary_network,
         bridge_networks: bridge_networks,
         # The networks the ORCHESTRATOR must attach this container to so Traefik can
-        # reach it. Stated outright rather than rediscovered by the drivers from
-        # `traefik.enable`, which stopped being able to answer this the moment a second
-        # router kind existed: a TCP-routed datastore sets `traefik.enable` and must NOT
-        # be attached to ingress, because ingress is one flat segment shared with every
-        # other tenant's routed workload. Traefik joins the datastore's tenant network
-        # instead — see `Infrastructure.sync_traefik_networks/0`.
-        routing_networks: if(on_ingress?, do: [ingress_network], else: []),
+        # reach it: its route network, for anything that carries a route. Stated outright
+        # rather than rediscovered by the drivers from the labels.
+        routing_networks: routing_networks,
         # The container lives in the HOST's network namespace. The drivers read this
         # rather than string-matching the network name, and it is what tells them to
         # skip everything host mode forbids (see moduledoc).
         host_network: host_network?,
         # The container lives in ANOTHER CONTAINER's network namespace. Read by the
         # drivers for the same reason as `host_network`: it is what tells them to skip
-        # the port bindings, the NetworkingConfig and the ingress attach that the daemon
+        # the port bindings, the NetworkingConfig and the route attach that the daemon
         # rejects outright next to a container network mode rather than ignoring.
         netns_child: netns_child?,
         netns_parent_id: netns_donor && netns_donor.id,
@@ -291,38 +281,48 @@ defmodule Homelab.Deployments.SpecBuilder do
 
   # Which networks this container needs, and which one Traefik resolves its backends on.
   #
-  #   * `bridge` — a donor with an HTTP-routed child must be reachable BY TRAEFIK on
-  #     ingress, because the child's route resolves to the donor's address. This is the
-  #     one real use of `bridge_networks` for a deployment. A TCP-routed child does NOT
-  #     put its donor here: Traefik joins the tenant network to reach it instead.
+  #   * `bridge` — a donor with a routed child must be reachable BY TRAEFIK on its route
+  #     network, because the child's route resolves to the donor's address. This is the
+  #     one real use of `bridge_networks` for a deployment, and what tells the Engine to
+  #     keep the donor's default route off that network.
   #
-  #   * `routing` — the ONE network named in `traefik.docker.network`. That label is
-  #     per-container, so every router the container carries shares the answer. Ingress
-  #     whenever the container is on ingress at all (its own HTTP route, or a donor
-  #     carrying one for a child); otherwise the tenant network, which is where a
-  #     TCP-routed datastore stays. See `tcp_route_labels/2` for why Traefik comes to it
-  #     rather than the other way around.
+  #   * `label` — the ONE network named in `traefik.docker.network`. That label is
+  #     per-container, so every router the container carries shares the answer: the
+  #     deployment's own route network. A host-network container has no endpoint on any
+  #     network Traefik could name.
   #
-  #   * `on_ingress?` — what the orchestrator attaches, as `routing_networks`.
-  defp network_roles(deployment, http_routed_children, host_network?, tenant, ingress_network) do
-    on_ingress? = http_routed?(deployment) or http_routed_children != []
+  #   * `routing` — what the orchestrator attaches: the same network, when there is a
+  #     route to carry.
+  defp network_roles(deployment, routed_children, host_network?) do
+    route_network = RouteNetwork.name(deployment)
+    has_endpoint? = not host_network? and not Netns.child?(deployment)
+    routed? = routed?(deployment) or routed_children != []
 
     %{
-      bridge: if(http_routed_children == [], do: [], else: [ingress_network]),
-      routing:
-        if(on_ingress? or host_network?, do: ingress_network, else: tenant_network(tenant)),
-      on_ingress?: on_ingress?
+      bridge: if(routed_children == [], do: [], else: [route_network]),
+      label:
+        if(host_network?, do: Homelab.Infrastructure.internal_network(), else: route_network),
+      routing: if(has_endpoint? and routed?, do: [route_network], else: [])
     }
   end
 
-  # Whether this deployment has any route at all — which is what decides whether a netns
-  # child's labels are worth building onto its donor.
-  #
-  # Split from `http_routed?/1` because the two answers stopped agreeing once TCP routers
-  # existed: a `:service` Postgres with a TCP route is ROUTED (it has a router, a name and
-  # a certificate) while having no HTTP route and no business on the ingress network. One
-  # predicate answering both questions is how such a datastore would have ended up on
-  # ingress purely as a side effect of being reachable.
+  @doc """
+  Whether `deployment`'s own container is one Traefik reaches: it has a route of its own,
+  HTTP or TCP, or it is a netns donor carrying a child's. Those are the deployments with a
+  route network (`RouteNetwork`).
+
+  False for a netns child, whose donor carries its route, and for a host-network
+  deployment, which has no endpoint to attach. Needs `app_template`; the children are read
+  when they are not preloaded.
+  """
+  @spec carries_route?(Deployment.t()) :: boolean()
+  def carries_route?(%Deployment{} = deployment) do
+    not Netns.child?(deployment) and not Access.host_network_mode?(deployment) and
+      (routed?(deployment) or Enum.any?(Netns.children(deployment), &routed?/1))
+  end
+
+  # Whether this deployment has any route at all, HTTP or TCP: whether it needs a route
+  # network, and whether a netns child's labels are worth building onto its donor.
   defp routed?(%Deployment{} = child), do: http_routed?(child) or tcp_routed?(child)
 
   defp http_routed?(%Deployment{domain: domain} = child)
@@ -354,7 +354,7 @@ defmodule Homelab.Deployments.SpecBuilder do
   # A routed child's Traefik labels, built onto the DONOR.
   #
   # This is the whole trick: the child has no IP, but its ports ARE the donor's ports,
-  # and the donor is multi-homed onto ingress. So the label set is exactly what the
+  # and the donor is on its route network. So the label set is exactly what the
   # child would have emitted for itself — the same rule, middlewares, stickiness and
   # extra routes — carried by the container Traefik can actually resolve.
   #
@@ -543,14 +543,14 @@ defmodule Homelab.Deployments.SpecBuilder do
   #
   # The deployment's own values are merged here, at the seam that every `build/2` caller
   # shares, so no way of deploying a container can leave its passwords out.
-  defp build_env(template, tenant, stored_env, gpu, netns_children) do
+  defp build_env(template, tenant, stored_env, gpu, donor_env) do
     oidc_env = if template.auth_integration, do: oidc_env_vars(tenant, template), else: %{}
 
     (template.default_env || %{})
     |> Map.merge(stored_env.compose)
     |> Map.merge(oidc_env)
     |> Map.merge(gpu_env(gpu))
-    |> Map.merge(donor_env(template, tenant, netns_children))
+    |> Map.merge(donor_env)
     |> Map.merge(stored_env.set)
   end
 
@@ -571,7 +571,10 @@ defmodule Homelab.Deployments.SpecBuilder do
   knowledge about gluetun rather than something imposed on every donor, and merged
   BEFORE what is set on the deployment, so an operator who writes them by hand always wins.
   """
-  def donor_env(%{netns_donor_kind: "gluetun"}, tenant, netns_children)
+  def donor_env(
+        %Deployment{app_template: %{netns_donor_kind: "gluetun"}} = donor,
+        netns_children
+      )
       when netns_children != [] do
     ports =
       netns_children
@@ -580,7 +583,7 @@ defmodule Homelab.Deployments.SpecBuilder do
       |> Enum.sort()
 
     subnets =
-      [tenant_network(tenant), Homelab.Infrastructure.internal_network()]
+      [tenant_network(donor.tenant), RouteNetwork.name(donor)]
       |> Enum.flat_map(&Homelab.Docker.Network.subnets/1)
       |> Enum.uniq()
 
@@ -589,7 +592,7 @@ defmodule Homelab.Deployments.SpecBuilder do
     |> put_unless_empty("FIREWALL_OUTBOUND_SUBNETS", Enum.join(subnets, ","))
   end
 
-  def donor_env(_template, _tenant, _netns_children), do: %{}
+  def donor_env(_donor, _netns_children), do: %{}
 
   defp put_unless_empty(map, _key, ""), do: map
   defp put_unless_empty(map, key, value), do: Map.put(map, key, value)
@@ -881,7 +884,7 @@ defmodule Homelab.Deployments.SpecBuilder do
 
     base = %{
       "traefik.enable" => "true",
-      # A routed workload is multi-homed (its own app network + the ingress
+      # A routed workload is multi-homed (its space's network + its route
       # network), so Traefik must be told which one to reach the backend on.
       #
       # Emit EXACTLY ONE of the provider-specific forms. Traefik does not ignore the

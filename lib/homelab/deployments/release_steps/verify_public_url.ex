@@ -3,7 +3,7 @@ defmodule Homelab.Deployments.ReleaseSteps.VerifyPublicUrl do
   The step that means what the release claims: this deployment is reachable at its URL.
 
   `PublishIngress` — the step this one follows, and which used to end every routed
-  release — asserts that the workload is attached to the shared ingress network. That is
+  release — asserts that the workload is attached to its route network. That is
   a precondition of reachability, not reachability. A release could reach `:running`
   with the container attached, the Domain row written and the A records published, while
   a browser still got a hold page: Traefik rebuilds its router from the container's START

@@ -130,6 +130,7 @@ defmodule Homelab.DeploymentsTest do
                {:prepare, :ensure_ingress_proxy},
                {:prepare, :provision_credentials},
                {:prepare, :pull_image},
+               {:prepare, :ensure_route_network},
                {:workload, :app_container},
                {:workload, :await_health},
                {:workload, :ensure_databases},
@@ -1118,10 +1119,7 @@ defmodule Homelab.DeploymentsTest do
   end
 
   describe "publish_deployment/1 and unpublish_deployment/1" do
-    # These act on the WORKLOAD's membership of the shared ingress network now, not on
-    # Traefik's membership of `homelab_<tenant>_<app>_net` — a per-deployment network
-    # nothing was ever attached to, which is why "severing a route" changed nothing and
-    # still reported success.
+    # These act on the WORKLOAD's membership of the network its Traefik label names.
     test "an ingress-published deployment attaches/detaches its own container" do
       tenant = insert(:tenant, slug: "acme")
       template = insert(:app_template, slug: "blog")
@@ -1134,10 +1132,14 @@ defmodule Homelab.DeploymentsTest do
           external_id: "container-abc"
         )
 
+      route_network = "homelab_route_#{deployment.id}"
+
       Homelab.Mocks.Orchestrator
-      |> expect(:get_service, fn "container-abc" -> {:ok, %{labels: %{}}} end)
-      |> expect(:publish, fn "container-abc", _network -> :ok end)
-      |> expect(:unpublish, fn "container-abc", _network -> :ok end)
+      |> stub(:get_service, fn "container-abc" ->
+        {:ok, %{id: "container-abc", labels: %{"traefik.docker.network" => route_network}}}
+      end)
+      |> expect(:publish, fn "container-abc", ^route_network -> :ok end)
+      |> expect(:unpublish, fn "container-abc", ^route_network -> :ok end)
 
       assert :ok = Deployments.publish_deployment(deployment)
       assert :ok = Deployments.unpublish_deployment(deployment)
@@ -1150,7 +1152,10 @@ defmodule Homelab.DeploymentsTest do
       assert :ok = Deployments.publish_deployment(deployment)
 
       # unpublish: always detaches (idempotent), so it DOES call the orchestrator.
-      Homelab.Mocks.Orchestrator |> expect(:unpublish, fn "container-xyz", _network -> :ok end)
+      Homelab.Mocks.Orchestrator
+      |> stub(:get_service, fn "container-xyz" -> {:ok, %{id: "container-xyz", labels: %{}}} end)
+      |> expect(:unpublish, fn "container-xyz", _network -> :ok end)
+
       assert :ok = Deployments.unpublish_deployment(deployment)
     end
 

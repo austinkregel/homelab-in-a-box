@@ -3,6 +3,7 @@
 How a hostname reaches an app, where certificates come from, and what to check when either does not work.
 
 - [Access modes](#access-modes)
+- [What an app can reach](#what-an-app-can-reach)
 - [Domains and DNS](#domains-and-dns)
 - [Certificates](#certificates)
 - [Holding pages](#holding-pages)
@@ -40,8 +41,45 @@ An app can also have extra routes: another path to a second port, or a second ho
 
 A container gets its check when it is deployed. If you change an app to **SSO** or **LAN only** and that deployment fails, or the change was saved without one (through the API, for example), the old container keeps running without the check. HIAB then takes it off Traefik within 20 seconds, and sends you a notification. The app has no route until a deployment succeeds. The same goes for the old route of an app you change to **Internal only**.
 
-- **Behind a VPN container,** this takes away the route of every app that uses its network, because Traefik reaches them all through that one container.
-- **The app may still be reachable without the check** if any app in the same space has a TCP route, even a stopped one. Traefik is then on the space's network too, and can reach the app there. Stop the app if that matters, until a deployment succeeds.
+Behind a VPN container, this takes away the route of every app that uses its network, because Traefik reaches them all through that one container.
+
+## What an app can reach
+
+| Docker network | Who is on it |
+|---|---|
+| `homelab_tenant_<space>` | The apps and databases of one space, which reach each other by name |
+| `homelab_route_<number>` | One app that has a domain or a TCP route, and Traefik |
+| `homelab-iab-internal` | HIAB, its own two databases, its registries and Traefik. No apps. |
+
+So an app reaches the other apps in its space, and nothing in another space except through that app's public address. It cannot connect to HIAB's databases. An app that shares another container's network, such as one behind a VPN container, uses that container's route network.
+
+This does not hold for an app on **Host network**, which is on none of these. Neither does it hold for ports published on the host: any app can reach those at the host's address.
+
+HIAB deletes an app's route network when it deletes the app or the app no longer has a route.
+
+### When Docker runs out of network addresses
+
+Every network takes a range of addresses out of a fixed supply. With Docker's own settings that is enough for about 30 networks, counting the ones that are not HIAB's. When there is none left, a deploy fails and shows Docker's message:
+
+```
+all predefined address pools have been fully subnetted
+```
+
+The app that was running keeps running. To make room, delete networks you no longer need with `docker network rm`, or give Docker smaller ranges and more of them, in `/etc/docker/daemon.json` on the host:
+
+```json
+{
+  "default-address-pools": [
+    { "base": "10.200.0.0/16", "size": 24 }
+  ]
+}
+```
+
+This allows 256 networks. Choose a `base` that nothing else on your home network or VPN uses. If the file already has settings, add this one to them.
+
+Restart Docker to apply it, with `sudo systemctl restart docker` on most systems. **That restarts every running container on the host.** Networks that exist keep their addresses. Then deploy the app again. HIAB never changes this file itself.
+
+On Docker Swarm, apps use overlay networks. Those have a supply of their own, which is set when the swarm is made, with [`docker swarm init --default-addr-pool`](https://docs.docker.com/reference/cli/docker/swarm/init/).
 
 ## Domains and DNS
 

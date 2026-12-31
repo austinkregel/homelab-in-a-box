@@ -1,7 +1,7 @@
 defmodule Homelab.Infrastructure.TraefikNetworkSyncPublishTest do
   @moduledoc """
-  `sync_traefik_networks/0` puts every running routed deployment back on the ingress
-  network Traefik reaches it on. A deployment that could not be put back serves nothing
+  `sync_traefik_networks/0` puts every running routed deployment back on the network
+  Traefik reaches it on. A deployment that could not be put back serves nothing
   on its route, so the sync reports it, after attempting every other deployment.
   """
 
@@ -11,7 +11,6 @@ defmodule Homelab.Infrastructure.TraefikNetworkSyncPublishTest do
   import Mox
 
   alias Homelab.Infrastructure
-  alias Homelab.Test.DeployedLabels
 
   @moduletag :capture_log
 
@@ -20,48 +19,58 @@ defmodule Homelab.Infrastructure.TraefikNetworkSyncPublishTest do
   setup do
     Process.put(:docker_client, Homelab.Mocks.DockerClient)
 
-    # Traefik on the ingress network only: no TCP route asks for a tenant network.
-    stub(Homelab.Mocks.DockerClient, :get, fn "/containers/homelab-traefik/json", _opts ->
-      {:ok,
-       %{
-         "Id" => "traefik-id",
-         "NetworkSettings" => %{"Networks" => %{Infrastructure.internal_network() => %{}}}
-       }}
+    # Every route network exists, none is left over, and Traefik joins the ones it is
+    # asked to.
+    stub(Homelab.Mocks.DockerClient, :get, fn
+      "/containers/homelab-traefik/json", _opts ->
+        {:ok,
+         %{
+           "Id" => "traefik-id",
+           "NetworkSettings" => %{"Networks" => %{Infrastructure.internal_network() => %{}}}
+         }}
+
+      "/networks/homelab_route_" <> _id, _opts ->
+        {:ok, %{"Name" => "a route network"}}
+
+      "/networks?filters=" <> _route_networks, _opts ->
+        {:ok, []}
     end)
+
+    stub(Homelab.Mocks.DockerClient, :post, fn "/networks/homelab_route_" <> _connect,
+                                               %{"Container" => "traefik-id"},
+                                               _opts ->
+      {:ok, %{}}
+    end)
+
+    stub(Homelab.Mocks.Orchestrator, :get_service, fn id -> {:ok, %{id: id, labels: %{}}} end)
 
     :ok
   end
 
-  test "returns each running routed deployment that could not join the ingress network" do
-    ingress = Infrastructure.internal_network()
+  test "returns each running routed deployment that could not join its network" do
     refused = insert(:deployment, status: :running, external_id: "refused-cid")
     joined = insert(:deployment, status: :running, external_id: "joined-cid")
-    refusal = {:publish_failed, "refused-cid", ingress, {:not_found, %{"message" => "gone"}}}
-    containers = Map.new([refused, joined], &{&1.external_id, DeployedLabels.of(&1)})
+    {refused_net, joined_net} = {"homelab_route_#{refused.id}", "homelab_route_#{joined.id}"}
+    refusal = {:publish_failed, "refused-cid", refused_net, {:not_found, %{"message" => "gone"}}}
 
     Homelab.Mocks.Orchestrator
-    |> stub(:get_service, fn id -> {:ok, %{labels: Map.fetch!(containers, id)}} end)
     |> expect(:publish, 2, fn
-      "refused-cid", ^ingress -> {:error, refusal}
-      "joined-cid", ^ingress -> :ok
+      "refused-cid", ^refused_net -> {:error, refusal}
+      "joined-cid", ^joined_net -> :ok
     end)
 
     assert {:error,
             {:traefik_networks_not_synced,
-             [{^ingress, {:deployment_not_published, refused_id, ^refusal}}]}} =
+             [{^refused_net, {:deployment_not_published, refused_id, ^refusal}}]}} =
              Infrastructure.sync_traefik_networks()
 
     assert refused_id == refused.id
-    assert joined.id != refused.id
   end
 
-  test "is :ok when every running routed deployment is on the ingress network" do
-    joined = insert(:deployment, status: :running, external_id: "joined-cid")
-    labels = DeployedLabels.of(joined)
+  test "is :ok when every running routed deployment is on its network" do
+    insert(:deployment, status: :running, external_id: "joined-cid")
 
-    Homelab.Mocks.Orchestrator
-    |> stub(:get_service, fn "joined-cid" -> {:ok, %{labels: labels}} end)
-    |> expect(:publish, fn "joined-cid", _ingress -> :ok end)
+    expect(Homelab.Mocks.Orchestrator, :publish, fn "joined-cid", _network -> :ok end)
 
     assert :ok = Infrastructure.sync_traefik_networks()
   end

@@ -464,7 +464,7 @@ defmodule Homelab.Deployments.Readiness do
   # group rather than from two lookups that can disagree.
   defp firewall_ports(donor, children) do
     derived =
-      SpecBuilder.donor_env(donor.app_template, donor.tenant, children)
+      SpecBuilder.donor_env(donor, children)
       |> Map.get("FIREWALL_INPUT_PORTS", "")
 
     case Environment.layers(donor) do

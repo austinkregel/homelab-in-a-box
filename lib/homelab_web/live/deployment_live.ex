@@ -1453,7 +1453,7 @@ defmodule HomelabWeb.DeploymentLive do
     # nothing in any log says so.
     |> assign(
       :netns_donor_env,
-      SpecBuilder.donor_env(deployment.app_template, deployment.tenant, children)
+      SpecBuilder.donor_env(deployment, children)
     )
   end
 

@@ -315,6 +315,7 @@ defmodule Homelab.Deployments.ReleaseStepSchemaTest do
                # implemented — which is why the routed steps are asserted here too.
                :ensure_ingress_proxy,
                :pull_image,
+               :ensure_route_network,
                :remove_swarm_service,
                :await_swarm_tasks,
                :dependency_container,

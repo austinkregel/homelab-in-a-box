@@ -32,7 +32,7 @@ defmodule Homelab.Orchestrators.DockerEngine do
   def description, do: "Standalone containers — no Swarm required"
 
   # Docker gives the default route to whichever endpoint attached last at equal priority,
-  # and ingress always attaches last. Anything above the default 0 outranks it.
+  # and the route network always attaches last. Anything above the default 0 outranks it.
   @primary_gw_priority 100
 
   # `GwPriority` landed in Engine 28.0. Older daemons drop the field without erroring.
@@ -283,7 +283,7 @@ defmodule Homelab.Orchestrators.DockerEngine do
   # is a gateway timeout on an app whose container is healthy and correctly attached, with
   # only a warning in Traefik's log to say so:
   #
-  #     Could not find network named "homelab-iab-internal" for container "/<name>".
+  #     Could not find network named "homelab_route_<id>" for container "/<name>".
   #     Defaulting to first available network ("homelab_tenant_<tenant>").
   #
   # A created-but-unstarted container can be connected to a network — the endpoint is
@@ -293,7 +293,7 @@ defmodule Homelab.Orchestrators.DockerEngine do
   # merely unlikely.
   #
   # This is also what the Swarm driver has always done: `build_networks/1` declares the
-  # primary, the bridges and ingress together in the service spec, so a Swarm service was
+  # primary, the bridges and the route network together in the service spec, so a Swarm service was
   # never exposed to this. The two drivers now agree.
   defp attach_then_start(id, spec) do
     with :ok <- maybe_connect_routing_network(id, spec),
@@ -513,12 +513,10 @@ defmodule Homelab.Orchestrators.DockerEngine do
     }
   end
 
-  # Connects the workload container to its extra networks. Only a ROUTED tier
-  # (`traefik.enable=true`, i.e. the web) is attached to the shared INGRESS network
-  # so Traefik can reach it; `:service` datastores are deliberately NOT joined to
-  # ingress — they live on the private app network only and are never publicly
-  # reachable. (Cross-app sharing of a datastore is done by multi-homing it onto
-  # the consuming app's network, not by parking it on the ingress mesh.)
+  # Connects the workload container to its extra networks. Only a ROUTED one is attached
+  # to a route network, so Traefik can reach it; a `:service` datastore lives on the
+  # private app network only and is never publicly reachable. (Cross-app sharing of a
+  # datastore is done by multi-homing it onto the consuming app's network.)
   #
   # A host-network container is attached to nothing: it has no endpoint of its own, and
   # `/networks/<n>/connect` on it fails outright ("container sharing network namespace
@@ -528,13 +526,13 @@ defmodule Homelab.Orchestrators.DockerEngine do
 
   # Nor is a container in ANOTHER container's namespace: the daemon rejects
   # `/networks/<n>/connect` on it with the identical error, for the identical reason.
-  # Its route is carried by its donor, which IS attached to ingress — see
+  # Its route is carried by its donor, which IS attached to a route network — see
   # Homelab.Deployments.Netns.
   defp maybe_connect_routing_network(_container_id, %{netns_child: true}), do: :ok
 
   # Every result here used to be discarded, and `deploy/1` returned `{:ok, id}` regardless.
   # These two calls are the ones that decide whether Traefik can reach the container at
-  # all: a routed app that failed to join ingress deployed "successfully", went `:running`,
+  # all: a routed app that failed to join its route network deployed "successfully", went `:running`,
   # and served 502s with nothing in any log. Same for a gluetun donor that must be
   # multi-homed so its children's routes resolve.
   #
@@ -542,11 +540,7 @@ defmodule Homelab.Orchestrators.DockerEngine do
   # that ordering is load-bearing rather than incidental.
   defp maybe_connect_routing_network(container_id, spec) do
     # `routing_networks` is the spec's own statement of which networks Traefik must be
-    # able to reach this container on. It used to be re-derived here from
-    # `traefik.enable`, which cannot answer the question any more: a TCP-routed datastore
-    # sets that label and must stay OFF ingress, because ingress is one flat segment
-    # shared with every other tenant's routed workload. Traefik joins the datastore's
-    # tenant network instead.
+    # able to reach this container on. The driver does not infer it from a label.
     networks = Map.get(spec, :bridge_networks, []) ++ Map.get(spec, :routing_networks, [])
 
     networks
@@ -596,7 +590,7 @@ defmodule Homelab.Orchestrators.DockerEngine do
   # routing. `Force` because the container may be running — that is the whole point.
   #
   # Detaches from THIS network only. A routed workload is multi-homed (its private tenant
-  # network plus ingress), and severing its public path must not cut it off from its own
+  # network plus its route network), and severing its public path must not cut it off from its own
   # datastores.
   def unpublish(container_id, network) when is_binary(container_id) and is_binary(network) do
     case Client.post("/networks/#{network}/disconnect", %{
@@ -631,7 +625,7 @@ defmodule Homelab.Orchestrators.DockerEngine do
   #
   # A container sharing another's network namespace cannot be attached at all, and
   # swallowing THAT would be the "report success having done nothing" pattern this code
-  # exists to avoid. `Deployments.publish_deployment/1` already declines to call this
+  # exists to avoid. `Deployments.publish_deployment/2` already declines to call this
   # for such a workload; this is the backstop if something else does.
   #
   # The other two both answer "already exists in network", and the message cannot tell
@@ -640,7 +634,7 @@ defmodule Homelab.Orchestrators.DockerEngine do
   # endpoint after its container, so a redeploy collides with its own predecessor's
   # leftovers whenever the old container went away without its endpoint. Reading that
   # second case as success is the same silent no-op in a quieter costume: the workload
-  # is not on ingress, Traefik resolves no backend, and the release reports a route that
+  # is not on its route network, Traefik resolves no backend, and the release reports a route that
   # 502s. So ask the network who is actually on it rather than trusting the string.
   defp already_attached_or_error(container_id, network, body) do
     cond do
@@ -958,7 +952,7 @@ defmodule Homelab.Orchestrators.DockerEngine do
   end
 
   # Pins a donor's default route to the tenant network it is created on, so gluetun's
-  # kill-switch rules bind to the tunnel's egress and not to ingress. Gated on
+  # kill-switch rules bind to the tunnel's egress and not to the route network. Gated on
   # `bridge_networks`, which only a donor with routed children sets.
   defp maybe_put_gw_priority(payload, %{host_network: true}), do: payload
   defp maybe_put_gw_priority(payload, %{netns_child: true}), do: payload

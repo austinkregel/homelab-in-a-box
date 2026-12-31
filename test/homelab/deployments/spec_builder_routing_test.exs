@@ -73,7 +73,7 @@ defmodule Homelab.Deployments.SpecBuilderRoutingTest do
     labels = routed_labels(Homelab.Orchestrators.DockerSwarm)
 
     assert labels["traefik.enable"] == "true"
-    assert labels[@swarm_label] == "homelab-iab-internal"
+    assert "homelab_route_" <> _id = labels[@swarm_label]
 
     # Emitting both does not make Traefik pick one — it skips the workload.
     refute Map.has_key?(labels, @docker_label)
@@ -83,7 +83,7 @@ defmodule Homelab.Deployments.SpecBuilderRoutingTest do
     labels = routed_labels(Homelab.Orchestrators.DockerEngine)
 
     assert labels["traefik.enable"] == "true"
-    assert labels[@docker_label] == "homelab-iab-internal"
+    assert "homelab_route_" <> _id = labels[@docker_label]
     refute Map.has_key?(labels, @swarm_label)
   end
 

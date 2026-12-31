@@ -598,16 +598,30 @@ defmodule Homelab.Deployments.SpecBuilderTest do
   end
 
   describe "routing labels" do
-    test "ingress route targets the shared ingress network (where Traefik reaches the web)" do
+    test "the route runs over the deployment's own network, and nothing names the system one" do
       tenant = build_tenant()
       template = build_template()
       deployment = build_deployment(tenant, template)
 
       assert {:ok, spec} = SpecBuilder.build(deployment)
       assert spec.labels["traefik.enable"] == "true"
-      # The route resolves the backend over the ingress network, NOT the private
-      # app network — Traefik never joins the app net (where the datastores live).
-      assert spec.labels["traefik.docker.network"] == "homelab-iab-internal"
+
+      route_network = "homelab_route_#{deployment.id}"
+      assert spec.labels["traefik.docker.network"] == route_network
+      assert spec.routing_networks == [route_network]
+      assert spec.network == "homelab_tenant_#{tenant.slug}"
+      refute inspect(spec, limit: :infinity) =~ Homelab.Infrastructure.internal_network()
+    end
+
+    test "a deployment on the host's network joins no route network" do
+      deployment =
+        build_deployment(build_tenant(), build_template(%{exposure_mode: :host_network}))
+
+      assert {:ok, spec} = SpecBuilder.build(deployment)
+      assert spec.host_network
+      assert spec.network == "host"
+      assert spec.routing_networks == []
+      assert spec.bridge_networks == []
     end
   end
 

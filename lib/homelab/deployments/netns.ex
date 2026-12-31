@@ -18,7 +18,7 @@ defmodule Homelab.Deployments.Netns do
     * **Its own networks.** `/networks/<n>/connect` fails with the same error host
       networking gets ("container sharing network namespace with another container or
       host cannot be connected to any other network"), so a child is never multi-homed
-      and never joins ingress.
+      and never on a route network.
     * **Its own DNS name.** No endpoint, no embedded-DNS record. Siblings reach each
       other on `localhost`, which is also why two children cannot both want port 8080.
     * **Replicas.** Every task would join the same namespace and collide identically.
@@ -32,7 +32,7 @@ defmodule Homelab.Deployments.Netns do
 
   The way out is that the child's ports ARE the donor's ports: reaching the donor's IP
   on port 8989 reaches the child listening there. So the child's Traefik labels are
-  emitted onto the DONOR, which is multi-homed onto the ingress network for exactly
+  emitted onto the DONOR, which is multi-homed onto its own route network for exactly
   this reason, and `SpecBuilder` builds them per child.
 
   The cost is a cascade, and it is deliberate: a donor re-create mints a new container

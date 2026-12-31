@@ -412,6 +412,7 @@ defmodule Homelab.Infrastructure.SystemContainerReplaceTest do
   defp find(s, ref), do: Enum.find(Map.values(s.containers), &(&1.id == ref or &1.name == ref))
 
   defp get(_daemon, "/info"), do: {:ok, %{"Swarm" => %{"LocalNodeState" => "inactive"}}}
+  defp get(_daemon, "/networks?filters=" <> _route_networks), do: {:ok, []}
   defp get(_daemon, "/networks/" <> _), do: {:ok, %{"Driver" => "bridge", "Containers" => %{}}}
 
   defp get(daemon, "/containers/" <> rest) do

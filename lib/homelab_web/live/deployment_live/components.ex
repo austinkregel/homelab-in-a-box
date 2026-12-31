@@ -142,12 +142,13 @@ defmodule HomelabWeb.DeploymentLive.Components do
   # What each step MEANS, rather than its type spelled with spaces. The timeline is the
   # one place an operator reads a deploy, and "publish ingress" is the clearest example of
   # why the identifier is not the label: it names the mechanism (attach the workload to
-  # the ingress network) while the reader is asking about the outcome, and the outcome it
+  # its route network) while the reader is asking about the outcome, and the outcome it
   # delivers is a precondition of being reachable rather than being reachable — which is
   # what `:verify_public_url` was added to actually assert.
   def humanize_step(:ensure_ingress_proxy), do: "Reverse proxy running"
   def humanize_step(:provision_credentials), do: "Credentials generated"
   def humanize_step(:pull_image), do: "Image pulled"
+  def humanize_step(:ensure_route_network), do: "Route network ready"
   def humanize_step(:remove_swarm_service), do: "Swarm service removed"
   def humanize_step(:await_swarm_tasks), do: "Swarm tasks stopped"
   def humanize_step(:set_aside_stack), do: "Previous stack set aside"

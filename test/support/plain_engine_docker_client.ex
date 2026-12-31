@@ -1,13 +1,20 @@
 defmodule Homelab.Docker.PlainEngineClient do
   @moduledoc """
   Test default for the Docker client (config/test.exs): a daemon that is not part of a
-  Swarm, and that answers nothing else.
+  Swarm, holds every app's route network and runs no Traefik, and that answers nothing
+  else.
 
   `GET /services` answers 503, which is what Docker answers on a daemon that is not part
   of a swarm, so the question "is this deployment still running as a Swarm service?"
   (`Homelab.Deployments.Reclaim.stranded_among/1`, asked before a release is planned for
   a deployment that names a workload) has the answer most installs give: no swarm, so
-  nothing is stranded. Every other request gets `Homelab.Docker.UnavailableClient`'s
+  nothing is stranded.
+
+  `Homelab.Deployments.RouteNetwork.prepare/1`, which runs before every routed container
+  starts, finds the network there and no Traefik to connect to it, so a release that is
+  about something else gets past it.
+
+  Every other request gets `Homelab.Docker.UnavailableClient`'s
   answer, unchanged, so the many code paths that incidentally reach the Docker client
   behave as they do against a daemon that cannot be reached.
 
@@ -32,6 +39,11 @@ defmodule Homelab.Docker.PlainEngineClient do
   @impl true
   def get(path, opts \\ [])
   def get("/services", _opts), do: @not_a_swarm
+
+  def get("/networks/homelab_route_" <> _id = path, _opts),
+    do: {:ok, %{"Name" => String.replace_prefix(path, "/networks/", "")}}
+
+  def get("/containers/homelab-traefik/json", _opts), do: {:error, {:not_found, %{}}}
   def get(path, opts), do: UnavailableClient.get(path, opts)
 
   @impl true

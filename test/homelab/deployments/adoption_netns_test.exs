@@ -155,6 +155,7 @@ defmodule Homelab.Deployments.AdoptionNetnsTest do
       assert Enum.take_while(types, &(&1 != :await_health)) == [
                :ensure_ingress_proxy,
                :provision_credentials,
+               :ensure_route_network,
                :backup_verify,
                :quiesce_old,
                :migrate_volume,
