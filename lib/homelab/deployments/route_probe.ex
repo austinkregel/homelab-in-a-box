@@ -10,8 +10,9 @@ defmodule Homelab.Deployments.RouteProbe do
        API says where it goes. A backend it still resolves on another network, or has not
        discovered yet, fails here.
     2. Does something answer? For a hostname, an HTTPS request to Traefik for that name:
-       every answer counts except HIAB's own hold page and the 502 and 504 Traefik gives
-       for a backend it cannot reach. For a TCP route, a TLS connection that stays open.
+       every answer counts except HIAB's own hold page, the 502 and 504 Traefik gives for a
+       backend it cannot reach, and the 404 it gives for a route it does not serve. For a
+       TCP route, a TLS connection that stays open.
 
   The second question is not asked of a TCP route that only takes connections from some
   addresses, because HIAB is not at one of them. For an app behind SSO or LAN-only access
@@ -158,7 +159,7 @@ defmodule Homelab.Deployments.RouteProbe do
         {:error, "Traefik has no route for #{route.host} yet."}
 
       {:error, reason} ->
-        {:error, "Traefik could not be asked about #{route.host}: #{inspect(reason)}"}
+        {:error, not_asked(route.host, reason)}
     end
   end
 
@@ -180,13 +181,35 @@ defmodule Homelab.Deployments.RouteProbe do
   # that Traefik reaches the container.
   def answers(%{protocol: :http, path: path}) when path not in [nil, "", "/"], do: :ok
 
-  def answers(%{protocol: :http, host: host}) do
+  def answers(%{protocol: :http, host: host} = route) do
     case access().reach(host) do
-      {:ok, %{served_by: :app, status: status}} when status not in @unreached -> :ok
-      {:ok, %{status: status}} -> {:error, "Traefik gets no answer from #{host} (#{status})."}
-      {:error, reason} -> {:error, "Traefik does not answer for #{host}: #{inspect(reason)}"}
+      {:ok, %{served_by: :app, status: 404}} -> app_not_found(route)
+      other -> judge(other, host)
     end
   end
+
+  # A 404 is the app's own, or Traefik's for a host it serves no route of. The two look
+  # alike, so Traefik is asked whether it serves the route, and then for the app again: the
+  # route may have come between the first answer and that.
+  defp app_not_found(%{host: host} = route) do
+    case access().router?(:http, route.name) do
+      {:ok, true} -> host |> access().reach() |> judge(host)
+      {:ok, false} -> {:error, "Traefik has no route for #{host} that works yet."}
+      {:error, reason} -> {:error, not_asked(host, reason)}
+    end
+  end
+
+  defp judge({:ok, %{served_by: :app, status: status}}, _host) when status not in @unreached,
+    do: :ok
+
+  defp judge({:ok, %{status: status}}, host),
+    do: {:error, "Traefik gets no answer from #{host} (#{status})."}
+
+  defp judge({:error, reason}, host),
+    do: {:error, "Traefik does not answer for #{host}: #{inspect(reason)}"}
+
+  defp not_asked(host, reason),
+    do: "Traefik could not be asked about #{host}: #{inspect(reason)}"
 
   defp inside_any?(address, subnets), do: Enum.any?(subnets, &inside?(address, &1))
 

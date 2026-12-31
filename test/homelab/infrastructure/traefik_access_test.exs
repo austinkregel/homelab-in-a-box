@@ -66,6 +66,24 @@ defmodule Homelab.Infrastructure.TraefikAccessTest do
     end
   end
 
+  describe "router?/3" do
+    for {status, body, served?} <- [
+          {200, %{status: "enabled"}, true},
+          {200, %{status: "disabled", error: ["middleware does not exist"]}, false},
+          {404, %{message: "router not found"}, false}
+        ] do
+      test "is #{served?} for #{status} #{inspect(body)}" do
+        opts = api("/api/http/routers/app@docker", unquote(status), unquote(Macro.escape(body)))
+        assert TraefikAccess.router?(:http, "app", opts) == {:ok, unquote(served?)}
+      end
+    end
+
+    test "is unknown when the API fails" do
+      opts = api("/api/http/routers/app@docker", 503, %{})
+      assert TraefikAccess.router?(:http, "app", opts) == {:error, {:traefik_api, 503}}
+    end
+  end
+
   describe "ready/1" do
     test "asks the API" do
       assert TraefikAccess.ready(api("/api/version", 200, %{Version: "3.6"})) == :ok

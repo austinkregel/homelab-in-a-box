@@ -91,6 +91,46 @@ defmodule Homelab.Deployments.RouteProbeTest do
     end
   end
 
+  describe "a 404" do
+    defp not_found, do: {:ok, %{status: 404, served_by: :app}}
+
+    test "is Traefik's own when it does not serve the route" do
+      stage(%{
+        reach: fn _host -> not_found() end,
+        router?: fn :http, "app-example-com" -> {:ok, false} end
+      })
+
+      assert check(routed()) ==
+               {:error, "Traefik has no route for app.example.com that works yet."}
+    end
+
+    # The route came between the first answer and the look at it.
+    test "is asked for again when Traefik serves the route" do
+      asked = :atomics.new(1, [])
+
+      stage(%{
+        reach: fn _host ->
+          if :atomics.add_get(asked, 1, 1) == 1,
+            do: not_found(),
+            else: {:ok, %{status: 502, served_by: :app}}
+        end
+      })
+
+      assert {:error, message} = check(routed())
+      assert message =~ "(502)"
+    end
+
+    test "is nobody's when Traefik does not say whether it serves the route" do
+      stage(%{
+        reach: fn _host -> not_found() end,
+        router?: fn _protocol, _name -> {:error, :timeout} end
+      })
+
+      assert {:error, message} = check(routed())
+      assert message =~ "could not be asked about app.example.com"
+    end
+  end
+
   test "an address outside the route network is not the app's, whatever answers" do
     for address <- ["10.9.5.3", "10.8.4.3", "gitea"] do
       stage(%{backends: fn _protocol, _name -> {:ok, [address]} end})

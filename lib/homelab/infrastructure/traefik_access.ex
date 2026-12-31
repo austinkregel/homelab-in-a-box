@@ -40,6 +40,27 @@ defmodule Homelab.Infrastructure.TraefikAccess do
     end
   end
 
+  @doc """
+  Whether Traefik has a router named `name` and serves it. It keeps one it cannot serve,
+  because the router names a middleware or a service it does not have, and marks it
+  disabled. For such a router, and for one it does not have, Traefik answers 404 itself.
+  """
+  @spec router?(:http | :tcp, String.t(), keyword()) :: {:ok, boolean()} | {:error, term()}
+  def router?(protocol, name, opts \\ []) do
+    case api("/api/#{protocol}/routers/#{name}@#{SpecBuilder.traefik_provider()}", opts) do
+      {:ok, body} -> {:ok, body["status"] != "disabled"}
+      {:error, {:traefik_api, 404}} -> {:ok, false}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @doc """
+  Whether Traefik runs as HIAB would start it now. `{:error, :due_for_replacement}` when the
+  next release of an app with a route, or `GatewayProvisioner`, will replace it.
+  """
+  @spec up_to_date() :: :ok | {:error, term()}
+  def up_to_date, do: Infrastructure.traefik_up_to_date()
+
   defp api(path, opts) do
     with {:ok, address} <- Infrastructure.traefik_address() do
       url = "http://#{address}:#{Keyword.get(opts, :port, 8080)}#{path}"

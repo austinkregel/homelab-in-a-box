@@ -1234,24 +1234,12 @@ defmodule Homelab.Infrastructure do
     container = "homelab-traefik"
 
     case Client.get("/containers/#{container}/json") do
-      {:ok, %{"State" => %{"Running" => true}, "Config" => config} = inspected} ->
-        unpublished = unpublished_ports(inspected, template)
-
-        cond do
-          unpublished != [] ->
-            Logger.info(
-              "Infrastructure: Traefik does not publish #{Enum.join(unpublished, ", ")}, " <>
-                "recreating"
-            )
-
-            put_system_container(container, template)
-
-          traefik_config_drifted?(config, template) ->
-            Logger.info("Infrastructure: Traefik ACME config drift detected, recreating")
-            put_system_container(container, template)
-
-          true ->
-            {:ok, :already_running}
+      {:ok, %{"State" => %{"Running" => true}, "Config" => _} = inspected} ->
+        if outdated = outdated(inspected, template) do
+          Logger.info("Infrastructure: #{outdated}, recreating")
+          put_system_container(container, template)
+        else
+          {:ok, :already_running}
         end
 
       {:ok, _} ->
@@ -1262,6 +1250,40 @@ defmodule Homelab.Infrastructure do
 
       {:error, reason} ->
         {:error, reason}
+    end
+  end
+
+  # What a running Traefik has to be replaced for, or nil.
+  defp outdated(%{"Config" => config} = inspected, template) do
+    unpublished = unpublished_ports(inspected, template)
+
+    cond do
+      unpublished != [] -> "Traefik does not publish #{Enum.join(unpublished, ", ")}"
+      traefik_config_drifted?(config, template) -> "Traefik ACME config drift detected"
+      true -> nil
+    end
+  end
+
+  @doc """
+  Whether a running Traefik is as `ensure_traefik/0` would start it:
+  `{:error, :due_for_replacement}` when the next call replaces it, which stops the traffic
+  of every app until the new one serves, or until a new one that does not start is given up
+  on. `:ok` for one that `ensure_traefik/0` leaves alone, for want of a DNS token, and when
+  another gateway is used.
+  """
+  @spec traefik_up_to_date() :: :ok | {:error, term()}
+  def traefik_up_to_date do
+    with Homelab.Gateways.Traefik <- Homelab.Config.gateway(),
+         {:ok, template} <- build_traefik_template(),
+         {:ok, inspected} <- Client.get("/containers/#{@traefik}/json") do
+      if get_in(inspected, ["State", "Running"]) == true and outdated(inspected, template),
+        do: {:error, :due_for_replacement},
+        else: :ok
+    else
+      {:error, :dns_token_missing} -> :ok
+      {:error, {:not_found, _body}} -> :ok
+      {:error, reason} -> {:error, reason}
+      _other_gateway -> :ok
     end
   end
 

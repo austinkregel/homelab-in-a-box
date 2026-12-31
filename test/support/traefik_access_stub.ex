@@ -13,6 +13,10 @@ defmodule Homelab.Infrastructure.TraefikAccessStub do
   def reach(host), do: answer(:reach, [host])
   def hold_open(host), do: answer(:hold_open, [host])
 
+  # A Traefik that is up to date and has every router, unless the test says otherwise.
+  def up_to_date, do: answer(:up_to_date, [], :ok)
+  def router?(protocol, name), do: answer(:router?, [protocol, name], {:ok, true})
+
   @doc "Stages `answers`, a map such as `%{ready: fn -> :ok end}`, for the rest of the test."
   def stage(answers) do
     Application.put_env(:homelab, :traefik_access_answers, answers)
@@ -22,10 +26,10 @@ defmodule Homelab.Infrastructure.TraefikAccessStub do
     end)
   end
 
-  defp answer(name, args) do
+  defp answer(name, args, default \\ {:error, :traefik_not_running}) do
     case Application.get_env(:homelab, :traefik_access_answers, %{}) do
       %{^name => answer} -> apply(answer, args)
-      _ -> {:error, :traefik_not_running}
+      _ -> default
     end
   end
 end

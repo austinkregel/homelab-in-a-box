@@ -24,7 +24,7 @@ defmodule Homelab.LiveTraefik do
       print("closed:", error)
   """
 
-  # The status of `https://<host>/` at Traefik, which is asked for the host by name.
+  # The status of `https://<host>/` at an address, which is asked for the host by name.
   @status """
   import http.client, socket, ssl, sys
   context = ssl.create_default_context()
@@ -32,7 +32,7 @@ defmodule Homelab.LiveTraefik do
   context.verify_mode = ssl.CERT_NONE
   host = sys.argv[1]
   connection = http.client.HTTPSConnection(host, timeout=5, context=context)
-  raw = socket.create_connection(("homelab-traefik", 443), 5)
+  raw = socket.create_connection((sys.argv[2], 443), 5)
   connection.sock = context.wrap_socket(raw, server_hostname=host)
   connection.request("GET", "/")
   print(connection.getresponse().status)
@@ -60,9 +60,13 @@ defmodule Homelab.LiveTraefik do
   @doc "`open`, or `closed: ` and why, for a TCP connection out of `container`."
   def connect(container, host, port), do: python(container, @connect, [host, to_string(port)])
 
-  @doc "The status Traefik answers `https://<host>/` with, or what went wrong."
-  def status(host) do
-    case Integer.parse(python(@asker, @status, [host])) do
+  @doc """
+  The status Traefik answers `https://<host>/` with, or that it does not. Asked from
+  `container`, at `address`: the host's, where Traefik publishes its port, for a container
+  on none of Traefik's networks.
+  """
+  def status(host, container \\ @asker, address \\ "homelab-traefik") do
+    case Integer.parse(python(container, @status, [host, address])) do
       {status, ""} -> {:ok, status}
       _ -> {:error, :no_answer}
     end
@@ -94,6 +98,15 @@ defmodule Homelab.LiveTraefik do
         {:error, :no_route}
     end
   end
+
+  def router?(protocol, name) do
+    case api("/api/#{protocol}/routers/#{name}@#{SpecBuilder.traefik_provider()}") do
+      %{"status" => status} -> {:ok, status != "disabled"}
+      _ -> {:ok, false}
+    end
+  end
+
+  def up_to_date, do: Infrastructure.traefik_up_to_date()
 
   def reach(host) do
     with {:ok, status} <- status(host), do: {:ok, %{served_by: :app, status: status}}

@@ -139,6 +139,39 @@ defmodule Homelab.Infrastructure.SystemContainerReplaceTest do
     end
   end
 
+  # While this is so, a release of any app with a route stops Traefik to try again.
+  describe "traefik_up_to_date/0" do
+    setup do
+      previous = Application.get_env(:homelab, :gateway)
+      Application.put_env(:homelab, :gateway, Homelab.Gateways.Traefik)
+      on_exit(fn -> restore_app_env(:gateway, previous) end)
+    end
+
+    test "is nothing to wait for with another gateway", %{daemon: daemon} do
+      add_traefik(daemon)
+      Application.put_env(:homelab, :gateway, Homelab.Mocks.Gateway)
+      assert Infrastructure.traefik_up_to_date() == :ok
+    end
+
+    test "is due for a replacement until one has taken its place", %{daemon: daemon} do
+      add_traefik(daemon)
+      assert Infrastructure.traefik_up_to_date() == {:error, :due_for_replacement}
+
+      plan_next(daemon, "homelab-traefik", %{start: {:error, :port_in_use}})
+      assert {:error, _} = Infrastructure.ensure_traefik()
+      assert Infrastructure.traefik_up_to_date() == {:error, :due_for_replacement}
+
+      assert {:ok, :started} = Infrastructure.ensure_traefik()
+      assert Infrastructure.traefik_up_to_date() == :ok
+    end
+
+    test "is not due when there is none, or it is stopped", %{daemon: daemon} do
+      assert Infrastructure.traefik_up_to_date() == :ok
+      add_traefik(daemon, state: "exited")
+      assert Infrastructure.traefik_up_to_date() == :ok
+    end
+  end
+
   describe "ensure_traefik/0 with a stopped Traefik" do
     test "whose image pull fails keeps the stopped container", %{daemon: daemon} do
       old = add_traefik(daemon, state: "exited")
