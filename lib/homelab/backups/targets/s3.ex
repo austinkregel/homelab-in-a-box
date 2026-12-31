@@ -7,10 +7,10 @@ defmodule Homelab.Backups.Targets.S3 do
   nothing here re-chunks, and an interrupted upload resumes at the last completed part
   rather than at byte zero.
 
-  Every part carries `x-amz-checksum-sha256` and the completion repeats the per-part
-  checksums, so the store verifies what arrived independently of anything this app
-  computed. That is the difference between "we wrote 500 GB" and "500 GB arrived
-  intact".
+  The upload names SHA-256 as its checksum, every part carries `x-amz-checksum-sha256` and
+  the completion repeats the per-part checksums, so the store verifies what arrived
+  independently of anything this app computed. That is the difference between "we wrote
+  500 GB" and "500 GB arrived intact".
 
   A local target protects a volume; this protects against losing the machine.
   """
@@ -34,7 +34,9 @@ defmodule Homelab.Backups.Targets.S3 do
 
   @impl true
   def open(config, key, _opts \\ []) do
-    case request(config, :post, object_url(config, key, "uploads="), "") do
+    headers = [{"x-amz-checksum-algorithm", "SHA256"}]
+
+    case request(config, :post, object_url(config, key, "uploads="), "", headers) do
       {:ok, %{status: status, body: body}} when status in 200..299 ->
         case extract(body, "UploadId") do
           nil -> {:error, {:no_upload_id, body}}

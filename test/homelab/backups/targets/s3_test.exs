@@ -214,6 +214,22 @@ defmodule Homelab.Backups.Targets.S3Test do
       end
     end
 
+    # Without it Amazon does not check the parts' checksums, and other stores refuse the
+    # completion that lists them.
+    test "the upload names the checksum its parts carry", %{bypass: bypass, config: config} do
+      store = start_store()
+      stub_s3(bypass, store)
+
+      {:ok, handle} = S3.open(config, "vol/checked")
+      {:ok, handle} = S3.write(handle, "bytes")
+      {:ok, _} = S3.close(handle)
+
+      assert [initiate, complete] = Enum.filter(requests(store), &(&1.method == "POST"))
+      assert initiate.query =~ "uploads"
+      assert initiate.headers["x-amz-checksum-algorithm"] == "SHA256"
+      refute Map.has_key?(complete.headers, "x-amz-checksum-algorithm")
+    end
+
     test "the storage class is set on initiate, not on the parts", %{
       bypass: bypass,
       config: config
