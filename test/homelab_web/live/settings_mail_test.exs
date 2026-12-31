@@ -245,6 +245,17 @@ defmodule HomelabWeb.SettingsMailTest do
     assert has_element?(view, "#mail-certificate-row [aria-label='Not renewed']")
   end
 
+  test "that the apps can be blocked together is on the page", %{conn: conn} = context do
+    installed!(context)
+    refute has_element?(open(conn), "#mail-exemption-error")
+
+    Stalwart.server()
+    |> Ecto.Changeset.change(exemption_error: "Stalwart refused its settings: Unauthorized")
+    |> Repo.update!()
+
+    assert has_element?(open(conn), "#mail-exemption-error", "Unauthorized")
+  end
+
   test "a new address that no release has reached is said, with the certificate it has",
        %{conn: conn} = context do
     deployment = installed!(context)

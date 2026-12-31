@@ -5,8 +5,9 @@ defmodule Homelab.Stalwart.Plan do
 
   They keep mail inside the network. A recipient at any other domain is refused, the spam
   filter and the checks of a sender are off because they look the sender up on the internet,
-  mail that Stalwart makes itself, such as an away reply, has no way out, and it downloads
-  nothing. Its DNS server is its own loopback address, where there is none.
+  mail that Stalwart makes itself, such as an away reply, has no way out, it downloads nothing,
+  and no account can have it send notices of new mail elsewhere. Its DNS server is its own
+  loopback address, where there is none.
   """
 
   alias Homelab.Stalwart.{Roles, Server}
@@ -14,11 +15,25 @@ defmodule Homelab.Stalwart.Plan do
   # The checks that ask the DNS of the sender's domain.
   @sender_checks ~w(arcVerify dkimVerify dmarcVerify reverseIpVerify spfEhloVerify spfFromVerify)
 
-  # What `Homelab.Stalwart.Accounts` and `Homelab.Stalwart.Certificate` need.
+  # The roles it comes with, by which it knows what an account may do.
+  @roles ["User", "Group", "Tenant Administrator", "System Administrator"]
+  @push ~w(jmapPushSubscriptionCreate jmapPushSubscriptionUpdate)
+
+  # What it blocks an address for: refused recipients, wrong passwords, connections that are
+  # kept open, and requests for pages that only a scan asks for.
+  @blocks ~w(abuseBanPeriod authBanPeriod loiterBanPeriod scanBanPeriod)
+
+  # What `Homelab.Stalwart.Accounts`, `Homelab.Stalwart.Certificate` and
+  # `Homelab.Stalwart.Exemptions` need.
   @api_permissions ~w(authenticate
     sysDomainGet sysDomainQuery sysDomainUpdate sysAccountGet sysAccountQuery
     sysCertificateGet sysCertificateQuery sysCertificateCreate sysCertificateUpdate
-    sysSystemSettingsGet sysSystemSettingsUpdate)
+    sysSystemSettingsGet sysSystemSettingsUpdate
+    sysAllowedIpGet sysAllowedIpQuery sysAllowedIpCreate sysAllowedIpUpdate sysAllowedIpDestroy
+    sysActionCreate actionReloadSettings)
+
+  # What HIAB's exemptions are known by. The web admin shows it beside each.
+  @exemption_reason "HIAB: an address that apps on this machine share"
 
   @doc """
   Everything but the certificate. `passwords` are those of the inbox and of the
@@ -48,8 +63,11 @@ defmodule Homelab.Stalwart.Plan do
       }),
       update("MtaStageRcpt", %{"allowRelaying" => always("false")}),
       update("MtaOutboundStrategy", %{"route" => always("'local'")}),
-      # Traefik is the only one that can reach the port, and it says who the client is.
+      # Traefik says who the client is. A container on a network of Stalwart's can ask this port
+      # too, and say what it likes, so it can have another address blocked.
       update("Http", %{"clientIpSource" => "xForwardedFor", "forwardedHops" => 1}),
+      # An hour, in milliseconds. A block has no end otherwise.
+      update("Security", Map.new(@blocks, &{&1, 3_600_000})),
       upsert("NetworkListener", "name", listeners()),
       upsert("Account", "name", %{
         "inbox" => account(server.inbox, passwords),
@@ -72,7 +90,19 @@ defmodule Homelab.Stalwart.Plan do
   settings, which sets `Asn` back to downloading where the world's addresses are from GitHub.
   """
   @spec after_migration() :: String.t()
-  def after_migration, do: encode([update("Asn", %{"@type" => "Disabled"})])
+  def after_migration do
+    encode([
+      update("Asn", %{"@type" => "Disabled"}),
+      # A mail app can ask to be told of new mail at any address on the internet.
+      upsert(
+        "Role",
+        "description",
+        Map.new(@roles, fn role ->
+          {role, %{"description" => role, "disabledPermissions" => Map.new(@push, &{&1, true})}}
+        end)
+      )
+    ])
+  end
 
   @doc """
   The key HIAB signs in with. It can do what HIAB does with it and no more: read no mail, and
@@ -99,6 +129,31 @@ defmodule Homelab.Stalwart.Plan do
       update("SystemSettings", %{"defaultHostname" => host})
     ])
   end
+
+  @doc """
+  Has Stalwart never block `addresses`, and no others of `exemption_reason/0`. It takes effect
+  with `reload/0`, which has to be a plan of its own: one plan removes last.
+  """
+  @spec exemptions([String.t()]) :: String.t()
+  def exemptions(addresses) do
+    encode([
+      %{
+        "@type" => "reconcile",
+        "object" => "AllowedIp",
+        "matchOn" => ["address"],
+        "scope" => %{"reason" => @exemption_reason},
+        "value" => Map.new(addresses, &{&1, %{"address" => &1, "reason" => @exemption_reason}})
+      }
+    ])
+  end
+
+  @doc "What HIAB's exemptions say they are for, which tells them from the operator's."
+  @spec exemption_reason() :: String.t()
+  def exemption_reason, do: @exemption_reason
+
+  @doc "Has Stalwart read its settings again."
+  @spec reload() :: String.t()
+  def reload, do: encode([create("Action", %{"reload" => %{"@type" => "ReloadSettings"}})])
 
   @doc "Makes `address` the one that gets the mail no account does."
   @spec catch_all(Server.t(), String.t()) :: String.t()

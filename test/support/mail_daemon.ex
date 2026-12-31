@@ -30,6 +30,9 @@ defmodule Homelab.MailDaemon do
              copied: nil,
              traefik: {"running", ""},
              refuses_signals?: false,
+             networks: %{},
+             started_at: "2026-12-31T01:00:00Z",
+             health: "healthy",
              cli: &answer/2
            }
          end}
@@ -104,6 +107,25 @@ defmodule Homelab.MailDaemon do
   def traefik_is(daemon, status, log \\ ""),
     do: Agent.update(daemon, &%{&1 | traefik: {status, log}})
 
+  @doc "Has `container` be on networks with these gateways, by the id of the network."
+  def on_networks(daemon, container, gateways),
+    do: Agent.update(daemon, &put_in(&1, [:networks, container], gateways))
+
+  defp networks(daemon, container) do
+    gateways = Agent.get(daemon, &Map.get(&1.networks, container, %{}))
+
+    endpoints =
+      Map.new(gateways, fn {id, gateway} ->
+        {"net-" <> id, %{"NetworkID" => id, "Gateway" => gateway, "IPv6Gateway" => ""}}
+      end)
+
+    %{"Networks" => endpoints}
+  end
+
+  @doc "Has its containers have been started at `at`, and be `health` since."
+  def started(daemon, at, health \\ "healthy"),
+    do: Agent.update(daemon, &%{&1 | started_at: at, health: health})
+
   @doc "Whether sending a signal to a container fails."
   def refuse_signals(daemon, refuses?),
     do: Agent.update(daemon, &%{&1 | refuses_signals?: refuses?})
@@ -147,11 +169,17 @@ defmodule Homelab.MailDaemon do
       path == AcmeStore.path() -> AcmeStore.archive(Agent.get(daemon, & &1.certificates))
       String.starts_with?(path, "/containers/json?") -> {:ok, labelled(daemon, path)}
       path == "/info" -> {:ok, %{"Swarm" => %{"LocalNodeState" => "inactive"}}}
+      String.starts_with?(path, "/networks/macvlan") -> {:ok, %{"Driver" => "macvlan"}}
+      String.starts_with?(path, "/networks/overlay") -> {:ok, %{"Driver" => "overlay"}}
+      path == "/networks/docker_gwbridge" -> {:ok, gwbridge()}
       String.starts_with?(path, "/networks/") -> {:ok, %{"Driver" => "bridge"}}
       String.starts_with?(path, "/images/") -> {:ok, %{"Id" => "sha256:1"}}
       true -> container(daemon, String.split(path, ["/", "?"], trim: true))
     end
   end
+
+  defp gwbridge,
+    do: %{"Driver" => "bridge", "IPAM" => %{"Config" => [%{"Gateway" => "172.18.0.1"}]}}
 
   # Every label that is asked for has to be there, as the daemon does it.
   defp labelled(daemon, path) do
@@ -166,12 +194,22 @@ defmodule Homelab.MailDaemon do
 
   defp container(daemon, ["containers", "homelab-traefik", what | _]) do
     {status, log} = Agent.get(daemon, & &1.traefik)
-    if what == "json", do: {:ok, %{"State" => %{"Status" => status}}}, else: {:ok, log}
+    networks = networks(daemon, "homelab-traefik")
+
+    if what == "json",
+      do: {:ok, %{"State" => %{"Status" => status}, "NetworkSettings" => networks}},
+      else: {:ok, log}
   end
 
-  defp container(_daemon, ["containers", _id, "json" | _]) do
-    state = %{"Status" => "running", "Running" => true, "Health" => %{"Status" => "healthy"}}
-    {:ok, %{"State" => state}}
+  defp container(daemon, ["containers", id, "json" | _]) do
+    state = %{
+      "Status" => "running",
+      "Running" => true,
+      "StartedAt" => Agent.get(daemon, & &1.started_at),
+      "Health" => %{"Status" => Agent.get(daemon, & &1.health)}
+    }
+
+    {:ok, %{"State" => state, "NetworkSettings" => networks(daemon, id)}}
   end
 
   defp container(daemon, ["containers", id, "logs" | _]),

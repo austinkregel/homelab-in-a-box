@@ -52,6 +52,28 @@ defmodule Homelab.Stalwart.PlanTest do
     for {check, rule} <- checks, do: assert({check, rule["else"]} == {check, "disable"})
   end
 
+  test "has no account send notices elsewhere, whatever its role", _context do
+    roles = value(decode(Plan.after_migration()), "Role")
+
+    assert Enum.sort(Map.keys(roles)) ==
+             ["Group", "System Administrator", "Tenant Administrator", "User"]
+
+    for {name, role} <- roles do
+      assert role["description"] == name
+
+      assert role["disabledPermissions"] ==
+               %{"jmapPushSubscriptionCreate" => true, "jmapPushSubscriptionUpdate" => true}
+    end
+  end
+
+  test "blocks an address for an hour and no longer", context do
+    assert Enum.sort(value(context.operations, "Security")) ==
+             for(
+               kind <- ~w(abuseBanPeriod authBanPeriod loiterBanPeriod scanBanPeriod),
+               do: {kind, 3_600_000}
+             )
+  end
+
   test "makes the inbox and one administrator", context do
     accounts = value(context.operations, "Account")
 

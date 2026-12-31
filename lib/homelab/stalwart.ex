@@ -154,6 +154,9 @@ defmodule Homelab.Stalwart do
   def describe({:certificate_not_reloaded, reason}),
     do: "The certificate was copied, but Stalwart could not be told: #{inspect(reason)}."
 
+  def describe({:networks_not_read, reason}),
+    do: "Docker did not say what networks its container is on: #{inspect(reason)}."
+
   def describe({:web_admin_not_downloaded, url, reason}),
     do: "Stalwart's web admin could not be downloaded from #{url}: #{reason}."
 

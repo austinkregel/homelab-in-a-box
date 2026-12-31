@@ -177,6 +177,17 @@ defmodule HomelabWeb.SettingsLive.MailSection do
         </.link>
       </.notice>
       <.notice
+        :if={@server.exemption_error}
+        id="mail-exemption-error"
+        tone="warning"
+        title="One app can get all of them blocked"
+      >
+        Stalwart sees the apps on this machine at one address, and HIAB could not tell it to never
+        block that one. After too many wrong passwords or refused recipients from one app, it
+        refuses all of them for an hour. HIAB tries again every 10 minutes.
+        <:details>{@server.exemption_error}</:details>
+      </.notice>
+      <.notice
         :if={error = records_error(@checked)}
         id="mail-records-error"
         tone="error"
