@@ -9,6 +9,7 @@ defmodule HomelabWeb.SettingsLive do
   alias Homelab.Infrastructure.DaemonFacts
   alias Homelab.Networking.Hostname
   alias Homelab.Deployments.{Adoption, AdoptionPolicy, PermanentHome, Reclaim}
+  alias Homelab.Deployments.{Releases, RouteMove}
   alias Homelab.Infrastructure.SwarmSettings
   alias Homelab.Observability
   alias Homelab.Observability.{ReplacedApps, Stack, StackLink, Stacks}
@@ -62,7 +63,10 @@ defmodule HomelabWeb.SettingsLive do
 
   @impl true
   def mount(_params, _session, socket) do
-    if connected?(socket), do: Phoenix.PubSub.subscribe(Homelab.PubSub, Instance.topic())
+    if connected?(socket) do
+      Phoenix.PubSub.subscribe(Homelab.PubSub, Instance.topic())
+      Phoenix.PubSub.subscribe(Homelab.PubSub, Releases.topic())
+    end
 
     tenants = Tenants.list_active_tenants()
 
@@ -668,6 +672,19 @@ defmodule HomelabWeb.SettingsLive do
     end
   end
 
+  def handle_event("retry_route_moves", _params, socket) do
+    socket =
+      case RouteMove.retry_failed() do
+        :ok ->
+          put_flash(socket, :info, "The apps whose move failed are moved again, one at a time.")
+
+        {:error, changeset} ->
+          put_flash(socket, :error, Settings.describe_refusal(changeset))
+      end
+
+    {:noreply, load_section_data(socket, "infrastructure")}
+  end
+
   def handle_event("remove_orphan", %{"id" => id}, socket) do
     socket =
       case Reconciler.remove_orphan(id) do
@@ -910,6 +927,15 @@ defmodule HomelabWeb.SettingsLive do
     do: {:noreply, socket |> assign(:homelab_data, HomelabData.load()) |> assign_changes()}
 
   def handle_info(:instance_backup_changed, socket), do: {:noreply, socket}
+
+  # A release began, moved on or ended, and any release can be what moves an app.
+  def handle_info(
+        {:release_updated, _deployment_id},
+        %{assigns: %{active_section: "infrastructure"}} = socket
+      ),
+      do: {:noreply, assign(socket, :route_move, RouteMove.status())}
+
+  def handle_info({:release_updated, _deployment_id}, socket), do: {:noreply, socket}
 
   defp settings_groups(%{active_section: section} = assigns), do: groups(section, assigns)
 
@@ -1748,6 +1774,7 @@ defmodule HomelabWeb.SettingsLive do
       |> assign(:managed_root, resolved_root(PermanentHome.fetch_managed_root()))
       |> assign(:swarm_mode?, swarm_mode?)
       |> assign(:swarm_fields, SwarmSettings.fields())
+      |> assign(:route_move, RouteMove.status())
       |> assign(:sweep_mode, Settings.get("reconciler_sweep_mode", "sever_only"))
       |> assign(:orphans, Reconciler.list_orphans())
 
@@ -2208,6 +2235,7 @@ defmodule HomelabWeb.SettingsLive do
       swarm_errors={@swarm_errors}
       swarm_state={@swarm_state}
       swarm_values={Map.merge(@swarm_values, Map.get(@settings_params, "swarm", %{}))}
+      route_move={@route_move}
       sweep_mode={@sweep_mode}
       orphans={@orphans}
     />
@@ -2230,6 +2258,7 @@ defmodule HomelabWeb.SettingsLive do
       swarm_fields={@swarm_fields}
       swarm_errors={@swarm_errors}
       daemon_facts={@daemon_facts}
+      route_move={@route_move}
       sweep_mode={@sweep_mode}
       orphans={@orphans}
     />

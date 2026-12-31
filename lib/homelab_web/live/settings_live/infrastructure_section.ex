@@ -2,7 +2,7 @@ defmodule HomelabWeb.SettingsLive.InfrastructureSection do
   @moduledoc """
   The Infrastructure section of Settings: the Docker connection, the cluster panel for
   the selected orchestrator (Swarm levers, or read-only Docker Engine daemon facts), the
-  orchestrator and reverse-proxy choices, the storage roots, and the orphan sweep with the
+  apps still to move onto a network of their own (`AppNetworks`), the orchestrator and reverse-proxy choices, the storage roots, and the orphan sweep with the
   orphans it is tracking.
 
   The storage roots and the Swarm levers are fields of `#settings-form`, saved from the
@@ -11,6 +11,7 @@ defmodule HomelabWeb.SettingsLive.InfrastructureSection do
   use HomelabWeb, :html
 
   alias Homelab.Infrastructure.DaemonFacts
+  alias HomelabWeb.SettingsLive.AppNetworks
 
   attr :docker_socket_path, :string, required: true
   attr :docker_version_info, :any, required: true, doc: "`{:ok, body}` or `{:error, reason}`"
@@ -40,6 +41,7 @@ defmodule HomelabWeb.SettingsLive.InfrastructureSection do
   attr :daemon_facts, :any,
     doc: "`DaemonFacts.load/0`'s result; only loaded, and only read, without `swarm_mode?`"
 
+  attr :route_move, :any, required: true, doc: "`RouteMove.status/0`'s result"
   attr :sweep_mode, :string, required: true
   attr :orphans, :list, required: true
 
@@ -76,6 +78,8 @@ defmodule HomelabWeb.SettingsLive.InfrastructureSection do
               </.setting_row>
           <% end %>
         </.settings_group>
+
+        <AppNetworks.group route_move={@route_move} />
 
         {if @swarm_mode?, do: render_swarm_cluster(assigns), else: render_engine_daemon(assigns)}
 

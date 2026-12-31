@@ -112,7 +112,8 @@ defmodule Homelab.Deployments.RouteMove do
   """
   @spec status() :: {:ok, status()} | {:error, term()}
   def status do
-    with {:ok, services} <- Homelab.Config.orchestrator().list_services() do
+    with {:ok, orchestrator} <- Homelab.Config.fetch_orchestrator(),
+         {:ok, services} <- orchestrator.list_services() do
       workloads = Map.new(services, &{&1.id, &1})
       moves = latest_moves()
 
