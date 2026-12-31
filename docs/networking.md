@@ -69,15 +69,28 @@ While an app moves, HIAB refuses to deploy, stop, restart or delete it, and the 
 
 Before it stops anything, HIAB checks which of the app's addresses answer. It counts the app as moved once those answer through Traefik on the new network, and waits up to five minutes for that, so an app that starts slowly has time. If one does not, HIAB starts the previous container again, on the network it was on, and watches whether it stays up. The notification has the reason, and says so if the app is down now. HIAB does not try that app again by itself. An app that did not work before the move is moved without waiting for it to work, and the release says so.
 
-**Settings → Infrastructure → App networks** lists the apps that have not moved with what each one waits for, the ones that failed and why, and the ones that moved in the last seven days. An app that is down moves when you press **Start** on its page, and an unhealthy one once it is healthy. When you have solved the cause of a failed move, press **Move again**, or deploy the app. The list is gone when there is nothing left to move.
+**Settings → Infrastructure → App networks** lists the apps that have not moved with what each one waits for, the ones that failed and why, and the ones that moved in the last seven days. An app that is down moves when you press **Start** on its page, and an unhealthy one once it is healthy. When you have solved the cause of a failed move, press **Move again**, or deploy the app. No app with a domain or a TCP route moves while Traefik has to be replaced and that fails, for example because another program has port 443. The list says so with Docker's reason. The list is gone when there is nothing left to move.
 
 #### Apps that use an app in another space
 
-An app that reached one in another space by its container's name can no longer do so after either has moved. Use the other app's public address, or put both in one space.
+An app that reached one in another space by its container's name can no longer do so after either has moved. Neither can one that used HIAB itself or HIAB's databases by name.
 
-When the environment variables or the command of an app have such a name in them, HIAB moves neither of the two by itself, and the list shows both as **Not moved**. They move once the name is gone from the settings. Deploying one by hand moves it too, and the name stops working then.
+When the environment variables or the command of an app have such a name in them, HIAB moves neither it nor the app it names by itself. That holds whatever state either is in: running, stopped, crashed or without a container. The list shows them as **Not moved**, or as **Down** with what to change first.
 
-HIAB cannot see a name in a file inside a volume. An app that needs the other one to start then goes down when it moves, and its previous container cannot start again either. The notification says that the app is down and which apps in other spaces moved before it. Change the address in that file, then press **Start**.
+They move once the name is gone from the settings. Use one of these in its place:
+
+- **The other app's public address.** An app that speaks HTTP gets one from a domain. With **SSO** in front of it, another app is sent to the sign-in page instead.
+- **A TCP route**, for a database or anything else that does not speak HTTP. It takes connections on port 443 with TLS and the server name of the route, so whatever connects has to support that. For Postgres that is `sslmode=require` and port 443.
+- **The other app installed again in the same space.** HIAB cannot put an installed app in another space, and does not take its data along.
+
+HIAB's databases are not meant for apps, and nothing takes the place of their names.
+
+Deploying one of the two by hand, or pressing **Start** on it, moves it too, and the name stops working then. If the app does not come up without it, the error says which name that is.
+
+HIAB cannot see a name in a file inside a volume. An app that needs the other one to start then fails its move:
+
+- If the other app has moved before it, the previous container cannot start again either. The notification says that the app is down and which apps in other spaces moved before it. Change the address in that file, then press **Start**.
+- If the other app has not moved yet, the previous container runs again. The other app moves after it, and the failed one runs only until it is next stopped. Its entry on the list says which apps in other spaces have moved since. Change the address in that file before you press **Move again**.
 
 ### When Docker runs out of network addresses
 

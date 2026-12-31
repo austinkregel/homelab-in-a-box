@@ -32,7 +32,7 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
   }
 
   alias Homelab.Docker.{Client, Network, ReqClient}
-  alias Homelab.{LiveTraefik, StackDaemon, SwarmTestDaemon}
+  alias Homelab.{Infrastructure, LiveTraefik, StackDaemon, SwarmTestDaemon}
   alias Homelab.Notifications.Notification
   alias Homelab.Orchestrators.{DockerEngine, DockerSwarm}
   alias Homelab.Services.{DockerEventListener, GatewayProvisioner, Reconciler}
@@ -278,6 +278,35 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
       refute ingress() in container_networks(container!(first))
     end
 
+    # The one that needs it has lost the shared network, or its container, by then.
+    test "keeps the other one from moving while it is down" do
+      needed = app!("isolationa")
+      needy = needing!("isolationb", needed)
+      other = app!("isolationc")
+      for app <- [needed, needy, other], do: deployed_before!(app)
+      events = everything_runs!()
+
+      held = fn ->
+        {:ok, status} = RouteMove.status()
+        for entry <- status.held, do: entry.deployment.id
+      end
+
+      assert {:ok, _} = Client.post("/containers/#{container!(needy)}/stop?t=0")
+      assert eventually(fn -> reload(needy).status end, &(&1 in [:stopped, :failed]), 60)
+      assert eventually(fn -> moved_ids() end, &(&1 == [other.id]), 120)
+      for _pass <- 1..2, do: :ok = Reconciler.sync_now(60_000)
+      assert held.() == [needed.id]
+
+      assert {:ok, _} = Deployments.stop_deployment(reload(needy))
+      for _pass <- 1..2, do: :ok = Reconciler.sync_now(60_000)
+      Process.sleep(3 * @tick_ms)
+
+      assert held.() == [needed.id]
+      assert {moved_ids(), started(events, needed)} == {[other.id], 0}
+      assert ingress() in container_networks(container!(needed))
+      assert LiveTraefik.status(needed.domain) == {:ok, 200}
+    end
+
     # The name is in a file in a volume, which HIAB does not read.
     test "goes down when HIAB cannot know, and the message says so and what moved" do
       needed = app!("isolationa")
@@ -325,12 +354,7 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
            "--entrypoints.websecure.transport.lifecycle.requestacceptgracetimeout=6s"
          ]
     test "replaces Traefik once, and moves nothing before that" do
-      StackDaemon.put_env(:gateway, Homelab.Gateways.Traefik)
-      StackDaemon.put_env(:ingress_proxy_ensurer, nil)
-
-      # Traefik puts the holding page in front of every route, and serves none without it.
-      StackDaemon.put_env(:self_service_url, "http://hiabtest-asker:4000")
-      with_dns_token!()
+      hiabs_own_traefik!()
       apps = for space <- ~w(isolationa isolationb), do: app!(space)
       for app <- apps, do: deployed_before!(app)
 
@@ -360,6 +384,84 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
           do:
             assert(eventually(fn -> LiveTraefik.status(app.domain) end, &(&1 == {:ok, 200}), 30))
     end
+
+    # Each replacement that is tried stops the Traefik that runs, and every app's traffic.
+    test "moves nothing while Traefik cannot be replaced, and leaves it running" do
+      hiabs_own_traefik!()
+      app = app!("isolationa")
+      deployed_before!(app)
+
+      start_container!("hiabtest-port443", %{
+        "Image" => @image,
+        "Cmd" => ["sleep", "100000"],
+        "ExposedPorts" => %{"443/tcp" => %{}},
+        "HostConfig" => %{"PortBindings" => %{"443/tcp" => [%{"HostPort" => "443"}]}}
+      })
+
+      start_supervised!(GatewayProvisioner)
+      events = everything_runs!()
+      assert eventually(fn -> GatewayProvisioner.settled?() end, & &1, 120)
+      assert {:error, _} = GatewayProvisioner.last_result()
+      tried = length(traefik_starts(events))
+
+      for _pass <- 1..3, do: :ok = Reconciler.sync_now(60_000)
+      Process.sleep(3 * @tick_ms)
+
+      assert length(traefik_starts(events)) == tried
+      assert moved_ids() == []
+      assert LiveTraefik.status(app.domain) == {:ok, 200}
+      assert {:ok, %{blocked: blocked, waiting: [_]}} = RouteMove.status()
+      assert blocked =~ "has to be replaced first"
+      assert blocked =~ "443"
+      refute blocked =~ "{:"
+
+      assert {:ok, _} = Client.delete("/containers/hiabtest-port443?force=true")
+      GenServer.call(GatewayProvisioner, :ensure_now, 60_000)
+      assert GatewayProvisioner.last_result() == {:ok, :started}
+      assert eventually(fn -> moved_ids() end, &(&1 == [app.id]), 120)
+    end
+  end
+
+  # What HIAB tells the operator to use in place of a name of another space.
+  describe "the public address of an app" do
+    @describetag daemon: :plain
+
+    test "is reached from an app in another space, by its domain or its TCP route" do
+      hiabs_own_traefik!()
+      assert {:ok, :started} = Infrastructure.ensure_traefik()
+      assert eventually(fn -> LiveTraefik.ready() end, &(&1 == :ok))
+
+      web = app!("isolationa")
+      route = %{"host" => "db.example.test", "port" => @port}
+      db = app!("isolationb", domain: nil, access: :service, tcp_routes: [route])
+      lan = app!("isolationc", access: :private)
+      from = app!("isolationd")
+      for app <- [web, db, lan, from], do: run!(planned_release(app))
+
+      container = container!(from)
+      [host | _] = for {_, %{"Gateway" => "" <> _ = ip}} <- endpoints(container), do: ip
+
+      for name <- [web.domain, "db.example.test", lan.domain] do
+        ask = fn -> LiveTraefik.status(name, container, host) end
+        assert eventually(ask, &(&1 == {:ok, 200}), 60)
+      end
+    end
+  end
+
+  # HIAB's own Traefik in place of the one the setup starts, which publishes no port.
+  defp hiabs_own_traefik! do
+    StackDaemon.put_env(:gateway, Homelab.Gateways.Traefik)
+    StackDaemon.put_env(:ingress_proxy_ensurer, nil)
+
+    # Traefik puts the holding page in front of every route, and serves none without it.
+    StackDaemon.put_env(:self_service_url, "http://hiabtest-asker:4000")
+    with_dns_token!()
+  end
+
+  defp traefik_starts(events) do
+    for %{"Action" => "start", "Actor" => %{"Attributes" => %{"name" => "homelab-traefik"}}} =
+          event <- Agent.get(events, & &1),
+        do: event
   end
 
   # -- HIAB, running --
@@ -526,7 +628,7 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
         app_template: template,
         domain: Keyword.get(opts, :domain, "#{space}.example.test"),
         status: :pending
-      ] ++ Keyword.take(opts, [:id])
+      ] ++ Keyword.take(opts, [:id, :tcp_routes])
     )
     |> reload()
   end
@@ -670,7 +772,7 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
 
     for name <-
           ~w(homelab-traefik hiabtest-asker hiabtest-writer hiabtest-isolationone
-             hiabtest-isolationthree) ++
+             hiabtest-isolationthree hiabtest-port443) ++
             [@database],
         do: delete!("#{url}/containers/#{name}?force=true&v=true")
 
