@@ -119,9 +119,10 @@ defmodule Homelab.Backups.InstanceRestoreTest do
       assert DumpDaemon.removed() == ctx.made
     end
 
-    test "is refused when it is from a newer HIAB", ctx do
+    # A release can bring a migration dated before one that an earlier release had.
+    test "is refused when it is from a newer HIAB, whatever the migration is dated", ctx do
       Repo.query!(
-        "INSERT INTO schema_migrations (version, inserted_at) VALUES (99990101000000, now())"
+        "INSERT INTO schema_migrations (version, inserted_at) VALUES (20260101000001, now())"
       )
 
       %{manifest: newer} = back_up!()

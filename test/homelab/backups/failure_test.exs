@@ -104,6 +104,14 @@ defmodule Homelab.Backups.FailureTest do
       end
     end
 
+    test "tells two versions of HIAB apart only when they have different numbers" do
+      assert Failure.describe({:backup_newer, "0.2.0", "0.1.0"}).summary ==
+               "The backup was made by a newer HIAB (0.2.0) than this one (0.1.0)."
+
+      assert Failure.describe({:backup_newer, "0.1.0", "0.1.0"}).summary ==
+               "The backup was made by a newer HIAB."
+    end
+
     test "distinguishes the integrity failures from each other" do
       assert Failure.describe({:frame_tampered, 3}).summary =~ "Chunk 3"
       assert Failure.describe({:frame_truncated, 4}).summary =~ "incomplete"

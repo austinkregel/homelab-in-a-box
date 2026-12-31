@@ -90,7 +90,7 @@ defmodule Homelab.Backups.Instance.Database do
     count
   end
 
-  @doc "The newest migration this database has run."
-  @spec newest_migration() :: integer()
-  def newest_migration, do: Repo |> Ecto.Migrator.migrated_versions() |> Enum.max()
+  @doc "The migrations this database has run."
+  @spec migrations() :: [integer()]
+  def migrations, do: Repo |> Ecto.Migrator.migrated_versions() |> Enum.sort()
 end

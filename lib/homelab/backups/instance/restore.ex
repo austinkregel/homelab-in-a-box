@@ -185,7 +185,7 @@ defmodule Homelab.Backups.Instance.Restore do
   end
 
   defp known_version(about) do
-    if about["newest_migration"] in migrations(),
+    if about["migrations"] -- migrations() == [],
       do: :ok,
       else: {:error, {:backup_newer, about["hiab_version"], version()}}
   end

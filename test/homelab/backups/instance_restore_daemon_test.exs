@@ -161,7 +161,7 @@ defmodule Homelab.Backups.InstanceRestoreDaemonTest do
     lost = DaemonPostgres.timescaledb() |> DaemonPostgres.start!()
     lost |> DaemonPostgres.use!() |> DaemonPostgres.migrate!()
     ids = fill!()
-    migrated = Database.newest_migration()
+    migrated = Database.migrations()
     backup = back_up!()
 
     new = DaemonPostgres.timescaledb() |> DaemonPostgres.start!()
@@ -226,7 +226,7 @@ defmodule Homelab.Backups.InstanceRestoreDaemonTest do
     insert_metric!()
     assert %{rows: [[1]]} = Repo.query!("SELECT count(*) FROM timescaledb_information.chunks")
 
-    assert Database.newest_migration() == migrated
+    assert Database.migrations() == migrated
     assert helpers!() == []
 
     # It is in use now.

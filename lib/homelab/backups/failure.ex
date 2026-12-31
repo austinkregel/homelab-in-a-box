@@ -396,10 +396,13 @@ defmodule Homelab.Backups.Failure do
     %{summary: "This archive is not a backup of HIAB.", fix: nil}
   end
 
+  # The pre-releases of a version all call themselves that version.
   defp classify({:backup_newer, theirs, ours}) do
+    versions = if theirs == ours, do: "", else: " (#{theirs}) than this one (#{ours})"
+
     %{
-      summary: "The backup was made by a newer HIAB (#{theirs}) than this one (#{ours}).",
-      fix: "Restore it with that version of HIAB, or a newer one."
+      summary: "The backup was made by a newer HIAB#{versions}.",
+      fix: "Restore it with the release of HIAB that made it, or a newer one."
     }
   end
 

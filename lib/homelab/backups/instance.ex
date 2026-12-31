@@ -327,7 +327,7 @@ defmodule Homelab.Backups.Instance do
       "backup_id" => backup.id,
       "created_at" => DateTime.to_iso8601(now()),
       "hiab_version" => to_string(Application.spec(:homelab, :vsn)),
-      "newest_migration" => Database.newest_migration(),
+      "migrations" => Database.migrations(),
       "postgres_major" => server.major,
       "timescaledb" => server.timescaledb
     }
