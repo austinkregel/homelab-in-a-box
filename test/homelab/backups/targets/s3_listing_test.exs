@@ -2,9 +2,11 @@ defmodule Homelab.Backups.Targets.S3ListingTest do
   @moduledoc "A bucket with more objects than one listing gives."
   use Homelab.DataCase, async: false
 
-  alias Homelab.Backups.Instance
+  alias Homelab.Backups.{Instance, StoredManifest}
   alias Homelab.Backups.Targets.S3
   alias Homelab.FakeS3
+
+  @recovery_key String.duplicate("k", 32)
 
   defp write!(config, key, bytes \\ "x") do
     {:ok, handle} = S3.open(config, key)
@@ -28,10 +30,10 @@ defmodule Homelab.Backups.Targets.S3ListingTest do
     for day <- 11..19 do
       key = "_homelab/202612#{day}T040000Z-1-0a0b0c0d"
       write!(s3, key)
-      write!(s3, key <> ".manifest", Jason.encode!(manifest(key)))
+      :ok = StoredManifest.write(S3, s3, manifest(key), @recovery_key)
     end
 
-    assert {:ok, [newest | _] = stored} = Instance.stored(S3, s3)
+    assert {:ok, [newest | _] = stored} = Instance.stored(S3, s3, @recovery_key)
     assert length(stored) == 9
     assert newest["key"] == "_homelab/20261219T040000Z-1-0a0b0c0d"
   end

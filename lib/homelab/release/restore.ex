@@ -64,7 +64,7 @@ defmodule Homelab.Release.Restore do
          {:ok, key} <- ask_key(),
          {:ok, target, config} <- ask_destination(),
          :ok <- say("\nLooking for backups of HIAB…"),
-         {:ok, backups} <- waiting(every, fn -> list(target, config) end),
+         {:ok, backups} <- waiting(every, fn -> list(target, config, key) end),
          {:ok, manifest} <- pick(backups),
          :ok <- say("Reading the backup from end to end…"),
          {:ok, plan} <-
@@ -167,8 +167,8 @@ defmodule Homelab.Release.Restore do
     end
   end
 
-  defp list(target, config) do
-    case Instance.stored(target, config) do
+  defp list(target, config, key) do
+    case Instance.stored(target, config, key) do
       {:ok, []} -> {:error, {:no_instance_backups, place(config)}}
       {:ok, backups} -> {:ok, backups}
       {:error, reason} -> {:error, {:destination_unreadable, reason}}
@@ -178,12 +178,23 @@ defmodule Homelab.Release.Restore do
   defp pick(backups) do
     {unreadable, readable} = Enum.split_with(backups, &match?({:unreadable, _, _}, &1))
 
+    cond do
+      Enum.all?(backups, &match?({:unreadable, _, :manifest_other_key}, &1)) ->
+        {:error, :wrong_key}
+
+      readable == [] ->
+        say_not_listed(unreadable)
+        {:error, {:no_readable_instance_backups, length(unreadable)}}
+
+      true ->
+        say_not_listed(unreadable)
+        readable |> number() |> pick_one()
+    end
+  end
+
+  defp say_not_listed(unreadable) do
     for {:unreadable, key, reason} <- unreadable,
         do: say("\nNot listed: #{key}. #{Failure.describe(reason).summary}")
-
-    if readable == [],
-      do: {:error, {:no_readable_instance_backups, length(unreadable)}},
-      else: readable |> number() |> pick_one()
   end
 
   defp number(backups) do

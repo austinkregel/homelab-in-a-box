@@ -41,6 +41,11 @@ defmodule Homelab.Backups.InstanceTest do
     ended
   end
 
+  defp recovery_key do
+    {:ok, key} = Keys.read()
+    key
+  end
+
   defp stored_files(root),
     do: root |> Path.join("*/**") |> Path.wildcard() |> Enum.filter(&File.regular?/1)
 
@@ -78,7 +83,7 @@ defmodule Homelab.Backups.InstanceTest do
       {:ok, key} = Keys.read()
       Repo.delete_all(Backup)
 
-      assert {:ok, [manifest]} = Instance.stored(LocalDisk, config)
+      assert {:ok, [manifest]} = Instance.stored(LocalDisk, config, recovery_key())
       assert manifest["key"] == backup.archive_key
       assert manifest["hiab_version"]
       assert {:ok, _, 0} = DateTime.from_iso8601(manifest["created_at"])
@@ -120,7 +125,10 @@ defmodule Homelab.Backups.InstanceTest do
       %{status: :completed, target_kind: "s3", archive_key: key} = run!()
 
       assert FakeS3.keys(s3) == ["hiab/#{key}", "hiab/#{key}.manifest"]
-      assert {:ok, [%{"key" => ^key} = manifest]} = Instance.stored(Backups.Targets.S3, s3)
+
+      assert {:ok, [%{"key" => ^key} = manifest]} =
+               Instance.stored(Backups.Targets.S3, s3, recovery_key())
+
       assert :ok = Archive.verify(manifest, Backups.Targets.S3, s3, master_key: Keys.bundle_key())
     end
 
@@ -364,7 +372,7 @@ defmodule Homelab.Backups.InstanceTest do
       end
 
       assert {:ok, [%{"key" => ^key}, {:unreadable, ^damaged, {:manifest_damaged, _}}]} =
-               Instance.stored(LocalDisk, config)
+               Instance.stored(LocalDisk, config, recovery_key())
     end
   end
 

@@ -7,8 +7,9 @@ defmodule Homelab.Backups.Keys do
   from nothing but that string and the bundle's location:
 
       Recovery Key
-        |- HKDF("hiab:bundle:v1") -> encrypts the instance bundle
-        `- HKDF("hiab:backup:v1") -> wraps each backup's own data key
+        |- HKDF("hiab:bundle:v1")   -> encrypts the instance bundle
+        |- HKDF("hiab:backup:v1")   -> wraps each backup's own data key
+        `- HKDF("hiab:manifest:v1") -> signs the manifests stored beside the archives
 
   Deliberately not keyed off `secret_key_base`. That key encrypts system settings
   and deployment secrets, so a shared root would mean losing it costs every backup
@@ -38,6 +39,7 @@ defmodule Homelab.Backups.Keys do
 
   @bundle_info "hiab:bundle:v1"
   @backup_info "hiab:backup:v1"
+  @manifest_info "hiab:manifest:v1"
   @fingerprint_info "hiab:fingerprint:v1"
 
   # Base32's alphabet is A-Z and 2-7, so a transcribed key has no 0/O or 1/I to
@@ -149,6 +151,11 @@ defmodule Homelab.Backups.Keys do
   @spec backup_master_key(binary()) :: binary()
   def backup_master_key(recovery_key) when byte_size(recovery_key) == @key_bytes,
     do: derive(recovery_key, @backup_info)
+
+  @doc "The key the manifests at the destination are signed with."
+  @spec manifest_key(binary()) :: binary()
+  def manifest_key(recovery_key) when byte_size(recovery_key) == @key_bytes,
+    do: derive(recovery_key, @manifest_info)
 
   @doc """
   A stable public identifier for the current key, recorded in every manifest.

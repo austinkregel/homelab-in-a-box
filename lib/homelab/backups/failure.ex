@@ -426,6 +426,24 @@ defmodule Homelab.Backups.Failure do
     }
   end
 
+  defp classify({:manifest_too_large, _bytes}) do
+    %{
+      summary: "The file that says how to open the archive is too large to be one of HIAB's.",
+      fix: storage_fix()
+    }
+  end
+
+  defp classify(:manifest_other_key) do
+    %{summary: "It was made under another recovery key.", fix: nil}
+  end
+
+  defp classify(:wrong_key) do
+    %{
+      summary: "The recovery key you typed is not the one these backups were made under.",
+      fix: "Type the key that was in use when they were made."
+    }
+  end
+
   defp classify({:manifest_newer, _version}) do
     %{
       summary: "A newer HIAB than this one made the archive.",

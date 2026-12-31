@@ -206,8 +206,9 @@ defmodule Homelab.Backups do
 
   Deleting a job leaves its snapshot, `:tracked` as before while its service is deployed.
   `:unrecorded` is one without a job and without a manifest, which nothing can open,
-  `:unreadable` one with a damaged manifest, and `:other_key` one from under another
-  recovery key. A backup of HIAB itself (`Homelab.Backups.Instance`) is `:instance`.
+  `:unreadable` one with a damaged manifest, `:other_key` one from under another recovery key
+  and `:not_recorded` one that the database did not take. A backup of HIAB itself
+  (`Homelab.Backups.Instance`) is `:instance`.
 
   `:names` has the app and the space, where only the manifest says them.
   """
@@ -888,7 +889,7 @@ defmodule Homelab.Backups do
          store = &store(&1, job, deployment, target, config, recovery_key),
          {:ok, manifest} <- held(deployment, :backup, &archive(&1, deployment, store)),
          manifest = Map.merge(manifest, Origin.about(job, deployment, DateTime.utc_now())),
-         :ok <- StoredManifest.write(target, config, manifest) do
+         :ok <- StoredManifest.write(target, config, manifest, recovery_key) do
       {:ok, manifest, target.kind()}
     end
   rescue

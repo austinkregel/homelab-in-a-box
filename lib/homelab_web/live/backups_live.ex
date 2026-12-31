@@ -389,6 +389,7 @@ defmodule HomelabWeb.BackupsLive do
             <.pill :if={snapshot.state == :unrecorded} tone="warning">No record</.pill>
             <.pill :if={snapshot.state == :other_key} tone="warning">Needs another key</.pill>
             <.pill :if={snapshot.state == :unreadable} tone="error">Damaged</.pill>
+            <.pill :if={snapshot.state == :not_recorded} tone="error">Could not be recorded</.pill>
             <span :if={snapshot.names} class="hl-subtle ml-2">
               {snapshot.names.app} in {snapshot.names.space}
             </span>

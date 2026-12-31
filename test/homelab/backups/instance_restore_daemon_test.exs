@@ -259,7 +259,7 @@ defmodule Homelab.Backups.InstanceRestoreDaemonTest do
     mine = back_up!(:scheduled)
     assert Instance.prune() == []
 
-    assert {:ok, stored} = Instance.stored(LocalDisk, ctx.config)
+    assert {:ok, stored} = Instance.stored(LocalDisk, ctx.config, key)
     assert Enum.map(stored, & &1["key"]) == [mine.archive_key, backup.archive_key]
 
     {:ok, _} = Backups.put_schedule(ids.photos.id, %{enabled: true})

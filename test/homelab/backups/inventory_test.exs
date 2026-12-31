@@ -58,15 +58,18 @@ defmodule Homelab.Backups.InventoryTest do
   defp manifest_file(root, archive_key),
     do: Path.join([root, StoredManifest.key(archive_key), "frames", "00000000"])
 
-  defp change_manifest!(root, archive_key, change) do
-    file = manifest_file(root, archive_key)
+  defp stored_manifest(%{config: config}, archive_key) do
+    {:ok, key} = Keys.read()
+    {:ok, objects} = LocalDisk.list(config, "")
+    archive = objects |> StoredManifest.archives() |> Enum.find(&(&1.key == archive_key))
+    StoredManifest.read(LocalDisk, config, archive, key)
+  end
 
-    file
-    |> File.read!()
-    |> Jason.decode!()
-    |> change.()
-    |> Jason.encode!()
-    |> then(&File.write!(file, &1))
+  # Stores it again, signed, with what `change` makes of it.
+  defp change_manifest!(ctx, manifest, change) do
+    {:ok, key} = Keys.read()
+    {:ok, _} = File.rm_rf(Path.join(ctx.backup_root, StoredManifest.key(manifest["key"])))
+    :ok = StoredManifest.write(LocalDisk, ctx.config, change.(manifest), key)
   end
 
   defp take_away!(root, key) do
@@ -192,7 +195,7 @@ defmodule Homelab.Backups.InventoryTest do
       forget_row!(job)
 
       for app <- [nil, "Notes", %{}, %{"id" => %{}, "created_at" => []}] do
-        change_manifest!(ctx.backup_root, job.archive_key, &Map.put(&1, "app", app))
+        change_manifest!(ctx, job.manifest, &Map.put(&1, "app", app))
         assert {:ok, [%{state: :unmatched, names: nil}]} = Inventory.look()
       end
     end
@@ -233,7 +236,7 @@ defmodule Homelab.Backups.InventoryTest do
     test "is stored, with the app it is of and when it was made", ctx do
       states()
 
-      assert {:ok, manifest} = StoredManifest.read(LocalDisk, ctx.config, ctx.job.archive_key)
+      assert {:ok, manifest} = stored_manifest(ctx, ctx.job.archive_key)
       assert manifest["app"]["id"] == ctx.app.id
       assert manifest["app"]["space"] == "Orchard"
       assert StoredManifest.made_at(manifest) == ctx.job.completed_at

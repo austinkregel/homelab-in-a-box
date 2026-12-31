@@ -46,8 +46,9 @@ defmodule Homelab.Backups.Inventory do
     * `:instance` - it is a backup of HIAB itself;
     * `:forgotten` - an operator deleted its record;
     * `:unmatched` - its manifest names an app this HIAB does not have (`names`);
-    * `:other_key` - its manifest was sealed under another recovery key than the one in use;
-    * `:unreadable` - its manifest is damaged;
+    * `:other_key` - its manifest was signed under another recovery key than the one in use;
+    * `:unreadable` - its manifest is damaged, or HIAB did not write it;
+    * `:not_recorded` - the database did not take it;
     * `:no_manifest` - there is no record and no manifest, so nothing can open it.
   """
   @type archive :: %{
@@ -166,9 +167,9 @@ defmodule Homelab.Backups.Inventory do
          [_ | _] = without <-
            Enum.filter(recorded, fn backup ->
              backup.schema == BackupJob and backup.sealed_under == fingerprint and
-               at?(backup, target, config, there) and not there[backup.key].manifest?
+               at?(backup, target, config, there) and is_nil(there[backup.key].manifest_bytes)
            end),
-         {:error, reason} <- store_each(without, target, config) do
+         {:error, reason} <- store_each(without, target, config, key) do
       ActivityLog.error(
         "backups",
         "The backups of apps from before this version cannot be read without this HIAB yet: " <>
@@ -180,9 +181,9 @@ defmodule Homelab.Backups.Inventory do
     :ok
   end
 
-  defp store_each(backups, target, config) do
+  defp store_each(backups, target, config, key) do
     Enum.reduce_while(backups, :ok, fn %{id: id}, :ok ->
-      case store_manifest(Repo.get(BackupJob, id), target, config) do
+      case store_manifest(Repo.get(BackupJob, id), target, config, key) do
         :ok -> {:cont, :ok}
         error -> {:halt, error}
       end
@@ -190,12 +191,12 @@ defmodule Homelab.Backups.Inventory do
   end
 
   # Deleted since.
-  defp store_manifest(nil, _target, _config), do: :ok
+  defp store_manifest(nil, _target, _config, _key), do: :ok
 
-  defp store_manifest(job, target, config) do
+  defp store_manifest(job, target, config, key) do
     %{deployment: deployment} = Repo.preload(job, deployment: [:tenant, :app_template])
     about = Origin.about(job, deployment, job.completed_at)
-    StoredManifest.write(target, config, Map.merge(job.manifest, about))
+    StoredManifest.write(target, config, Map.merge(job.manifest, about), key)
   end
 
   # -- the archives --
@@ -211,14 +212,14 @@ defmodule Homelab.Backups.Inventory do
           Instance.object?(archive.key) -> Map.put(archive, :state, :instance)
           MapSet.member?(recorded, archive.key) -> Map.put(archive, :state, :recorded)
           MapSet.member?(forgotten, archive.key) -> Map.put(archive, :state, :forgotten)
-          not archive.manifest? -> Map.put(archive, :state, :no_manifest)
+          is_nil(archive.manifest_bytes) -> Map.put(archive, :state, :no_manifest)
           true -> archive
         end
       end)
       |> Enum.split_with(&is_map_key(&1, :state))
 
     # An archive of HIAB without a manifest is a run that has not ended.
-    known = Enum.reject(known, &(&1.state == :instance and not &1.manifest?))
+    known = Enum.reject(known, &(&1.state == :instance and is_nil(&1.manifest_bytes)))
 
     (known ++ record(unknown, target, config))
     |> Enum.map(&Map.put_new(&1, :names, nil))
@@ -236,16 +237,17 @@ defmodule Homelab.Backups.Inventory do
   defp record([], _target, _config), do: []
 
   defp record(archives, target, config) do
+    case Keys.current() do
+      {:ok, key} -> record(archives, target, config, key)
+      {:error, _no_key} -> Enum.map(archives, &Map.put(&1, :state, :other_key))
+    end
+  end
+
+  defp record(archives, target, config, key) do
     deployments = Origin.deployments()
 
-    fingerprint =
-      case Keys.current() do
-        {:ok, key} -> Keys.fingerprint_of(Keys.backup_master_key(key))
-        {:error, _no_key} -> nil
-      end
-
     read =
-      Task.async_stream(archives, &StoredManifest.read(target, config, &1.key),
+      Task.async_stream(archives, &StoredManifest.read(target, config, &1, key),
         max_concurrency: 8,
         timeout: :infinity
       )
@@ -253,7 +255,7 @@ defmodule Homelab.Backups.Inventory do
     {archives, recorded} =
       archives
       |> Enum.zip_with(read, fn archive, {:ok, read} ->
-        record_one(archive, read, target, deployments, fingerprint)
+        record_one(archive, read, target, deployments)
       end)
       |> Enum.unzip()
 
@@ -262,24 +264,39 @@ defmodule Homelab.Backups.Inventory do
   end
 
   # The archive with its state, and the deployment it was recorded for.
-  defp record_one(archive, {:error, _reason}, _target, _deployments, _fingerprint),
+  defp record_one(archive, {:error, :manifest_other_key}, _target, _deployments),
+    do: {Map.put(archive, :state, :other_key), nil}
+
+  defp record_one(archive, {:error, _reason}, _target, _deployments),
     do: {Map.put(archive, :state, :unreadable), nil}
 
-  defp record_one(archive, {:ok, manifest}, target, deployments, fingerprint) do
+  defp record_one(archive, {:ok, manifest}, target, deployments) do
     archive = Map.put(archive, :names, Origin.names(manifest))
     deployment_id = Origin.deployment_id(manifest, deployments)
 
     cond do
-      manifest["key_fingerprint"] != fingerprint ->
-        {Map.put(archive, :state, :other_key), nil}
-
       is_nil(deployment_id) ->
         {Map.put(archive, :state, :unmatched), nil}
 
-      true ->
-        insert(manifest, deployment_id, target)
+      inserted?(manifest, deployment_id, target) ->
         {Map.put(archive, :state, :recorded), deployment_id}
+
+      true ->
+        {Map.put(archive, :state, :not_recorded), nil}
     end
+  end
+
+  # One that the database does not take must not end the look for the others.
+  defp inserted?(manifest, deployment_id, target) do
+    insert(manifest, deployment_id, target)
+    true
+  rescue
+    error ->
+      Logger.error(
+        "The backup #{manifest["key"]} could not be recorded: #{Exception.message(error)}"
+      )
+
+      false
   end
 
   # A backup can have completed since the records were read.

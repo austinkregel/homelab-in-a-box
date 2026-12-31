@@ -54,19 +54,20 @@ defmodule Homelab.Backups.Instance do
 
   @doc """
   The backups at a destination, newest first: each one's manifest, or
-  `{:unreadable, key, reason}` for an archive whose manifest cannot be read. An archive
-  without a manifest is a run that has not ended, so it is not one of them.
+  `{:unreadable, key, reason}` for an archive whose manifest cannot be read with
+  `recovery_key`. An archive without a manifest is a run that has not ended, so it is not one
+  of them.
   """
-  @spec stored(module(), map()) ::
+  @spec stored(module(), map(), binary()) ::
           {:ok, [map() | {:unreadable, String.t(), term()}]} | {:error, term()}
-  def stored(target, config) do
+  def stored(target, config, recovery_key) do
     with {:ok, objects} <- target.list(config, @prefix) do
       {:ok,
-       for %{key: key, manifest?: true} <-
+       for %{manifest_bytes: bytes} = archive when bytes != nil <-
              objects |> StoredManifest.archives() |> Enum.sort_by(& &1.key, :desc) do
-         case StoredManifest.read(target, config, key) do
+         case StoredManifest.read(target, config, archive, recovery_key) do
            {:ok, manifest} -> manifest
-           {:error, reason} -> {:unreadable, key, reason}
+           {:error, reason} -> {:unreadable, archive.key, reason}
          end
        end}
     end
@@ -397,7 +398,7 @@ defmodule Homelab.Backups.Instance do
 
     with {:ok, archive} <- Archive.create(source, target, config, key, options),
          manifest = StoredManifest.new(archive, Map.take(about, ["created_at", "hiab_version"])),
-         :ok <- StoredManifest.write(target, config, manifest) do
+         :ok <- StoredManifest.write(target, config, manifest, recovery_key) do
       {:ok, manifest}
     end
   end

@@ -14,7 +14,7 @@ defmodule Homelab.Backups.Targets.LocalDisk do
 
   @behaviour Homelab.Backups.Target
 
-  alias Homelab.Backups.Contents
+  alias Homelab.Backups.{Archive, Contents, ReadError}
 
   @frames_dir "frames"
 
@@ -58,7 +58,9 @@ defmodule Homelab.Backups.Targets.LocalDisk do
 
   @impl true
   def close(%{dir: dir, partial: partial, bytes: bytes, index: index}) do
+    # An object that is there already is replaced, as in S3.
     with :ok <- sync_dir(Path.join(partial, @frames_dir)),
+         :ok <- remove(dir),
          :ok <- File.rename(partial, dir),
          :ok <- sync_dir(Path.dirname(dir)) do
       {:ok, %{bytes: bytes, frames: index}}
@@ -126,8 +128,9 @@ defmodule Homelab.Backups.Targets.LocalDisk do
   end
 
   @impl true
-  def read_stream(config, key, _opts \\ []) do
+  def read_stream(config, key, opts \\ []) do
     dir = object_dir(config, key)
+    limit = Keyword.fetch!(opts, :frame_size) + Archive.frame_overhead()
 
     case File.ls(Path.join(dir, @frames_dir)) do
       {:ok, entries} ->
@@ -136,10 +139,22 @@ defmodule Homelab.Backups.Targets.LocalDisk do
          |> Enum.map(&frame_index/1)
          |> Enum.reject(&is_nil/1)
          |> Enum.sort()
-         |> Stream.map(&File.read!(frame_path(dir, &1)))}
+         |> Stream.map(&read_frame(frame_path(dir, &1), &1, limit))}
 
       {:error, reason} ->
         {:error, {:not_found, key, reason}}
+    end
+  end
+
+  # Whoever can write to the folder can put a file there of any size, and one is read whole.
+  defp read_frame(path, index, limit) do
+    with {:ok, read} <- File.open(path, [:read, :raw, :binary], &:file.read(&1, limit + 1)),
+         {:ok, bytes} when byte_size(bytes) <= limit <- read do
+      bytes
+    else
+      {:ok, _larger} -> raise ReadError, reason: {:frame_tampered, index}
+      :eof -> ""
+      {:error, reason} -> raise File.Error, reason: reason, action: "read file", path: path
     end
   end
 

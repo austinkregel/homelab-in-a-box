@@ -57,6 +57,11 @@ defmodule Homelab.Backups.UnfinishedTest do
     end
   end
 
+  defp recovery_key do
+    {:ok, key} = Keys.read()
+    key
+  end
+
   defp files(root),
     do: root |> Path.join("*/**") |> Path.wildcard() |> Enum.filter(&File.regular?/1)
 
@@ -107,7 +112,7 @@ defmodule Homelab.Backups.UnfinishedTest do
       cut_off_locally!(running, [key <> ".manifest", key], target)
 
       assert Backups.repo_snapshots() == {:ok, []}
-      assert Instance.stored(LocalDisk, %{root: target.backup_root}) == {:ok, []}
+      assert Instance.stored(LocalDisk, %{root: target.backup_root}, recovery_key()) == {:ok, []}
 
       [_failed] = Instance.fail_interrupted_runs()
       await_tasks()

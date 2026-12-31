@@ -37,13 +37,21 @@ defmodule Homelab.Backups.StoredManifestTest do
     ended
   end
 
+  # As HIAB reads it, by what the listing says of it.
+  defp stored(target, config, archive_key) do
+    {:ok, recovery_key} = Keys.read()
+    {:ok, objects} = target.list(config, "")
+    archive = objects |> StoredManifest.archives() |> Enum.find(&(&1.key == archive_key))
+    StoredManifest.read(target, config, archive, recovery_key)
+  end
+
   describe "a backup of an app" do
     test "can be read with nothing but the destination and the recovery key", ctx do
       %{status: :completed, archive_key: key} = back_up!(ctx.deployment)
       {:ok, recovery_key} = Keys.read()
       Repo.delete_all(BackupJob)
 
-      assert {:ok, manifest} = StoredManifest.read(LocalDisk, ctx.config, key)
+      assert {:ok, manifest} = stored(LocalDisk, ctx.config, key)
 
       assert :ok =
                Archive.verify(manifest, LocalDisk, ctx.config,
@@ -55,7 +63,7 @@ defmodule Homelab.Backups.StoredManifestTest do
 
     test "says which app and space it is of, and when and by what it was made", ctx do
       %{archive_key: key} = back_up!(ctx.deployment, trigger: :scheduled)
-      {:ok, manifest} = StoredManifest.read(LocalDisk, ctx.config, key)
+      {:ok, manifest} = stored(LocalDisk, ctx.config, key)
 
       assert manifest["app"] == %{
                "name" => "Notes",
@@ -73,7 +81,7 @@ defmodule Homelab.Backups.StoredManifestTest do
 
     test "is the same as what the row has", ctx do
       job = back_up!(ctx.deployment)
-      {:ok, stored} = StoredManifest.read(LocalDisk, ctx.config, job.archive_key)
+      {:ok, stored} = stored(LocalDisk, ctx.config, job.archive_key)
       assert Repo.get(BackupJob, job.id).manifest == stored
     end
 
@@ -117,7 +125,7 @@ defmodule Homelab.Backups.StoredManifestTest do
                "hiab/#{key}.manifest" => nil
              }
 
-      assert {:ok, %{"key" => ^key}} = StoredManifest.read(S3, s3, key)
+      assert {:ok, %{"key" => ^key}} = stored(S3, s3, key)
     end
 
     test "goes with its manifest when retention deletes it", ctx do
@@ -153,17 +161,32 @@ defmodule Homelab.Backups.StoredManifestTest do
   describe "a damaged manifest" do
     setup ctx do
       %{archive_key: key} = back_up!(ctx.deployment)
-      {:ok, manifest} = StoredManifest.read(LocalDisk, ctx.config, key)
+      {:ok, manifest} = stored(LocalDisk, ctx.config, key)
 
       damage = fn bytes ->
         [file] =
           Path.wildcard(Path.join([ctx.backup_root, StoredManifest.key(key), "frames", "*"]))
 
         File.write!(file, bytes)
-        StoredManifest.read(LocalDisk, ctx.config, key)
+        stored(LocalDisk, ctx.config, key)
       end
 
-      %{manifest: manifest, damage: damage}
+      # With the signature that a HIAB which wrote this would have given it.
+      {:ok, recovery_key} = Keys.read()
+
+      sign = fn json ->
+        signing_key = Keys.manifest_key(recovery_key)
+        mac = :hmac |> :crypto.mac(:sha256, signing_key, json) |> Base.encode16(case: :lower)
+        "HIAB manifest 1\n#{Keys.fingerprint_of(signing_key)}\n#{mac}\n#{json}"
+      end
+
+      %{manifest: manifest, damage: &damage.(sign.(&1)), damage_unsigned: damage}
+    end
+
+    test "is refused when it is not signed", %{manifest: manifest, damage_unsigned: damage} do
+      for bytes <- ["", "not json", Jason.encode!(manifest), "HIAB manifest 1\n", <<0, 255, 1>>] do
+        assert {:error, {:manifest_damaged, "it is not as HIAB wrote it"}} = damage.(bytes)
+      end
     end
 
     test "is refused for whatever it lacks", %{manifest: manifest, damage: damage} do
