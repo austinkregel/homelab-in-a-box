@@ -54,7 +54,21 @@ Connect your providers in **Settings → DNS & Domains**:
 
 HIAB creates an app's records as part of deploying it, once the app is healthy. Without a provider, use the wildcard record from [Requirements](requirements.md#a-domain).
 
-**Record address**, on the same page, is the host address that records point to. HIAB detects it. Pick another one if the host has several networks and the detected one is wrong.
+When you delete an app, HIAB deletes its records at the provider before it stops anything. A name that another app also answers on stays. If the provider refuses, or cannot be reached, HIAB keeps the app and its data and shows the provider's reason. To delete the app anyway, set that provider to **None** first. Its records then stay where they are, and the Activity page names each one.
+
+On the **DNS Records** tab you can add records of your own. Each provider takes these types:
+
+| Provider | Record types |
+|---|---|
+| Cloudflare | A, AAAA, CNAME, TXT, NS |
+| UniFi | A, AAAA, CNAME, TXT |
+| Pi-hole | A, CNAME |
+
+A record of another type is saved in HIAB and marked **Not published**. Deleting a record on this tab does not delete it at the provider.
+
+Some records are kept in step by HIAB itself. They show what they belong to, and cannot be edited or deleted by hand.
+
+**Record address**, in **Settings → DNS & Domains**, is the host address that records point to. HIAB detects it. Pick another one if the host has several networks and the detected one is wrong.
 
 ## Certificates
 

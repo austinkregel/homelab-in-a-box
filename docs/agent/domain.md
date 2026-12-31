@@ -18,7 +18,7 @@
 | Deployments | `lib/homelab/deployments/` |
 | Catalog enrichers | `lib/homelab/catalog/enrichers/` |
 | Orchestrators | `lib/homelab/orchestrators/` |
-| DNS / registrars | `lib/homelab/dns/`, `lib/homelab/registrars/` |
+| DNS / registrars | `lib/homelab/networking.ex`, `lib/homelab/networking/`, `lib/homelab/dns_providers/`, `lib/homelab/registrars/` |
 | Backups | `lib/homelab/backups.ex`, `lib/homelab/backups/`, `lib/homelab/services/backup_scheduler.ex` |
 | Storage (ZFS) | `lib/homelab/storage/` |
 | Settings / encryption | `lib/homelab/settings.ex` |
