@@ -28,6 +28,10 @@ defmodule Homelab.Networking.DnsRecord do
     # nil for a record of an app's deploy or of the operator.
     field :owner, :string
 
+    # When a provider was asked to create the record of an owner, unless it refused. With no
+    # `provider_record_id` beside it the answer never came, and the record may be there.
+    field :create_sent_at, :utc_datetime
+
     # Whether this record actually reached its provider. Every provider failure used to
     # be swallowed into `:ok` and reported as success, and there was no field that could
     # say otherwise — a record that never left the box looked exactly like one serving
@@ -46,7 +50,7 @@ defmodule Homelab.Networking.DnsRecord do
   @required_fields ~w(name type value dns_zone_id)a
   @optional_fields ~w(ttl priority weight port scope provider_record_id managed deployment_id
                       last_synced_at last_sync_error)a
-  @sync_fields ~w(provider_record_id last_synced_at last_sync_error)a
+  @sync_fields ~w(provider_record_id create_sent_at last_synced_at last_sync_error)a
   @number_fields ~w(priority weight port)a
 
   @doc "The record types a row can have."

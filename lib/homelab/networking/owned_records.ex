@@ -62,8 +62,8 @@ defmodule Homelab.Networking.OwnedRecords do
          {:ok, zone} <- zone_for(domain),
          {:ok, held} <- list(provider, zone) do
       wanted = Map.new(specs, &{&1, row(&1, domain, zone)})
-      own = if owner, do: MapSet.new(rows(owner), & &1.provider_record_id), else: MapSet.new()
-      others = Enum.reject(held, &(to_string(&1.id) in own))
+      own = if owner, do: rows(owner), else: []
+      others = Enum.reject(held, fn record -> Enum.any?(own, &published_as?(&1, record)) end)
 
       published =
         for spec <- specs,
@@ -73,6 +73,13 @@ defmodule Homelab.Networking.OwnedRecords do
       {:ok, %{published: published, others: in_the_way(others, Map.values(wanted), zone)}}
     end
   end
+
+  # Whether a record at the provider is the one HIAB wrote for the row. A row whose create was
+  # sent and never answered has no id, and is known by all of its fields.
+  defp published_as?(%DnsRecord{provider_record_id: nil} = row, held),
+    do: row.create_sent_at != nil and Networking.same_record?(held, row, row.dns_zone)
+
+  defp published_as?(row, held), do: row.provider_record_id == to_string(held.id)
 
   @doc """
   The A, AAAA and CNAME records the internal provider holds at `host`, besides the ones HIAB

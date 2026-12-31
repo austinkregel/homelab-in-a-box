@@ -498,9 +498,10 @@ defmodule Homelab.Networking do
   record, and its row belongs to whichever deployment was released last; it is handed to the
   other one.
 
-  A record that never reached a provider has nothing to delete there. One whose provider is no
-  longer set up can't be deleted by HIAB at all, so its row goes and the Activity log says the
-  record may still exist.
+  A record that never reached a provider has nothing to delete there. An internal one whose
+  create was sent and never answered is looked for there by all of its fields. One whose
+  provider is no longer set up can't be deleted by HIAB at all, so its row goes and the
+  Activity log says the record may still exist.
   """
   @spec cleanup_deployment_dns_records(integer()) ::
           :ok | {:error, {:dns_deletion_failed, [{String.t(), String.t()}]}}
@@ -554,7 +555,7 @@ defmodule Homelab.Networking do
     end
   end
 
-  defp publish_again(%DnsRecord{provider_record_id: nil}), do: []
+  defp publish_again(%DnsRecord{provider_record_id: nil, create_sent_at: nil}), do: []
 
   defp publish_again(record) do
     {:ok, record} = record_sync(record, %{provider_record_id: nil})
@@ -703,10 +704,30 @@ defmodule Homelab.Networking do
       cond do
         refused != nil and holds_id?(records, record.provider_record_id) -> refused
         match -> provider.update_record(zone, match.id, payload(record))
-        true -> provider.create_record(zone, payload(record))
+        true -> create(provider, record, zone)
       end
     end
   end
+
+  # An owner answers for exactly its own records, so a row of one says that a create is on its
+  # way before it is sent. An answer that never comes, or that is not a refusal, leaves it so.
+  defp create(provider, %DnsRecord{owner: nil} = record, zone),
+    do: provider.create_record(zone, payload(record))
+
+  defp create(provider, record, zone) do
+    {:ok, sent} = record_sync(record, %{create_sent_at: record.create_sent_at || now()})
+    answer = provider.create_record(zone, payload(record))
+
+    if is_nil(record.create_sent_at) and refused?(answer),
+      do: {:ok, _} = record_sync(sent, %{create_sent_at: nil})
+
+    answer
+  end
+
+  defp refused?({:error, {:api_error, status, _body}}), do: status in 400..499
+  defp refused?(_answer), do: false
+
+  defp now, do: DateTime.utc_now() |> DateTime.truncate(:second)
 
   defp list_at(provider, zone) do
     with {:error, reason} <- provider.list_records(zone), do: {:error, {:list_failed, reason}}
@@ -733,7 +754,7 @@ defmodule Homelab.Networking do
       [] ->
         {:ok, _} =
           record_sync(record, %{
-            last_synced_at: DateTime.utc_now() |> DateTime.truncate(:second),
+            last_synced_at: now(),
             last_sync_error: nil
           })
 
@@ -825,7 +846,9 @@ defmodule Homelab.Networking do
   defp type_matches?(a, b), do: String.upcase(to_string(a)) == String.upcase(to_string(b))
 
   # `:ok` or `{:error, reason}`, the reason as a sentence.
-  defp push_record_deletion(%DnsRecord{provider_record_id: id}) when id in [nil, ""], do: :ok
+  defp push_record_deletion(%DnsRecord{provider_record_id: id, create_sent_at: nil})
+       when id in [nil, ""],
+       do: :ok
 
   defp push_record_deletion(%DnsRecord{} = record) do
     record = Repo.preload(record, :dns_zone)
@@ -856,6 +879,10 @@ defmodule Homelab.Networking do
 
   defp unset(provider), do: ProviderError.sentence(provider, :not_configured)
 
+  # The answer to its create never came.
+  defp delete_by_id(provider, %DnsRecord{provider_record_id: nil} = record),
+    do: delete_by_identity(provider, record, nil)
+
   defp delete_by_id(provider, %DnsRecord{dns_zone: zone} = record) do
     with {:error, reason} = refused <- provider.delete_record(zone, record.provider_record_id) do
       if unknown_id?(reason), do: delete_by_identity(provider, record, refused), else: refused
@@ -869,7 +896,7 @@ defmodule Homelab.Networking do
       match = Enum.find(records, &same_record?(&1, record, zone))
 
       cond do
-        holds_id?(records, record.provider_record_id) -> refused
+        refused != nil and holds_id?(records, record.provider_record_id) -> refused
         match -> provider.delete_record(zone, match.id)
         true -> :ok
       end

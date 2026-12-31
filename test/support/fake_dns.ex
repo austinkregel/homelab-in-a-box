@@ -16,14 +16,26 @@ defmodule Homelab.FakeDns do
 
     stub(DnsProvider, :list_records, fn _zone -> {:ok, records(dns)} end)
 
-    stub(DnsProvider, :create_record, fn zone, attrs ->
-      {:ok, put(dns, "id_#{System.unique_integer([:positive])}", zone, attrs)}
-    end)
-
+    answer(dns)
     stub(DnsProvider, :update_record, fn zone, id, attrs -> {:ok, put(dns, id, zone, attrs)} end)
     stub(DnsProvider, :delete_record, fn _zone, id -> Agent.update(dns, &Map.delete(&1, id)) end)
     dns
   end
+
+  @doc "Has it write the records it is asked for and not say so."
+  def lose_answers(dns) do
+    stub(DnsProvider, :create_record, fn zone, attrs ->
+      _written = create(dns, zone, attrs)
+      {:error, {:connection_error, %Req.TransportError{reason: :timeout}}}
+    end)
+  end
+
+  @doc "Has it answer again after `lose_answers/1`."
+  def answer(dns),
+    do: stub(DnsProvider, :create_record, fn zone, attrs -> {:ok, create(dns, zone, attrs)} end)
+
+  defp create(dns, zone, attrs),
+    do: put(dns, "id_#{System.unique_integer([:positive])}", zone, attrs)
 
   @doc "Adds a record, as somebody would at the provider."
   def add(dns, record) do

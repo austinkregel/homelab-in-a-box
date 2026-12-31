@@ -78,6 +78,77 @@ defmodule Homelab.Networking.DeploymentOwnedRecordsTest do
     end
   end
 
+  describe "when the provider wrote a record and its answer was lost" do
+    setup %{deployment: deployment} do
+      dns = FakeDns.start()
+      FakeDns.lose_answers(dns)
+      owner = Networking.deployment_owner(deployment.id)
+
+      assert {:error, {:internal_dns_records_failed, [_, _]}} =
+               Networking.ensure_internal_records(owner, "example.com", [@mx, @srv])
+
+      assert length(FakeDns.records(dns)) == 2
+      FakeDns.answer(dns)
+      %{dns: dns, owner: owner}
+    end
+
+    test "the record is the owner's, and publishing takes it up", %{dns: dns, owner: owner} do
+      assert {:ok, %{published: [@mx, @srv], others: []}} =
+               Networking.inspect_internal_records(owner, "example.com", [@mx, @srv])
+
+      assert {:ok, rows} = Networking.ensure_internal_records(owner, "example.com", [@mx, @srv])
+      assert Enum.all?(rows, & &1.provider_record_id)
+      assert length(FakeDns.records(dns)) == 2
+    end
+
+    test "removing the deployment deletes it", %{dns: dns, deployment: deployment} do
+      assert {:ok, _} = Deployments.destroy_deployment(deployment)
+      assert FakeDns.records(dns) == []
+    end
+
+    test "the deployment stays while the provider does not say what it has", context do
+      reason = {:api_error, 503, "busy"}
+      stub(Homelab.Mocks.DnsProvider, :list_records, fn _ -> {:error, reason} end)
+
+      assert {:error, {:dns_deletion_failed, _}} =
+               Deployments.destroy_deployment(context.deployment)
+
+      assert {:ok, _} = Deployments.get_deployment(context.deployment.id)
+    end
+
+    test "it is put back when another one is not deleted", context do
+      %{dns: dns, deployment: deployment} = context
+
+      stub(Homelab.Mocks.DnsProvider, :delete_record, fn _zone, id ->
+        case Enum.find(FakeDns.records(dns), &(&1.id == id)) do
+          %{type: "SRV"} -> {:error, {:api_error, 403, "read only"}}
+          _ -> Agent.update(dns, &Map.delete(&1, id))
+        end
+      end)
+
+      assert {:error, {:dns_deletion_failed, [_]}} = Deployments.destroy_deployment(deployment)
+      assert [{"MX", _, _, _}, {"SRV", _, _, _}] = FakeDns.listing(dns, ~w(MX SRV))
+    end
+  end
+
+  test "a record is not the owner's when the provider refused to write it", context do
+    dns = FakeDns.start()
+    owner = Networking.deployment_owner(context.deployment.id)
+
+    stub(Homelab.Mocks.DnsProvider, :create_record, fn _zone, _attrs ->
+      {:error, {:api_error, 403, "read only"}}
+    end)
+
+    assert {:error, _} = Networking.ensure_internal_records(owner, "example.com", [@mx])
+    FakeDns.add(dns, %{@mx | name: "example.com"})
+
+    assert {:ok, %{others: [%{type: "MX"}]}} =
+             Networking.inspect_internal_records(owner, "example.com", [@mx])
+
+    assert {:ok, _} = Deployments.destroy_deployment(context.deployment)
+    assert [%{type: "MX"}] = FakeDns.records(dns)
+  end
+
   describe "a deployment with internal_dns_only" do
     @both %{internal_ip: "192.0.2.7", public_ip: "192.0.2.7"}
 
