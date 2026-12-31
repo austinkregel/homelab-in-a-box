@@ -17,7 +17,7 @@ defmodule Homelab.Backups.Targets.S3 do
 
   @behaviour Homelab.Backups.Target
 
-  alias Homelab.Backups.Archive
+  alias Homelab.Backups.{Archive, ReadError}
 
   require Logger
 
@@ -169,7 +169,7 @@ defmodule Homelab.Backups.Targets.S3 do
                {:ok, <<>>} -> nil
                {:ok, data} when byte_size(data) < span -> {data, :done}
                {:ok, data} -> {data, offset + byte_size(data)}
-               {:error, reason} -> raise "reading #{key} at #{offset}: #{inspect(reason)}"
+               {:error, reason} -> raise ReadError, reason: {:read_failed, reason}
              end
          end)}
     end

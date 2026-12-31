@@ -12,9 +12,10 @@ defmodule Homelab.Backups.InstanceRestoreTest do
   alias Homelab.Backups.Instance
   alias Homelab.Backups.Instance.{Database, Restore}
   alias Homelab.Backups.Keys
-  alias Homelab.Backups.Targets.LocalDisk
+  alias Homelab.Backups.Targets.{LocalDisk, S3}
   alias Homelab.BackupTarget
   alias Homelab.DumpDaemon
+  alias Homelab.FakeS3
   alias Homelab.Release
   alias Homelab.Settings
 
@@ -198,6 +199,46 @@ defmodule Homelab.Backups.InstanceRestoreTest do
     test "is refused when SECRET_KEY_BASE is set to another key", ctx do
       put_env("SECRET_KEY_BASE", "another key")
       assert ctx.prepare.(ctx.manifest, ctx.key) == {:error, :secret_key_base_differs}
+    end
+  end
+
+  # It holds a copy of the database, and its password.
+  describe "the container a backup is made ready in is removed" do
+    setup do
+      {:ok, server} = Database.server()
+      %{server: server}
+    end
+
+    test "when the storage stops giving the archive", ctx do
+      s3 = FakeS3.start!()
+      FakeS3.configure!(s3)
+      %{manifest: manifest} = back_up!()
+      made = DumpDaemon.removed()
+
+      # The archive is read whole before there is a container, and once more into it.
+      reads = :counters.new(1, [])
+
+      FakeS3.refuse(s3, fn "GET", _archive ->
+        :counters.add(reads, 1, 1)
+        :counters.get(reads, 1) > 1
+      end)
+
+      assert {:error, {:read_failed, {:range_failed, 403, _}}} =
+               Restore.prepare(manifest, S3, s3, ctx.key, ctx.server)
+
+      assert DumpDaemon.removed() == made + 1
+    end
+
+    test "when anything raises", ctx do
+      %{manifest: manifest} = back_up!()
+      made = DumpDaemon.removed()
+      DumpDaemon.put(during: fn -> raise "the database is gone" end)
+
+      assert_raise RuntimeError, "the database is gone", fn ->
+        Restore.prepare(manifest, LocalDisk, ctx.config, ctx.key, ctx.server)
+      end
+
+      assert DumpDaemon.removed() == made + 1
     end
   end
 

@@ -154,7 +154,7 @@ defmodule Homelab.Backups.Targets.LocalDisk do
     else
       {:ok, _larger} -> raise ReadError, reason: {:frame_tampered, index}
       :eof -> ""
-      {:error, reason} -> raise File.Error, reason: reason, action: "read file", path: path
+      {:error, reason} -> raise ReadError, reason: {:read_failed, reason}
     end
   end
 

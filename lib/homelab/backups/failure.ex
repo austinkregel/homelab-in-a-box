@@ -351,6 +351,13 @@ defmodule Homelab.Backups.Failure do
     %{summary: "HIAB's database did not answer.", fix: first_line(message)}
   end
 
+  defp classify({:database_stopped, _message}) do
+    %{
+      summary: "HIAB's database stopped answering.",
+      fix: "Check that it is running, then run this again."
+    }
+  end
+
   defp classify(:own_container_unknown) do
     %{
       summary: "HIAB could not tell which container it runs in, so it cannot dump its database.",
@@ -701,6 +708,24 @@ defmodule Homelab.Backups.Failure do
     %{
       summary: "The archive is short: #{got} of #{expected} chunks are present.",
       fix: storage_fix()
+    }
+  end
+
+  defp classify({:read_failed, {:range_failed, status, _body}}) when status in [401, 403] do
+    %{
+      summary: "The storage refused to give the archive (#{status}).",
+      fix: "Check that the access key may read the bucket, then try again."
+    }
+  end
+
+  defp classify({:read_failed, {:not_found, _key}}) do
+    %{summary: "The archive is not at the destination any more.", fix: "Restore another backup."}
+  end
+
+  defp classify({:read_failed, _reason}) do
+    %{
+      summary: "The destination stopped giving the archive part way through.",
+      fix: "Check that the destination answers, then try again."
     }
   end
 

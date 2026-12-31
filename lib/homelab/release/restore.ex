@@ -75,6 +75,9 @@ defmodule Homelab.Release.Restore do
     else
       {:error, reason} -> say_refused(reason)
     end
+  rescue
+    error in DBConnection.ConnectionError ->
+      say_refused({:database_stopped, Exception.message(error)})
   catch
     :ended -> say_refused(:nothing_typed)
   end

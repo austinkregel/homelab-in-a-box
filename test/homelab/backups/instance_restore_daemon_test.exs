@@ -475,6 +475,72 @@ defmodule Homelab.Backups.InstanceRestoreDaemonTest do
     assert output =~ "There are no backups of HIAB at backups at #{s3.endpoint}."
   end
 
+  describe "the command says so and leaves no container behind" do
+    setup ctx do
+      {:ok, key} = Keys.read()
+      s3 = FakeS3.start!()
+      lost = DaemonPostgres.start!("postgres:17-alpine")
+      lost |> DaemonPostgres.use!() |> DaemonPostgres.migrate!()
+      FakeS3.configure!(s3)
+      :ok = Keys.mark_escrowed()
+      %{status: :completed} = back_up!()
+
+      new = DaemonPostgres.start!("postgres:17-alpine")
+      new_machine!(new, ctx.base)
+
+      answers = fn key ->
+        [Keys.format(key), "2", s3.endpoint, s3.bucket, "", s3.prefix, "an id", "a secret", ""]
+      end
+
+      %{key: key, s3: s3, new: new, answers: answers}
+    end
+
+    # The archive is read once before there is a container, and once more into it.
+    defp on_second_read(s3, fun) do
+      reads = :counters.new(1, [])
+
+      FakeS3.refuse(s3, fn method, key ->
+        if method == "GET" and key =~ "_homelab/" and not String.ends_with?(key, ".manifest"),
+          do: :counters.add(reads, 1, 1)
+
+        :counters.get(reads, 1) == 2 and fun.()
+      end)
+    end
+
+    test "when the storage stops giving the archive", ctx do
+      on_second_read(ctx.s3, fn -> true end)
+
+      {result, output} = converse(ctx.answers.(ctx.key))
+      assert result == :error
+      assert output =~ "The storage refused to give the archive (403)."
+      assert helpers!() == []
+      assert Database.tables() == []
+
+      FakeS3.refuse(ctx.s3, fn _method, _key -> false end)
+      assert {:ok, _} = converse(ctx.answers.(ctx.key))
+      assert helpers!() == []
+    end
+
+    test "when the database stops", ctx do
+      on_second_read(ctx.s3, fn ->
+        DaemonPostgres.stop!(ctx.new)
+        false
+      end)
+
+      {result, output} = converse(ctx.answers.(ctx.key))
+      assert result == :error
+      assert output =~ "HIAB's database stopped answering."
+      assert helpers!() == []
+    end
+
+    test "when the key is another install's", ctx do
+      {result, output} = converse(ctx.answers.(:crypto.strong_rand_bytes(32)))
+      assert result == :error
+      assert output =~ "The recovery key you typed is not the one these backups were made under."
+      assert helpers!() == []
+    end
+  end
+
   defp await_output(out, text, attempts \\ 500) do
     {_input, output} = StringIO.contents(out)
 

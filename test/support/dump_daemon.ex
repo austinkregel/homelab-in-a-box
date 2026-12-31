@@ -162,7 +162,9 @@ defmodule Homelab.DumpDaemon do
   end
 
   @impl true
-  def put_stream(path, chunks, opts \\ []), do: PlainEngineClient.put_stream(path, chunks, opts)
+  def put_stream(path, chunks, opts \\ [])
+  def put_stream("/containers/#{@helper}/archive" <> _, chunks, _opts), do: Stream.run(chunks)
+  def put_stream(path, chunks, opts), do: PlainEngineClient.put_stream(path, chunks, opts)
 
   @impl true
   def post_stream(path, opts \\ []), do: PlainEngineClient.post_stream(path, opts)

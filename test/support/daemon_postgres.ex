@@ -132,6 +132,14 @@ defmodule Homelab.DaemonPostgres do
     end
   end
 
+  @doc "Stops a server `start!/2` started."
+  def stop!(config) do
+    assert {:ok, containers} = Client.get("/containers/json")
+    port = "-p #{config[:port]}"
+    assert [%{"Id" => id}] = Enum.filter(containers, &String.contains?(&1["Command"], port))
+    assert {:ok, _} = Client.post("/containers/#{id}/stop")
+  end
+
   @doc "Runs statements on a server, each on its own."
   def query!(config, statements) do
     {:ok, pid} = Postgrex.start_link(Keyword.put(config, :pool_size, 1))

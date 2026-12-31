@@ -164,16 +164,25 @@ defmodule Homelab.Backups.Instance.Restore do
         timescaledb: timescaledb
       }
 
-      with :ok <- PostgresTools.load(helper, Bundle.dump_tar(chunks, head)),
-           own = Database.own_tables(),
-           :ok <- PostgresTools.rehearse(helper, own, plan.timescaledb, after_sql()) do
-        {:ok, plan}
-      else
-        {:error, reason} ->
-          _ = discard(plan)
-          {:error, reason}
-      end
+      try_out(plan, Bundle.dump_tar(chunks, head))
     end
+  end
+
+  # The container has a copy of the database and its password, so it goes however this ends.
+  defp try_out(plan, dump) do
+    with :ok <- PostgresTools.load(plan.helper, dump),
+         own = Database.own_tables(),
+         :ok <- PostgresTools.rehearse(plan.helper, own, plan.timescaledb, after_sql()) do
+      {:ok, plan}
+    else
+      {:error, reason} ->
+        _ = discard(plan)
+        {:error, reason}
+    end
+  catch
+    kind, reason ->
+      _ = discard(plan)
+      :erlang.raise(kind, reason, __STACKTRACE__)
   end
 
   defp read(chunks) do
