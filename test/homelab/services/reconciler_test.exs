@@ -85,6 +85,9 @@ defmodule Homelab.Services.ReconcilerTest do
     )
   end
 
+  defp labels(deployment),
+    do: %{"homelab.managed" => "true", "homelab.deployment_id" => to_string(deployment.id)}
+
   describe "status convergence" do
     test "un-sticks :deploying -> :running when the container is healthy" do
       record_orchestrator_io(self())
@@ -132,6 +135,43 @@ defmodule Homelab.Services.ReconcilerTest do
       start_and_sync!()
 
       assert Deployments.get_deployment!(dep.id).status == :deploying
+    end
+
+    # The workloads take a moment to list, and a release can finish in it: its row then
+    # names a container the list does not have.
+    test "leaves alone the app of a release that finishes while the workloads are listed" do
+      record_orchestrator_io(self())
+      dep = insert(:deployment, status: :running, external_id: "old", domain: "blog.acme.test")
+      {:ok, release} = Releases.plan_release(dep, [%{type: :app_container}])
+      {:ok, _} = Releases.acquire_lease(release, "runner")
+
+      stub(Homelab.Mocks.Orchestrator, :list_services, fn ->
+        Deployments.record_external_id(dep, "new")
+        Releases.transition_release(release, :running, [:planning])
+        Releases.clear_lease(release.id, "runner")
+        {:ok, [svc("old", %{labels: labels(dep)})]}
+      end)
+
+      start_supervised!({Reconciler, interval: :manual})
+      _ = Reconciler.list_orphans()
+      assert %{status: :running, error_message: nil} = Deployments.get_deployment!(dep.id)
+      refute_received {:unpublished, _}
+    end
+
+    test "leaves alone the app a release takes while the workloads are listed" do
+      record_orchestrator_io(self())
+      dep = insert(:deployment, status: :running, external_id: "old", domain: "blog.acme.test")
+
+      stub(Homelab.Mocks.Orchestrator, :list_services, fn ->
+        {:ok, release} = Releases.plan_release(dep, [%{type: :app_container}])
+        {:ok, _} = Releases.acquire_lease(release, "runner")
+        Deployments.record_external_id(dep, "new")
+        {:ok, [svc("old", %{labels: labels(dep)})]}
+      end)
+
+      start_supervised!({Reconciler, interval: :manual})
+      _ = Reconciler.list_orphans()
+      assert Deployments.get_deployment!(dep.id).status == :running
     end
 
     test "promotes a checkless container once it has been stable" do

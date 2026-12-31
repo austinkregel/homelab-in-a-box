@@ -218,16 +218,18 @@ defmodule Homelab.Services.Reconciler do
         state
 
       orchestrator ->
+        # Deployments owned by an in-flight release are left to the saga, and those
+        # stopped for a backup or a restore to the run that stopped them. Read before the
+        # workloads: a release that finishes between the two reads leaves its row naming a
+        # container that a list read before it finished does not have.
+        leased = MapSet.union(Releases.leased_deployment_ids(), Hold.held_ids())
+
         case orchestrator.list_services() do
           {:ok, services} ->
             managed =
               Enum.filter(services, &(Map.get(&1.labels, "homelab.managed") == "true"))
 
             actual_by_id = Map.new(managed, &{&1.id, &1})
-
-            # Deployments owned by an in-flight release are left to the saga, and those
-            # stopped for a backup or a restore to the run that stopped them.
-            leased = MapSet.union(Releases.leased_deployment_ids(), Hold.held_ids())
 
             resume_stuck_releases()
             adopt_stranded_pending(leased)
@@ -337,8 +339,10 @@ defmodule Homelab.Services.Reconciler do
   defp converge_one(%{external_id: nil}, _service), do: :ok
 
   defp converge_one(deployment, nil) do
-    # Container is gone. If we still expected it up, fail closed.
-    if deployment.status in [:deploying, :running] do
+    # Container is gone. If we still expected it up, fail closed. A release that took the
+    # deployment since the workloads were listed has just created the one the row names.
+    if deployment.status in [:deploying, :running] and
+         not Deployments.held_by_release?(deployment.id) do
       transition(deployment, :failed, [:deploying, :running], error: "Container not found")
 
       alert(

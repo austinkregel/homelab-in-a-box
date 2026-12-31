@@ -24,6 +24,7 @@ defmodule Homelab.Deployments.RouteMoveTest do
   alias Homelab.Notifications.Notification
   alias Homelab.Orchestrators.DockerEngine
   alias Homelab.Repo
+  alias Homelab.Services.Reconciler
   alias Homelab.Settings
   alias Homelab.Test.NetnsDaemon
 
@@ -168,6 +169,28 @@ defmodule Homelab.Deployments.RouteMoveTest do
       assert NetnsDaemon.overlap(ctx.daemon) == []
       assert listed(:moved) == [app.id]
       assert listed(:waiting) == []
+    end
+
+    # An app without a healthcheck, on which the reconciler would otherwise wait to be up
+    # for a while, with its route cut.
+    test "is running, with its route, from the moment its move ends", ctx do
+      app = app(ctx.tenant, "gitea")
+      deployed_before(ctx.daemon, app)
+
+      # What the event listener records when the previous container is set aside.
+      NetnsDaemon.on_create(ctx.daemon, app.id, fn ->
+        {:ok, _} = Deployments.transition_status(app, :stopped, [:running, :pending])
+      end)
+
+      assert move(app).status == :running
+      moved = reload(app)
+      assert moved.status == :running
+
+      start_supervised!({Reconciler, interval: :manual})
+      :ok = Reconciler.sync_now(10_000)
+
+      assert reload(app).status == :running
+      assert RouteNetwork.name(app) in container(ctx.daemon, moved.external_id).networks
     end
 
     test "touches neither its name nor its DNS records", ctx do

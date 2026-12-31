@@ -727,9 +727,8 @@ defmodule Homelab.DeploymentsTest do
       assert ReleaseRunner.run(release.id, owner: "t") == :ok
       assert Releases.get_release(release.id).status == :running
 
-      # The reconciler moves it on from :deploying once it sees the container up.
       started = Deployments.get_deployment!(deployment.id)
-      assert started.status == :deploying
+      assert started.status == :running
       assert started.external_id == "container_123"
       assert started.stop_reason == nil
     end
@@ -1032,7 +1031,7 @@ defmodule Homelab.DeploymentsTest do
 
       recreated = Deployments.get_deployment!(deployment.id)
       assert recreated.external_id == "fresh-1"
-      assert recreated.status == :deploying
+      assert recreated.status == :running
     end
   end
 

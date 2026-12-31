@@ -30,6 +30,7 @@ defmodule Homelab.Services.DockerEventListenerSwarmRoutesTest do
 
     Homelab.Mocks.Orchestrator
     |> stub(:list_services, fn -> {:ok, []} end)
+    |> stub(:get_service, fn _id -> {:ok, %{state: :stopped}} end)
     |> stub(:publish, fn id, _network ->
       send(test_pid, {:published, id})
       :ok
@@ -63,6 +64,53 @@ defmodule Homelab.Services.DockerEventListenerSwarmRoutesTest do
 
     assert status(d.id) == :stopped
     refute_received {:unpublished, _}
+  end
+
+  # Replacing a service's task stops the old one, whose events can be handled after the
+  # new one is up and the release that replaced it has marked the row.
+  test "a replaced task's stop leaves the row of a service that runs another", %{listener: pid} do
+    d = routed_service(:running)
+    runs(["task-2"])
+
+    events =
+      for {action, extra} <- [
+            {"kill", %{}},
+            {"die", %{"exitCode" => "143"}},
+            {"stop", %{}},
+            {"health_status: unhealthy", %{}}
+          ],
+          do: task_event(action, d.id, Map.put(extra, "com.docker.swarm.task.id", "task-1"))
+
+    push_events(pid, events)
+
+    assert status(d.id) == :running
+  end
+
+  # Swarm records the end of a task a little after its container ends.
+  test "the stop of the task Swarm still lists as running marks the row stopped", %{
+    listener: pid
+  } do
+    d = routed_service(:running)
+    runs(["task-1"])
+
+    push_events(pid, [task_event("kill", d.id, %{"com.docker.swarm.task.id" => "task-1"})])
+
+    assert status(d.id) == :stopped
+  end
+
+  test "a stop marks the row when Swarm cannot say what the service runs", %{listener: pid} do
+    d = routed_service(:running)
+    stub(Homelab.Mocks.Orchestrator, :get_service, fn _id -> {:error, :timeout} end)
+
+    push_events(pid, [task_event("kill", d.id, %{"com.docker.swarm.task.id" => "task-1"})])
+
+    assert status(d.id) == :stopped
+  end
+
+  defp runs(tasks) do
+    stub(Homelab.Mocks.Orchestrator, :get_service, fn "svc-1" ->
+      {:ok, %{state: :running, runs: tasks}}
+    end)
   end
 
   test "a task that exits non-zero marks the row failed and leaves the route alone", %{

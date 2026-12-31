@@ -62,6 +62,7 @@ defmodule Homelab.Services.DockerEventListenerTest do
     stub(Homelab.Mocks.Orchestrator, :list_services, fn -> {:ok, []} end)
     stub(Homelab.Mocks.Orchestrator, :publish, fn _, _ -> :ok end)
     stub(Homelab.Mocks.Orchestrator, :unpublish, fn _, _ -> :ok end)
+    stub(Homelab.Mocks.Orchestrator, :get_service, fn _ -> {:ok, %{state: :stopped}} end)
 
     resp = fake_stream_resp()
     stub(Homelab.Mocks.DockerClient, :stream_events, fn _filters, _opts -> {:ok, resp} end)
@@ -711,6 +712,43 @@ defmodule Homelab.Services.DockerEventListenerTest do
       push_events(pid, [container_event("stop", d.id)])
 
       assert reload_status(d.id) == :stopped
+    end
+
+    # The container was started again since: a release that failed gave it back.
+    test "the stop before the named container's last start leaves the row alone", %{
+      listener: pid
+    } do
+      d = insert_deployment(:running)
+      started = ~U[2026-05-01 12:00:05.000000Z]
+
+      stub(Homelab.Mocks.Orchestrator, :get_service, fn _ ->
+        {:ok, %{state: :running, started_at: started}}
+      end)
+
+      push_events(pid, [
+        "stop" |> container_event(d.id) |> at(DateTime.add(started, -1, :second)),
+        "die" |> container_event(d.id) |> at(DateTime.add(started, -1, :second))
+      ])
+
+      assert reload_status(d.id) == :running
+      refute_received {:unpublished, _}
+
+      push_events(pid, ["stop" |> container_event(d.id) |> at(DateTime.add(started, 1, :second))])
+      assert reload_status(d.id) == :stopped
+    end
+
+    # Between the read of the row and the write, a release gives the deployment another
+    # container.
+    test "a stop is not written onto the container that took over meanwhile", %{listener: pid} do
+      d = insert_deployment(:running)
+
+      stub(Homelab.Mocks.Orchestrator, :get_service, fn _ ->
+        Deployments.record_external_id(d, "replacement")
+        {:ok, %{state: :stopped}}
+      end)
+
+      push_events(pid, [container_event("stop", d.id)])
+      assert %{status: :running, external_id: "replacement"} = Deployments.get_deployment!(d.id)
     end
 
     # A release stops the previous container and starts it again when the new one fails.

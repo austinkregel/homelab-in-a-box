@@ -29,6 +29,9 @@ defmodule Homelab.Services.DockerEventListener do
   @reconnect_base_ms 1_000
   @reconnect_max_ms 30_000
 
+  # The events that say a workload is not up.
+  @down_events ["die", "stop", "kill", "health_status: unhealthy"]
+
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: __MODULE__)
   end
@@ -186,7 +189,7 @@ defmodule Homelab.Services.DockerEventListener do
   defp handle_unheld(event, action, deployment_id, container_id, attrs) do
     if Hold.covers?(deployment_id, event_time(event)),
       do: :ok,
-      else: process_container_event(action, deployment_id, container_id, attrs)
+      else: process_container_event(event, action, deployment_id, container_id, attrs)
   end
 
   defp event_time(%{"timeNano" => nanoseconds}) when is_integer(nanoseconds),
@@ -197,12 +200,13 @@ defmodule Homelab.Services.DockerEventListener do
 
   defp event_time(_event), do: DateTime.utc_now()
 
-  defp process_container_event(action, deployment_id, container_id, attrs) do
+  defp process_container_event(event, action, deployment_id, container_id, attrs) do
     case Deployments.get_deployment(deployment_id) do
       {:ok, deployment} ->
-        if from_deployments_container?(deployment, container_id, attrs),
-          do: apply_event(action, deployment, attrs),
-          else: :ok
+        if from_deployments_container?(deployment, container_id, attrs) and
+             not (action in @down_events and about_an_earlier_run?(deployment, event, attrs)),
+           do: apply_event(action, deployment, attrs),
+           else: :ok
 
       {:error, :not_found} ->
         :ok
@@ -226,6 +230,42 @@ defmodule Homelab.Services.DockerEventListener do
 
   defp from_deployments_container?(%{external_id: id}, _container_id, attrs),
     do: attrs["com.docker.swarm.service.id"] == id
+
+  # Whether a workload that is running again is past the run this event is about. Events
+  # are handled one after another, so a stop can be read after the release that replaced
+  # the run has marked the deployment `:running`, and nothing would move the row back.
+  #
+  # A Swarm task is a run of its own, and another one running is the service up. A
+  # container's runs share its id, so its last start is compared with the event's time.
+  # Both times are the daemon's.
+  defp about_an_earlier_run?(%{external_id: nil}, _event, _attrs), do: false
+
+  defp about_an_earlier_run?(%{external_id: id}, event, attrs) do
+    case Homelab.Config.orchestrator().get_service(id) do
+      {:ok, %{state: :running} = service} ->
+        case attrs["com.docker.swarm.task.id"] do
+          nil -> started_after?(Map.get(service, :started_at), event_time(event))
+          task -> Map.get(service, :runs, []) not in [[], [task]]
+        end
+
+      {:ok, _not_running} ->
+        false
+
+      {:error, :not_found} ->
+        false
+
+      {:error, reason} ->
+        Logger.warning(
+          "[DockerEventListener] #{id} could not be looked at (#{inspect(reason)}); " <>
+            "taking the event as being about its current run"
+        )
+
+        false
+    end
+  end
+
+  defp started_after?(nil, _time), do: false
+  defp started_after?(started_at, time), do: DateTime.after?(started_at, time)
 
   # Whether this event moves the deployment's route as well as its status.
   #
@@ -251,7 +291,7 @@ defmodule Homelab.Services.DockerEventListener do
   # by a healthcheck (health_status: healthy) or, for checkless containers, by the
   # reconciler's running-and-stable window. Fail-closed.
   defp apply_event("start", deployment, _attrs) do
-    case Deployments.transition_status(deployment, :deploying, [:pending]) do
+    case transition_from_event(deployment, :deploying, [:pending]) do
       {:ok, _} -> broadcast_status(deployment.id, :deploying)
       {:noop, _} -> :ok
     end
@@ -259,7 +299,7 @@ defmodule Homelab.Services.DockerEventListener do
 
   # Verified ready: grant the public route (ingress only) and mark running.
   defp apply_event("health_status: healthy", deployment, attrs) do
-    case Deployments.transition_status(deployment, :running, [:pending, :deploying, :running]) do
+    case transition_from_event(deployment, :running, [:pending, :deploying, :running]) do
       {:ok, updated} ->
         if routes_follow_events?(deployment, attrs),
           do: Deployments.publish_deployment(updated, attrs)
@@ -285,7 +325,7 @@ defmodule Homelab.Services.DockerEventListener do
 
   # Sustained unhealthy: demote so it can recover.
   defp apply_event("health_status: unhealthy", deployment, _attrs) do
-    case Deployments.transition_status(deployment, :deploying, [:running]) do
+    case transition_from_event(deployment, :deploying, [:running]) do
       {:ok, _} -> broadcast_status(deployment.id, :deploying)
       {:noop, _} -> :ok
     end
@@ -308,7 +348,7 @@ defmodule Homelab.Services.DockerEventListener do
       true ->
         error_msg = "#{@exit_error} #{exit_code}"
 
-        case Deployments.transition_status(deployment, :failed, [:pending, :deploying, :running],
+        case transition_from_event(deployment, :failed, [:pending, :deploying, :running],
                error: error_msg
              ) do
           {:ok, _} ->
@@ -330,10 +370,16 @@ defmodule Homelab.Services.DockerEventListener do
   defp apply_event(_action, _deployment, _attrs), do: :ok
 
   defp mark_stopped(deployment) do
-    case Deployments.transition_status(deployment, :stopped, [:pending, :deploying, :running]) do
+    case transition_from_event(deployment, :stopped, [:pending, :deploying, :running]) do
       {:ok, _} -> broadcast_status(deployment.id, :stopped)
       {:noop, _} -> :ok
     end
+  end
+
+  # Written only while the row names the container it named when the event was matched to it.
+  defp transition_from_event(deployment, to, from_states, opts \\ []) do
+    opts = Keyword.put(opts, :container, deployment.external_id)
+    Deployments.transition_status(deployment, to, from_states, opts)
   end
 
   defp parse_exit_code(nil), do: 1

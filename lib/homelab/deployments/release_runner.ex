@@ -9,6 +9,10 @@ defmodule Homelab.Deployments.ReleaseRunner do
   evaluated first, against the `ReleaseFacts` built for the step's target: a skip
   records the step `:skipped` with its reason rather than running it.
 
+  When no step is left, every deployment a health step saw up is marked `:running`, and
+  then the release is: the reconciler takes over from there, and on Docker Swarm it cuts the
+  route of a deployment that is not `:running`.
+
   On a step failure it flips the release to `:rolling_back` and walks the completed
   steps in **descending** position, compensating each, then settles at `:rolled_back`
   (or `:rollback_failed`). A skipped step never enters that walk. A compensation that
@@ -51,18 +55,21 @@ defmodule Homelab.Deployments.ReleaseRunner do
 
   alias Homelab.Backups.Hold
   alias Homelab.CrashReports
+  alias Homelab.Deployments
   alias Homelab.Repo
 
   alias Homelab.Deployments.{
+    Access,
     FailedInstall,
     LeaseLostError,
     Release,
     ReleaseFacts,
     Releases,
-    ReleaseSteps
+    ReleaseSteps,
+    SpecBuilder
   }
 
-  alias Homelab.Services.ActivityLog
+  alias Homelab.Services.{ActivityLog, DockerEventListener}
 
   # Step types that bring a workload into existence. Their completion is the saga's
   # equivalent of `do_deploy/1`'s one "<app> deployed" entry, and the only per-step
@@ -411,7 +418,78 @@ defmodule Homelab.Deployments.ReleaseRunner do
     end
   end
 
+  # The deployments are marked before the release settles: from the moment it is terminal
+  # they are the reconciler's, which on Docker Swarm cuts the route of one whose row is not
+  # `:running`.
   defp finalize(release, owner) do
+    case Releases.renew_lease(release.id, owner, lease_ttl_seconds()) do
+      :ok ->
+        release |> proven_ids() |> Enum.each(&mark_proven_running/1)
+        settle_running(release, owner)
+
+      :lost ->
+        lost_lease(release.id, owner, lease_holder(release.id), :before_running)
+    end
+  end
+
+  # Every deployment a health step of the release saw up.
+  defp proven_ids(release) do
+    for %{type: :await_health, status: :completed, resource_handle: %{"deployment_id" => id}} <-
+          release.steps,
+        uniq: true,
+        do: id
+  end
+
+  # A row can say stopped or failed for a container that is up: replacing a Swarm task or
+  # an Engine container stops the previous one, and the event listener records that stop.
+  # So the orchestrator is asked. One that has gone down since its health step keeps the
+  # status it has, which the reconciler takes further.
+  defp mark_proven_running(id) do
+    with {:ok, %{external_id: container} = deployment} when is_binary(container) <-
+           Deployments.get_deployment(id),
+         [_ | _] = from_states <- running_from(deployment),
+         {:ok, _running} <-
+           Deployments.transition_status(deployment, :running, from_states,
+             container: container,
+             error: nil
+           ) do
+      Phoenix.PubSub.broadcast(
+        Homelab.PubSub,
+        DockerEventListener.topic(),
+        {:deployment_status, deployment.id, :running}
+      )
+    end
+  end
+
+  # The statuses `deployment` may be moved to `:running` from. An orchestrator that cannot
+  # be asked leaves the health step's own answer, which says nothing about a container
+  # that was recorded as down.
+  defp running_from(deployment) do
+    case Homelab.Config.orchestrator().get_service(deployment.external_id) do
+      {:ok, service} ->
+        if up?(deployment, service), do: [:pending, :deploying, :stopped, :failed], else: []
+
+      {:error, :not_found} ->
+        []
+
+      {:error, reason} ->
+        Logger.warning(
+          "[release] deployment #{deployment.id} could not be looked at as its release " <>
+            "finished (#{inspect(reason)}); its health step saw it up"
+        )
+
+        [:pending, :deploying]
+    end
+  end
+
+  defp up?(deployment, %{state: :running} = service) do
+    not SpecBuilder.declares_healthcheck?(Access.effective_health_check(deployment)) or
+      Map.get(service, :health, :none) in [:healthy, :none]
+  end
+
+  defp up?(_deployment, _service), do: false
+
+  defp settle_running(release, owner) do
     case Releases.transition_release(release, :running, [:provisioning, :planning], lease: owner) do
       {:ok, _} ->
         activity(:info, "deploy", "#{release_label(release)} deployed", release.deployment_id)

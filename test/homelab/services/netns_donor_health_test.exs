@@ -38,6 +38,7 @@ defmodule Homelab.Services.NetnsDonorHealthTest do
     Homelab.Mocks.Orchestrator
     |> stub(:publish, fn _id, _network -> :ok end)
     |> stub(:unpublish, fn _id, _network -> :ok end)
+    |> stub(:get_service, fn id -> {:ok, svc(id, Agent.get(health, & &1))} end)
     |> stub(:list_services, fn ->
       {:ok,
        [
