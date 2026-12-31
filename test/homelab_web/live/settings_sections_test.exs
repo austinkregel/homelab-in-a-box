@@ -181,6 +181,12 @@ defmodule HomelabWeb.SettingsSectionsTest do
 
         "/version", _ ->
           {:ok, %{"Version" => "26.1.4"}}
+
+        "/containers/json?all=true&filters=" <> _network, _ ->
+          {:ok, []}
+
+        "/services", _ ->
+          {:ok, []}
       end)
 
       view = open(conn, "infrastructure")

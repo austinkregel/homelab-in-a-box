@@ -94,6 +94,8 @@ defmodule HomelabWeb.SettingsInfrastructureTest do
     stub(Homelab.Mocks.DockerClient, :get, fn
       "/info", _ -> {:ok, info}
       "/version", _ -> {:ok, %{"Version" => "27.3.1"}}
+      "/containers/json?all=true&filters=" <> _network, _ -> {:ok, []}
+      "/services", _ -> {:ok, []}
       _, _ -> {:error, {:not_found, %{}}}
     end)
   end
@@ -137,6 +139,12 @@ defmodule HomelabWeb.SettingsInfrastructureTest do
 
       "/version", _ ->
         {:ok, %{"Version" => "26.1.4"}}
+
+      "/containers/json?all=true&filters=" <> _network, _ ->
+        {:ok, []}
+
+      "/services", _ ->
+        {:ok, []}
 
       _, _ ->
         {:error, {:not_found, %{}}}

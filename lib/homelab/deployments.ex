@@ -783,6 +783,19 @@ defmodule Homelab.Deployments do
     |> Enum.filter(&SpecBuilder.carries_route?/1)
   end
 
+  @doc """
+  The deployments with one of `ids`, or whose workload is one of `external_ids`, preloaded
+  as `list_route_carriers/0` does.
+  """
+  @spec list_deployments_among([integer()], [String.t()]) :: [Deployment.t()]
+  def list_deployments_among(ids, external_ids) do
+    Deployment
+    |> where([d], d.id in ^ids or d.external_id in ^external_ids)
+    |> order_by([d], asc: d.id)
+    |> preload([:tenant, :app_template, network_children: :app_template])
+    |> Repo.all()
+  end
+
   @doc "All non-nil external_ids across every deployment, for orphan detection."
   def list_all_external_ids do
     Deployment
@@ -1857,7 +1870,7 @@ defmodule Homelab.Deployments do
   """
   @spec moving_message() :: String.t()
   def moving_message do
-    "HIAB is moving it onto a network of its own and restarts it for that. " <>
+    "HIAB is moving it to another network and restarts it for that. " <>
       "Try again once Settings › Infrastructure no longer shows it as moving."
   end
 

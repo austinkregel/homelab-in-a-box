@@ -62,8 +62,7 @@ defmodule HomelabWeb.Api.V1.FallbackController do
     |> put_view(json: HomelabWeb.Api.V1.ErrorJSON)
     |> render(:error,
       status: 409,
-      message:
-        "This deployment is being moved onto a network of its own; try again when it is done"
+      message: "This deployment is being moved to another network; try again when it is done"
     )
   end
 

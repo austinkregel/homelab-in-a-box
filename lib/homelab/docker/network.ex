@@ -198,17 +198,74 @@ defmodule Homelab.Docker.Network do
   """
   @spec containers(String.t()) :: {:ok, [String.t()]} | {:error, term()}
   def containers(name) do
+    with {:ok, containers} <- list_containers(name),
+         do: {:ok, Enum.map(containers, &container_name/1)}
+  end
+
+  defp list_containers(name) do
     filters = URI.encode_www_form(Jason.encode!(%{"network" => [name]}))
 
     case Client.get("/containers/json?all=true&filters=#{filters}") do
       {:ok, containers} when is_list(containers) ->
-        {:ok, Enum.map(containers, &container_name/1)}
+        {:ok, containers}
 
       {:ok, other} ->
         {:error, {:unexpected_containers_body, other}}
 
       {:error, reason} ->
         {:error, {:network_containers_unknown, name, reason}}
+    end
+  end
+
+  @doc """
+  The ids of everything that is on `name`: its containers, running or stopped, and the
+  Swarm services whose spec names it.
+
+  A service is asked for by its spec and not found by its containers: those are on other
+  nodes too, and one of a task that has ended keeps the networks it ran with.
+  """
+  @spec workloads_on(String.t()) :: {:ok, MapSet.t(String.t())} | {:error, term()}
+  def workloads_on(name) do
+    with {:ok, containers} <- list_containers(name),
+         {:ok, services} <- services_on(name),
+         do: {:ok, MapSet.new(Enum.map(containers, & &1["Id"]) ++ services)}
+  end
+
+  defp services_on(name) do
+    case Client.get("/services") do
+      {:ok, []} ->
+        {:ok, []}
+
+      {:ok, services} when is_list(services) ->
+        with {:ok, id} <- network_id(name),
+             do: {:ok, for(service <- services, names?(service, [name, id]), do: service["ID"])}
+
+      {:ok, other} ->
+        {:error, {:unexpected_service_list, other}}
+
+      # What Docker answers on a node that is not a Swarm manager.
+      {:error, {:http_error, 503, _body}} ->
+        {:ok, []}
+
+      {:error, reason} ->
+        {:error, {:services_unlisted, reason}}
+    end
+  end
+
+  # A service names a network by the id Docker resolved when it was created.
+  defp names?(service, networks) do
+    service
+    |> get_in(["Spec", "TaskTemplate", "Networks"])
+    |> List.wrap()
+    |> Enum.any?(&(&1["Target"] in networks))
+  end
+
+  defp network_id(name) do
+    case inspect_network(name) do
+      {:ok, %{"Id" => id}} -> {:ok, id}
+      {:ok, other} -> {:error, {:unexpected_network_body, other}}
+      :not_found -> {:ok, name}
+      {:error, reason} -> {:error, {:network_unreadable, name, reason}}
     end
   end
 

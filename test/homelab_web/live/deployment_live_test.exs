@@ -2798,7 +2798,7 @@ defmodule HomelabWeb.DeploymentLiveTest do
         render_click(view, unquote(action), %{})
         render_async(view)
 
-        assert has_element?(view, "#flash-error", "moving it onto a network of its own")
+        assert has_element?(view, "#flash-error", "moving it to another network")
         assert Deployments.get_deployment!(dep.id).status == :running
       end
     end
@@ -2814,7 +2814,7 @@ defmodule HomelabWeb.DeploymentLiveTest do
       })
 
       assert has_element?(view, "#flash-error", "Saved, but not applied yet")
-      assert has_element?(view, "#flash-error", "moving it onto a network of its own")
+      assert has_element?(view, "#flash-error", "moving it to another network")
       assert Deployments.get_deployment!(dep.id).domain == "new.example.com"
       assert [%{id: id}] = Releases.list_releases_for_deployment(dep.id)
       assert id == move.id

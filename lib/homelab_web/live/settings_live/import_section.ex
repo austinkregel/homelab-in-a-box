@@ -486,11 +486,11 @@ defmodule HomelabWeb.SettingsLive.ImportSection do
 
     cond do
       Deployments.route_move?(release) and live? ->
-        "It moves the app onto a network of its own. Abandoning it puts the app's previous " <>
+        "It moves the app to another network. Abandoning it puts the app's previous " <>
           "container back, once the step that runner is running has finished."
 
       Deployments.route_move?(release) ->
-        "It moves the app onto a network of its own. Abandoning it puts the app's previous " <>
+        "It moves the app to another network. Abandoning it puts the app's previous " <>
           "container back."
 
       live? ->

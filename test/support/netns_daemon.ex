@@ -251,6 +251,10 @@ defmodule Homelab.Test.NetnsDaemon do
     end)
   end
 
+  @doc "Puts container `id` on exactly `networks`, with its labels as they are."
+  def set_networks(daemon, id, networks),
+    do: Agent.update(daemon, &put_in(&1.containers[id].networks, networks))
+
   @doc """
   Where Traefik would send the traffic of the route `name`: the address, on the network its
   label names, of each running container whose labels define it. One that is not on that

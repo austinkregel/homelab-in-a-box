@@ -1,8 +1,8 @@
 defmodule Homelab.Docker.PlainEngineClient do
   @moduledoc """
   Test default for the Docker client (config/test.exs): a daemon that is not part of a
-  Swarm, holds every app's route network and runs no Traefik, and that answers nothing
-  else.
+  Swarm, holds every app's route network, has nothing on the network HIAB is on and runs no
+  Traefik, and that answers nothing else.
 
   `GET /services` answers 503, which is what Docker answers on a daemon that is not part
   of a swarm, so the question "is this deployment still running as a Swarm service?"
@@ -42,6 +42,13 @@ defmodule Homelab.Docker.PlainEngineClient do
 
   def get("/networks/homelab_route_" <> _id = path, _opts),
     do: {:ok, %{"Name" => String.replace_prefix(path, "/networks/", "")}}
+
+  # What is on `homelab-iab-internal`, which `RouteMove` asks on every pass.
+  def get(
+        "/containers/json?all=true&filters=%7B%22network%22%3A%5B%22homelab-iab-internal" <> _,
+        _
+      ),
+      do: {:ok, []}
 
   def get("/containers/homelab-traefik/json", _opts), do: {:error, {:not_found, %{}}}
   def get(path, opts), do: UnavailableClient.get(path, opts)

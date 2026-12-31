@@ -18,8 +18,13 @@ defmodule Homelab.Deployments.ReleaseSteps.VerifyRoute do
   @behaviour Homelab.Deployments.ReleaseStep.Handler
 
   alias Homelab.Deployments
-  alias Homelab.Deployments.ReleaseSteps.RecordRoutes
+  alias Homelab.Deployments.ReleaseSteps.{Conditions, RecordRoutes}
   alias Homelab.Deployments.RouteProbe
+
+  @impl true
+  def skip?(_step, ctx) do
+    Conditions.all(ctx.facts, [{:carries_route?, "Traefik routes nothing to its container"}])
+  end
 
   @impl true
   def run(step, ctx) do

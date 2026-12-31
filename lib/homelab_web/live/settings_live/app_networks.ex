@@ -44,7 +44,7 @@ defmodule HomelabWeb.SettingsLive.AppNetworks do
       :if={@rows != []}
       id="infra-app-networks"
       title="App networks"
-      description="An app with a domain or a TCP route has a network it shares with the reverse proxy only. An app that is still on the shared one moves to its own by itself, one app at a time, and restarts once."
+      description="An app with a domain or a TCP route has a network it shares with the reverse proxy only. An app that is still on the network they shared with HIAB before moves off it by itself, one app at a time, and restarts once."
     >
       <div :if={@status.blocked} class="px-6 py-4">
         <.notice id="app-networks-blocked" tone="warning" title="No app is moved for now.">

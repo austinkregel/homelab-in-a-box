@@ -672,6 +672,81 @@ defmodule Homelab.Deployments.RouteMoveTest do
     end
   end
 
+  # What HIAB deployed up to v0.0.10 for an app whose access was its space: on the shared
+  # network, with no Traefik label.
+  describe "an app on the shared network without a route" do
+    setup ctx do
+      db = app(ctx.tenant, "postgres", domain: nil, template: [exposure_mode: :service])
+      %{db: db, old: shared_without_route(ctx.daemon, db)}
+    end
+
+    defp shared_without_route(daemon, deployment) do
+      {:ok, release} = Deployments.reconverge_release(deployment)
+      run(release)
+      id = reload(deployment).external_id
+      NetnsDaemon.set_networks(daemon, id, [Infrastructure.internal_network()])
+      {:ok, _} = Deployments.update_deployment(reload(deployment), %{status: :running})
+      id
+    end
+
+    test "is moved off it, onto its space's network alone", ctx do
+      assert listed(:waiting) == [ctx.db.id]
+      release = move(ctx.db)
+
+      assert release.status == :running
+      assert step(release, :verify_route).status == :skipped
+      moved = container(ctx.daemon, reload(ctx.db).external_id)
+      refute moved.id == ctx.old
+      assert moved.networks == ["homelab_tenant_media"]
+      assert reload(ctx.db).status == :running
+      assert {listed(:waiting), listed(:moved)} == {[], [ctx.db.id]}
+
+      advance()
+      assert planned(ctx.db) == nil
+    end
+
+    test "goes before the apps that have one, and needs no Traefik for it", ctx do
+      wiki = app(ctx.tenant, "wiki")
+      deployed_before(ctx.daemon, wiki)
+      TraefikAccessStub.stage(%{ready: fn -> {:error, :traefik_not_running} end})
+
+      assert {:ok, %{blocked: nil}} = RouteMove.status()
+      assert move(ctx.db).status == :running
+
+      advance()
+      assert planned(wiki) == nil
+      assert {:ok, %{blocked: blocked}} = RouteMove.status()
+      assert blocked =~ "homelab-traefik"
+
+      stage(ctx.daemon)
+      assert move(wiki).status == :running
+    end
+
+    test "is listed with the reason when its move fails", ctx do
+      NetnsDaemon.plan(ctx.daemon, ctx.db.id, %{exits_after_ms: 0})
+
+      assert move(ctx.db).status == :rolled_back
+      assert reload(ctx.db).external_id == ctx.old
+      assert {:ok, %{failed: [%{reason: reason}]}} = RouteMove.status()
+      assert reason =~ "exited"
+    end
+  end
+
+  test "nothing is moved while Docker does not say what is on the shared network", ctx do
+    app = app(ctx.tenant, "gitea")
+    deployed_before(ctx.daemon, app)
+    {:ok, services} = DockerEngine.list_services()
+    stub(Homelab.Mocks.DockerClient, :get, fn _path, _opts -> {:error, :econnrefused} end)
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        RouteMove.advance(Map.new(services, &{&1.id, &1}), MapSet.new())
+      end)
+
+    assert log =~ "homelab-iab-internal"
+    assert planned(app) == nil
+  end
+
   describe "an app that is not moved" do
     test "one the operator stopped", ctx do
       app = app(ctx.tenant, "gitea")

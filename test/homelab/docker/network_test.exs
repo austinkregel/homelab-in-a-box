@@ -104,6 +104,50 @@ defmodule Homelab.Docker.NetworkTest do
     end
   end
 
+  describe "workloads_on/1" do
+    defp stub_daemon(services) do
+      stub(Homelab.Mocks.DockerClient, :get, fn
+        "/containers/json?all=true&filters=" <> filters, _opts ->
+          assert Jason.decode!(URI.decode_www_form(filters)) == %{"network" => ["app_net"]}
+          {:ok, [%{"Id" => "c1", "Names" => ["/one"]}]}
+
+        "/services", _opts ->
+          services
+
+        "/networks/app_net", _opts ->
+          {:ok, %{"Id" => "net-id", "Name" => "app_net"}}
+      end)
+    end
+
+    defp service(id, target) do
+      %{"ID" => id, "Spec" => %{"TaskTemplate" => %{"Networks" => [%{"Target" => target}]}}}
+    end
+
+    test "are its containers, and the services whose spec names it by id or by name" do
+      stub_daemon(
+        {:ok,
+         [
+           service("by-id", "net-id"),
+           service("by-name", "app_net"),
+           service("elsewhere", "other-id"),
+           %{"ID" => "none", "Spec" => %{"TaskTemplate" => %{}}}
+         ]}
+      )
+
+      assert Network.workloads_on("app_net") == {:ok, MapSet.new(~w(c1 by-id by-name))}
+    end
+
+    test "are its containers alone on a daemon that is no Swarm manager" do
+      stub_daemon({:error, {:http_error, 503, %{"message" => "not a swarm manager"}}})
+      assert Network.workloads_on("app_net") == {:ok, MapSet.new(["c1"])}
+    end
+
+    test "are unknown when the daemon does not list its services" do
+      stub_daemon({:error, :timeout})
+      assert Network.workloads_on("app_net") == {:error, {:services_unlisted, :timeout}}
+    end
+  end
+
   # Docker's built-in networks are neither creatable nor removable. `host` in particular
   # is named by every host-network workload, and its driver ("host") never matches the
   # bridge/overlay this daemon wants — which lands squarely in the driver-mismatch path.

@@ -4574,7 +4574,7 @@ defmodule HomelabWeb.DeployWizardLive do
 
   defp deploy_error_message({:moving_to_own_network, _deployment_id}),
     do:
-      "an app it is deployed with is being moved onto a network of its own. Deploy again " <>
+      "an app it is deployed with is being moved to another network. Deploy again " <>
         "once Settings › Infrastructure no longer shows it as moving."
 
   defp deploy_error_message({:netns_donor_not_running, _donor_id}),
