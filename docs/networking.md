@@ -30,7 +30,9 @@ An app behind the reverse proxy also has an **Authentication** setting:
 
 ![The Network step of a new deployment, with access modes and authentication](images/deploy-3-network.png)
 
-> **SSO is selected for new apps, and it needs a service that HIAB does not provide.** Traefik asks a forward-auth address about every request. It is set in **Settings → Authentication → Forward auth**, and starts out as the address of an Authentik proxy named `authentik-proxy`. While nothing answers there, the app returns an error page (500 or 502) instead of opening. Set the address of your own service, or choose **None** or **LAN only**.
+**LAN only** is selected for a new app. To open an app to the internet, choose **SSO** or **None**. An app that you deploy from a compose file starts on **None**.
+
+> **SSO needs a service that HIAB does not provide.** Traefik asks a forward-auth address about every request. It is set in **Settings → Authentication → Forward auth**, and starts out as the address of an Authentik proxy named `authentik-proxy`. While nothing answers there, the app returns an error page (500 or 502) instead of opening.
 
 An app behind the proxy can still publish other ports on the host. A git server can serve its web page through Traefik and take `git push` on port 22. The exception is an app with SSO or LAN only: the ports Traefik forwards to are never published, because that would bypass the check.
 

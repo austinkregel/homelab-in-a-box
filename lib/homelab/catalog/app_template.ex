@@ -15,9 +15,12 @@ defmodule Homelab.Catalog.AppTemplate do
     # (auth = none / SSO / IP-allowlist), :host binds host ports, :host_network puts
     # the container in the host's network namespace, :service is internal-only. Proxy
     # modes never bind host ports; :host and :host_network never get a route.
+    #
+    # A new app opens on :private because that needs nothing else set up. :sso_protected
+    # needs a forward-auth service HIAB does not provide, and :public lets anyone in.
     field :exposure_mode, Ecto.Enum,
       values: [:private, :sso_protected, :public, :service, :host, :host_network],
-      default: :sso_protected
+      default: :private
 
     field :auth_integration, :boolean, default: true
     field :default_env, :map, default: %{}

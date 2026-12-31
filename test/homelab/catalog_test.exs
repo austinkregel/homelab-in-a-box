@@ -56,7 +56,7 @@ defmodule Homelab.CatalogTest do
       assert template.slug == "nextcloud"
       assert template.name == "Nextcloud"
       assert template.image == "nextcloud:28.0"
-      assert template.exposure_mode == :sso_protected
+      assert template.exposure_mode == :private
       assert template.auth_integration == true
     end
 

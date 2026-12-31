@@ -44,7 +44,7 @@ templates = [
       "Self-hosted file sync, sharing, and collaboration platform with office suite, calendar, contacts, and more.",
     version: "29.0",
     image: "nextcloud:29-apache",
-    exposure_mode: :sso_protected,
+    exposure_mode: :private,
     auth_integration: true,
     default_env: %{
       "NEXTCLOUD_ADMIN_USER" => "admin",
@@ -73,7 +73,7 @@ templates = [
       "High-performance self-hosted photo and video management. Google Photos alternative with ML-powered search.",
     version: "1.99",
     image: "ghcr.io/immich-app/immich-server:v1.99.0",
-    exposure_mode: :sso_protected,
+    exposure_mode: :private,
     auth_integration: true,
     default_env: %{
       "DB_HOSTNAME" => "db",
@@ -102,7 +102,7 @@ templates = [
       "Free media system for streaming movies, TV shows, music, and live TV. No premium needed.",
     version: "10.9",
     image: "jellyfin/jellyfin:10.9.11",
-    exposure_mode: :sso_protected,
+    exposure_mode: :private,
     auth_integration: true,
     default_env: %{
       "JELLYFIN_PublishedServerUrl" => ""
@@ -125,7 +125,7 @@ templates = [
       "Lightweight Bitwarden-compatible password manager server. Secure credential sharing for your household.",
     version: "1.32",
     image: "vaultwarden/server:1.32.5",
-    exposure_mode: :sso_protected,
+    exposure_mode: :private,
     auth_integration: true,
     default_env: %{
       "DOMAIN" => "",
@@ -150,7 +150,7 @@ templates = [
       "Lightweight self-hosted Git service. Code hosting, code review, CI/CD, and package registry.",
     version: "1.22",
     image: "gitea/gitea:1.22",
-    exposure_mode: :sso_protected,
+    exposure_mode: :private,
     auth_integration: true,
     default_env: %{
       "GITEA__database__DB_TYPE" => "postgres",
@@ -180,7 +180,7 @@ templates = [
       "Fancy self-hosted monitoring tool. Monitor HTTP(s), TCP, Ping, DNS, and more with beautiful dashboards.",
     version: "1.23",
     image: "louislam/uptime-kuma:1.23",
-    exposure_mode: :sso_protected,
+    exposure_mode: :private,
     auth_integration: true,
     default_env: %{},
     required_env: [],
@@ -200,7 +200,7 @@ templates = [
       "Document management system that transforms physical documents into a searchable online archive with OCR.",
     version: "2.7",
     image: "ghcr.io/paperless-ngx/paperless-ngx:2.7",
-    exposure_mode: :sso_protected,
+    exposure_mode: :private,
     auth_integration: true,
     default_env: %{
       "PAPERLESS_DBHOST" => "db",
@@ -231,7 +231,7 @@ templates = [
       "Self-hosted recipe manager and meal planner with a beautiful UI, shopping lists, and household management.",
     version: "1.12",
     image: "ghcr.io/mealie-recipes/mealie:v1.12.0",
-    exposure_mode: :sso_protected,
+    exposure_mode: :private,
     auth_integration: true,
     default_env: %{
       "ALLOW_SIGNUP" => "false",
@@ -283,7 +283,7 @@ templates = [
       "Lightweight, self-hosted RSS feed aggregator. Follow news, blogs, and podcasts in one place.",
     version: "1.24",
     image: "freshrss/freshrss:1.24",
-    exposure_mode: :sso_protected,
+    exposure_mode: :private,
     auth_integration: true,
     default_env: %{
       "CRON_MIN" => "1,31",

@@ -30,7 +30,7 @@ Spaces keep things tidy. They do not keep people apart: everyone who can sign in
 
 **Choose where it is reached.** Set the space, the hostname, and who can open it. Picking an app from the catalog takes you straight to Configure, so press **Back** to get to this step.
 
-> New apps have **SSO** selected. Without a forward-auth service they show an error page. See [Access modes](networking.md#access-modes).
+A new app is open to your home network only, unless you choose otherwise here. See [Access modes](networking.md#access-modes).
 
 **Configure it.** Ports, volumes and environment variables, and under advanced settings memory, CPU, GPU, devices, restart policy and more. When an app needs a database, HIAB offers to add one and generates the password.
 

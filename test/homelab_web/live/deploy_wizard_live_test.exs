@@ -226,6 +226,20 @@ defmodule HomelabWeb.DeployWizardLiveTest do
                html =~ "nginx"
     end
 
+    test "a new app opens on LAN only", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/deploy/new?step=app&type=container")
+
+      view
+      |> form("form[phx-submit=select_custom]", %{"image" => "nginx:latest", "name" => "My Nginx"})
+      |> render_submit()
+
+      view |> element("#wizard-back") |> render_click()
+
+      assert has_element?(view, "#wizard-auth-private", "Selected")
+      refute has_element?(view, "#wizard-auth-sso_protected", "Selected")
+      refute has_element?(view, "#wizard-auth-public", "Selected")
+    end
+
     test "custom image with blank image shows error flash", %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/deploy/new?step=app&type=container")
 
