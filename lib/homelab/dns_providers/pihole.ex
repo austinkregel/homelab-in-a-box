@@ -5,11 +5,17 @@ defmodule Homelab.DnsProviders.Pihole do
   Fallback for users without UniFi infrastructure. Manages local DNS
   entries via Pi-hole's API. Requires a running Pi-hole instance
   (typically provisioned via `Homelab.Infrastructure`).
+
+  Pi-hole holds A and CNAME records only. It has no record ids, so a record's id here is its
+  type and name.
   """
 
   @behaviour Homelab.Behaviours.DnsProvider
 
-  require Logger
+  alias Homelab.DnsProviders.Request
+  alias Homelab.Networking.DnsZone
+
+  @types ~w(A CNAME)
 
   @impl true
   def driver_id, do: "pihole"
@@ -24,42 +30,27 @@ defmodule Homelab.DnsProviders.Pihole do
   def scope, do: :internal
 
   @impl true
-  def list_records(zone_name) do
-    with {:ok, config} <- require_config() do
-      case Req.get("#{config.base_url}/api/dns/local/cname",
-             headers: auth_headers(config)
-           ) do
-        {:ok, %Req.Response{status: 200, body: %{"data" => cnames}}} ->
-          a_records = fetch_a_records(config)
+  def supported_types, do: @types
 
-          all =
-            normalize_a_records(a_records, zone_name) ++
-              normalize_cname_records(cnames, zone_name)
-
-          {:ok, all}
-
-        {:ok, %Req.Response{status: status, body: body}} ->
-          {:error, {:api_error, status, body}}
-
-        {:error, reason} ->
-          {:error, {:connection_error, reason}}
-      end
+  @impl true
+  def list_records(%DnsZone{name: zone_name}) do
+    with {:ok, config} <- require_config(),
+         {:ok, cnames} <- fetch(config, "cname"),
+         {:ok, a_records} <- fetch(config, "a") do
+      {:ok,
+       normalize_a_records(a_records, zone_name) ++ normalize_cname_records(cnames, zone_name)}
     end
   end
 
   @impl true
-  def create_record(_zone_name, record) do
-    with {:ok, config} <- require_config() do
-      type = String.upcase(to_string(record[:type] || record["type"]))
-      name = record[:name] || record["name"]
-      value = record[:value] || record["value"]
+  def create_record(%DnsZone{}, %{type: type}) when type not in @types,
+    do: {:error, {:unsupported_record_type, type}}
 
+  def create_record(%DnsZone{}, %{type: type, name: name, value: value}) do
+    with {:ok, config} <- require_config() do
       {endpoint, body} = record_endpoint_and_body(type, name, value)
 
-      case Req.post("#{config.base_url}/api/dns/local/#{endpoint}",
-             headers: auth_headers(config),
-             json: body
-           ) do
+      case request(:post, "#{config.base_url}/api/dns/local/#{endpoint}", config, json: body) do
         {:ok, %Req.Response{status: status}} when status in [200, 201] ->
           {:ok, %{id: "#{type}:#{name}", name: name, type: type, value: value, ttl: 300}}
 
@@ -73,20 +64,25 @@ defmodule Homelab.DnsProviders.Pihole do
   end
 
   @impl true
-  def update_record(zone_name, record_id, record) do
-    with :ok <- delete_record(zone_name, record_id) do
-      create_record(zone_name, record)
+  def update_record(%DnsZone{}, _record_id, %{type: type}) when type not in @types,
+    do: {:error, {:unsupported_record_type, type}}
+
+  def update_record(%DnsZone{} = zone, record_id, record) do
+    with :ok <- delete_record(zone, record_id) do
+      create_record(zone, record)
     end
   end
 
   @impl true
-  def delete_record(_zone_name, record_id) do
-    with {:ok, config} <- require_config() do
-      [type, name] = String.split(record_id, ":", parts: 2)
+  def delete_record(%DnsZone{}, record_id) do
+    with {:ok, type, name} <- parse_id(record_id),
+         {:ok, config} <- require_config() do
       {endpoint, _body} = record_endpoint_and_body(type, name, "")
 
-      case Req.delete("#{config.base_url}/api/dns/local/#{endpoint}/#{URI.encode(name)}",
-             headers: auth_headers(config)
+      case request(
+             :delete,
+             "#{config.base_url}/api/dns/local/#{endpoint}/#{URI.encode(name)}",
+             config
            ) do
         {:ok, %Req.Response{status: status}} when status in [200, 204] -> :ok
         {:ok, %Req.Response{status: 404}} -> :ok
@@ -98,12 +94,23 @@ defmodule Homelab.DnsProviders.Pihole do
 
   # --- Helpers ---
 
-  defp fetch_a_records(config) do
-    case Req.get("#{config.base_url}/api/dns/local/a",
-           headers: auth_headers(config)
-         ) do
-      {:ok, %Req.Response{status: 200, body: %{"data" => records}}} -> records
-      _ -> []
+  defp parse_id(record_id) do
+    case String.split(record_id, ":", parts: 2) do
+      [type, name] when type in @types -> {:ok, type, name}
+      _ -> {:error, :unknown_record_id}
+    end
+  end
+
+  defp fetch(config, kind) do
+    case request(:get, "#{config.base_url}/api/dns/local/#{kind}", config) do
+      {:ok, %Req.Response{status: 200, body: %{"data" => records}}} ->
+        {:ok, records}
+
+      {:ok, %Req.Response{status: status, body: body}} ->
+        {:error, {:api_error, status, body}}
+
+      {:error, reason} ->
+        {:error, {:connection_error, reason}}
     end
   end
 
@@ -148,10 +155,6 @@ defmodule Homelab.DnsProviders.Pihole do
     {"cname", %{"domain" => name, "target" => value}}
   end
 
-  defp record_endpoint_and_body(type, name, value) do
-    {"a", %{"domain" => name, "ip" => value, "type" => type}}
-  end
-
   defp require_config do
     base_url = Homelab.Settings.get("pihole_url")
     api_key = Homelab.Settings.get("pihole_api_key")
@@ -163,7 +166,10 @@ defmodule Homelab.DnsProviders.Pihole do
     end
   end
 
-  defp auth_headers(config) do
-    [{"x-api-key", config.api_key}]
+  defp request(method, url, config, opts \\ []) do
+    [method: method, url: url, headers: [{"x-api-key", config.api_key}]]
+    |> Keyword.merge(Request.options())
+    |> Keyword.merge(opts)
+    |> Req.request()
   end
 end

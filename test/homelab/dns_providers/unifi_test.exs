@@ -2,7 +2,11 @@ defmodule Homelab.DnsProviders.UnifiTest do
   use Homelab.DataCase, async: false
 
   alias Homelab.DnsProviders.Unifi
+  alias Homelab.Networking.DnsZone
   alias Homelab.TestFixtures.ApiServer
+
+  # Cloudflare's id for the zone. UniFi has no zones, and only the name is of use to it.
+  @zone %DnsZone{name: "local", provider_zone_id: "zone_123"}
 
   setup do
     bypass = Bypass.open()
@@ -36,66 +40,56 @@ defmodule Homelab.DnsProviders.UnifiTest do
   end
 
   describe "list_records/1" do
-    test "returns DNS records" do
-      {:ok, records} = Unifi.list_records("_")
-      assert is_list(records)
+    test "returns the records under the zone's name" do
+      assert {:ok, [record]} = Unifi.list_records(@zone)
+      assert %{id: "rec_1", name: "app.local", type: "A", value: "192.168.1.10"} = record
+      assert Unifi.list_records(%DnsZone{name: "example.com"}) == {:ok, []}
     end
 
     test "returns error when not configured" do
       Homelab.Settings.delete("unifi_host")
-      assert {:error, :not_configured} = Unifi.list_records("_")
+      assert {:error, :not_configured} = Unifi.list_records(@zone)
     end
 
     test "returns error when api_key missing" do
       Homelab.Settings.delete("unifi_api_key")
-      assert {:error, :not_configured} = Unifi.list_records("_")
-    end
-
-    test "records have expected structure" do
-      {:ok, records} = Unifi.list_records("_")
-
-      if length(records) > 0 do
-        record = hd(records)
-        assert Map.has_key?(record, :id)
-        assert Map.has_key?(record, :name)
-        assert Map.has_key?(record, :type)
-        assert Map.has_key?(record, :value)
-        assert Map.has_key?(record, :ttl)
-      end
+      assert {:error, :not_configured} = Unifi.list_records(@zone)
     end
   end
 
   describe "create_record/2" do
-    test "creates a record" do
-      record = %{type: "A", name: "new.local", value: "10.0.0.1"}
-      result = Unifi.create_record("_", record)
-      assert {:ok, _} = result
+    test "names the record under the zone, whichever way it was given" do
+      for {name, fqdn} <- [
+            {"new", "new.local"},
+            {"new.local", "new.local"},
+            {"local", "local"},
+            {"@", "local"}
+          ] do
+        record = %{type: "A", name: name, value: "10.0.0.1"}
+        assert {:ok, %{name: ^fqdn}} = Unifi.create_record(@zone, record)
+      end
     end
 
     test "creates a CNAME record" do
-      record = %{type: "CNAME", name: "alias.local", value: "target.local"}
-      result = Unifi.create_record("_", record)
-      assert {:ok, _} = result
+      record = %{type: "CNAME", name: "alias", value: "target.local"}
+      assert {:ok, %{type: "CNAME", value: "target.local"}} = Unifi.create_record(@zone, record)
     end
 
     test "creates a record with TTL" do
-      record = %{type: "A", name: "ttl.local", value: "10.0.0.1", ttl: 600}
-      result = Unifi.create_record("_", record)
-      assert {:ok, _} = result
+      record = %{type: "A", name: "ttl", value: "10.0.0.1", ttl: 600}
+      assert {:ok, %{ttl: 600}} = Unifi.create_record(@zone, record)
     end
   end
 
   describe "update_record/3" do
     test "updates a record" do
-      changes = %{value: "10.0.0.99"}
-      result = Unifi.update_record("_", "rec_1", changes)
-      assert {:ok, _} = result
+      assert {:ok, _} = Unifi.update_record(@zone, "rec_1", %{value: "10.0.0.99"})
     end
   end
 
   describe "delete_record/2" do
     test "deletes a record by id" do
-      assert :ok = Unifi.delete_record("_", "rec_1")
+      assert :ok = Unifi.delete_record(@zone, "rec_1")
     end
   end
 
@@ -106,18 +100,16 @@ defmodule Homelab.DnsProviders.UnifiTest do
     end
 
     test "list_records works in legacy mode" do
-      {:ok, records} = Unifi.list_records("_")
-      assert is_list(records)
+      assert {:ok, [%{id: "rec_1", name: "app.local"}]} = Unifi.list_records(@zone)
     end
 
     test "create_record works in legacy mode" do
-      record = %{type: "A", name: "legacy.local", value: "10.0.0.1"}
-      result = Unifi.create_record("_", record)
-      assert {:ok, _} = result
+      record = %{type: "A", name: "@", value: "10.0.0.1"}
+      assert {:ok, %{name: "local"}} = Unifi.create_record(@zone, record)
     end
 
     test "delete_record works in legacy mode" do
-      assert :ok = Unifi.delete_record("_", "rec_1")
+      assert :ok = Unifi.delete_record(@zone, "rec_1")
     end
   end
 end

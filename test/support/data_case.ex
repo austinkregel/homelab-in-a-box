@@ -54,10 +54,24 @@ defmodule Homelab.DataCase do
     # each test reads the clean, sandboxed DB via get/2.
     Homelab.Settings.reset_cache()
 
+    stub_dns_provider()
+
     on_exit(fn ->
       Ecto.Adapters.SQL.Sandbox.stop_owner(pid)
       Ecto.Adapters.SQL.Sandbox.stop_owner(oban_pid)
     end)
+  end
+
+  # What `Networking` asks a DNS provider about itself on every push, so a test only states
+  # these when they are what it is about. A sync test before this one may have left Mox in
+  # global mode, where only that test's process can stub.
+  defp stub_dns_provider do
+    Mox.set_mox_private()
+
+    Homelab.Mocks.DnsProvider
+    |> Mox.stub(:supported_types, fn -> ~w(A AAAA CNAME MX TXT SRV NS) end)
+    |> Mox.stub(:driver_id, fn -> "mock" end)
+    |> Mox.stub(:display_name, fn -> "Mock DNS" end)
   end
 
   @doc """

@@ -11,11 +11,15 @@ defmodule Homelab.DnsProviders.Unifi do
 
   UniFi stores records flat (no zone concept). We filter by domain
   suffix to simulate zone-based management.
+
+  MX and SRV are not among `supported_types/0`: both APIs take their priority, weight and port
+  in fields this driver does not write.
   """
 
   @behaviour Homelab.Behaviours.DnsProvider
 
-  require Logger
+  alias Homelab.DnsProviders.Request
+  alias Homelab.Networking.DnsZone
 
   @impl true
   def driver_id, do: "unifi"
@@ -30,7 +34,10 @@ defmodule Homelab.DnsProviders.Unifi do
   def scope, do: :internal
 
   @impl true
-  def list_records(zone_name) do
+  def supported_types, do: ~w(A AAAA CNAME TXT)
+
+  @impl true
+  def list_records(%DnsZone{name: zone_name}) do
     with {:ok, config} <- require_config(),
          {_version, resolved} <- detect_api_version(config) do
       case resolved do
@@ -41,7 +48,7 @@ defmodule Homelab.DnsProviders.Unifi do
   end
 
   @impl true
-  def create_record(zone_name, record) do
+  def create_record(%DnsZone{name: zone_name}, record) do
     with {:ok, config} <- require_config(),
          {_version, resolved} <- detect_api_version(config) do
       case resolved do
@@ -52,7 +59,7 @@ defmodule Homelab.DnsProviders.Unifi do
   end
 
   @impl true
-  def update_record(zone_name, record_id, record) do
+  def update_record(%DnsZone{name: zone_name}, record_id, record) do
     with {:ok, config} <- require_config(),
          {_version, resolved} <- detect_api_version(config) do
       case resolved do
@@ -63,7 +70,7 @@ defmodule Homelab.DnsProviders.Unifi do
   end
 
   @impl true
-  def delete_record(zone_name, record_id) do
+  def delete_record(%DnsZone{name: zone_name}, record_id) do
     with {:ok, config} <- require_config(),
          {_version, resolved} <- detect_api_version(config) do
       case resolved do
@@ -224,32 +231,16 @@ defmodule Homelab.DnsProviders.Unifi do
 
   # --- HTTP helpers ---
 
-  defp api_get(url, config) do
-    Req.get(url, headers: auth_headers(config), connect_options: connect_opts(config))
-  end
+  defp api_get(url, config), do: request(:get, url, config)
+  defp api_post(url, body, config), do: request(:post, url, config, json: body)
+  defp api_put(url, body, config), do: request(:put, url, config, json: body)
+  defp api_delete(url, config), do: request(:delete, url, config)
 
-  defp api_post(url, body, config) do
-    Req.post(url,
-      headers: auth_headers(config),
-      json: body,
-      connect_options: connect_opts(config)
-    )
-  end
-
-  defp api_put(url, body, config) do
-    Req.put(url,
-      headers: auth_headers(config),
-      json: body,
-      connect_options: connect_opts(config)
-    )
-  end
-
-  defp api_delete(url, config) do
-    Req.delete(url, headers: auth_headers(config), connect_options: connect_opts(config))
-  end
-
-  defp auth_headers(config) do
-    [{"x-api-key", config.api_key}]
+  defp request(method, url, config, opts \\ []) do
+    [method: method, url: url, headers: [{"x-api-key", config.api_key}]]
+    |> Keyword.merge(Request.options(connect_opts(config)))
+    |> Keyword.merge(opts)
+    |> Req.request()
   end
 
   defp connect_opts(%{skip_tls_verify: true}), do: [transport_opts: [verify: :verify_none]]
@@ -284,9 +275,9 @@ defmodule Homelab.DnsProviders.Unifi do
     String.ends_with?(key, ".#{zone_name}") or key == zone_name
   end
 
-  defp build_fqdn(record, zone_name) do
-    name = record[:name] || record["name"]
+  defp build_fqdn(%{name: "@"}, zone_name), do: zone_name
 
+  defp build_fqdn(%{name: name}, zone_name) do
     if String.ends_with?(name, ".#{zone_name}") or name == zone_name do
       name
     else

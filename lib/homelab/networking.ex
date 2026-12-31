@@ -6,7 +6,9 @@ defmodule Homelab.Networking do
   import Ecto.Query
   require Logger
   alias Homelab.Repo
-  alias Homelab.Networking.{Domain, DnsZone, DnsRecord}
+  alias Homelab.Deployments.Deployment
+  alias Homelab.Networking.{Domain, DnsRecord, DnsZone, ProviderError}
+  alias Homelab.Services.ActivityLog
 
   # --- Domains ---
 
@@ -392,19 +394,78 @@ defmodule Homelab.Networking do
   end
 
   @doc """
-  Removes all managed DNS records for a deployment and pushes deletions to the
-  configured providers.
+  Removes a deployment's managed DNS records, at the providers first.
 
-  Returns `:ok`, or `{:error, {:dns_deletion_failed, [{record_id, reason}]}}` if any
-  provider refused. See `delete_dns_records/1` for why the local rows of the refused
-  records are kept.
+  All of them or none: the caller keeps the deployment when this fails, so a record that was
+  already deleted when another was refused is published again. Returns `:ok`, or
+  `{:error, {:dns_deletion_failed, [{name, reason}]}}` with the refusal first and any record
+  that could not be put back after it.
+
+  A name another deployment also answers on stays published. A host shared by path has one
+  record, and its row belongs to whichever deployment was released last; it is handed to the
+  other one.
+
+  A record that never reached a provider has nothing to delete there. One whose provider is no
+  longer set up can't be deleted by HIAB at all, so its row goes and the Activity log says the
+  record may still exist.
   """
+  @spec cleanup_deployment_dns_records(integer()) ::
+          :ok | {:error, {:dns_deletion_failed, [{String.t(), String.t()}]}}
   def cleanup_deployment_dns_records(deployment_id) do
-    deployment_id
-    |> list_dns_records_for_deployment()
-    |> Enum.filter(& &1.managed)
-    |> delete_dns_records()
+    records = deployment_id |> list_dns_records_for_deployment() |> Enum.filter(& &1.managed)
+    others = if records == [], do: %{}, else: hostnames_of_others(deployment_id)
+    {shared, own} = Enum.split_with(records, &Map.has_key?(others, record_fqdn(&1)))
+
+    with :ok <- delete_all_or_none(own) do
+      Enum.each(shared, fn record ->
+        {:ok, _} = update_dns_record(record, %{deployment_id: others[record_fqdn(record)]})
+      end)
+    end
   end
+
+  defp hostnames_of_others(deployment_id) do
+    from(d in Deployment, where: d.id != ^deployment_id, order_by: [desc: d.id])
+    |> Repo.all()
+    |> Enum.flat_map(fn other ->
+      for host <- deployment_hostnames(other), do: {normalize_name(host), other.id}
+    end)
+    |> Map.new()
+  end
+
+  defp delete_all_or_none(records) do
+    records
+    |> Enum.reduce_while({[], nil}, fn record, {deleted, nil} ->
+      case push_record_deletion(record) do
+        {:error, reason} -> {:halt, {deleted, {record, reason}}}
+        :ok -> {:cont, {[record | deleted], nil}}
+      end
+    end)
+    |> case do
+      {deleted, nil} ->
+        Enum.each(deleted, &delete_dns_record/1)
+
+      {deleted, {refused, reason}} ->
+        log_refused_deletion(refused, reason)
+        lost = Enum.flat_map(Enum.reverse(deleted), &publish_again/1)
+        {:error, {:dns_deletion_failed, [{record_fqdn(refused), reason} | lost]}}
+    end
+  end
+
+  defp publish_again(%DnsRecord{provider_record_id: nil}), do: []
+
+  defp publish_again(record) do
+    {:ok, record} = record_sync(record, %{provider_record_id: nil})
+
+    case push_record_to_provider(record) do
+      :ok -> []
+      {:error, reason} -> [{record_fqdn(record), "deleted, and not put back: #{reason}"}]
+    end
+  end
+
+  @doc "What `{:dns_deletion_failed, failures}` says, as a sentence for the operator."
+  @spec describe_deletion_failure([{String.t(), String.t()}]) :: String.t()
+  def describe_deletion_failure(failures),
+    do: Enum.map_join(failures, "; ", fn {name, reason} -> "#{name}: #{reason}" end)
 
   @doc """
   Removes exactly the managed records named by `record_ids`, and only those still
@@ -441,7 +502,8 @@ defmodule Homelab.Networking do
   provider has not cleaned anything up, and a compensation built on it must not report
   success.
 
-  Every record is attempted; one refusal does not abandon the rest.
+  Every record is attempted; one refusal does not abandon the rest. The refused ones are
+  returned as `{:error, {:dns_deletion_failed, [{name, reason}]}}`.
   """
   def delete_dns_records(records) when is_list(records) do
     records
@@ -452,18 +514,21 @@ defmodule Homelab.Networking do
           failures
 
         {:error, reason} ->
-          Logger.error(
-            "DNS provider refused deletion of #{record.name}/#{record.type} " <>
-              "(#{inspect(reason)}); keeping the local row so a retry can still reach it"
-          )
-
-          [{record.id, reason} | failures]
+          log_refused_deletion(record, reason)
+          [{record_fqdn(record), reason} | failures]
       end
     end)
     |> case do
       [] -> :ok
       failures -> {:error, {:dns_deletion_failed, Enum.reverse(failures)}}
     end
+  end
+
+  defp log_refused_deletion(record, reason) do
+    Logger.error(
+      "DNS provider refused deletion of #{record.name}/#{record.type} " <>
+        "(#{reason}); keeping the local row so a retry can still reach it"
+    )
   end
 
   @doc """
@@ -487,48 +552,74 @@ defmodule Homelab.Networking do
   end
 
   defp push_to_one_provider(provider, record, zone) do
-    zone_ref = zone.provider_zone_id || zone.name
-
-    payload = %{
-      name: record.name,
-      type: record.type,
-      value: record.value,
-      ttl: record.ttl
-    }
-
-    result =
-      case find_provider_record(provider, zone_ref, record, zone) do
-        {:ok, %{id: existing_id}} -> provider.update_record(zone_ref, existing_id, payload)
-        :not_found -> provider.create_record(zone_ref, payload)
-        {:error, _} -> fallback_create(provider, zone_ref, payload, record)
-      end
-
-    case result do
-      {:ok, %{id: provider_record_id}} when not is_nil(provider_record_id) ->
-        update_dns_record(record, %{provider_record_id: provider_record_id})
-        :ok
-
-      {:error, {:api_error, 404, _}} when not is_nil(record.provider_record_id) ->
-        # Stored id is stale (record removed at the provider) — retry as a create.
-        case provider.create_record(zone_ref, payload) do
-          {:ok, %{id: new_id}} when not is_nil(new_id) ->
-            update_dns_record(record, %{provider_record_id: new_id})
-            :ok
-
-          {:error, reason} ->
-            {:error, describe(provider, reason)}
-
-          _ ->
-            {:error, describe(provider, :no_record_id_returned)}
-        end
-
-      {:error, reason} ->
-        {:error, describe(provider, reason)}
-
-      _ ->
-        {:error, describe(provider, :no_record_id_returned)}
+    with :ok <- writes_type(provider, record.type),
+         {:ok, %{id: id}} when not is_nil(id) <- publish(provider, record, zone) do
+      {:ok, _} = record_sync(record, %{provider_record_id: id})
+      :ok
+    else
+      {:error, reason} -> {:error, ProviderError.sentence(provider, reason)}
+      _ -> {:error, ProviderError.sentence(provider, :no_record_id_returned)}
     end
   end
+
+  # Asked before anything is requested, so an operator who picks a type the provider can't
+  # hold is told that rather than whatever the first request runs into.
+  defp writes_type(provider, type) do
+    case Enum.member?(provider.supported_types(), type) do
+      true -> :ok
+      false -> {:error, {:unsupported_record_type, type}}
+    end
+  end
+
+  # A stored id saves reading the provider's records.
+  defp publish(provider, %DnsRecord{provider_record_id: id} = record, zone)
+       when is_binary(id) and id != "" do
+    case provider.update_record(zone, id, payload(record)) do
+      {:error, reason} = error ->
+        if unknown_id?(reason),
+          do: publish_by_identity(provider, record, zone, error),
+          else: error
+
+      result ->
+        result
+    end
+  end
+
+  defp publish(provider, record, zone), do: publish_by_identity(provider, record, zone, nil)
+
+  # Reads the provider's records and updates the one that is this record, or creates it when
+  # none is. A list that can't be read is a failure: creating without it could write a second
+  # copy of a record the provider already has.
+  #
+  # `refused` is the provider's answer to an update under the stored id. When a record with
+  # that id is there after all, the answer was about something else and stands.
+  defp publish_by_identity(provider, record, zone, refused) do
+    with {:ok, records} <- list_at(provider, zone) do
+      match = Enum.find(records, &publishes?(&1, record, zone))
+
+      cond do
+        refused != nil and holds_id?(records, record.provider_record_id) -> refused
+        match -> provider.update_record(zone, match.id, payload(record))
+        true -> provider.create_record(zone, payload(record))
+      end
+    end
+  end
+
+  defp list_at(provider, zone) do
+    with {:error, reason} <- provider.list_records(zone), do: {:error, {:list_failed, reason}}
+  end
+
+  defp payload(record),
+    do: Map.take(record, [:name, :type, :value, :ttl, :priority, :weight, :port])
+
+  # The answers an id gets when the provider does not have it: gone, or not in the form its ids
+  # take. The second is what a stored id meets after the operator changed providers, or after
+  # an upgrade that gave every record a new id.
+  defp unknown_id?(:unknown_record_id), do: true
+  defp unknown_id?({:api_error, status, _body}), do: status in [400, 404]
+  defp unknown_id?(_reason), do: false
+
+  defp holds_id?(records, id), do: Enum.any?(records, &(to_string(&1.id) == id))
 
   # Every failure here used to collapse to `:ok` — an `Enum.each` with three `-> :ok`
   # discards — so an expired token, a 403 or a wrong zone id all produced "DNS record
@@ -537,10 +628,11 @@ defmodule Homelab.Networking do
   defp collect_sync_result(results, record) do
     case Enum.filter(results, &match?({:error, _}, &1)) do
       [] ->
-        update_dns_record(record, %{
-          last_synced_at: DateTime.utc_now() |> DateTime.truncate(:second),
-          last_sync_error: nil
-        })
+        {:ok, _} =
+          record_sync(record, %{
+            last_synced_at: DateTime.utc_now() |> DateTime.truncate(:second),
+            last_sync_error: nil
+          })
 
         :ok
 
@@ -549,65 +641,69 @@ defmodule Homelab.Networking do
     end
   end
 
+  # The column holds 255 characters.
   defp record_sync_failure(record, message) do
-    update_dns_record(record, %{last_sync_error: String.slice(message, 0, 500)})
+    {:ok, _} = record_sync(record, %{last_sync_error: String.slice(message, 0, 255)})
     {:error, message}
   end
 
-  defp describe(provider, reason) do
-    name =
-      provider
-      |> Module.split()
-      |> List.last()
+  defp record_sync(record, attrs),
+    do: record |> DnsRecord.sync_changeset(attrs) |> Repo.update()
 
-    "#{name}: #{inspect(reason)}"
+  # Whether a record at the provider is the one this row publishes. An A record takes over the
+  # one already at its name, so an app's address never ends up next to an old one. A name can
+  # hold several MX or SRV records, and an owner asked for exactly the ones it listed, so those
+  # only match a record that is the same in full.
+  defp publishes?(provider_record, record, zone) do
+    if record.owner != nil or record.type in ~w(MX SRV),
+      do: same_record?(provider_record, record, zone),
+      else: same_name_and_type?(provider_record, record, zone)
   end
 
-  # Resolves the provider-side record to update, if any. A stored
-  # `provider_record_id` short-circuits the (potentially paginated) list call;
-  # otherwise we read the provider's records and match on name+type so we update
-  # a pre-existing record instead of blindly creating a duplicate over an FQDN
-  # the user already manages.
-  defp find_provider_record(_provider, _zone_ref, %DnsRecord{provider_record_id: id}, _zone)
-       when is_binary(id) and id != "",
-       do: {:ok, %{id: id}}
-
-  defp find_provider_record(provider, zone_ref, record, zone) do
-    case provider.list_records(zone_ref) do
-      {:ok, records} ->
-        wanted = candidate_names(record.name, zone && zone.name)
-
-        match =
-          Enum.find(records, fn r ->
-            name_in?(r[:name] || r["name"], wanted) and
-              type_matches?(r[:type] || r["type"], record.type)
-          end)
-
-        case match do
-          nil -> :not_found
-          %{} = r -> {:ok, %{id: r[:id] || r["id"]}}
-        end
-
-      {:error, reason} ->
-        {:error, reason}
-    end
+  defp same_name_and_type?(provider_record, record, zone) do
+    name_in?(provider_record.name, candidate_names(record.name, zone.name)) and
+      type_matches?(provider_record.type, record.type)
   end
+
+  defp same_record?(provider_record, record, zone) do
+    same_name_and_type?(provider_record, record, zone) and
+      comparable_value(record.type, provider_record.value) ==
+        comparable_value(record.type, record.value) and
+      Enum.all?(
+        [:priority, :weight, :port],
+        &(Map.get(provider_record, &1) == Map.get(record, &1))
+      )
+  end
+
+  @doc """
+  What makes a record the one it is: its full name, type, value, priority, weight and port.
+  Needs the record's zone loaded.
+  """
+  @spec dns_record_identity(DnsRecord.t()) :: tuple()
+  def dns_record_identity(%DnsRecord{} = record) do
+    {record_fqdn(record), record.type, comparable_value(record.type, record.value),
+     record.priority, record.weight, record.port}
+  end
+
+  # The text of a TXT record is the only value whose case means something.
+  defp comparable_value("TXT", value), do: value
+  defp comparable_value(_type, value), do: normalize_name(value)
+
+  @doc "A record's full name. Needs the record's zone loaded."
+  @spec record_fqdn(DnsRecord.t()) :: String.t()
+  def record_fqdn(%DnsRecord{name: name, dns_zone: %DnsZone{} = zone}) when name in ["@", ""],
+    do: normalize_name(zone.name)
+
+  def record_fqdn(%DnsRecord{name: name, dns_zone: %DnsZone{} = zone}),
+    do: "#{normalize_name(name)}.#{normalize_name(zone.name)}"
 
   # A record's name is stored relative to its zone ("www", "@"), but providers
   # return FQDNs. Build the set of names a provider record could carry.
   defp candidate_names(name, zone_name) do
-    normalized_zone = zone_name && normalize_name(zone_name)
-
-    fqdn =
-      cond do
-        is_nil(normalized_zone) -> nil
-        name in ["@", "", nil] -> normalized_zone
-        true -> "#{normalize_name(name)}.#{normalized_zone}"
-      end
-
-    [normalize_name(name), fqdn]
-    |> Enum.reject(&is_nil/1)
-    |> MapSet.new()
+    MapSet.new([
+      normalize_name(name),
+      record_fqdn(%DnsRecord{name: name, dns_zone: %DnsZone{name: zone_name}})
+    ])
   end
 
   defp name_in?(nil, _wanted), do: false
@@ -618,48 +714,72 @@ defmodule Homelab.Networking do
   defp normalize_name(name),
     do: name |> to_string() |> String.downcase() |> String.trim_trailing(".")
 
-  defp fallback_create(provider, zone_ref, payload, record) do
-    Logger.warning(
-      "DNS read-back failed for #{record.name}/#{record.type}; creating without dedup check"
-    )
-
-    provider.create_record(zone_ref, payload)
-  end
-
   defp type_matches?(nil, _wanted), do: false
   defp type_matches?(a, b), do: String.upcase(to_string(a)) == String.upcase(to_string(b))
 
-  # `:ok` or `{:error, reasons}`. Results used to be discarded by an `Enum.each`, which
-  # is what let a refused deletion pass for a completed one.
-  defp push_record_deletion(%DnsRecord{provider_record_id: nil}), do: :ok
+  # `:ok` or `{:error, reason}`, the reason as a sentence.
+  defp push_record_deletion(%DnsRecord{provider_record_id: id}) when id in [nil, ""], do: :ok
 
   defp push_record_deletion(%DnsRecord{} = record) do
     record = Repo.preload(record, :dns_zone)
 
-    case record.dns_zone do
-      # No zone means no provider address for this record; there is nothing to push and
-      # nothing to orphan.
-      nil ->
-        :ok
+    case providers_for_scope(record.scope) do
+      [] ->
+        leave_at_provider(record, "no DNS provider is set up for the #{record.scope} scope")
 
-      zone ->
-        zone_ref = zone.provider_zone_id || zone.name
-
-        record.scope
-        |> providers_for_scope()
-        |> Enum.reduce([], fn provider, failures ->
-          case provider.delete_record(zone_ref, record.provider_record_id) do
-            :ok -> failures
-            {:ok, _} -> failures
-            {:error, reason} -> [reason | failures]
-            other -> [other | failures]
-          end
-        end)
-        |> case do
-          [] -> :ok
-          reasons -> {:error, Enum.reverse(reasons)}
-        end
+      providers ->
+        delete_at_each(providers, record)
     end
+  end
+
+  defp delete_at_each(providers, record) do
+    case for {:error, reason} <- Enum.map(providers, &delete_at(&1, record)), do: reason do
+      [] -> :ok
+      reasons -> {:error, Enum.join(reasons, "; ")}
+    end
+  end
+
+  defp delete_at(provider, record) do
+    case delete_by_id(provider, record) do
+      :ok -> :ok
+      {:error, :not_configured} -> leave_at_provider(record, unset(provider))
+      {:error, reason} -> {:error, ProviderError.sentence(provider, reason)}
+    end
+  end
+
+  defp unset(provider), do: ProviderError.sentence(provider, :not_configured)
+
+  defp delete_by_id(provider, %DnsRecord{dns_zone: zone} = record) do
+    with {:error, reason} = refused <- provider.delete_record(zone, record.provider_record_id) do
+      if unknown_id?(reason), do: delete_by_identity(provider, record, refused), else: refused
+    end
+  end
+
+  # The provider does not know the id. Its own list says whether the record is gone, which is
+  # what was asked for, or there under another id.
+  defp delete_by_identity(provider, %DnsRecord{dns_zone: zone} = record, refused) do
+    with {:ok, records} <- list_at(provider, zone) do
+      match = Enum.find(records, &same_record?(&1, record, zone))
+
+      cond do
+        holds_id?(records, record.provider_record_id) -> refused
+        match -> provider.delete_record(zone, match.id)
+        true -> :ok
+      end
+    end
+  end
+
+  # Nobody is left to refuse the deletion, and HIAB can't do it. Keeping the row would make
+  # the app it belongs to impossible to remove.
+  defp leave_at_provider(record, why) do
+    ActivityLog.warn(
+      "dns",
+      "Forgot the #{record.type} record #{record_fqdn(record)} without deleting it: #{why}. " <>
+        "It may still exist where it was published.",
+      if(record.deployment_id, do: %{deployment_id: record.deployment_id}, else: %{})
+    )
+
+    :ok
   end
 
   defp providers_for_scope(:public) do
@@ -694,6 +814,7 @@ defmodule Homelab.Networking do
       |> where(name: ^attrs.name)
       |> where(type: ^attrs.type)
       |> where(scope: ^attrs.scope)
+      |> where([r], is_nil(r.owner))
       |> Repo.one()
 
     case existing do
