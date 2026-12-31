@@ -132,7 +132,17 @@ A restore changes three things from how they were:
 - Deploys, backups and restores that were going when the backup was made are marked as failed.
 - An [orphan sweep](#orphans) set to `armed` goes back to `sever_only`. Containers made after the backup are orphans to the restored HIAB, and `armed` would remove them.
 
-Backups of HIAB made after the one you restored stay at the destination. HIAB does not know them, so it does not delete them.
+**Backups from before the restore are never deleted.** The restored HIAB only deletes backups it has made itself. The older ones of HIAB stay at the destination, and the restore command still lists them. The older ones of your apps stay on their pages, so you can restore them. When you no longer want them, delete them at the destination.
+
+#### If the old HIAB still runs
+
+A restored HIAB has the settings of the one it is a copy of. Do not let both work on the same machine, DNS zones or proxy. To try a restore while the old one keeps running:
+
+- Restore on another machine.
+- Before you turn on any backups there, give it a destination of its own under **Settings → Backups**: another bucket, prefix or folder. HIAB's own daily backup is on from the start.
+- Take the DNS and proxy credentials out of its settings before you deploy an app on it.
+
+The two do not overwrite or delete each other's backups in a shared destination, but there you cannot tell whose is whose.
 
 ### When it refuses
 

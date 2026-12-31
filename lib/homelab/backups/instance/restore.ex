@@ -21,6 +21,11 @@ defmodule Homelab.Backups.Instance.Restore do
   retention had deleted the good backups. What was in flight is failed. The orphan sweep is
   taken back to `sever_only` when it was `armed`, because a container made after the backup
   is an orphan to the restored database.
+
+  The HIAB that made the backup may still be running, writing to the same destination. A
+  HIAB deletes only backups it made itself, so the restored one forgets the backups of HIAB
+  that came with it, and its retention leaves alone those of the apps, which their restores
+  need.
   """
 
   alias Homelab.Backups.{Archive, Failure, Keys, ReadError, TargetConfig}
@@ -39,7 +44,7 @@ defmodule Homelab.Backups.Instance.Restore do
   @in_flight_releases "('planning', 'provisioning', 'rolling_back')"
   @sweep_armed "key = 'reconciler_sweep_mode' AND value = 'armed'"
 
-  @enforce_keys [:about, :manifest, :target_kind, :secret_key_base, :recovery_key, :helper]
+  @enforce_keys [:about, :secret_key_base, :recovery_key, :helper]
   defstruct @enforce_keys
 
   @type t :: %__MODULE__{}
@@ -163,8 +168,6 @@ defmodule Homelab.Backups.Instance.Restore do
          {:ok, helper} <- PostgresTools.create(Database.connection(), server.major, @purpose) do
       plan = %__MODULE__{
         about: about,
-        manifest: manifest,
-        target_kind: target.kind(),
         secret_key_base: secret,
         recovery_key: recovery_key,
         helper: helper
@@ -249,7 +252,7 @@ defmodule Homelab.Backups.Instance.Restore do
          :ok <- PostgresTools.clear(plan.helper, Database.tables(), timescaledb),
          {:ok, set_aside} <- install_keys(plan),
          {:ok, output} <-
-           PostgresTools.restore(plan.helper, timescaledb, report() <> settle(plan)),
+           PostgresTools.restore(plan.helper, timescaledb, report() <> settle()),
          :ok <- key_fits(plan) do
       {:ok, summary(output, about, set_aside)}
     end
@@ -368,11 +371,12 @@ defmodule Homelab.Backups.Instance.Restore do
     }
   end
 
+  @not_its_own "It was made before HIAB was restored, and the HIAB that made it may still be using it."
+
   # What the dump says about the moment it was made, and is no longer so. The names are the
   # backup's own tables, and it was made by this version or an older one.
-  defp settle(%__MODULE__{about: about, manifest: manifest, target_kind: kind}) do
+  defp settle do
     interrupted = literal(Failure.to_message(:interrupted_by_restore))
-    itself = about["backup_id"]
 
     """
     UPDATE backup_schedules SET enabled = false, next_run_at = NULL WHERE enabled;
@@ -382,13 +386,9 @@ defmodule Homelab.Backups.Instance.Restore do
     UPDATE backup_restores SET status = 'failed', completed_at = now(), error_message = #{interrupted}
       WHERE status IN ('pending', 'running');
     UPDATE backup_holds SET released_at = now() WHERE released_at IS NULL;
-    UPDATE instance_backups SET helper_id = NULL;
-    UPDATE instance_backups SET status = 'completed', completed_at = #{literal(about["created_at"])}::timestamptz AT TIME ZONE 'UTC',
-        size_bytes = #{manifest["plaintext_bytes"]}, archive_key = #{literal(manifest["key"])},
-        manifest = #{literal(Jason.encode!(manifest))}, target_kind = #{literal(kind)}
-      WHERE id = #{itself};
-    UPDATE instance_backups SET status = 'failed', completed_at = now(), error_message = #{interrupted}
-      WHERE status IN ('pending', 'running');
+    DELETE FROM instance_backups;
+    UPDATE backup_jobs SET prune_blocked = #{literal(@not_its_own)}
+      WHERE status = 'completed' AND prune_blocked IS NULL;
     UPDATE releases SET status = 'failed', lease_owner = NULL, lease_expires_at = NULL,
         error_message = #{interrupted}
       WHERE status IN #{@in_flight_releases};

@@ -76,6 +76,20 @@ defmodule Homelab.Backups.Archive do
         }
 
   @doc """
+  A key for a new archive in `folder`, for the run `id`. Its time comes first, so listing a
+  destination is chronological without the database.
+
+  The random end is for another HIAB that writes to the same destination: one restored from
+  the other's backup counts its runs on from the same number.
+  """
+  @spec new_key(String.t(), pos_integer()) :: String.t()
+  def new_key(folder, id) do
+    random = 4 |> :crypto.strong_rand_bytes() |> Base.encode16(case: :lower)
+    stamp = Calendar.strftime(DateTime.utc_now(), "%Y%m%dT%H%M%SZ")
+    Path.join(folder, "#{stamp}-#{id}-#{random}")
+  end
+
+  @doc """
   Archives everything `source` gives to `key` on `target`, returning the manifest. A
   source that fails leaves nothing on the target.
 

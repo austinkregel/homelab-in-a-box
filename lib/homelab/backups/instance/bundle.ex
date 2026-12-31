@@ -20,9 +20,8 @@ defmodule Homelab.Backups.Instance.Bundle do
   @max_head 1024 * 1024
 
   @typedoc """
-  `hiab_version` and `migrations` say how new the HIAB that made the backup is,
-  `postgres_major` and `timescaledb` what server its database was on, and `backup_id` its
-  own row in that database.
+  `hiab_version` and `migrations` say how new the HIAB that made the backup is, and
+  `postgres_major` and `timescaledb` what server its database was on.
   """
   @type about :: %{String.t() => term()}
 

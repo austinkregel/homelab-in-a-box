@@ -383,8 +383,8 @@ defmodule Homelab.Backups.Instance do
   end
 
   defp archive(backup, server, helper, target, config, recovery_key) do
-    about = about(backup, server)
-    key = @prefix <> Calendar.strftime(now(), "%Y%m%dT%H%M%SZ") <> "-#{backup.id}"
+    about = about(server)
+    key = Archive.new_key(@prefix, backup.id)
     source = Bundle.source(about, secret_key_base(), PostgresTools.source(helper))
 
     options = [
@@ -406,9 +406,8 @@ defmodule Homelab.Backups.Instance do
     end
   end
 
-  defp about(backup, server) do
+  defp about(server) do
     %{
-      "backup_id" => backup.id,
       "created_at" => DateTime.to_iso8601(now()),
       "hiab_version" => to_string(Application.spec(:homelab, :vsn)),
       "migrations" => Database.migrations(),

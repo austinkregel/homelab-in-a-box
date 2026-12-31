@@ -22,10 +22,12 @@ defmodule Homelab.Backups.InstanceRestoreDaemonTest do
     Instance,
     Keys,
     RestoreRun,
+    Retention,
     TargetConfig
   }
 
   alias Homelab.Backups.Instance.{Backup, Database, Restore}
+  alias Homelab.Backups.Targets.LocalDisk
   alias Homelab.BackupTarget
   alias Homelab.Crypto
   alias Homelab.Crypto.KeyCheck
@@ -80,7 +82,15 @@ defmodule Homelab.Backups.InstanceRestoreDaemonTest do
     insert(:user, email: "sam@example.com")
 
     {:ok, _} = Backups.put_schedule(photos.id, %{enabled: true, time_of_day: ~T[03:00:00]})
-    kept = insert(:backup_job, deployment: photos, status: :completed)
+
+    kept =
+      insert(:backup_job,
+        deployment: photos,
+        status: :completed,
+        trigger: :scheduled,
+        completed_at: ~U[2026-12-01 03:00:00Z]
+      )
+
     going = insert(:backup_job, deployment: photos, status: :running)
     Repo.insert!(%RestoreRun{backup_job_id: kept.id, status: :running})
     Repo.insert!(%Hold{kind: :backup, deployment_ids: [photos.id]})
@@ -104,8 +114,9 @@ defmodule Homelab.Backups.InstanceRestoreDaemonTest do
     )
   end
 
-  defp back_up! do
+  defp back_up!(trigger \\ :manual) do
     {:ok, backup} = Instance.request_backup()
+    backup = backup |> Ecto.Changeset.change(trigger: trigger) |> Repo.update!()
     {:ok, running} = Instance.start_run(backup)
     {:ok, %{status: :completed} = ended} = Instance.run(running)
     ended
@@ -168,7 +179,7 @@ defmodule Homelab.Backups.InstanceRestoreDaemonTest do
     :ok = Deployments.Environment.put_platform(ids.photos.id, "DB_PASSWORD", "a password")
     :ok = KeyCheck.record!()
     migrated = Database.migrations()
-    backup = back_up!()
+    backup = back_up!(:scheduled)
 
     new = DaemonPostgres.timescaledb() |> DaemonPostgres.start!()
     DaemonPostgres.first_start!(new)
@@ -223,13 +234,30 @@ defmodule Homelab.Backups.InstanceRestoreDaemonTest do
 
     assert %{rows: [["sever_only"]]} = setting("reconciler_sweep_mode")
 
-    # The backup is one of its own database's again.
-    assert %Backup{status: :completed, helper_id: nil} = itself = Repo.one(Backup)
-    assert itself.id == backup.id
-    assert itself.manifest == backup.manifest
-    assert itself.archive_key == backup.archive_key
-    assert Instance.last_completed().id == backup.id
-    assert {:ok, _next} = Instance.request_backup()
+    # The HIAB that made the backups may still be there, and this one deletes none of them.
+    assert Repo.all(Backup) == []
+    assert {:unprotected, :never_completed} = Instance.protection(DateTime.utc_now())
+    {:ok, _} = Settings.set(Retention.settings_keys().daily, "1")
+    {:ok, _} = Settings.set(Retention.settings_keys().weekly, "0")
+    {:ok, _} = Instance.put_schedule(%{enabled: true})
+    mine = back_up!(:scheduled)
+    assert Instance.prune() == []
+
+    assert {:ok, stored} = Instance.stored(LocalDisk, ctx.config)
+    assert Enum.map(stored, & &1["key"]) == [mine.archive_key, backup.archive_key]
+
+    {:ok, _} = Backups.put_schedule(ids.photos.id, %{enabled: true})
+    tomorrow = DateTime.utc_now() |> DateTime.add(1, :day) |> DateTime.truncate(:second)
+
+    insert(:backup_job,
+      deployment: ids.photos,
+      status: :completed,
+      trigger: :scheduled,
+      completed_at: tomorrow
+    )
+
+    assert Retention.prune(ids.photos.id) == []
+    assert Repo.get(BackupJob, ids.kept.id).prune_blocked =~ "before HIAB was restored"
 
     # The charts start empty, on a table that still splits by time.
     assert %{rows: [[0]]} = Repo.query!("SELECT count(*) FROM metric_samples")
@@ -273,7 +301,6 @@ defmodule Homelab.Backups.InstanceRestoreDaemonTest do
     assert %{rows: [["plain"]]} =
              Repo.query!("SELECT tableowner::text FROM pg_tables WHERE tablename = 'tenants'")
 
-    assert Repo.one(Backup).status == :completed
     assert helpers!() == []
   end
 
@@ -305,7 +332,7 @@ defmodule Homelab.Backups.InstanceRestoreDaemonTest do
     new_machine!(new, ctx.base)
 
     assert {:ok, %{schedules_off: ["Photos"]}} =
-             restore(backup.manifest, Homelab.Backups.Targets.LocalDisk, ctx.config, key)
+             restore(backup.manifest, LocalDisk, ctx.config, key)
 
     assert %{enabled: false} = Repo.one(BackupSchedule)
 
@@ -327,7 +354,7 @@ defmodule Homelab.Backups.InstanceRestoreDaemonTest do
     DaemonPostgres.query!(lost, "CREATE DATABASE new")
     new_machine!(Keyword.put(lost, :database, "new"), ctx.base)
 
-    assert restore(backup.manifest, Homelab.Backups.Targets.LocalDisk, ctx.config, key) ==
+    assert restore(backup.manifest, LocalDisk, ctx.config, key) ==
              {:error, :backup_key_does_not_fit}
 
     assert Database.tables() == []
@@ -346,7 +373,7 @@ defmodule Homelab.Backups.InstanceRestoreDaemonTest do
         key: key,
         backup: backup,
         timescaledb: server,
-        target: Homelab.Backups.Targets.LocalDisk,
+        target: LocalDisk,
         config: ctx.config
       }
     end
@@ -426,7 +453,7 @@ defmodule Homelab.Backups.InstanceRestoreDaemonTest do
     )
 
     assert {:error, {:database_not_restored, {:helper_failed, _, output}}} =
-             restore(backup.manifest, Homelab.Backups.Targets.LocalDisk, ctx.config, key)
+             restore(backup.manifest, LocalDisk, ctx.config, key)
 
     assert output =~ ~s(relation "users" already exists)
     assert Database.tables() == []
@@ -435,6 +462,6 @@ defmodule Homelab.Backups.InstanceRestoreDaemonTest do
     DaemonPostgres.query!(Keyword.put(lost, :database, "new"), "DROP VIEW users")
 
     assert {:ok, %{spaces: 1}} =
-             restore(backup.manifest, Homelab.Backups.Targets.LocalDisk, ctx.config, key)
+             restore(backup.manifest, LocalDisk, ctx.config, key)
   end
 end

@@ -757,8 +757,10 @@ defmodule Homelab.Backups do
   """
   def run_backup(%BackupJob{status: :running} = running_job) do
     deployment = Repo.preload(running_job, deployment: [:tenant, :app_template]).deployment
+    # One archive per run, under the service it belongs to.
+    key = Archive.new_key(deployment.app_template.slug, running_job.id)
 
-    case attempt_backup(deployment, archive_key(running_job, deployment)) do
+    case attempt_backup(deployment, key) do
       # The outcome is recorded before it is announced, so a notification is only
       # ever raised about a row that has already settled — and an announcement that
       # fails cannot cost the result.
@@ -1004,16 +1006,6 @@ defmodule Homelab.Backups do
         %{deployment_id: deployment.id}
       )
     end
-  end
-
-  # One archive per run, under the service it belongs to, named so that listing the
-  # destination is chronological without consulting the database. The job's id keeps two apps
-  # deployed from one template, backed up in the same second, out of each other's archive.
-  defp archive_key(job, deployment) do
-    stamp =
-      DateTime.utc_now() |> DateTime.truncate(:second) |> Calendar.strftime("%Y%m%dT%H%M%SZ")
-
-    Path.join(deployment.app_template.slug, "#{stamp}-#{job.id}")
   end
 
   defp stringify({key, value}), do: {to_string(key), value}

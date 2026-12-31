@@ -61,7 +61,6 @@ defmodule Homelab.Backups.InstanceTest do
                Bundle.read(chunks)
 
       assert secret == Application.fetch_env!(:homelab, HomelabWeb.Endpoint)[:secret_key_base]
-      assert about["backup_id"] == backup.id
       assert about["hiab_version"] == to_string(Application.spec(:homelab, :vsn))
       assert about["migrations"] == Repo |> Ecto.Migrator.migrated_versions() |> Enum.sort()
 

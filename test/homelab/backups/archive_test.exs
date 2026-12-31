@@ -48,6 +48,14 @@ defmodule Homelab.Backups.ArchiveTest do
     ])
   end
 
+  # A HIAB restored from another's backup counts its runs on from the same number.
+  test "two runs with the same number, in the same second, get different keys" do
+    keys = for _ <- 1..3, do: Archive.new_key("notes", 7)
+
+    assert keys == Enum.uniq(keys)
+    for key <- keys, do: assert(key =~ ~r"^notes/\d{8}T\d{6}Z-7-[0-9a-f]{8}$")
+  end
+
   describe "round trip" do
     test "gives back the bytes it was given, whatever chunks they came in", %{config: config} do
       chunks = for size <- [1, 70_000, 3, 16_384], do: :crypto.strong_rand_bytes(size)
