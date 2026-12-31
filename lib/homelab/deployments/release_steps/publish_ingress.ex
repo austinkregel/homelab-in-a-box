@@ -34,7 +34,7 @@ defmodule Homelab.Deployments.ReleaseSteps.PublishIngress do
   alias Homelab.Deployments
   alias Homelab.Deployments.ReleaseSteps.Conditions
 
-  # `publish_deployment/1`'s own gate, read through `ReleaseFacts` so there is one
+  # `publish_deployment/2`'s own gate, read through `ReleaseFacts` so there is one
   # definition of it.
   @impl true
   def skip?(_step, ctx) do
@@ -51,6 +51,10 @@ defmodule Homelab.Deployments.ReleaseSteps.PublishIngress do
     case Deployments.publish_deployment(deployment) do
       :ok ->
         {:ok, %{"published" => true, "external_id" => deployment.external_id}}
+
+      # The access mode was changed after this release had created the container.
+      :unguarded ->
+        {:error, {:publish_failed, deployment.id, :unguarded}}
 
       {:error, reason} ->
         {:error, {:publish_failed, deployment.id, reason}}

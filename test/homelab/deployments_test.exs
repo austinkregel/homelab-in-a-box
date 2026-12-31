@@ -759,7 +759,9 @@ defmodule Homelab.DeploymentsTest do
 
     Homelab.Mocks.Orchestrator
     |> stub(:pull, fn spec -> {:ok, "sha256:" <> spec.image} end)
-    |> stub(:get_service, fn id -> {:ok, %{id: id, state: :running, health: :healthy}} end)
+    |> stub(:get_service, fn id ->
+      {:ok, %{id: id, state: :running, health: :healthy, labels: %{}}}
+    end)
     |> stub(:publish, fn _id, _network -> :ok end)
 
     stub(Homelab.Mocks.DnsProvider, :create_record, fn _zone, _record -> {:ok, %{id: "r1"}} end)
@@ -1133,6 +1135,7 @@ defmodule Homelab.DeploymentsTest do
         )
 
       Homelab.Mocks.Orchestrator
+      |> expect(:get_service, fn "container-abc" -> {:ok, %{labels: %{}}} end)
       |> expect(:publish, fn "container-abc", _network -> :ok end)
       |> expect(:unpublish, fn "container-abc", _network -> :ok end)
 

@@ -838,6 +838,31 @@ defmodule Homelab.Orchestrators.DockerEngineTest do
       assert :ok = DockerEngine.unpublish("container-abc", "homelab-iab-internal")
     end
 
+    test "unpublish takes a refusal as done only once the container is off the network" do
+      refusal =
+        {:http_error, 500,
+         %{"message" => "container container-abc is not connected to network homelab_route_1"}}
+
+      stub(Homelab.Mocks.DockerClient, :post, fn "/networks/homelab_route_1/disconnect", _, _ ->
+        {:error, refusal}
+      end)
+
+      on = fn answer ->
+        stub(Homelab.Mocks.DockerClient, :get, fn "/containers/container-abc/json", _ ->
+          answer
+        end)
+
+        DockerEngine.unpublish("container-abc", "homelab_route_1")
+      end
+
+      networks = &{:ok, %{"NetworkSettings" => %{"Networks" => &1}}}
+      failed = {:error, {:unpublish_failed, "container-abc", "homelab_route_1", refusal}}
+
+      assert on.(networks.(%{"homelab_tenant_one" => %{}})) == :ok
+      assert on.(networks.(%{"homelab_route_1" => %{}})) == failed
+      assert on.({:error, {:connection_error, :closed}}) == failed
+    end
+
     test "a 403 that is NOT 'already exists' is an error, not a silent success" do
       # 403 on connect means two different things. The daemon also returns it for a
       # container sharing another's network namespace, which can never be attached —

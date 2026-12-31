@@ -227,13 +227,19 @@ defmodule Homelab.Services.ReconcilerFollowContainersTest do
   end
 
   describe "a container that keeps exiting" do
+    # What a pass finds of an app that Docker starts again and again, at each of `restarts`.
+    defp loop!(containers, restarts, exit_code) do
+      for count <- restarts do
+        container!(containers, "c1", state: :restarting, restarts: count, exit_code: exit_code)
+        sync!()
+      end
+    end
+
     test "is reported failed once, with what it exits with", %{containers: containers} do
-      container!(containers, "c1", state: :restarting, restarts: 4, exit_code: 3)
       app = app!(status: :running)
 
-      for restarts <- 4..9 do
-        container!(containers, "c1", state: :restarting, restarts: restarts, exit_code: 3)
-        sync!()
+      for restarts <- 1..9 do
+        loop!(containers, [restarts], 3)
 
         # Caught between two exits.
         container!(containers, "c1", up_s: 1, restarts: restarts)
@@ -241,9 +247,24 @@ defmodule Homelab.Services.ReconcilerFollowContainersTest do
       end
 
       assert %{status: :failed, error_message: error} = row(app)
-      assert error =~ "exits with code 3"
+      assert error =~ "keeps exiting with code 3"
       assert alerts() == ["Container keeps exiting"]
       assert [%{level: :error}] = logged()
+    end
+
+    # The event listener marks the row failed on the first exit with an error.
+    test "is told once when its first exit is on the row, and the row has the last code", %{
+      containers: containers
+    } do
+      app = app!(status: :failed, error_message: "Container exited with code 3")
+
+      loop!(containers, 1..20, 3)
+      assert row(app).error_message =~ "keeps exiting with code 3"
+      loop!(containers, 21..40, 137)
+
+      assert %{status: :failed, error_message: error} = row(app)
+      assert error =~ "keeps exiting with code 137"
+      assert alerts() == ["Container keeps exiting"]
     end
 
     # The daemon says what a container exited with only while it waits to start it again.
@@ -252,21 +273,22 @@ defmodule Homelab.Services.ReconcilerFollowContainersTest do
     } do
       app = app!(status: :stopped)
 
-      container!(containers, "c1", up_s: 1, restarts: 4)
-      sync!()
-      assert %{status: :failed, error_message: "The container keeps exiting" <> _} = row(app)
+      for restarts <- 0..4 do
+        container!(containers, "c1", up_s: 1, restarts: restarts)
+        sync!()
+      end
 
-      container!(containers, "c1", state: :restarting, restarts: 5, exit_code: 3)
-      sync!()
-      assert %{status: :failed, error_message: "The container exits with code 3" <> _} = row(app)
+      assert %{status: :failed, error_message: "The container keeps exiting, and" <> _} = row(app)
+
+      loop!(containers, [5], 3)
+      assert row(app).error_message =~ "keeps exiting with code 3"
       assert alerts() == ["Container keeps exiting"]
     end
 
     test "keeps the reason a failed deploy left on its row", %{containers: containers} do
       app = app!(status: :failed, error_message: "Deploy timed out")
-      container!(containers, "c1", state: :restarting, restarts: 5, exit_code: 3)
 
-      sync!()
+      loop!(containers, 0..10, 3)
 
       assert %{status: :failed, error_message: "Deploy timed out"} = row(app)
       assert alerts() == []
@@ -275,12 +297,37 @@ defmodule Homelab.Services.ReconcilerFollowContainersTest do
     test "is not, for the few restarts an app may need to come up", %{containers: containers} do
       app = app!(status: :running)
 
-      for restarts <- 1..3 do
-        container!(containers, "c1", state: :restarting, restarts: restarts, exit_code: 1)
-        sync!()
-      end
+      loop!(containers, 1..3, 1)
 
       assert status(app) == :running
+      assert alerts() == []
+    end
+
+    # The daemon counts from when someone last started the container.
+    test "is not one that restarts itself now and then", %{containers: containers} do
+      app = app!(status: :running)
+
+      for restarts <- 1..12 do
+        Deployments.transition_status(row(app), :stopped, [:running])
+        container!(containers, "c1", up_s: 3, restarts: restarts)
+        sync!()
+        assert status(app) == :stopped
+
+        container!(containers, "c1", up_s: 86_000, restarts: restarts)
+        sync!()
+        assert status(app) == :running
+      end
+
+      assert alerts() == []
+    end
+
+    test "is not one HIAB first looks at after many restarts", %{containers: containers} do
+      app = app!(status: :stopped)
+      container!(containers, "c1", up_s: 3, restarts: 40)
+
+      sync!()
+
+      assert status(app) == :stopped
       assert alerts() == []
     end
 
@@ -288,21 +335,19 @@ defmodule Homelab.Services.ReconcilerFollowContainersTest do
     test "without an error is told apart, because it may be meant to finish", %{
       containers: containers
     } do
-      container!(containers, "c1", state: :restarting, restarts: 5, exit_code: 0)
       app = app!(status: :stopped)
 
-      sync!()
+      loop!(containers, 1..9, 0)
 
       assert %{status: :failed, error_message: error} = row(app)
-      assert error =~ "finishes without an error"
+      assert error =~ "keeps exiting without an error"
       assert error =~ "Never or On failure"
       assert alerts() == ["Container keeps exiting"]
     end
 
     test "is reported running again once it stays up", %{containers: containers} do
-      container!(containers, "c1", state: :restarting, restarts: 5, exit_code: 1)
       app = app!(status: :running)
-      sync!()
+      loop!(containers, 1..5, 1)
       assert status(app) == :failed
 
       container!(containers, "c1", up_s: 11, restarts: 6)

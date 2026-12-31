@@ -17,7 +17,7 @@ defmodule Homelab.Services.AppComesBackDaemonTest do
   import Homelab.LiveStack
   import Mox, only: [set_mox_global: 1]
 
-  alias Homelab.{Deployments, StackDaemon, SwarmTestDaemon}
+  alias Homelab.{Deployments, Infrastructure, StackDaemon, SwarmTestDaemon}
   alias Homelab.Deployments.{ReleaseRunner, Releases}
   alias Homelab.Docker.{Client, Network}
   alias Homelab.Notifications.Notification
@@ -97,12 +97,22 @@ defmodule Homelab.Services.AppComesBackDaemonTest do
 
   defp row(app), do: Deployments.get_deployment!(app.id)
 
+  # What was told about `app`. The reconciler also tells of a container that another test
+  # file left on the daemon.
+  defp alerts(app) do
+    link = "/deployments/#{app.id}"
+    for(%{link: ^link, title: title} <- Repo.all(Notification), do: title) |> Enum.sort()
+  end
+
   # The row after a pass of the reconciler, and the status a visitor gets from Traefik,
   # which is 404 for a name it has no route for. "000" is no answer within 3 s: for a moment
   # after a container has gone, Traefik still asks at its address.
   defp seen(app, visitor) do
     :ok = Reconciler.sync_now(30_000)
+    {row(app).status, visit(app, visitor)}
+  end
 
+  defp visit(app, visitor) do
     {_, status} =
       exec!(visitor, [
         "curl",
@@ -118,7 +128,22 @@ defmodule Homelab.Services.AppComesBackDaemonTest do
         "https://#{app.domain}/"
       ])
 
-    {row(app).status, status}
+    status
+  end
+
+  # What the deploy of another app does on the way: every routed app is put on Traefik's
+  # network again, and a container event makes Traefik look at all of them.
+  defp deploy_of_another_app!(another) do
+    assert :ok = Infrastructure.sync_traefik_networks()
+    assert {:ok, _} = Client.post("/containers/#{another}/restart?t=0")
+  end
+
+  # Traefik keeps a route until the next event, and nothing answers behind it.
+  defp not_reached!(app, visitor) do
+    for _ <- 1..5 do
+      assert visit(app, visitor) in ["000", "404", "502", "504"]
+      Process.sleep(500)
+    end
   end
 
   defp becomes!(app, visitor, expected),
@@ -167,24 +192,25 @@ defmodule Homelab.Services.AppComesBackDaemonTest do
   end
 
   test "an app that starts to crash at every start is failed with the reason, once", ctx do
-    app = app!(ctx.space, "crashing", command: @breakable)
+    # The first exit is one with an error too, which the event listener writes on the row.
+    crashes = "[ -f /tmp/bad ] || nginx -g 'daemon off;'; touch /tmp/bad; exit 3"
+    app = app!(ctx.space, "crashing", command: ["sh", "-c", crashes])
     becomes!(app, ctx.visitor, {:running, "200"})
 
-    exec!(app, ["touch", "/tmp/bad"])
-    exec!(app, ["sh", "-c", "kill -TERM 1"])
+    exec!(app, ["nginx", "-s", "stop"])
 
     assert eventually(
              fn ->
                seen(app, ctx.visitor)
                row(app)
              end,
-             &(&1.status == :failed and &1.error_message =~ "exits with code 3"),
+             &(&1.status == :failed and &1.error_message =~ "keeps exiting with code 3"),
              40
            )
 
     stays!(app, ctx.visitor, {:failed, "404"})
 
-    assert [%{title: "Container keeps exiting"}] = Repo.all(Notification)
+    assert alerts(app) == ["Container keeps exiting"]
 
     # No endpoint is left behind by the passes made while it was waiting to be started.
     assert {:ok, _} = Client.delete("/containers/#{app.external_id}?force=true")
@@ -235,13 +261,77 @@ defmodule Homelab.Services.AppComesBackDaemonTest do
 
     assert %{"State" => %{"Running" => true}} = inspect!(app)
 
-    # Traefik keeps the route until the next event, and nothing answers behind it.
-    for _ <- 1..5 do
-      assert {:running, status} = seen(app, ctx.visitor)
-      assert status in ["000", "404", "502", "504"]
-      refute ingress() in networks(app)
-    end
+    another = another_container!()
+    :ok = Reconciler.sync_now(30_000)
+    not_reached!(app, ctx.visitor)
+    deploy_of_another_app!(another)
+    not_reached!(app, ctx.visitor)
+    refute ingress() in networks(app)
+
+    :ok = Reconciler.sync_now(30_000)
+    assert alerts(app) == ["Release rolled back", "Taken off Traefik"]
+
+    # The visitor is on the host's own networks, which the allowlist lets in.
+    {:ok, app} = Deployments.update_deployment(row(app), %{command_override: @breakable})
+    assert {:ok, release} = Deployments.reconverge_release(app)
+    run!(release)
+    becomes!(app, ctx.visitor, {:running, "200"})
+    assert row(app).unguarded_at == nil
   end
+
+  test "an app behind another's network is not reached without the check it now needs", ctx do
+    vpn =
+      app!(
+        ctx.space,
+        "vpn",
+        [exposure_mode: :service, command: ["sh", "-c", "sleep infinity"], ports: []],
+        domain: nil
+      )
+
+    films =
+      insert(:deployment,
+        tenant: ctx.space,
+        network_parent_id: vpn.id,
+        domain: "films.example.test",
+        exposure_mode_override: "public",
+        app_template:
+          insert(:app_template,
+            slug: "films",
+            image: @image,
+            health_check: %{},
+            ports: [%{"container" => 80, "protocol" => "tcp"}],
+            volumes: [],
+            default_env: %{},
+            resource_limits: %{}
+          )
+      )
+
+    deploy_stack!(vpn)
+    becomes!(films, ctx.visitor, {:running, "200"})
+
+    # As the API saves it, without a deploy. The VPN container is off Traefik's network
+    # before the first pass looks at it.
+    {:ok, films} = Deployments.update_deployment(films, %{exposure_mode_override: "private"})
+    assert :ok = Deployments.unpublish_deployment(row(vpn))
+    another = another_container!()
+    :ok = Reconciler.sync_now(30_000)
+    deploy_of_another_app!(another)
+    not_reached!(films, ctx.visitor)
+    refute ingress() in networks(vpn)
+    assert alerts(films) == ["Taken off Traefik"]
+    assert alerts(vpn) == []
+
+    deploy_stack!(vpn)
+    becomes!(films, ctx.visitor, {:running, "200"})
+  end
+
+  defp deploy_stack!(member) do
+    assert {:ok, release} = Deployments.redeploy_netns_stack(row(member))
+    run!(release)
+  end
+
+  defp another_container!,
+    do: start_container!("hiabtest-another", %{"Image" => @image})
 
   test "a first deploy that crashes at every start fails and leaves no container", ctx do
     app =

@@ -7,6 +7,7 @@ defmodule Homelab.Services.DockerEventListenerTest do
   alias Homelab.Backups.Hold
   alias Homelab.Deployments
   alias Homelab.Services.{ActivityLog, DockerEventListener}
+  alias Homelab.Test.DeployedLabels
 
   @moduletag :capture_log
 
@@ -435,17 +436,19 @@ defmodule Homelab.Services.DockerEventListenerTest do
       pid = start_connected_listener()
       record_routes()
 
-      for {mode, guard} <- [
-            {:sso_protected, "traefik.http.middlewares.app-auth.forwardauth.address"},
-            {:private, "traefik.http.middlewares.app-lan.ipallowlist.sourcerange"}
-          ] do
-        d = insert_deployment(:deploying, mode)
+      for mode <- ["sso_protected", "private"] do
+        d = insert_deployment(:deploying, :public)
+        open = DeployedLabels.of(d)
+        {:ok, d} = Deployments.update_deployment(d, %{exposure_mode_override: mode})
 
-        push_events(pid, [container_event("health_status: healthy", d.id)])
+        push_events(pid, [container_event("health_status: healthy", d.id, open)])
         assert reload_status(d.id) == :running
         refute_received {:published, _}
 
-        push_events(pid, [container_event("health_status: healthy", d.id, %{guard => "set"})])
+        push_events(pid, [
+          container_event("health_status: healthy", d.id, DeployedLabels.of(d))
+        ])
+
         assert_received {:published, _}
       end
     end

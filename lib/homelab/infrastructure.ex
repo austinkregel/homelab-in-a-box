@@ -1497,7 +1497,9 @@ defmodule Homelab.Infrastructure do
   network after Traefik starts.
 
   Fail-closed: it deliberately does NOT re-attach unready, failed or orphaned
-  deployments — that is the reconciler's job to enforce continuously.
+  deployments — that is the reconciler's job to enforce continuously. Nor is one whose
+  container lacks the guard its access mode asks for (`:unguarded`); that is no failure
+  here, because it is off the network on purpose.
 
   This used to connect TRAEFIK to each deployment's own `homelab_<t>_<a>_net`, a
   network nothing is ever attached to, so it did nothing at all. Traefik itself is

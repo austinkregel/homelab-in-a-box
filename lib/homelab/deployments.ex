@@ -92,13 +92,13 @@ defmodule Homelab.Deployments do
   end
 
   @doc """
-  Deployments whose row says they are down and still names a container, which may be up
-  again. One the operator stopped has none (`stop_deployment/1`), so it is never here.
+  Deployments whose row names a container, whatever it says of it. One the operator
+  stopped names none (`stop_deployment/1`), so it is never here.
   """
-  @spec list_down_with_container() :: [Deployment.t()]
-  def list_down_with_container do
+  @spec list_with_container() :: [Deployment.t()]
+  def list_with_container do
     Deployment
-    |> where([d], d.status in [:failed, :stopped] and not is_nil(d.external_id))
+    |> where([d], d.status != :removing and not is_nil(d.external_id))
     |> preload([:tenant, :app_template, :network_parent])
     |> Repo.all()
   end
@@ -439,16 +439,20 @@ defmodule Homelab.Deployments do
 
   This used to connect TRAEFIK to `homelab_<tenant>_<app>_net`, a per-deployment
   network nothing is ever attached to — so it changed nothing and reported success.
-  """
-  def publish_deployment(%Deployment{external_id: nil}), do: :ok
 
-  def publish_deployment(%Deployment{} = deployment) do
+  Returns as `ensure_ingress_membership/2` does, and takes the same `labels`.
+  """
+  @spec publish_deployment(Deployment.t(), map() | nil) :: :ok | :unguarded | {:error, term()}
+  def publish_deployment(deployment, labels \\ nil)
+  def publish_deployment(%Deployment{external_id: nil}, _labels), do: :ok
+
+  def publish_deployment(%Deployment{} = deployment, labels) do
     deployment = Repo.preload(deployment, [:tenant, :app_template])
 
     # Keyed on the deployment's OWN name — the route a release grants. A donor's ingress
-    # membership belongs to its children and is granted by `ensure_ingress_membership/1`.
+    # membership belongs to its children and is granted by `ensure_ingress_membership/2`.
     if ingress_published?(deployment) do
-      ensure_ingress_membership(deployment)
+      ensure_ingress_membership(deployment, labels)
     else
       :ok
     end
@@ -460,17 +464,89 @@ defmodule Homelab.Deployments do
   labels. Matches `SpecBuilder`'s `bridge_networks` rule, so a donor with no routed child
   stays single-homed. Idempotent — the driver reads "already exists in network" as
   success.
-  """
-  def ensure_ingress_membership(%Deployment{external_id: nil}), do: :ok
 
-  def ensure_ingress_membership(%Deployment{} = deployment) do
-    deployment = Repo.preload(deployment, [:tenant, :app_template])
+  Every attach outside a container's creation goes through here. A workload that would
+  serve an app without the guard its access mode asks for is not attached, and the answer
+  is `:unguarded` (`SpecBuilder.unguarded_apps/2`).
+
+  `labels` are the running workload's, for a caller that already has them; without them
+  the workload is asked.
+  """
+  @spec ensure_ingress_membership(Deployment.t(), map() | nil) ::
+          :ok | :unguarded | {:error, term()}
+  def ensure_ingress_membership(deployment, labels \\ nil)
+  def ensure_ingress_membership(%Deployment{external_id: nil}, _labels), do: :ok
+
+  def ensure_ingress_membership(%Deployment{} = deployment, labels) do
+    deployment =
+      Repo.preload(deployment, [:tenant, :app_template, network_children: :app_template])
 
     if (ingress_published?(deployment) or carries_child_routes?(deployment)) and
          attachable?(deployment) do
-      Homelab.Config.orchestrator().publish(deployment.external_id, ingress_network())
+      with {:ok, labels} <- workload_labels(deployment, labels),
+           do: attach_if_guarded(deployment, labels)
     else
       :ok
+    end
+  end
+
+  defp attach_if_guarded(deployment, labels) do
+    if SpecBuilder.unguarded_apps(deployment, labels) == [],
+      do: Homelab.Config.orchestrator().publish(deployment.external_id, ingress_network()),
+      else: :unguarded
+  end
+
+  defp workload_labels(_deployment, labels) when is_map(labels), do: {:ok, labels}
+
+  defp workload_labels(%Deployment{id: id, external_id: external_id}, nil) do
+    case Homelab.Config.orchestrator().get_service(external_id) do
+      {:ok, %{labels: labels}} -> {:ok, labels}
+      {:error, :not_found} -> {:error, {:workload_not_found, id, external_id}}
+      {:error, reason} -> {:error, {:workload_unreadable, id, reason}}
+    end
+  end
+
+  @doc """
+  Records that the deployment's running container lacks the guard its access mode asks
+  for. `:recorded` the first time, and `:already` until `clear_unguarded_except/1`.
+  """
+  @spec record_unguarded(Deployment.t()) :: :recorded | :already
+  def record_unguarded(%Deployment{id: id}) do
+    {count, _} =
+      Deployment
+      |> where([d], d.id == ^id and is_nil(d.unguarded_at))
+      |> Repo.update_all(set: [unguarded_at: DateTime.utc_now()])
+
+    if count == 1, do: :recorded, else: :already
+  end
+
+  @doc "Clears `record_unguarded/1` for every deployment but `ids`, and returns those cleared."
+  @spec clear_unguarded_except([integer()]) :: [Deployment.t()]
+  def clear_unguarded_except(ids) do
+    {_count, cleared} =
+      Deployment
+      |> where([d], not is_nil(d.unguarded_at) and d.id not in ^ids)
+      |> select([d], d)
+      |> Repo.update_all(set: [unguarded_at: nil])
+
+    cleared
+  end
+
+  @doc "Why an app recorded by `record_unguarded/1` cannot be reached, and what to do."
+  @spec unguarded_reason(Deployment.t()) :: String.t()
+  def unguarded_reason(%Deployment{} = deployment) do
+    case Access.effective_exposure(deployment) do
+      :sso_protected ->
+        "The running version has no SSO check, so it was taken off Traefik. " <>
+          "Deploy the app again to add the check."
+
+      :private ->
+        "The running version has no LAN only check, so it was taken off Traefik. " <>
+          "Deploy the app again to add the check."
+
+      _not_proxied ->
+        "The running version still has the route of its previous access mode, so it was " <>
+          "taken off Traefik. Deploy the app again to remove the route."
     end
   end
 

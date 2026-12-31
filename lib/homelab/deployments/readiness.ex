@@ -15,9 +15,10 @@ defmodule Homelab.Deployments.Readiness do
   container it describes is restarting, which is when it is most worth asking.
   """
 
-  alias Homelab.Deployments.{Access, Deployment, Environment, Netns, SpecBuilder}
   alias Homelab.Backups
   alias Homelab.Backups.{Coverage, Failure, Keys}
+  alias Homelab.Deployments
+  alias Homelab.Deployments.{Access, Deployment, Environment, Netns, SpecBuilder}
 
   @type status :: :pass | :gap
   @type check :: %{
@@ -55,12 +56,16 @@ defmodule Homelab.Deployments.Readiness do
     routed? =
       Access.proxy_mode?(deployment) and is_binary(deployment.domain) and deployment.domain != ""
 
-    detail =
-      if routed?,
-        do: "Reverse-proxied over HTTPS at #{deployment.domain}.",
-        else: "Not reachable at a domain — use reverse-proxy access and set a domain."
+    guarded? = is_nil(deployment.unguarded_at)
 
-    check(:ingress, "Reverse proxy + TLS", routed?, detail, "settings")
+    detail =
+      cond do
+        not guarded? -> Deployments.unguarded_reason(deployment)
+        routed? -> "Reverse-proxied over HTTPS at #{deployment.domain}."
+        true -> "Not reachable at a domain — use reverse-proxy access and set a domain."
+      end
+
+    check(:ingress, "Reverse proxy + TLS", routed? and guarded?, detail, "settings")
   end
 
   defp auth_check(deployment) do

@@ -63,6 +63,10 @@ defmodule Homelab.Services.ReconcilerTest do
       send(test_pid, {:undeployed, id})
       :ok
     end)
+    |> stub(:get_service, fn id ->
+      {:ok, services} = Homelab.Config.orchestrator().list_services()
+      {:ok, Enum.find(services, &(&1.id == id))}
+    end)
   end
 
   defp svc(id, attrs) do
@@ -382,8 +386,8 @@ defmodule Homelab.Services.ReconcilerTest do
 
   describe "ingress invariant" do
     # An app of its own for each: `mode` is its access mode, `workload` what Docker says of
-    # its container, `labels` what the container carries beyond HIAB's own.
-    defp routed!(id, mode, status, workload, labels \\ %{}) do
+    # its container.
+    defp routed!(id, mode, status, workload) do
       insert(:deployment,
         tenant: insert(:tenant),
         app_template:
@@ -393,8 +397,7 @@ defmodule Homelab.Services.ReconcilerTest do
         domain: "#{id}.acme.test"
       )
 
-      labels = Map.put(labels, "homelab.managed", "true")
-      svc(id, Map.put(workload, :labels, labels))
+      svc(id, workload)
     end
 
     defp list!(services),
@@ -452,36 +455,6 @@ defmodule Homelab.Services.ReconcilerTest do
       assert_received {:unpublished, "internal"}
       assert_received {:unpublished, "internal-stopped"}
       refute_received {:published, _}
-    end
-
-    # A container keeps the labels it was created with. After a change of access mode whose
-    # deploy failed, the previous one runs on with the previous mode's guard, or none.
-    test "a container without the guard its access mode asks for is off the network" do
-      record_orchestrator_io(self())
-      up = %{state: :running, health: :healthy}
-      sso = %{"traefik.http.middlewares.a-auth.forwardauth.address" => "http://auth"}
-      lan = %{"traefik.http.middlewares.a-lan.ipallowlist.sourcerange" => "10.0.0.0/8"}
-
-      list!([
-        routed!("sso", :sso_protected, :running, up, sso),
-        routed!("sso-open", :sso_protected, :running, up),
-        routed!("sso-was-lan", :sso_protected, :running, up, lan),
-        routed!("lan", :private, :running, up, lan),
-        routed!("lan-open", :private, :running, up),
-        routed!("lan-was-sso", :private, :running, up, sso)
-      ])
-
-      start_and_sync!()
-
-      for id <- ~w(sso lan) do
-        assert_received {:published, ^id}
-        refute_received {:unpublished, ^id}
-      end
-
-      for id <- ~w(sso-open sso-was-lan lan-open lan-was-sso) do
-        assert_received {:unpublished, ^id}
-        refute_received {:published, ^id}
-      end
     end
 
     # A gluetun donor holds no name of its own — every domain in the stack belongs to a

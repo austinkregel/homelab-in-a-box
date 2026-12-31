@@ -6,8 +6,9 @@ defmodule Homelab.Repo.Migrations.ClearStoredDefaultRestartPolicy do
   # follows the default. Two kinds are known to be more than that and are left as they are:
   #
   #   * an adopted one: its adoption step recorded the policy of the original container.
-  #   * one from a compose file whose settings were never saved: only the file's own
-  #     `restart:` can have stored a policy there.
+  #   * one from a compose file with no `reconfigure` release: only the file's own
+  #     `restart:` can have stored a policy there. A change of the settings, the environment
+  #     or the volumes each plans such a release, and none records which of them it was.
   def up do
     execute("""
     UPDATE deployments AS d

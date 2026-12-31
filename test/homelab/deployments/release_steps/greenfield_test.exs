@@ -14,7 +14,7 @@ defmodule Homelab.Deployments.ReleaseSteps.GreenfieldTest do
     PublishIngress
   }
 
-  alias Homelab.Test.PulledImage
+  alias Homelab.Test.{DeployedLabels, PulledImage}
 
   setup :set_mox_global
   setup :verify_on_exit!
@@ -205,6 +205,10 @@ defmodule Homelab.Deployments.ReleaseSteps.GreenfieldTest do
           external_id: "container-x"
         )
 
+      stub(Homelab.Mocks.Orchestrator, :get_service, fn "container-x" ->
+        {:ok, %{labels: DeployedLabels.of(app)}}
+      end)
+
       expect(Homelab.Mocks.Orchestrator, :publish, fn "container-x", _network -> :ok end)
 
       assert {:ok, %{"published" => true, "external_id" => "container-x"}} =
@@ -212,6 +216,23 @@ defmodule Homelab.Deployments.ReleaseSteps.GreenfieldTest do
 
       expect(Homelab.Mocks.Orchestrator, :unpublish, fn "container-x", _network -> :ok end)
       assert :ok = PublishIngress.compensate(step(%{"external_id" => "container-x"}), ctx(app))
+    end
+
+    # The access mode was changed after the release had created the container.
+    test "fails for a container without the guard the access mode asks for" do
+      app =
+        insert(:deployment,
+          exposure_mode_override: "public",
+          domain: "app.example.test",
+          external_id: "container-x"
+        )
+
+      labels = DeployedLabels.of(app)
+      {:ok, app} = Deployments.update_deployment(app, %{exposure_mode_override: "private"})
+      stub(Homelab.Mocks.Orchestrator, :get_service, fn _id -> {:ok, %{labels: labels}} end)
+
+      assert PublishIngress.run(step(%{}), ctx(app)) ==
+               {:error, {:publish_failed, app.id, :unguarded}}
     end
 
     test "compensation severs the container this step actually published" do

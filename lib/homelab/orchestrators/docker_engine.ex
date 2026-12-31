@@ -608,11 +608,24 @@ defmodule Homelab.Orchestrators.DockerEngine do
       {:error, {:not_found, _}} -> :ok
       {:error, {:http_error, 404, _}} -> :ok
       {:error, {:http_error, 403, _}} -> :ok
-      {:error, reason} -> {:error, {:unpublish_failed, container_id, network, reason}}
+      {:error, reason} -> already_detached_or_error(container_id, network, reason)
     end
   end
 
   def unpublish(_container_id, _network), do: :ok
+
+  # The daemon refuses to detach a container that is not on the network with 500, the
+  # status a real failure gets, so the container is asked which networks it is on.
+  defp already_detached_or_error(container_id, network, reason) do
+    case Client.get("/containers/#{container_id}/json") do
+      {:ok, %{"NetworkSettings" => %{"Networks" => networks}}}
+      when is_map(networks) and not is_map_key(networks, network) ->
+        :ok
+
+      _still_on_it_or_unreadable ->
+        {:error, {:unpublish_failed, container_id, network, reason}}
+    end
+  end
 
   # 403 on connect covers three states, and only one of them is success.
   #

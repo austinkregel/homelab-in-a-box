@@ -84,7 +84,7 @@ The **restart policy**, in the **Settings** tab under **Runtime**, says when Doc
 | **Never** | No | No | No |
 
 - An app you stop in HIAB stays stopped with every policy.
-- An app that keeps crashing is shown as failed, with its exit code, while Docker keeps trying with growing pauses. It is running again once it has stayed up.
+- An app that keeps crashing is shown as failed, with its exit code, while Docker keeps trying with growing pauses. You get one notification. The app is shown as running again once it has stayed up.
 - Choose **Never** or **On failure** for an app that is meant to finish.
 
 ### Environment

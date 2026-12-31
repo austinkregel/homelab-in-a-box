@@ -8,6 +8,7 @@ defmodule HomelabWeb.DeploymentLive.OverviewTab do
 
   import HomelabWeb.DeploymentLive.Components
 
+  alias Homelab.Deployments
   alias Homelab.Deployments.Access
   alias HomelabWeb.DeploymentLifecycle
   alias Phoenix.LiveView.JS
@@ -155,6 +156,15 @@ defmodule HomelabWeb.DeploymentLive.OverviewTab do
       >
         The Logs tab has the container's last output; Start runs it again.
         <:details>{@deployment.error_message}</:details>
+      </.notice>
+
+      <.notice
+        :if={@deployment.unguarded_at}
+        id="deployment-unguarded"
+        tone="error"
+        title="Taken off Traefik"
+      >
+        {Deployments.unguarded_reason(@deployment)}
       </.notice>
 
       <%!-- A donor that is not stopped offers no Start; this child's own Start runs it in

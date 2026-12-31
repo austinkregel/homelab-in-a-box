@@ -49,7 +49,7 @@ docker run --rm -v homelab-iab-secrets:/secrets:ro -v "$PWD":/out alpine \
 
 Apps now [come back when Docker or the host restarts](using.md#when-an-app-stops-by-itself), because the default restart policy is **Unless stopped** instead of **On failure**. A running app gets it within a minute, without a restart. An app that is stopped gets it the next time you start it.
 
-- **If you set an app to On failure yourself, set it again** in its **Settings** tab, under **Runtime**. HIAB could not tell your choice from the old default, so it cleared both. On failure is kept for an imported container that already had it, and for a compose file with `restart: on-failure` if you never saved the app's settings. The other policies are kept.
+- **If you set an app to On failure yourself, set it again** in its **Settings** tab, under **Runtime**. HIAB could not tell your choice from the old default, so it cleared both. On failure is kept for an imported container that already had it, and for a compose file with `restart: on-failure` if you never changed the app's settings, environment or volumes. The other policies are kept.
 - **Set an app that is meant to finish,** such as a one-time job, to **Never** or **On failure**. Docker now starts it again each time it finishes, and HIAB shows it as failed.
 - On Swarm, an app gets the new default the next time you deploy it.
 

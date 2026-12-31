@@ -35,6 +35,10 @@ defmodule Homelab.Services.ReconcilerStateAgeTest do
     Homelab.Mocks.Orchestrator
     |> stub(:publish, fn _id, _network -> :ok end)
     |> stub(:unpublish, fn _id, _network -> :ok end)
+    |> stub(:get_service, fn id ->
+      {:ok, services} = Homelab.Config.orchestrator().list_services()
+      {:ok, Enum.find(services, &(&1.id == id))}
+    end)
 
     :ok
   end

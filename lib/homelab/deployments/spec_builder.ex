@@ -63,6 +63,7 @@ defmodule Homelab.Deployments.SpecBuilder do
   alias Homelab.Deployments.GpuSpec
   alias Homelab.Deployments.Netns
   alias Homelab.Infrastructure.CertResolver
+  alias Homelab.Networking.Hostname
 
   @type image_source :: Homelab.Deployments.ImageOrigin.source()
 
@@ -1375,27 +1376,73 @@ defmodule Homelab.Deployments.SpecBuilder do
   defp exposure_middleware_definitions(_router, _public), do: %{}
 
   @doc """
-  Whether a container whose labels are `labels` is guarded the way the deployment's access
-  mode says: it carries the forward-auth middleware for `:sso_protected`, the IP allowlist
-  for `:private`. The other modes need no guard.
+  The apps a workload whose labels are `labels` would serve with less protection than
+  their access mode asks for, of `deployment` and the deployments in its network
+  namespace, whose routes it carries.
+
+  Every router of an app has to go through the forward-auth check for `:sso_protected`
+  and through the IP allowlist for `:private`. An app that is not to be proxied may have
+  no router at all.
 
   A container keeps the labels it was created with. When the access mode was changed and
-  the deploy that was to apply it failed, the previous container runs on with the guard of
-  the previous mode, or none.
+  no deploy has applied it, the container runs on with the guard of the previous mode, or
+  none. A router for a name none of the apps has now is one they had before, and nothing
+  says whose, so it has to satisfy each of them that needs a guard.
   """
-  @spec guarded_as_set?(Deployment.t(), map()) :: boolean()
-  def guarded_as_set?(%Deployment{} = deployment, labels) do
-    case Access.effective_exposure(deployment) do
-      :sso_protected -> defines_middleware?(labels, ".forwardauth.address")
-      :private -> defines_middleware?(labels, ".ipallowlist.sourcerange")
-      _unguarded -> true
+  @spec unguarded_apps(Deployment.t(), map()) :: [Deployment.t()]
+  def unguarded_apps(%Deployment{} = deployment, labels) do
+    apps = Enum.filter([deployment | Netns.children(deployment)], &(hosts(&1) != []))
+    routers = http_routers(labels)
+    unclaimed = Enum.reject(routers, fn router -> Enum.any?(apps, &names?(&1, router)) end)
+
+    Enum.filter(apps, fn app ->
+      own = Enum.filter(routers, &names?(app, &1))
+
+      case Access.effective_exposure(app) do
+        :public -> false
+        guard when guard in [:sso_protected, :private] -> open?(own ++ unclaimed, guard)
+        _not_proxied -> own != []
+      end
+    end)
+  end
+
+  defp open?(routers, guard), do: Enum.any?(routers, &(guard not in &1.guards))
+
+  defp hosts(%Deployment{domain: domain} = app) when is_binary(domain) and domain != "" do
+    additional = Enum.map(app.additional_domains || [], & &1["host"])
+    Enum.map([domain | additional], &Hostname.normalize/1)
+  end
+
+  defp hosts(_app), do: []
+
+  defp names?(app, router), do: Enum.any?(router.hosts, &(&1 in hosts(app)))
+
+  # The HTTP routers `labels` define, each with the hosts of its rule and the guards it
+  # goes through.
+  defp http_routers(labels) do
+    for {key, rule} <- labels,
+        ["traefik", "http", "routers", name, "rule"] <- [String.split(key, ".")] do
+      middlewares =
+        String.split(labels["traefik.http.routers.#{name}.middlewares"] || "", ",", trim: true)
+
+      %{
+        hosts:
+          for(
+            [_match, host] <- Regex.scan(~r/Host\(`([^`]+)`\)/, rule),
+            do: Hostname.normalize(host)
+          ),
+        guards: Enum.flat_map(middlewares, &guards(labels, &1))
+      }
     end
   end
 
-  defp defines_middleware?(labels, option) do
-    Enum.any?(labels, fn {key, _value} ->
-      String.starts_with?(key, "traefik.http.middlewares.") and String.ends_with?(key, option)
-    end)
+  defp guards(labels, middleware) do
+    for {guard, option} <- [
+          sso_protected: "forwardauth.address",
+          private: "ipallowlist.sourcerange"
+        ],
+        Map.has_key?(labels, "traefik.http.middlewares.#{middleware}.#{option}"),
+        do: guard
   end
 
   @doc """

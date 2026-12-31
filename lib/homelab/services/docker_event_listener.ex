@@ -22,7 +22,6 @@ defmodule Homelab.Services.DockerEventListener do
   alias Homelab.Backups.Hold
   alias Homelab.Docker.Client, as: DockerClient
   alias Homelab.Deployments
-  alias Homelab.Deployments.SpecBuilder
   alias Homelab.Services.ActivityLog
   alias Homelab.Services.Reconciler
 
@@ -36,6 +35,13 @@ defmodule Homelab.Services.DockerEventListener do
 
   @doc "Returns the PubSub topic for deployment status changes."
   def topic, do: @pubsub_topic
+
+  @exit_error "Container exited with code"
+
+  @doc "Whether a deployment's `error_message` is the one this listener writes for an exit."
+  @spec exit_error?(String.t() | nil) :: boolean()
+  def exit_error?(@exit_error <> _code), do: true
+  def exit_error?(_message), do: false
 
   @impl true
   def init(opts) do
@@ -248,8 +254,7 @@ defmodule Homelab.Services.DockerEventListener do
     case Deployments.transition_status(deployment, :running, [:pending, :deploying, :running]) do
       {:ok, updated} ->
         # The event carries the container's labels.
-        if routes_follow_events?(attrs) and SpecBuilder.guarded_as_set?(updated, attrs),
-          do: Deployments.publish_deployment(updated)
+        if routes_follow_events?(attrs), do: Deployments.publish_deployment(updated, attrs)
 
         broadcast_status(deployment.id, :running)
 
@@ -293,7 +298,7 @@ defmodule Homelab.Services.DockerEventListener do
         mark_stopped(deployment)
 
       true ->
-        error_msg = "Container exited with code #{exit_code}"
+        error_msg = "#{@exit_error} #{exit_code}"
 
         case Deployments.transition_status(deployment, :failed, [:pending, :deploying, :running],
                error: error_msg

@@ -14,7 +14,9 @@ defmodule Homelab.Services.Reconciler do
     3. **Enforces the ingress invariant**: a deployment that should have a route is on
        the ingress network, whether it is up or not, and one that should not is off it. On
        Docker Swarm it is on it only while it is `:running`. A netns donor is on it for as
-       long as it carries a routed child. Idempotent.
+       long as it carries a routed child. A container that would serve an app without the
+       SSO or LAN only check its access mode asks for is off it, and admins are told once.
+       Idempotent.
     4. **Sweeps orphans**: a managed container with no deployment record. The
        action taken depends on the `reconciler_sweep_mode` setting:
          * `sever_only` (default): sever the public route, notify, and record the
@@ -46,7 +48,7 @@ defmodule Homelab.Services.Reconciler do
   alias Homelab.Deployments.{Access, Netns, ReleaseRunner, Releases, SpecBuilder}
   alias Homelab.Notifications
   alias Homelab.Orchestrators.{DockerEngine, DockerSwarm}
-  alias Homelab.Services.ActivityLog
+  alias Homelab.Services.{ActivityLog, DockerEventListener}
   alias Homelab.Settings
 
   @pubsub_topic "deployments:status"
@@ -60,7 +62,8 @@ defmodule Homelab.Services.Reconciler do
   # An app that goes down again within this long of being reported up again has to stay up
   # longer than it did to be reported up once more. Never longer than this.
   @relapse_ms 600_000
-  # Docker starting a container again more often than this is a container that keeps exiting.
+  # Docker starting a container again more often than this, without it staying up in between,
+  # is a container that keeps exiting.
   @restarts_tolerated 3
   @sweep_mode_setting "reconciler_sweep_mode"
   # How a release that did not finish settles: rolled back, with a failed rollback, or
@@ -122,6 +125,9 @@ defmodule Homelab.Services.Reconciler do
       flagged_bypass: MapSet.new(),
       # Deployment id => when it was last reported up again, and after how long a run.
       recoveries: %{},
+      # Container => how often Docker had restarted it when it was last reported up again, or
+      # first found down.
+      settled: %{},
       # Containers known not to be on the restart policy that used to be the default.
       policy_checked: MapSet.new()
     }
@@ -352,11 +358,8 @@ defmodule Homelab.Services.Reconciler do
           error: "Container reported failed"
         )
 
-      :restarting ->
-        report_if_looping(deployment, service)
-        name_exit_code(deployment, service)
-
-      # :pending == created; leave it in :deploying to be retried/timed out.
+      # :pending == created; leave it in :deploying to be retried/timed out. What becomes of
+      # one that is :restarting is `follow_containers/3`'s to say.
       _ ->
         :ok
     end
@@ -381,7 +384,8 @@ defmodule Homelab.Services.Reconciler do
   # 1c. Rows that say an app is down while its container is up again: Docker restarted it
   # after a crash or with the daemon, or someone started it by hand. The event listener
   # moves a row down on every such stop and never back up, so that is done here, where how
-  # long the container has been running can be read.
+  # long the container has been running can be read. So can how often Docker has restarted
+  # it, which tells a container that keeps exiting.
   #
   # Docker Engine only. On Docker Swarm the ingress invariant cuts the route of a service
   # that is down, and granting it again is a service update, which replaces the task that
@@ -393,9 +397,11 @@ defmodule Homelab.Services.Reconciler do
     if swarm?() do
       state
     else
-      Deployments.list_down_with_container()
+      state = %{state | settled: Map.take(state.settled, Map.keys(actual_by_id))}
+
+      Deployments.list_with_container()
       |> Enum.filter(fn deployment ->
-        maybe_up?(deployment, Map.get(actual_by_id, deployment.external_id)) and
+        to_follow?(deployment, Map.get(actual_by_id, deployment.external_id)) and
           not MapSet.member?(leased, deployment.id) and
           not Netns.stale?(deployment, deployment.network_parent) and
           is_nil(Releases.active_release_driving(deployment.id))
@@ -404,24 +410,23 @@ defmodule Homelab.Services.Reconciler do
     end
   end
 
-  defp maybe_up?(_deployment, nil), do: false
-  defp maybe_up?(%{status: status}, %{state: :restarting}), do: status == :stopped
+  defp to_follow?(_deployment, %{state: :restarting}), do: true
+  defp to_follow?(%{status: status}, %{state: :running}), do: status in [:failed, :stopped]
+  defp to_follow?(_deployment, _gone_or_down), do: false
 
-  defp maybe_up?(_deployment, %{state: :running} = service),
-    do: Map.get(service, :health, :none) in [:healthy, :none]
-
-  defp maybe_up?(_deployment, _service), do: false
-
-  defp follow_container(deployment, state) do
-    case Homelab.Config.orchestrator().get_service(deployment.external_id) do
+  defp follow_container(%{external_id: id} = deployment, state) do
+    case Homelab.Config.orchestrator().get_service(id) do
       {:ok, %{state: :running} = service} ->
-        window_ms = recovery_window_ms(state, deployment, Map.get(service, :restarts, 0))
+        restarts = Map.get(service, :restarts, 0)
+        # The count starts at 0 again when someone starts the container.
+        settled = Map.update(state.settled, id, restarts, &min(&1, restarts))
+        window_ms = recovery_window_ms(state, deployment, restarts)
 
-        if ran_for?(service, window_ms) do
-          recover(state, deployment, window_ms)
+        if back_up?(deployment, service, window_ms) do
+          recover(%{state | settled: Map.put(settled, id, restarts)}, deployment, window_ms)
         else
-          report_if_looping(deployment, service)
-          state
+          report_exits(deployment, service, restarts - settled[id])
+          %{state | settled: settled}
         end
 
       {:ok, _down_again} ->
@@ -434,6 +439,11 @@ defmodule Homelab.Services.Reconciler do
 
         state
     end
+  end
+
+  defp back_up?(deployment, service, window_ms) do
+    deployment.status in [:failed, :stopped] and
+      Map.get(service, :health, :none) in [:healthy, :none] and ran_for?(service, window_ms)
   end
 
   # None for a container that is waiting to be started again.
@@ -473,63 +483,62 @@ defmodule Homelab.Services.Reconciler do
     end
   end
 
-  # A container that exits every time Docker starts it, reported once: not for a row that
-  # says already that the app is failed.
-  defp report_if_looping(%{status: :failed}, _service), do: :ok
+  # A container that exits every time Docker starts it: `restarts` times since it last
+  # stayed up. Told once, and the row follows the exit code after that. The daemon says the
+  # code only while it waits to start the container again.
+  #
+  # A row that is failed for another reason keeps that reason. The one the event listener
+  # writes is the first of the exits counted here.
+  defp report_exits(deployment, service, restarts) do
+    code = Map.get(service, :exit_code)
 
-  defp report_if_looping(deployment, service) do
-    with {:ok, restarts} <- restarts(deployment, service),
-         true <- restarts > @restarts_tolerated,
-         error = keeps_exiting(Map.get(service, :exit_code)),
-         {:ok, _} <-
+    cond do
+      keeps_exiting?(deployment) ->
+        if code != nil and deployment.error_message != keeps_exiting(code),
+          do: fail_for_exits(deployment, code)
+
+      restarts > @restarts_tolerated and
+          (deployment.status != :failed or
+             DockerEventListener.exit_error?(deployment.error_message)) ->
+        if fail_for_exits(deployment, code) == :ok do
+          alert(
+            :error,
+            "Container keeps exiting",
+            "#{label(deployment)}: #{keeps_exiting(code)}",
+            deployment.id
+          )
+        end
+
+      true ->
+        :ok
+    end
+  end
+
+  defp fail_for_exits(deployment, code) do
+    with {:ok, _} <-
            Deployments.transition_status(
              deployment,
              :failed,
-             [:pending, :deploying, :running, :stopped],
-             error: error,
+             [:pending, :deploying, :running, :stopped, :failed],
+             error: keeps_exiting(code),
              container: deployment.external_id
-           ) do
-      broadcast(deployment.id, :failed)
-      alert(:error, "Container keeps exiting", "#{label(deployment)}: #{error}", deployment.id)
-    else
-      _not_looping_or_reported -> :ok
-    end
+           ),
+         do: broadcast(deployment.id, :failed)
   end
 
-  # A container first caught between two exits was reported without what it exits with, which
-  # the daemon says only while it waits to start it again.
-  defp name_exit_code(%{status: :failed} = deployment, %{exit_code: code}) when code != nil do
-    if deployment.error_message == keeps_exiting(nil) do
-      transition(deployment, :failed, [:failed],
-        error: keeps_exiting(code),
-        container: deployment.external_id
-      )
-    end
-  end
+  @keeps_exiting "The container keeps exiting"
 
-  defp name_exit_code(_deployment, _service), do: :ok
-
-  defp restarts(_deployment, %{restarts: restarts}), do: {:ok, restarts}
-
-  defp restarts(deployment, _listed) do
-    with {:ok, service} <- Homelab.Config.orchestrator().get_service(deployment.external_id),
-         do: {:ok, Map.get(service, :restarts, 0)}
-  end
+  defp keeps_exiting?(%{status: :failed, error_message: @keeps_exiting <> _}), do: true
+  defp keeps_exiting?(_deployment), do: false
 
   # Nil for a container that is running between two exits.
-  defp keeps_exiting(nil) do
-    "The container keeps exiting and Docker starts it again each time. " <>
-      "If it is meant to finish, set its restart policy to Never or On failure."
-  end
-
-  defp keeps_exiting(0) do
-    "The container finishes without an error and Docker starts it again each time. " <>
-      "If it is meant to finish, set its restart policy to Never or On failure."
+  defp keeps_exiting(code) when code in [nil, 0] do
+    "#{@keeps_exiting}#{if code == 0, do: " without an error"}, and Docker starts it again " <>
+      "each time. If it is meant to finish, set its restart policy to Never or On failure."
   end
 
   defp keeps_exiting(code) do
-    "The container exits with code #{code} each time it is started. " <>
-      "Docker keeps starting it again, with growing pauses."
+    "#{@keeps_exiting} with code #{code}. Docker starts it again each time, with growing pauses."
   end
 
   # 1d. Containers created while `on-failure` was the default restart policy, for a
@@ -730,27 +739,77 @@ defmodule Homelab.Services.Reconciler do
   # failed deploy rolls back to would be its own.
   #
   # One whose workload is not on this host has no endpoint to attach or detach.
+  # Neither has a netns child: its routes, and their guards, are in its donor's labels.
+  #
+  # Afterwards the apps found without their guard are the ones recorded so. One that was
+  # not looked at keeps what was recorded of it.
   defp enforce_ingress_invariant(actual_by_id, leased) do
     Deployments.list_ingress_deployments()
-    |> Enum.reject(&MapSet.member?(leased, &1.id))
-    |> Enum.each(fn deployment ->
-      case Map.fetch(actual_by_id, deployment.external_id) do
-        {:ok, workload} -> enforce_route(deployment, workload)
-        :error -> :ok
-      end
+    |> Enum.reject(&Netns.child?/1)
+    |> Enum.flat_map(fn deployment ->
+      workload = Map.get(actual_by_id, deployment.external_id)
+
+      if workload == nil or MapSet.member?(leased, deployment.id),
+        do: [deployment | Netns.children(deployment)],
+        else: enforce_route(deployment, workload)
     end)
+    |> Enum.map(& &1.id)
+    |> Deployments.clear_unguarded_except()
+    |> Enum.each(&broadcast(&1.id, &1.status))
   end
 
+  # Returns the apps the workload would serve without their guard.
   defp enforce_route(deployment, workload) do
+    unguarded = SpecBuilder.unguarded_apps(deployment, workload.labels)
+
     cond do
-      not ingress_desired?(deployment, workload.labels) ->
+      unguarded != [] ->
+        case Deployments.unpublish_deployment(deployment) do
+          :ok ->
+            report_unguarded(deployment, unguarded)
+
+          {:error, reason} ->
+            Logger.error(
+              "[Reconciler] unguarded deployment ##{deployment.id} not taken off Traefik: " <>
+                inspect(reason)
+            )
+        end
+
+      not ingress_desired?(deployment) ->
         Deployments.unpublish_deployment(deployment)
 
       attached?(workload) or workload.state == :restarting ->
         :ok
 
       true ->
-        Deployments.ensure_ingress_membership(deployment)
+        Deployments.ensure_ingress_membership(deployment, workload.labels)
+    end
+
+    unguarded
+  end
+
+  # Told once for each app. Not while a release is about to replace the workload: a save
+  # changes the access mode first and plans its deploy after.
+  defp report_unguarded(deployment, unguarded) do
+    shared =
+      if Netns.children(deployment) == [],
+        do: "",
+        else:
+          " Until then no app that uses the network of #{label(deployment)} can be reached " <>
+            "through Traefik."
+
+    for app <- unguarded,
+        is_nil(Releases.active_release_driving(deployment.id)),
+        is_nil(Releases.active_release_driving(app.id)),
+        Deployments.record_unguarded(app) == :recorded do
+      broadcast(app.id, app.status)
+
+      alert(
+        :warning,
+        "Taken off Traefik",
+        "#{label(app)}: #{Deployments.unguarded_reason(app)}#{shared}",
+        app.id
+      )
     end
   end
 
@@ -765,18 +824,18 @@ defmodule Homelab.Services.Reconciler do
   # container that is not running or not healthy yet by itself, and looks a container's
   # address up only when one starts, dies or changes health: one taken off the network while
   # it is down and attached again once it is up keeps the wrong address until the next such
-  # event. What does decide it is whether the deployment should have a route, and whether
-  # its container has the guard its access mode asks for.
+  # event. What does decide it is whether the deployment should have a route.
   #
   # On Docker Swarm a service has its route only while it is `:running`.
   #
   # A donor's endpoint serves its children, so it stays whatever the donor's own route does.
-  defp ingress_desired?(deployment, labels) do
+  # One that would serve any of them without its guard never gets here (`enforce_route/2`):
+  # the labels of a running container cannot be changed, so the only way to stop serving one
+  # of them is to stop serving them all.
+  defp ingress_desired?(deployment) do
     (Deployments.ingress_published?(deployment) and
-       if(swarm?(),
-         do: deployment.status == :running,
-         else: SpecBuilder.guarded_as_set?(deployment, labels)
-       )) or Deployments.carries_child_routes?(deployment)
+       (not swarm?() or deployment.status == :running)) or
+      Deployments.carries_child_routes?(deployment)
   end
 
   # 4. Orphan sweep. Behaviour depends on the sweep mode (see moduledoc).

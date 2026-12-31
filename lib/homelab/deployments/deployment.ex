@@ -98,6 +98,9 @@ defmodule Homelab.Deployments.Deployment do
     field :computed_spec, :map
     field :last_reconciled_at, :utc_datetime
     field :error_message, :string
+    # When the reconciler first found the running container without the guard the access
+    # mode asks for (`SpecBuilder.unguarded_apps/2`), and nil once it no longer is.
+    field :unguarded_at, :utc_datetime_usec
 
     belongs_to :tenant, Homelab.Tenants.Tenant
     belongs_to :app_template, Homelab.Catalog.AppTemplate
