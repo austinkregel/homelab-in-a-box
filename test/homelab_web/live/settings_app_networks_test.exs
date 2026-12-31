@@ -264,6 +264,35 @@ defmodule HomelabWeb.SettingsAppNetworksTest do
     assert has_element?(view, state(app), "Moving")
   end
 
+  # A move tells of each of its steps, and reading where the apps stand asks Docker about
+  # every one of them.
+  test "reads where the apps stand once for what a release tells in quick succession", ctx do
+    app = app(ctx.tenant, "gitea")
+    view = open(ctx.conn)
+    test_pid = self()
+
+    stub(Orchestrator, :list_services, fn ->
+      send(test_pid, :read)
+      {:ok, []}
+    end)
+
+    updated = {:release_updated, app.id}
+    for _step <- 1..12, do: send(view.pid, updated)
+    render(view)
+    assert_received :read
+    refute_received :read
+
+    # When the wait is over, what came during it is read, and then nothing more.
+    for _once_more <- 1..2, do: send(view.pid, :route_move_refreshed)
+    render(view)
+    assert_received :read
+    refute_received :read
+
+    send(view.pid, updated)
+    render(view)
+    assert_received :read
+  end
+
   test "an orchestrator that does not answer is said, not shown as nothing to move", ctx do
     stub(Orchestrator, :list_services, fn -> {:error, :econnrefused} end)
 

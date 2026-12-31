@@ -52,6 +52,8 @@ defmodule Homelab.Services.Reconciler do
   alias Homelab.Deployments
   alias Homelab.Deployments.{Access, Netns, ReleaseRunner, Releases}
   alias Homelab.Deployments.{RouteMove, RouteNetwork, SpecBuilder}
+  alias Homelab.Docker.Network
+  alias Homelab.Infrastructure
   alias Homelab.Infrastructure.DialledApps
   alias Homelab.Notifications
   alias Homelab.Orchestrators.{DockerEngine, DockerSwarm}
@@ -77,6 +79,11 @@ defmodule Homelab.Services.Reconciler do
   # abandoned by an operator.
   @failed_release_statuses [:rolled_back, :rollback_failed, :failed]
 
+  # The orphans as `list_orphans/0` gives them, here rather than in the process state alone,
+  # so a page reads them without waiting for a pass.
+  @table :homelab_reconciler
+  @remove_timeout_ms 60_000
+
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: __MODULE__)
   end
@@ -100,29 +107,35 @@ defmodule Homelab.Services.Reconciler do
   @doc """
   The currently-tracked orphaned containers (managed containers with no
   deployment record). Safe to call when the reconciler isn't running — returns
-  `[]` — so LiveViews can render without depending on the GenServer.
+  `[]` — so LiveViews can render without depending on the GenServer. It does not wait for
+  a pass that is running.
   """
   def list_orphans do
-    case Process.whereis(__MODULE__) do
-      nil -> []
-      pid -> GenServer.call(pid, :list_orphans)
+    case :ets.lookup(@table, :orphans) do
+      [{:orphans, orphans}] -> orphans
+      [] -> []
     end
+  rescue
+    # The table belongs to the reconciler and goes when it does.
+    ArgumentError -> []
   end
 
   @doc """
   Manually removes a tracked orphan container now (the only delete path when the
   sweep is not `armed`). Returns `:ok`, `{:error, :not_orphaned}` for an unknown
-  id, or `{:error, reason}` if the orchestrator undeploy fails.
+  id, or `{:error, reason}` if the orchestrator undeploy fails. Waits for a pass that is
+  running, and for the container to stop.
   """
   def remove_orphan(container_id) do
     case Process.whereis(__MODULE__) do
       nil -> {:error, :not_orphaned}
-      pid -> GenServer.call(pid, {:remove_orphan, container_id})
+      pid -> GenServer.call(pid, {:remove_orphan, container_id}, @remove_timeout_ms)
     end
   end
 
   @impl true
   def init(opts) do
+    :ets.new(@table, [:named_table, :protected, read_concurrency: true])
     interval = Keyword.get(opts, :interval, cfg(:interval_ms, @default_interval_ms))
 
     state = %{
@@ -166,23 +179,6 @@ defmodule Homelab.Services.Reconciler do
     {:reply, :ok, reconcile(state)}
   end
 
-  def handle_call(:list_orphans, _from, state) do
-    orphans =
-      Enum.map(state.orphans, fn {id, entry} ->
-        labels = entry.labels || %{}
-
-        %{
-          id: id,
-          name: entry.name,
-          detected_at: entry.detected_at,
-          tenant: labels["homelab.tenant"],
-          app: labels["homelab.app"]
-        }
-      end)
-
-    {:reply, orphans, state}
-  end
-
   def handle_call({:remove_orphan, container_id}, _from, state) do
     case Map.get(state.orphans, container_id) do
       nil ->
@@ -198,12 +194,28 @@ defmodule Homelab.Services.Reconciler do
               nil
             )
 
-            {:reply, :ok, %{state | orphans: Map.delete(state.orphans, container_id)}}
+            {:reply, :ok, put_orphans(state, Map.delete(state.orphans, container_id))}
 
           {:error, reason} ->
             {:reply, {:error, reason}, state}
         end
     end
+  end
+
+  defp put_orphans(state, orphans) do
+    listed =
+      for {id, entry} <- orphans do
+        %{
+          id: id,
+          name: entry.name,
+          detected_at: entry.detected_at,
+          tenant: entry.labels["homelab.tenant"],
+          app: entry.labels["homelab.app"]
+        }
+      end
+
+    :ets.insert(@table, {:orphans, listed})
+    %{state | orphans: orphans}
   end
 
   defp schedule_tick(interval) when is_integer(interval) do
@@ -780,7 +792,11 @@ defmodule Homelab.Services.Reconciler do
   #
   # Afterwards the apps found without their guard are the ones recorded so. One that was
   # not looked at keeps what was recorded of it.
+  #
+  # What is on which network is read once, and Docker is asked about an app only when
+  # something is not where it belongs.
   defp enforce_ingress_invariant(actual_by_id, leased) do
+    placed = placed()
     named = Deployments.list_ingress_deployments()
 
     (named ++ still_routed(actual_by_id, named))
@@ -791,7 +807,7 @@ defmodule Homelab.Services.Reconciler do
       if workload == nil or MapSet.member?(leased, deployment.id) or
            Deployments.held_by_release?(deployment.id),
          do: [deployment | Netns.children(deployment)],
-         else: enforce_route(deployment, workload)
+         else: enforce_route(deployment, workload, placed)
     end)
     |> Enum.map(& &1.id)
     |> Deployments.clear_unguarded_except()
@@ -811,13 +827,37 @@ defmodule Homelab.Services.Reconciler do
     end)
   end
 
+  # The networks of every workload by its id, and of Traefik, nil without one.
+  defp placed do
+    case Network.survey(Infrastructure.internal_network()) do
+      {:ok, workloads} ->
+        traefik = Enum.find(workloads, &(Infrastructure.traefik_container() in &1.names))
+        %{by_id: Map.new(workloads, &{&1.id, &1.networks}), traefik: traefik && traefik.networks}
+
+      {:error, reason} ->
+        Logger.warning(
+          "[Reconciler] every route is checked on its own, because Docker does not list " <>
+            "what is on which network: #{inspect(reason)}"
+        )
+
+        %{by_id: %{}, traefik: []}
+    end
+  end
+
   # Returns the apps the workload would serve without their guard.
-  defp enforce_route(deployment, workload) do
+  #
+  # A container waiting to be started again is never attached: the daemon would give it an
+  # endpoint with no run behind it, which outlives the container and keeps the network from
+  # being removed. That is also why one known to be attached is not asked for again: it may
+  # have exited since it was listed.
+  defp enforce_route(deployment, workload, placed) do
     unguarded = SpecBuilder.unguarded_apps(deployment, workload.labels)
+    network = RouteNetwork.of_labels(workload.labels) || RouteNetwork.name(deployment)
+    attached? = attached?(workload, network, placed)
 
     cond do
       unguarded != [] ->
-        case Deployments.unpublish_deployment(deployment, workload.labels) do
+        case take_off(deployment, workload, attached?) do
           :ok ->
             report_unguarded(deployment, unguarded)
 
@@ -829,11 +869,12 @@ defmodule Homelab.Services.Reconciler do
         end
 
       not ingress_desired?(deployment) ->
-        deployment
-        |> Deployments.unpublish_deployment(workload.labels)
-        |> log_not_enforced(deployment)
+        deployment |> take_off(workload, attached?) |> log_not_enforced(deployment)
 
-      attached?(deployment, workload) or workload.state == :restarting ->
+      attached? == true ->
+        network |> reach_from_traefik(placed) |> log_not_enforced(deployment)
+
+      workload.state == :restarting ->
         :ok
 
       true ->
@@ -878,13 +919,24 @@ defmodule Homelab.Services.Reconciler do
     end
   end
 
-  # A container waiting to be started again is never attached: the daemon would give it an
-  # endpoint with no run behind it, which outlives the container and keeps the network from
-  # being removed. That is also why one known to be attached is not asked for again: it may
-  # have exited since it was listed.
-  defp attached?(deployment, workload) do
-    network = RouteNetwork.of_labels(workload.labels) || RouteNetwork.name(deployment)
-    network in Map.get(workload, :networks, [])
+  # Whether the workload is on `network`, or `:unknown` when nothing says what it is on.
+  defp attached?(workload, network, placed) do
+    case Map.get(placed.by_id, workload.id) || workload[:networks] do
+      nil -> :unknown
+      networks -> network in networks
+    end
+  end
+
+  defp take_off(_deployment, _workload, false), do: :ok
+
+  defp take_off(deployment, workload, _attached_or_unknown),
+    do: Deployments.unpublish_deployment(deployment, workload.labels)
+
+  # Without a Traefik container there is nothing to connect.
+  defp reach_from_traefik(network, %{traefik: traefik}) do
+    if traefik == nil or network in traefik or not RouteNetwork.route_network?(network),
+      do: :ok,
+      else: RouteNetwork.prepare(network)
   end
 
   # Whether the app is up does not decide this on Docker Engine. Traefik leaves out a
@@ -939,12 +991,12 @@ defmodule Homelab.Services.Reconciler do
           Enum.reduce(orphans, %{}, fn container, acc ->
             case Map.get(prior, container.id) do
               nil ->
-                sever_orphan_route(container)
+                route = sever_orphan_route(container)
 
                 alert(
                   :warning,
                   "Orphaned container detected",
-                  detected_body(container, mode),
+                  detected_body(container, route, mode),
                   nil
                 )
 
@@ -969,7 +1021,7 @@ defmodule Homelab.Services.Reconciler do
             end
           end)
 
-        %{state | orphans: new_orphans, sweep_mode: mode}
+        put_orphans(%{state | sweep_mode: mode}, new_orphans)
     end
   end
 
@@ -982,13 +1034,27 @@ defmodule Homelab.Services.Reconciler do
     }
   end
 
-  defp detected_body(container, :armed) do
-    "Container #{container.name} (#{container.id}) has no deployment record; its public route was severed and it will be removed after the grace period."
+  defp detected_body(container, route, mode) do
+    "Container #{container.name} (#{container.id}) has no deployment record. " <>
+      "#{route_text(route)} #{fate(mode)}"
   end
 
-  defp detected_body(container, _sever_only) do
-    "Container #{container.name} (#{container.id}) has no deployment record; its public route was severed. It will NOT be removed automatically (sweep mode: sever-only). Review it under Settings → Danger Zone."
-  end
+  defp route_text(:severed), do: "Its public route was severed."
+
+  defp route_text(:tcp_only),
+    do:
+      "It still answers on its TCP route: HIAB does not cut one, because connections over it " <>
+        "stay open. It does until the container is removed."
+
+  defp route_text({:error, reason}),
+    do: "Its public route could not be severed: #{inspect(reason)}."
+
+  defp fate(:armed), do: "It will be removed after the grace period."
+
+  defp fate(_sever_only),
+    do:
+      "It will NOT be removed automatically (sweep mode: sever-only). Review it under " <>
+        "Settings → Danger Zone."
 
   defp sweep_mode do
     case Settings.get(@sweep_mode_setting, "sever_only") do
@@ -1015,14 +1081,15 @@ defmodule Homelab.Services.Reconciler do
   # Severs by detaching the ORPHAN ITSELF from the network its Traefik label names, which is
   # where Traefik reaches it: its route network, or the system network for a container
   # created before route networks existed or carrying no label.
-  defp sever_orphan_route(%{id: container_id} = container) when is_binary(container_id) do
-    network =
-      RouteNetwork.of_labels(container.labels) || Homelab.Infrastructure.internal_network()
+  defp sever_orphan_route(%{id: container_id, labels: labels}) do
+    network = RouteNetwork.of_labels(labels) || Infrastructure.internal_network()
 
-    Deployments.sever_route(container_id, container.labels, network)
+    if RouteNetwork.tcp_only?(labels) do
+      :tcp_only
+    else
+      with :ok <- Deployments.sever_route(container_id, labels, network), do: :severed
+    end
   end
-
-  defp sever_orphan_route(_container), do: :ok
 
   # 5. External-bypass audit (alert once per deployment)
   defp audit_external_bypass(state) do

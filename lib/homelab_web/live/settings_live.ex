@@ -61,6 +61,9 @@ defmodule HomelabWeb.SettingsLive do
   # How often the Observability section reads again what is arriving.
   @observability_refresh_ms 10_000
 
+  # How often at most the Infrastructure section reads again where the moves stand.
+  @route_move_refresh_ms 2_000
+
   @impl true
   def mount(_params, _session, socket) do
     if connected?(socket) do
@@ -77,6 +80,7 @@ defmodule HomelabWeb.SettingsLive do
       |> assign(:nav, @nav)
       |> assign(:hiab_version, hiab_version())
       |> assign(:active_section, "general")
+      |> assign(:route_move_refresh, nil)
       |> reset_settings_form()
       |> load_section_data("general")
       |> assign_header()
@@ -933,14 +937,35 @@ defmodule HomelabWeb.SettingsLive do
 
   def handle_info(:instance_backup_changed, socket), do: {:noreply, socket}
 
-  # A release began, moved on or ended, and any release can be what moves an app.
+  # A release began, moved on or ended, and any release can be what moves an app. One tells
+  # of every step it takes, and `RouteMove.status/0` reads every app and container, so what
+  # comes soon after a refresh waits for the next one.
   def handle_info(
         {:release_updated, _deployment_id},
-        %{assigns: %{active_section: "infrastructure"}} = socket
+        %{assigns: %{active_section: "infrastructure", route_move_refresh: nil}} = socket
       ),
-      do: {:noreply, assign(socket, :route_move, RouteMove.status())}
+      do: {:noreply, refresh_route_move(socket)}
 
-  def handle_info({:release_updated, _deployment_id}, socket), do: {:noreply, socket}
+  def handle_info({:release_updated, _deployment_id}, socket) do
+    if socket.assigns.route_move_refresh,
+      do: {:noreply, assign(socket, :route_move_refresh, :again)},
+      else: {:noreply, socket}
+  end
+
+  def handle_info(:route_move_refreshed, socket) do
+    if socket.assigns.route_move_refresh == :again and
+         socket.assigns.active_section == "infrastructure",
+       do: {:noreply, refresh_route_move(socket)},
+       else: {:noreply, assign(socket, :route_move_refresh, nil)}
+  end
+
+  defp refresh_route_move(socket) do
+    Process.send_after(self(), :route_move_refreshed, @route_move_refresh_ms)
+
+    socket
+    |> assign(:route_move, RouteMove.status())
+    |> assign(:route_move_refresh, :waiting)
+  end
 
   defp settings_groups(%{active_section: section} = assigns), do: groups(section, assigns)
 

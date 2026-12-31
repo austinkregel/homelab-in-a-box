@@ -827,6 +827,61 @@ defmodule Homelab.Services.ReconcilerTest do
       assert_received {:unpublished, "rogue2", ^ingress}
     end
 
+    for {labels, says, says_not} <- [
+          {%{"traefik.http.routers.a.rule" => "x", "traefik.tcp.routers.a.rule" => "x"},
+           "Its public route was severed.", "still answers"},
+          {%{"traefik.tcp.routers.a.rule" => "x"}, "It still answers on its TCP route", "severed"}
+        ] do
+      test "the alert says what became of its route: #{says}" do
+        record_orchestrator_io(self())
+        orphan = orphan_svc("rogue1")
+        labels = Map.merge(orphan.labels, unquote(Macro.escape(labels)))
+        orphan = %{orphan | labels: Map.put(labels, "traefik.docker.network", "homelab_route_7")}
+        stub(Homelab.Mocks.Orchestrator, :list_services, fn -> {:ok, [orphan]} end)
+
+        start_and_sync!()
+
+        assert [%{body: body}] = Repo.all(Notification)
+        assert body =~ unquote(says)
+        refute body =~ unquote(says_not)
+        assert body =~ "NOT be removed automatically"
+      end
+    end
+
+    test "the alert says so when its route could not be cut" do
+      record_orchestrator_io(self())
+
+      Homelab.Mocks.Orchestrator
+      |> stub(:list_services, fn -> {:ok, [orphan_svc("rogue1")]} end)
+      |> stub(:unpublish, fn _id, _network -> {:error, :timeout} end)
+
+      start_and_sync!()
+
+      assert [%{body: body}] = Repo.all(Notification)
+      assert body =~ "Its public route could not be severed: :timeout."
+    end
+
+    # Settings › Infrastructure lists them, and a pass can take longer than a page waits.
+    test "are listed while a pass is running" do
+      record_orchestrator_io(self())
+      test_pid = self()
+      stub(Homelab.Mocks.Orchestrator, :list_services, fn -> {:ok, [orphan_svc("rogue1")]} end)
+      start_and_sync!()
+
+      stub(Homelab.Mocks.Orchestrator, :list_services, fn ->
+        send(test_pid, {:listing, self()})
+        receive(do: (:go_on -> {:ok, []}))
+      end)
+
+      Reconciler.request_sync()
+      assert_receive {:listing, reconciler}
+      assert [%{id: "rogue1"}] = Reconciler.list_orphans()
+
+      send(reconciler, :go_on)
+      _ = :sys.get_state(reconciler)
+      assert Reconciler.list_orphans() == []
+    end
+
     test "default (sever-only) severs and lists the orphan but never removes it" do
       # No mode set -> default sever_only.
       Application.put_env(:homelab, :reconciler, orphan_grace_ms: 0)

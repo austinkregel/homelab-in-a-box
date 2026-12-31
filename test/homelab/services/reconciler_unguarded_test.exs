@@ -101,7 +101,6 @@ defmodule Homelab.Services.ReconcilerUnguardedTest do
       replicas: 1,
       image: "testapp:latest",
       labels: DeployedLabels.of(app),
-      networks: [],
       exit_code: nil,
       restarts: 0,
       started_at: DateTime.add(DateTime.utc_now(), -60, :second)

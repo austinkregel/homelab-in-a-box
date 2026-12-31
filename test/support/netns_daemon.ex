@@ -52,7 +52,8 @@ defmodule Homelab.Test.NetnsDaemon do
         failing_pulls: %{},
         removed_volumes: [],
         failing_volumes: %{},
-        subnets: %{}
+        subnets: %{},
+        requests: []
       }
     end)
   end
@@ -63,9 +64,13 @@ defmodule Homelab.Test.NetnsDaemon do
       pull(daemon, URI.decode(ref))
     end)
 
-    stub(Homelab.Mocks.DockerClient, :get, fn path, _opts -> get(daemon, path) end)
+    stub(Homelab.Mocks.DockerClient, :get, fn path, _opts ->
+      asked(daemon, {:get, path})
+      get(daemon, path)
+    end)
 
     stub(Homelab.Mocks.DockerClient, :post, fn path, body, _opts ->
+      asked(daemon, {:post, path})
       post(daemon, String.split(path, ["/", "?"], trim: true), body)
     end)
 
@@ -84,6 +89,13 @@ defmodule Homelab.Test.NetnsDaemon do
 
     :ok
   end
+
+  defp asked(daemon, request),
+    do: Agent.update(daemon, &%{&1 | requests: [request | &1.requests]})
+
+  @doc "The GETs and POSTs since the last call of this, in order, as `{:get, path}`."
+  def requests(daemon),
+    do: Agent.get_and_update(daemon, &{Enum.reverse(&1.requests), %{&1 | requests: []}})
 
   @doc "What the daemon answers a GET of `path` with."
   def get(daemon, path)
@@ -272,8 +284,13 @@ defmodule Homelab.Test.NetnsDaemon do
 
   @doc "Adds a running container that no deployment made, on `networks`."
   def put_container(daemon, id, name, networks) do
+    host_config = %{
+      "NetworkMode" => hd(networks),
+      "RestartPolicy" => %{"Name" => "unless-stopped", "MaximumRetryCount" => 0}
+    }
+
     Agent.update(daemon, fn s ->
-      {_, s} = add_container(s, name, %{"HostConfig" => %{"NetworkMode" => hd(networks)}}, %{})
+      {_, s} = add_container(s, name, %{"HostConfig" => host_config}, %{})
       {container, containers} = Map.pop!(s.containers, "c#{s.next - 1}")
 
       container = %{
@@ -287,6 +304,10 @@ defmodule Homelab.Test.NetnsDaemon do
       %{s | containers: Map.put(containers, id, container)}
     end)
   end
+
+  @doc "Gives container `id` exactly `labels`."
+  def put_labels(daemon, id, labels),
+    do: Agent.update(daemon, &put_in(&1.containers[id].labels, labels))
 
   @doc "Puts container `id` on exactly `networks`, with its labels as they are."
   def set_networks(daemon, id, networks),
