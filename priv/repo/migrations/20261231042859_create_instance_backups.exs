@@ -14,6 +14,7 @@ defmodule Homelab.Repo.Migrations.CreateInstanceBackups do
       add :error_message, :text
       add :manifest, :map
       add :target_kind, :string
+      add :destination, :text
       add :archive_key, :string
       add :prune_blocked, :text
       add :helper_id, :string

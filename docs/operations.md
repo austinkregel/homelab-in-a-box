@@ -69,6 +69,8 @@ and open <http://localhost:4000/auth/break-glass>. The whole UI works there.
 
 HIAB backs itself up every day, once it has [a destination](using.md#backups) and you have confirmed that the recovery key is stored somewhere else. **Settings → Backups → Homelab data** says whether it is protected, and is where you change the time, turn it off, or back up now. When a backup fails you get a notification.
 
+**Protected** means that the last backup worked, is at the destination you have now, opens with the recovery key you confirmed, and is at most 48 hours old, and that the daily backup is on. When one of these is not so, the page says which. It goes by what HIAB recorded: it does not look whether the files are still there.
+
 It works the same with the database HIAB runs and with one [you run yourself](configuration.md#your-own-databases). HIAB keeps running while it is backed up.
 
 | In the backup | Not in it |

@@ -21,6 +21,8 @@ defmodule Homelab.Backups.Instance.Backup do
     # What reading the archive back needs. The destination holds a copy beside the archive.
     field :manifest, :map
     field :target_kind, :string
+    # Where the archive is (`Homelab.Backups.TargetConfig.place/1`).
+    field :destination, :string
     field :archive_key, :string
 
     # Why retention could not delete this backup's archive and will not try again.

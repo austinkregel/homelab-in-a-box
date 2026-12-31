@@ -233,7 +233,8 @@ defmodule Homelab.Release.Restore do
   defp say_destination(settings, config) do
     case restored_destination(settings) do
       {:ok, _target, restored} ->
-        if not same?(restored, config), do: say_other_destination(restored)
+        if TargetConfig.place(restored) != TargetConfig.place(config),
+          do: say_other_destination(restored)
 
       {:error, reason} ->
         say("HIAB's settings have no destination for its next backup: #{inspect(reason)}")
@@ -245,11 +246,6 @@ defmodule Homelab.Release.Restore do
     keys = TargetConfig.settings_keys().s3
     credentials = %{keys.access_key_id => "-", keys.secret_access_key => "-"}
     TargetConfig.resolve(&Map.merge(settings, credentials)[&1])
-  end
-
-  defp same?(one, other) do
-    place = &Map.take(&1, [:root, :endpoint, :bucket, :prefix])
-    place.(one) == place.(other)
   end
 
   defp say_other_destination(config) do

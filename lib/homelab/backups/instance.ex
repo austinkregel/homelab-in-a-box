@@ -196,6 +196,75 @@ defmodule Homelab.Backups.Instance do
     end
   end
 
+  # -- whether HIAB is protected --
+
+  # Two of the daily slots.
+  @fresh_seconds 48 * 60 * 60
+
+  @typedoc """
+  What keeps HIAB from being protected:
+
+    * what `ready/0` says, or `{:destination_incomplete, reason}`;
+    * `:last_run_failed`, or `:never_completed`;
+    * `{:elsewhere, place}` - the newest backup is not at the destination that is
+      configured now, but at `place`;
+    * `:under_another_key` - it was made under another recovery key than the confirmed one;
+    * `:too_old` - the schedule is on, and it is more than 48 hours old;
+    * `:schedule_off`.
+  """
+  @type unprotected :: term()
+
+  @doc """
+  Whether losing this machine now would be all right: there is a recent backup where the
+  operator would look for it, the key they stored opens it, and another one is coming.
+  This goes by what the runs recorded. It does not ask the destination.
+  """
+  @spec protection(DateTime.t()) :: :protected | {:unprotected, unprotected()}
+  def protection(%DateTime{} = now) do
+    with :ok <- ready(),
+         {:ok, config} <- destination(),
+         {:ok, backup} <- newest_good(),
+         :ok <- stored_at(backup, TargetConfig.place(config)),
+         :ok <- under_confirmed_key(backup),
+         :ok <- recent(backup, schedule(), now) do
+      :protected
+    else
+      {:error, reason} -> {:unprotected, reason}
+    end
+  end
+
+  defp destination do
+    case TargetConfig.resolve() do
+      {:ok, _target, config} -> {:ok, config}
+      {:error, reason} -> {:error, {:destination_incomplete, reason}}
+    end
+  end
+
+  defp newest_good do
+    case {last_failure(), last_completed()} do
+      {%Backup{}, _} -> {:error, :last_run_failed}
+      {nil, nil} -> {:error, :never_completed}
+      {nil, backup} -> {:ok, backup}
+    end
+  end
+
+  defp stored_at(%Backup{destination: place}, place), do: :ok
+  defp stored_at(%Backup{destination: other}, _place), do: {:error, {:elsewhere, other}}
+
+  defp under_confirmed_key(%Backup{manifest: %{"key_fingerprint" => sealed_under}}) do
+    with {:ok, key} <- Keys.confirmed() do
+      if Keys.fingerprint_of(Keys.bundle_key(key)) == sealed_under,
+        do: :ok,
+        else: {:error, :under_another_key}
+    end
+  end
+
+  defp recent(_backup, %Schedule{enabled: false}, _now), do: {:error, :schedule_off}
+
+  defp recent(%Backup{completed_at: at}, _schedule, now) do
+    if DateTime.diff(now, at) > @fresh_seconds, do: {:error, :too_old}, else: :ok
+  end
+
   # -- runs --
 
   @doc """
@@ -277,8 +346,8 @@ defmodule Homelab.Backups.Instance do
     :ok = remove_left_helpers()
 
     case attempt(backup) do
-      {:ok, manifest, target_kind} ->
-        {:ok, completed} = complete(backup, manifest, target_kind)
+      {:ok, manifest, where} ->
+        {:ok, completed} = complete(backup, manifest, where)
         ActivityLog.info("backups", "Backup of HIAB completed", %{instance_backup_id: backup.id})
         if completed.trigger == :scheduled, do: prune()
         {:ok, completed}
@@ -301,7 +370,7 @@ defmodule Homelab.Backups.Instance do
 
         with :ok <- PostgresTools.dump(helper),
              {:ok, manifest} <- archive(backup, server, helper, target, config, recovery_key) do
-          {:ok, manifest, target.kind()}
+          {:ok, manifest, target_kind: target.kind(), destination: TargetConfig.place(config)}
         end
       after
         remove_helper(%{backup | helper_id: helper})
@@ -372,13 +441,15 @@ defmodule Homelab.Backups.Instance do
 
   defp manifest_key(key), do: key <> @manifest
 
-  defp complete(backup, manifest, target_kind) do
-    finish(backup,
-      status: :completed,
-      size_bytes: manifest["plaintext_bytes"],
-      archive_key: manifest["key"],
-      manifest: manifest,
-      target_kind: target_kind
+  defp complete(backup, manifest, where) do
+    finish(
+      backup,
+      [
+        status: :completed,
+        size_bytes: manifest["plaintext_bytes"],
+        archive_key: manifest["key"],
+        manifest: manifest
+      ] ++ where
     )
   end
 

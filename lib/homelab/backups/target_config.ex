@@ -50,6 +50,16 @@ defmodule Homelab.Backups.TargetConfig do
     end
   end
 
+  @doc """
+  Which place a resolved configuration writes to, without the credentials for it. Two that
+  give the same place find each other's archives.
+  """
+  @spec place(map()) :: String.t()
+  def place(%{root: root}), do: Path.expand(root)
+
+  def place(%{endpoint: endpoint, bucket: bucket, prefix: prefix}),
+    do: Enum.map_join([endpoint, bucket, prefix], "/", &String.trim(&1, "/"))
+
   @doc "True once a destination is configured well enough to attempt a backup."
   @spec configured?() :: boolean()
   def configured?, do: match?({:ok, _, _}, resolve())

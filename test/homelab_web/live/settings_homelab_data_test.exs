@@ -213,6 +213,68 @@ defmodule HomelabWeb.SettingsHomelabDataTest do
       refute has_element?(view, "#homelab-data-failure")
     end
 
+    test "says when the last backup is not where the next one goes", %{conn: conn} = ctx do
+      run!()
+      root = Path.join(ctx.base, "elsewhere")
+      Settings.set(TargetConfig.settings_keys().root, root)
+      view = open(conn)
+
+      assert_state(view, "warning", "Backup is elsewhere")
+      assert has_element?(view, "#homelab-data-shortcoming", ctx.backup_root)
+
+      # The same place under another spelling is the same place.
+      Settings.set(TargetConfig.settings_keys().root, ctx.backup_root <> "/")
+      assert_state(open(conn), "success", "Protected")
+
+      FakeS3.start!() |> FakeS3.configure!()
+      assert_state(open(conn), "warning", "Backup is elsewhere")
+      run!()
+      assert_state(open(conn), "success", "Protected")
+      {:ok, _} = Settings.set(TargetConfig.settings_keys().s3.prefix, "another")
+      assert_state(open(conn), "warning", "Backup is elsewhere")
+    end
+
+    test "says when the last backup is under another key than the confirmed one", ctx do
+      run!()
+      File.rm!(Keys.key_path())
+      Keys.ensure!()
+      :ok = Keys.mark_escrowed()
+      view = open(ctx.conn)
+
+      assert_state(view, "warning", "Needs another key")
+      assert has_element?(view, "#homelab-data-shortcoming", "another recovery key")
+
+      run!()
+      assert_state(view, "success", "Protected")
+      refute has_element?(view, "#homelab-data-shortcoming")
+    end
+
+    test "says when the last backup is more than two days old", %{conn: conn} do
+      backup = run!()
+
+      ago = fn hours ->
+        at = DateTime.utc_now() |> DateTime.add(-hours, :hour) |> DateTime.truncate(:second)
+        backup |> Ecto.Changeset.change(completed_at: at) |> Repo.update!()
+      end
+
+      ago.(47)
+      assert_state(open(conn), "success", "Protected")
+
+      ago.(49)
+      view = open(conn)
+      assert_state(view, "error", "Backup is too old")
+      assert has_element?(view, "#homelab-data-shortcoming", "more than 48 hours old")
+
+      {:ok, _} = Instance.put_schedule(%{enabled: false})
+      assert_state(view, "warning", "Schedule off")
+    end
+
+    test "says when the destination can't be used", %{conn: conn} do
+      run!()
+      Settings.set(TargetConfig.settings_keys().root, "")
+      assert_state(open(conn), "error", "Destination not usable")
+    end
+
     test "says so when the schedule is off", %{conn: conn} do
       run!()
       {:ok, _} = Instance.put_schedule(%{enabled: false})

@@ -17,6 +17,7 @@ defmodule HomelabWeb.SettingsLive.HomelabData do
 
   @doc "What the group shows, read now."
   def load do
+    now = DateTime.utc_now()
     schedule = Instance.schedule()
     {:ok, server} = Database.server()
 
@@ -27,7 +28,8 @@ defmodule HomelabWeb.SettingsLive.HomelabData do
       secrets_bytes: byte_size(Instance.secret_key_base()),
       enabled?: schedule.enabled,
       time_of_day: Calendar.strftime(schedule.time_of_day, "%H:%M"),
-      next_run_at: Instance.next_run_at(schedule, DateTime.utc_now()),
+      next_run_at: Instance.next_run_at(schedule, now),
+      protection: Instance.protection(now),
       last_completed: Instance.last_completed(),
       failed: Instance.last_failure(),
       in_flight: Instance.in_flight(),
@@ -65,8 +67,10 @@ defmodule HomelabWeb.SettingsLive.HomelabData do
   attr :time_of_day, :string, required: true, doc: "its UTC time as the form shows it"
 
   def group(assigns) do
-    {tone, word} = protection(assigns.data)
-    assigns = assign(assigns, tone: tone, word: word)
+    {tone, word} = standing(assigns.data.protection)
+
+    assigns =
+      assign(assigns, tone: tone, word: word, shortcoming: shortcoming(assigns.data.protection))
 
     ~H"""
     <.settings_group
@@ -119,6 +123,9 @@ defmodule HomelabWeb.SettingsLive.HomelabData do
           format="short"
         />
         <span :if={is_nil(@data.last_completed)}>None yet</span>
+        <:note :if={@shortcoming}>
+          <span id="homelab-data-shortcoming">{@shortcoming}</span>
+        </:note>
         <:note :if={@data.failed}>
           Failed
           <.local_time id="homelab-data-failed-at" at={@data.failed.completed_at} format="short" />
@@ -158,22 +165,37 @@ defmodule HomelabWeb.SettingsLive.HomelabData do
     """
   end
 
+  @standings %{
+    protected: {"success", "Protected"},
+    no_target_configured: {"warning", "No destination"},
+    destination_incomplete: {"error", "Destination not usable"},
+    recovery_key_not_stored: {"warning", "Recovery key not stored"},
+    recovery_key_missing: {"error", "Recovery key missing"},
+    recovery_key_unreadable: {"error", "Recovery key unreadable"},
+    last_run_failed: {"error", "Last backup failed"},
+    never_completed: {"warning", "Not backed up yet"},
+    elsewhere: {"warning", "Backup is elsewhere"},
+    under_another_key: {"warning", "Needs another key"},
+    too_old: {"error", "Backup is too old"},
+    schedule_off: {"warning", "Schedule off"}
+  }
+
   # Whether there is a backup to restore from and another one coming, or what is in the way.
-  defp protection(%{ready: {:error, :no_target_configured}}), do: {"warning", "No destination"}
+  defp standing({:unprotected, reason}), do: standing(reason)
+  defp standing({reason, _detail}), do: standing(reason)
+  defp standing(reason), do: Map.fetch!(@standings, reason)
 
-  defp protection(%{ready: {:error, :recovery_key_not_stored}}),
-    do: {"warning", "Recovery key not stored"}
+  # What is wrong with the last backup, where the pill alone does not say.
+  defp shortcoming({:unprotected, {:elsewhere, place}}),
+    do: "It is at #{place}, which is not the destination now."
 
-  defp protection(%{ready: {:error, :recovery_key_missing}}),
-    do: {"error", "Recovery key missing"}
+  defp shortcoming({:unprotected, :under_another_key}),
+    do: "It was made under another recovery key than the one you confirmed."
 
-  defp protection(%{ready: {:error, {:recovery_key_unreadable, _reason}}}),
-    do: {"error", "Recovery key unreadable"}
+  defp shortcoming({:unprotected, :too_old}),
+    do: "It is more than 48 hours old, and there should be one every day."
 
-  defp protection(%{failed: %{}}), do: {"error", "Last backup failed"}
-  defp protection(%{last_completed: nil}), do: {"warning", "Not backed up yet"}
-  defp protection(%{enabled?: false}), do: {"warning", "Schedule off"}
-  defp protection(_data), do: {"success", "Protected"}
+  defp shortcoming(_protection), do: nil
 
   defp run_help(%{ready: {:error, :no_target_configured}}),
     do: "Needs a destination, and the recovery key stored off this machine."
