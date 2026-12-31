@@ -71,7 +71,7 @@ and open <http://localhost:4000/auth/break-glass>. The whole UI works there.
 
 HIAB backs itself up every day, once it has [a destination](using.md#backups) and you have confirmed that the recovery key is stored somewhere else. **Settings → Backups → Homelab data** says whether it is protected, and is where you change the time, turn it off, or back up now. When a backup fails you get a notification. A scheduled backup of HIAB waits for the backups of apps that are due, so that it knows about them, for six hours at most. When an app that was added since has its first backup, HIAB backs itself up once more, or a restored HIAB would not know the app.
 
-**Protected** means that the last backup worked, is whole at the destination you have now, opens with the recovery key you confirmed, and is at most 48 hours old, and that the daily backup is on. When one of these is not so, the page says which. HIAB looks at the destination every hour, and when you open the page. **Could not be checked** means that it got no answer there, for example because a disk is not mounted.
+**Protected** means that the last backup worked, is whole at the destination you have now, opens with the recovery key you confirmed, and is at most 48 hours old, and that the daily backup is on. When one of these is not so, the page says which. HIAB looks at the destination every hour, and when you open the page. **Could not be checked** means that it got no answer there, for example because a disk is not mounted, or none within half an hour. After a folder has not answered for that long, HIAB leaves it alone until it does.
 
 It works the same with the database HIAB runs and with one [you run yourself](configuration.md#your-own-databases). HIAB keeps running while it is backed up.
 
@@ -95,6 +95,8 @@ If you no longer have it, use **Generate a new key** in **Settings → Backups**
 Scheduled backups are deleted by the same [two numbers](using.md#how-long-they-are-kept) as those of your apps. The destination has them under `_homelab/`.
 
 A folder on a disk of this machine is lost with the machine. Use an S3 bucket, or copy the folder somewhere else. HIAB cannot tell a folder on this machine from a share of another one.
+
+The backup folder can be a symbolic link. HIAB follows none inside it, so a backup that you moved away and linked to is missing to HIAB.
 
 Beside every archive, HIAB's and your apps', is a `.manifest`. **An archive cannot be opened without it,** so keep the two together when you copy them. A manifest is not encrypted. It names the app, its space and the paths of its volumes, and says when the backup was made and which recovery key opens it. No passwords are in it.
 
