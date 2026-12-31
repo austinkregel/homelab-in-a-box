@@ -72,6 +72,10 @@ defmodule HomelabWeb.SettingsSectionsTest do
 
   defp open(conn, section) do
     {:ok, view, _html} = live(conn, ~p"/settings?section=#{section}")
+
+    # Backups looks at the destination in a task. One that a test's end kills in a query
+    # takes the connection with it that `on_exit` deletes the settings on.
+    if section == "backups", do: render_async(view, 2_000)
     view
   end
 
