@@ -83,9 +83,17 @@ defmodule Homelab.FakeS3 do
     key = Enum.join(path, "/")
     query = URI.decode_query(conn.query_string)
 
-    if Agent.get(store, & &1.refuse).(conn.method, key),
-      do: Plug.Conn.resp(conn, 403, "<Error><Code>AccessDenied</Code></Error>"),
-      else: answer(conn.method, conn, key, query, body, store)
+    cond do
+      # A space is signed as `%20`, so sent as `+` it does not match the signature.
+      String.contains?(conn.query_string, "+") ->
+        Plug.Conn.resp(conn, 403, "<Error><Code>SignatureDoesNotMatch</Code></Error>")
+
+      Agent.get(store, & &1.refuse).(conn.method, key) ->
+        Plug.Conn.resp(conn, 403, "<Error><Code>AccessDenied</Code></Error>")
+
+      true ->
+        answer(conn.method, conn, key, query, body, store)
+    end
   end
 
   defp answer("POST", conn, key, %{"uploads" => _}, _body, store) do

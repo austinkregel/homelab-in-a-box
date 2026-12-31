@@ -73,7 +73,7 @@ defmodule Homelab.Backups.Targets.S3 do
     data = IO.iodata_to_binary(frame)
     checksum = data |> then(&:crypto.hash(:sha256, &1)) |> Base.encode64()
 
-    query = "partNumber=#{part}&uploadId=#{upload_id}"
+    query = "partNumber=#{part}&uploadId=#{encode(upload_id)}"
     headers = [{"x-amz-checksum-sha256", checksum}]
 
     case request(config, :put, object_url(config, key, query), data, headers) do
@@ -116,7 +116,7 @@ defmodule Homelab.Backups.Targets.S3 do
     case request(
            config,
            :post,
-           object_url(config, key, "uploadId=#{upload_id}"),
+           object_url(config, key, "uploadId=#{encode(upload_id)}"),
            completion_xml(ordered)
          ) do
       {:ok, %{status: status, body: body}} when status in 200..299 ->
@@ -138,7 +138,7 @@ defmodule Homelab.Backups.Targets.S3 do
 
   @impl true
   def abort(%{config: config, key: key, upload_id: upload_id}) do
-    request(config, :delete, object_url(config, key, "uploadId=#{upload_id}"), "")
+    request(config, :delete, object_url(config, key, "uploadId=#{encode(upload_id)}"), "")
     :ok
   rescue
     _ -> :ok
@@ -201,7 +201,7 @@ defmodule Homelab.Backups.Targets.S3 do
     root = prefix_of(config)
     # With its slash, or another prefix that starts the same would be listed too.
     root = if root == "", do: "", else: root <> "/"
-    query = "list-type=2&prefix=#{URI.encode_www_form(root <> prefix)}"
+    query = "list-type=2&prefix=#{encode(root <> prefix)}"
 
     list_pages("#{base_url(config)}?#{query}", config, root, "", [])
   end
@@ -216,7 +216,7 @@ defmodule Homelab.Backups.Targets.S3 do
           {:error, {:list_failed, 200, "The listing goes on, and does not say where."}}
 
         {"true", token} ->
-          next = "&continuation-token=" <> URI.encode_www_form(token)
+          next = "&continuation-token=" <> encode(token)
           list_pages(url, config, root, next, pages)
 
         _whole ->
@@ -251,7 +251,7 @@ defmodule Homelab.Backups.Targets.S3 do
   end
 
   defp unfinished_uploads(config, key) do
-    prefix = config |> object_key(key) |> URI.encode_www_form()
+    prefix = config |> object_key(key) |> encode()
     url = "#{base_url(config)}?uploads=&prefix=#{prefix}"
 
     case request(config, :get, url, "") do
@@ -264,7 +264,7 @@ defmodule Homelab.Backups.Targets.S3 do
   defp end_uploads(_config, _key, []), do: :ok
 
   defp end_uploads(config, key, [id | rest]) do
-    query = "uploadId=" <> URI.encode_www_form(id)
+    query = "uploadId=" <> encode(id)
 
     case request(config, :delete, object_url(config, key, query), "") do
       {:ok, %{status: status}} when status in 200..299 or status == 404 ->
@@ -327,11 +327,14 @@ defmodule Homelab.Backups.Targets.S3 do
       config
       |> object_key(key)
       |> String.split("/")
-      |> Enum.map_join("/", fn segment -> URI.encode(segment, &URI.char_unreserved?/1) end)
+      |> Enum.map_join("/", &encode/1)
 
     url = "#{base_url(config)}/#{path}"
     if query, do: url <> "?" <> query, else: url
   end
+
+  # As the signature has it: a space is `%20`, and sent as `+` it would not match.
+  defp encode(part), do: URI.encode(part, &URI.char_unreserved?/1)
 
   defp object_key(config, key), do: without_empty_parts("#{prefix_of(config)}/#{key}")
 
