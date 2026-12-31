@@ -37,7 +37,7 @@ defmodule HomelabWeb.CatalogObservabilityStackTest do
       refute has_element?(view, "#catalog-stack-observability")
 
       view |> element("#catalog-tab-curated") |> render_click()
-      assert has_element?(view, "#catalog-stacks", "3 stacks")
+      assert has_element?(view, "#catalog-stacks", "4 stacks")
       assert has_element?(view, "#catalog-stack-observability", "10 apps · 1 port")
       refute has_element?(view, "#install-stack-dialog")
 

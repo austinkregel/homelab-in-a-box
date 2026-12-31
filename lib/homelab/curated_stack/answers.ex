@@ -28,17 +28,20 @@ defmodule Homelab.CuratedStack.Answers do
     |> cast(attrs, fields())
     |> update_change(:domain, &Hostname.normalize/1)
     |> validate_required(fields())
-    |> validate_change(:space, &validate_space(stack, &1, &2))
+    |> validate_space(stack)
     |> validate_change(:oidc_issuer, &validate_issuer/2)
     |> AppAddress.validate(:domain)
   end
 
-  defp validate_space(_stack, :space, @new_space), do: []
-
-  defp validate_space(stack, :space, id) do
-    if Enum.any?(CuratedStack.installable_spaces(stack), &(to_string(&1.id) == id)),
-      do: [],
-      else: [space: "is not a space #{stack.name()} can go into"]
+  @doc "Checks that the chosen `space` is a new one, or one `stack` can go into."
+  @spec validate_space(Ecto.Changeset.t(), module()) :: Ecto.Changeset.t()
+  def validate_space(changeset, stack) do
+    validate_change(changeset, :space, fn :space, id ->
+      if id == @new_space or
+           Enum.any?(CuratedStack.installable_spaces(stack), &(to_string(&1.id) == id)),
+         do: [],
+         else: [space: "is not a space #{stack.name()} can go into"]
+    end)
   end
 
   defp validate_issuer(:oidc_issuer, issuer) do
@@ -66,8 +69,10 @@ defmodule Homelab.CuratedStack.Answers do
   def opts(install, slug),
     do: install |> Map.take(@client) |> Map.put(:space, space(install.space, slug))
 
-  defp space(@new_space, slug), do: StackRows.new_space(slug)
-  defp space(id, _slug), do: String.to_integer(id)
+  @doc "The chosen `space`, as `Homelab.CuratedStack.install/2` takes it."
+  @spec space(String.t(), String.t()) :: map() | integer()
+  def space(@new_space, slug), do: StackRows.new_space(slug)
+  def space(id, _slug), do: String.to_integer(id)
 
   @doc """
   The address of each of `paths`, given as `{label, path}`, at `domain`. None while the

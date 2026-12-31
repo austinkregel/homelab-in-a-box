@@ -14,9 +14,11 @@ defmodule HomelabWeb.CatalogLive do
   alias Homelab.Deployments
   alias Homelab.Observability.{Stack, StackInstall, Stacks}
   alias Homelab.Pluteus
+  alias Homelab.Stalwart
 
   alias Homelab.Tenants
   alias HomelabWeb.CatalogLive.{ComputeAgentStack, ObservabilityStack, PluteusStack}
+  alias HomelabWeb.CatalogLive.StalwartStack
   alias HomelabWeb.OneLineInput
   alias HomelabWeb.SecretReveal
 
@@ -24,7 +26,8 @@ defmodule HomelabWeb.CatalogLive do
   @stack_installs %{
     "observability" => StackInstall,
     "pluteus" => Pluteus.Install,
-    "compute-agent" => ComputeAgent.Install
+    "compute-agent" => ComputeAgent.Install,
+    "stalwart" => Stalwart.Install
   }
 
   @impl true
@@ -65,6 +68,7 @@ defmodule HomelabWeb.CatalogLive do
       |> assign(:stack, installed_stack())
       |> assign(:pluteus_spaces, Pluteus.spaces())
       |> assign(:compute_agent_spaces, ComputeAgent.spaces())
+      |> assign(:mail_server, Stalwart.server())
       # The install dialog's stack and form while it is open, why its last try failed, and
       # whether one is under way.
       |> assign(stack_install: nil, stack_form: nil, stack_error: nil)
@@ -123,8 +127,11 @@ defmodule HomelabWeb.CatalogLive do
     end
   end
 
-  # There is one observability stack.
+  # There is one observability stack, and one mail server.
   defp open_stack_install(%{assigns: %{stack: %Stack{}}} = socket, "observability"), do: socket
+
+  defp open_stack_install(%{assigns: %{mail_server: %Stalwart.Server{}}} = socket, "stalwart"),
+    do: socket
 
   defp open_stack_install(socket, stack) do
     install = Map.fetch!(@stack_installs, stack)
@@ -645,10 +652,11 @@ defmodule HomelabWeb.CatalogLive do
 
       <div :if={@tab == "curated"} id="catalog-curated" class="flex flex-col gap-6">
         <.item_list id="catalog-stacks">
-          <.list_head title="Stacks" sub="3 stacks" />
+          <.list_head title="Stacks" sub="4 stacks" />
           <ObservabilityStack.row stack={@stack} />
           <PluteusStack.row spaces={@pluteus_spaces} />
           <ComputeAgentStack.row spaces={@compute_agent_spaces} />
+          <StalwartStack.row server={@mail_server} />
         </.item_list>
         <.empty_state
           :if={@curated_entries == [] && @catalogs == []}
@@ -847,6 +855,13 @@ defmodule HomelabWeb.CatalogLive do
 
       <ComputeAgentStack.install_dialog
         :if={@stack_install == ComputeAgent.Install}
+        form={@stack_form}
+        installing?={@installing_stack?}
+        error={@stack_error}
+      />
+
+      <StalwartStack.install_dialog
+        :if={@stack_install == Stalwart.Install}
         form={@stack_form}
         installing?={@installing_stack?}
         error={@stack_error}
