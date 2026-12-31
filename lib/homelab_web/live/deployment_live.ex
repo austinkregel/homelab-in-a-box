@@ -3,8 +3,8 @@ defmodule HomelabWeb.DeploymentLive do
 
   alias Homelab.Accounts
   alias Homelab.Deployments
-  alias Homelab.IndexedParams
   alias Homelab.Deployments.Access
+  alias Homelab.Deployments.Environment
   alias Homelab.Deployments.Netns
   alias Homelab.Deployments.Readiness
   alias Homelab.Deployments.Reclaim
@@ -25,12 +25,12 @@ defmodule HomelabWeb.DeploymentLive do
   alias Homelab.Telemetry
   alias HomelabWeb.DeploymentLifecycle
   alias HomelabWeb.RouteAccess
-  alias HomelabWeb.SecretReveal
 
   import HomelabWeb.DeploymentLive.Components, only: [format_status: 1]
 
   alias HomelabWeb.DeploymentLive.{
     BackupsTab,
+    EnvEditor,
     EnvironmentTab,
     LogsTab,
     OverviewTab,
@@ -84,10 +84,10 @@ defmodule HomelabWeb.DeploymentLive do
       |> assign(:logs_loading, false)
       |> assign(:follow_logs, false)
       |> assign(:log_timer, nil)
-      |> assign(:env_edit_mode, false)
-      |> assign(:env_form, nil)
-      |> assign(:env_rows, [])
-      |> assign(:revealed_env, MapSet.new())
+      |> assign(:env_variables, [])
+      |> assign(:env_editor, nil)
+      |> assign(:env_confirm, nil)
+      |> assign(:revealed_env, %{})
       |> assign(:settings_edit_mode, false)
       # The pristine read and the edited one. Everything the tab renders -- the dirty
       # count, the review sheet, the derived summary -- is a comparison of the pair.
@@ -211,7 +211,7 @@ defmodule HomelabWeb.DeploymentLive do
         |> assign(:log_timer, nil)
       end
 
-    assign(socket, :active_tab, tab)
+    socket |> assign(:active_tab, tab) |> assign(:revealed_env, %{})
   end
 
   defp apply_tab(socket, _tab), do: apply_tab(socket, "overview")
@@ -468,63 +468,101 @@ defmodule HomelabWeb.DeploymentLive do
     {:noreply, assign(socket, :logs_loading, true)}
   end
 
+  # --- Environment ---
+
+  def handle_event("toggle_saved_env", %{"key" => key}, socket) do
+    %{revealed_env: revealed, env_variables: variables, deployment: deployment} = socket.assigns
+
+    if is_map_key(revealed, key) do
+      {:noreply, assign(socket, :revealed_env, Map.delete(revealed, key))}
+    else
+      with %{} = row <- Enum.find(variables, &(&1.key == key)),
+           {:ok, value} <- Environment.reveal(deployment, row) do
+        {:noreply, assign(socket, :revealed_env, Map.put(revealed, key, value))}
+      else
+        reason -> {:noreply, put_flash(socket, :error, reveal_error(reason))}
+      end
+    end
+  end
+
   def handle_event("start_env_edit", _params, socket) do
-    deployment = socket.assigns.deployment
-
     {:noreply,
      socket
-     |> assign(:env_edit_mode, true)
-     |> assign(:env_form, to_form(%{}))
-     |> assign(:env_rows, env_rows(EnvironmentTab.merged_env(deployment)))
-     |> assign(:revealed_env, MapSet.new())}
+     |> assign(:env_editor, EnvEditor.open(socket.assigns.env_variables))
+     |> assign(:revealed_env, %{})}
   end
 
-  def handle_event("cancel_env_edit", _params, socket) do
+  def handle_event("cancel_env_edit", _params, socket), do: {:noreply, close_env_editor(socket)}
+
+  # Every other event is one of the open editor's.
+  def handle_event(event, _params, %{assigns: %{env_editor: nil}} = socket)
+      when event in ~w(env_change add_env_var remove_env_var unlock_env_var confirm_env
+                       cancel_env_confirm toggle_env_visibility toggle_env_secret save_env),
+      do: {:noreply, socket}
+
+  # The rows follow the typing, so adding or removing one does not discard edits.
+  def handle_event("env_change", params, socket) do
+    {:noreply, update(socket, :env_editor, &EnvEditor.type(&1, params["env"] || %{}))}
+  end
+
+  def handle_event("add_env_var", _params, socket),
+    do: {:noreply, update(socket, :env_editor, &EnvEditor.add/1)}
+
+  def handle_event("remove_env_var", %{"id" => id}, socket) do
+    {:noreply, unlocked(socket, String.to_integer(id), "Remove", &EnvEditor.remove/2)}
+  end
+
+  def handle_event("unlock_env_var", %{"id" => id}, socket) do
+    {:noreply, unlocked(socket, String.to_integer(id), "Change", &EnvEditor.unlock/2)}
+  end
+
+  def handle_event("confirm_env", _params, %{assigns: %{env_confirm: %{} = confirm}} = socket) do
     {:noreply,
      socket
-     |> assign(:env_edit_mode, false)
-     |> assign(:env_form, nil)
-     |> assign(:env_rows, [])
-     |> assign(:revealed_env, MapSet.new())}
+     |> update(:env_editor, &confirm.edit.(&1, confirm.id))
+     |> assign(:env_confirm, nil)}
   end
 
-  # Keep the rows in assigns as the user types, so add/remove don't discard edits.
-  def handle_event("env_change", %{"env" => env}, socket) do
-    {:noreply, assign(socket, :env_rows, rows_from_params(env))}
+  def handle_event("confirm_env", _params, socket), do: {:noreply, socket}
+
+  def handle_event("cancel_env_confirm", _params, socket),
+    do: {:noreply, assign(socket, :env_confirm, nil)}
+
+  def handle_event("toggle_env_secret", %{"id" => id}, socket) do
+    {:noreply, update(socket, :env_editor, &EnvEditor.toggle_secret(&1, String.to_integer(id)))}
   end
 
-  def handle_event("env_change", _params, socket), do: {:noreply, socket}
+  def handle_event("toggle_env_visibility", %{"secret" => id}, socket) do
+    editor = socket.assigns.env_editor
+    id = String.to_integer(id)
 
-  def handle_event("add_env_var", _params, socket) do
-    rows = socket.assigns.env_rows ++ [%{"key" => "", "value" => ""}]
-    {:noreply, assign(socket, :env_rows, rows)}
+    case EnvEditor.get(editor, id) do
+      nil ->
+        {:noreply, socket}
+
+      %{revealed?: true} ->
+        {:noreply, assign(socket, :env_editor, EnvEditor.hide(editor, id))}
+
+      row ->
+        with true <- EnvEditor.unknown?(row),
+             {:ok, value} <- Environment.reveal(socket.assigns.deployment, row.saved) do
+          {:noreply, assign(socket, :env_editor, EnvEditor.show(editor, id, value))}
+        else
+          false -> {:noreply, assign(socket, :env_editor, EnvEditor.show(editor, id))}
+          reason -> {:noreply, put_flash(socket, :error, reveal_error(reason))}
+        end
+    end
   end
 
-  def handle_event("remove_env_var", %{"index" => idx}, socket) do
-    idx = String.to_integer(idx)
-    rows = List.delete_at(socket.assigns.env_rows, idx)
-
-    {:noreply,
-     socket
-     |> assign(:env_rows, rows)
-     |> assign(:revealed_env, SecretReveal.drop_index(socket.assigns.revealed_env, idx))}
+  # A submission carries the form's rows, its marker, or both. One with neither came from a
+  # control that is not wired to the form.
+  def handle_event("save_env", %{"env" => env}, socket) do
+    socket = update(socket, :env_editor, &EnvEditor.type(&1, env))
+    save_env(socket, EnvEditor.changes(socket.assigns.env_editor))
   end
 
-  def handle_event("toggle_env_visibility", %{"secret" => idx}, socket) do
-    {:noreply,
-     assign(socket, :revealed_env, SecretReveal.toggle(socket.assigns.revealed_env, idx))}
-  end
-
-  # A real submission carries the form's rows, its marker, or both. Anything arriving
-  # with neither sent no inputs at all — which is a control that is not wired to the
-  # form, not an operator asking for zero variables. Answering it by writing `%{}` is a
-  # silent, total, unrecoverable wipe of every credential on the deployment, reported as
-  # "Environment updated". Refuse instead; the marker keeps a genuine clear-them-all
-  # working (see `deleting every row still clears the environment`).
-  def handle_event("save_env", %{"env" => _} = params, socket), do: save_env(params, socket)
-
-  def handle_event("save_env", %{"env_submitted" => "1"} = params, socket),
-    do: save_env(params, socket)
+  def handle_event("save_env", %{"env_submitted" => "1"}, socket),
+    do: save_env(socket, EnvEditor.changes(socket.assigns.env_editor))
 
   def handle_event("save_env", _params, socket) do
     {:noreply,
@@ -1293,11 +1331,10 @@ defmodule HomelabWeb.DeploymentLive do
         <EnvironmentTab.tab
           :if={@active_tab == "environment"}
           admin?={@admin?}
-          deployment={@deployment}
-          env_edit_mode={@env_edit_mode}
-          env_form={@env_form}
-          env_rows={@env_rows}
-          revealed_env={@revealed_env}
+          variables={@env_variables}
+          revealed={@revealed_env}
+          editor={@env_editor}
+          confirm={@env_confirm}
         />
 
         <VolumesTab.tab
@@ -1352,6 +1389,7 @@ defmodule HomelabWeb.DeploymentLive do
 
     socket
     |> assign(:readiness, Readiness.checks(deployment))
+    |> assign(:env_variables, Environment.rows(deployment))
     |> assign_settings_form(deployment)
     |> assign_netns(deployment)
     |> refresh_backup_mounts()
@@ -1412,66 +1450,69 @@ defmodule HomelabWeb.DeploymentLive do
     )
   end
 
-  # The env editor edits KEYS as well as values. It used to render one input per
-  # existing key, so a variable the template never declared could not be added at all
-  # -- and an app whose requirements changed after packaging (a Laravel app gaining REVERB_*)
-  # had no way in short of rebuilding the catalog entry.
-  defp env_rows(env) do
-    env
-    |> Enum.sort_by(fn {key, _value} -> key end)
-    |> Enum.map(fn {key, value} -> %{"key" => key, "value" => to_string(value)} end)
-  end
+  # Runs `edit` on a row of the environment, or asks first when HIAB set the variable.
+  defp unlocked(socket, id, verb, edit) do
+    %{env_editor: editor, deployment: deployment} = socket.assigns
 
-  # The editor posts indexed rows (%{"0" => %{"key" =>, "value" =>}}) because the key
-  # is editable. A flat %{"KEY" => "value"} map is still accepted so a caller that
-  # only wants to set values doesn't have to know about row indices.
-  # Lives down here with the other private helpers rather than beside its `handle_event`
-  # clauses: a `defp` between them splits the clause group and fails
-  # `--warnings-as-errors`.
-  defp save_env(params, socket) do
-    deployment = socket.assigns.deployment
+    case EnvEditor.get(editor, id) do
+      %{locked?: true, saved: %{key: key}} ->
+        names = deployment |> Environment.shared_with(key) |> Enum.map(& &1.app_template.name)
 
-    env_overrides =
-      params["env"]
-      |> rows_from_params()
-      |> Enum.reject(fn row -> String.trim(row["key"] || "") == "" end)
-      |> Map.new(fn row -> {String.trim(row["key"]), row["value"] || ""} end)
+        assign(socket, :env_confirm, %{
+          id: id,
+          key: key,
+          verb: verb,
+          edit: edit,
+          shared_with: names
+        })
 
-    case apply_config(deployment, %{env_overrides: env_overrides}) do
-      {:ok, updated, _release} ->
-        {:noreply,
-         socket
-         |> assign_applied(updated)
-         |> assign(:env_edit_mode, false)
-         |> assign(:env_form, nil)
-         |> assign(:env_rows, [])
-         |> put_flash(
-           :info,
-           "Environment updated — #{release_started_flash(Netns.donor?(updated))}"
-         )}
-
-      {:error, message} ->
-        {:noreply, put_flash(socket, :error, message)}
+      _row ->
+        assign(socket, :env_editor, edit.(editor, id))
     end
   end
 
-  defp rows_from_params(nil), do: []
+  defp close_env_editor(socket) do
+    socket
+    |> assign(:env_editor, nil)
+    |> assign(:env_confirm, nil)
+    |> assign(:revealed_env, %{})
+  end
 
-  defp rows_from_params(params) when is_map(params) do
-    # Markers first: their value is a string, so one left in an indexed map makes it
-    # look like the flat shape and the else branch emits a row called `_unused_0`.
-    params = IndexedParams.without_markers(params)
+  defp reveal_error({:error, {:undecryptable_env, keys}}),
+    do: Environment.describe_unreadable(keys)
 
-    if Enum.all?(params, fn {_k, value} -> is_map(value) end) do
-      params
-      |> IndexedParams.ordered()
-      |> Enum.map(fn row ->
-        %{"key" => row["key"] || "", "value" => row["value"] || ""}
-      end)
-    else
-      params
-      |> Enum.sort_by(fn {key, _value} -> key end)
-      |> Enum.map(fn {key, value} -> %{"key" => key, "value" => to_string(value)} end)
+  defp reveal_error(_gone), do: "That variable is not there any more."
+
+  defp save_env(socket, []), do: {:noreply, close_env_editor(socket)}
+
+  defp save_env(socket, changes) do
+    recreates? = EnvEditor.recreates?(socket.assigns.env_editor)
+
+    case Deployments.update_deployment(socket.assigns.deployment, %{env_changes: changes}) do
+      {:ok, updated} ->
+        socket = close_env_editor(socket)
+
+        {:noreply,
+         if(recreates?, do: deploy_env(socket, updated), else: env_saved(socket, updated))}
+
+      {:error, changeset} ->
+        {:noreply, put_flash(socket, :error, Homelab.ChangesetErrors.to_sentence(changeset))}
+    end
+  end
+
+  # Marking a variable changes nothing the container is given, so it takes no release.
+  defp env_saved(socket, updated),
+    do: socket |> assign_applied(updated) |> put_flash(:info, "Environment updated.")
+
+  # The variables are saved either way, so the editor is closed when no release starts too.
+  defp deploy_env(socket, updated) do
+    case apply_config(updated, %{}) do
+      {:ok, updated, _release} ->
+        started = release_started_flash(Netns.donor?(updated))
+        socket |> assign_applied(updated) |> put_flash(:info, "Environment updated — #{started}")
+
+      {:error, message} ->
+        socket |> assign_applied(updated) |> put_flash(:error, message)
     end
   end
 

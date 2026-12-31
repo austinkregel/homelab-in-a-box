@@ -74,7 +74,7 @@ defmodule HomelabWeb.DeploymentEnvLogsTabsTest do
       dep =
         deployment(tenant,
           default_env: %{"APP_ENV" => "production", "DB_PASSWORD" => "s3cret"},
-          env_overrides: %{"TZ" => "America/Chicago"}
+          env_vars: env_vars(%{"TZ" => "America/Chicago"})
         )
 
       %{view: open(conn, dep, "environment")}
@@ -126,7 +126,7 @@ defmodule HomelabWeb.DeploymentEnvLogsTabsTest do
       dep =
         deployment(tenant,
           default_env: %{"APP_ENV" => "production"},
-          env_overrides: %{"OPENVPN_PASSWORD" => "hunter2"}
+          env_vars: env_vars(%{"OPENVPN_PASSWORD" => "hunter2"})
         )
 
       view = open(conn, dep, "environment")
@@ -153,7 +153,7 @@ defmodule HomelabWeb.DeploymentEnvLogsTabsTest do
 
       assert has_element?(
                view,
-               ~s(#env-row-1-menu-menu #env-remove-1[data-danger][phx-value-index="1"]),
+               ~s(#env-row-1-menu-menu #env-remove-1[data-danger][phx-value-id="1"]),
                "Remove OPENVPN_PASSWORD"
              )
     end
@@ -163,7 +163,8 @@ defmodule HomelabWeb.DeploymentEnvLogsTabsTest do
       assert has_element?(view, ~s(#env-value-1[type="text"][value="hunter2"]))
 
       view |> element(~s(#env-row-1 button[phx-click="toggle_env_visibility"])) |> render_click()
-      assert has_element?(view, ~s(#env-value-1[type="password"]))
+      assert has_element?(view, ~s|#env-value-1[type="password"][placeholder="(unchanged)"]|)
+      refute render(view) =~ "hunter2"
     end
 
     test "with nothing changed there is no save bar, and Cancel leaves the editor", %{
@@ -183,7 +184,7 @@ defmodule HomelabWeb.DeploymentEnvLogsTabsTest do
       |> form("#env-form", %{
         "env" => %{
           "0" => %{"key" => "APP_ENV", "value" => "staging"},
-          "1" => %{"key" => "OPENVPN_PASSWORD", "value" => "hunter2"}
+          "1" => %{"key" => "OPENVPN_PASSWORD", "value" => ""}
         }
       })
       |> render_change()
@@ -213,12 +214,17 @@ defmodule HomelabWeb.DeploymentEnvLogsTabsTest do
       assert has_element?(view, "#env-savebar", "TZ added")
     end
 
-    test "Remove in a row's menu drops that row", %{view: view} do
-      view |> element("#env-remove-0") |> render_click()
+    test "Remove in a row's menu drops that row, and the others keep theirs", %{view: view} do
+      view |> element("#env-remove-1") |> render_click()
 
-      assert has_element?(view, ~s(#env-key-0[value="OPENVPN_PASSWORD"]))
       refute has_element?(view, "#env-row-1")
-      assert has_element?(view, "#env-savebar", "APP_ENV removed")
+      assert has_element?(view, ~s(#env-key-0[value="APP_ENV"]))
+      assert has_element?(view, "#env-savebar", "OPENVPN_PASSWORD removed")
+    end
+
+    test "a variable that only the catalog sets has nothing to remove", %{view: view} do
+      refute has_element?(view, "#env-row-0-menu")
+      assert has_element?(view, "#env-key-0[readonly]")
     end
 
     test "the save bar's Save submits the rows", %{view: view, dep: dep} do
@@ -230,7 +236,7 @@ defmodule HomelabWeb.DeploymentEnvLogsTabsTest do
 
       view |> form("#env-form") |> render_submit()
 
-      env = Homelab.Deployments.get_deployment!(dep.id).env_overrides
+      env = env_of(dep)
       assert env["APP_ENV"] == "staging"
       assert env["OPENVPN_PASSWORD"] == "hunter2"
       refute has_element?(view, "#env-form")

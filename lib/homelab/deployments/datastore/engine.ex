@@ -108,14 +108,14 @@ defmodule Homelab.Deployments.Datastore.Engine do
 
   @doc """
   Checks a database name against the allow-list. Returns the name so it can be
-  used in a `with` chain.
+  used in a `with` chain. The error does not name it: it is a value of an environment.
   """
   @spec validate_identifier(String.t()) :: {:ok, String.t()} | {:error, term()}
   def validate_identifier(name) when is_binary(name) do
     if Regex.match?(@identifier, name),
       do: {:ok, name},
-      else: {:error, {:invalid_database_name, name}}
+      else: {:error, :invalid_database_name}
   end
 
-  def validate_identifier(name), do: {:error, {:invalid_database_name, name}}
+  def validate_identifier(_name), do: {:error, :invalid_database_name}
 end

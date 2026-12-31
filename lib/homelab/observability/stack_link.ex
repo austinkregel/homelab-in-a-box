@@ -327,6 +327,8 @@ defmodule Homelab.Observability.StackLink do
       "Grafana keeps its data in its container, which linking replaces. Give it a volume at " <>
         "/var/lib/grafana first."
 
+  def describe({:grafana, {:undecryptable_env, _keys} = reason}), do: describe(reason)
+
   def describe({:release_in_flight, _id}),
     do: "One of the apps is being deployed. Try again after."
 

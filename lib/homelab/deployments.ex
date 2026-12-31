@@ -13,6 +13,7 @@ defmodule Homelab.Deployments do
   alias Homelab.Backups.Hold
   alias Homelab.Deployments.Datastore
   alias Homelab.Deployments.Deployment
+  alias Homelab.Deployments.Environment
   alias Homelab.Deployments.Netns
   alias Homelab.Deployments.SpecBuilder
   alias Homelab.Deployments.{Access, Reclaim, Release, ReleaseRunner, Releases}
@@ -182,6 +183,10 @@ defmodule Homelab.Deployments do
     end
   end
 
+  @doc """
+  Creates a deployment. `attrs` can have variables for it, as
+  `Homelab.Deployments.Environment.take_changes/1` takes them.
+  """
   def create_deployment(attrs) do
     attrs
     |> insert_deployment()
@@ -191,12 +196,38 @@ defmodule Homelab.Deployments do
   # Without the announcement, for `create_and_deploy_release/2`, which inserts inside a
   # transaction and announces once it commits.
   defp insert_deployment(attrs) do
-    %Deployment{}
-    |> Deployment.changeset(attrs)
-    |> Repo.insert()
-    |> case do
-      {:ok, deployment} -> {:ok, Repo.preload(deployment, [:tenant, :app_template])}
-      error -> error
+    with {:ok, deployment} <- write_with_env(%Deployment{}, attrs, &Repo.insert/1),
+         do: {:ok, Repo.preload(deployment, [:tenant, :app_template])}
+  end
+
+  # The row and its variables are both written, or neither is.
+  defp write_with_env(deployment, attrs, write) do
+    case Environment.take_changes(attrs) do
+      {:ok, [], attrs} ->
+        deployment |> Deployment.changeset(attrs) |> write.()
+
+      {:ok, changes, attrs} ->
+        changeset = Deployment.changeset(deployment, attrs)
+        Repo.transact(fn -> write_both(changeset, changes, write) end)
+
+      {:error, {field, message}} ->
+        deployment
+        |> Deployment.changeset(Map.drop(attrs, [field, to_string(field)]))
+        |> Ecto.Changeset.add_error(field, message)
+        |> write.()
+    end
+  end
+
+  defp write_both(changeset, changes, write) do
+    with {:ok, written} <- write.(changeset),
+         :ok <- Environment.apply(written, changes) do
+      {:ok, Ecto.reset_fields(written, [:env_vars])}
+    else
+      {:error, {:invalid_env, message}} ->
+        changeset |> Ecto.Changeset.add_error(:env, message) |> write.()
+
+      {:error, changeset} ->
+        {:error, changeset}
     end
   end
 
@@ -209,11 +240,13 @@ defmodule Homelab.Deployments do
 
   defp announce_deployment_change(error), do: error
 
+  @doc """
+  Updates a deployment. `attrs` can have changes to its variables, as
+  `Homelab.Deployments.Environment.take_changes/1` takes them; the ones that are not
+  mentioned stay.
+  """
   def update_deployment(%Deployment{} = deployment, attrs) do
-    deployment
-    |> Deployment.changeset(attrs)
-    |> Repo.update()
-    |> case do
+    case write_with_env(deployment, attrs, &Repo.update/1) do
       {:ok, updated} ->
         updated = Repo.preload(updated, [:tenant, :app_template], force: true)
 
@@ -1010,7 +1043,7 @@ defmodule Homelab.Deployments do
   runtime when the deployment holds no name to publish.
 
   Both `app` and each companion must already exist as `:pending` deployment rows
-  (their `env_overrides` carry any shared credentials). Returns `{:ok, release}`.
+  (their environments carry any shared credentials). Returns `{:ok, release}`.
 
   This is the path that fixes multi-stage deploys: a release can only reach
   `:running` once its `:app_container` step has run, and a failure rolls back the

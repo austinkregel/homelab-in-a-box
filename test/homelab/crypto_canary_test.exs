@@ -8,7 +8,7 @@ defmodule Homelab.CryptoCanaryTest do
 
   alias Homelab.Crypto
   alias Homelab.Crypto.KeyCheck
-  alias Homelab.Deployments.Releases
+  alias Homelab.Deployments.Environment
   alias Homelab.MigrationRunner
   alias Homelab.Settings
   alias Homelab.Settings.SystemSetting
@@ -75,7 +75,7 @@ defmodule Homelab.CryptoCanaryTest do
 
     test "is refused when only a deployment's password is stored, under another key" do
       deployment = insert(:deployment)
-      Releases.put_secret(deployment.id, "DB_PASSWORD", "s3cret")
+      Environment.put_platform(deployment.id, "DB_PASSWORD", "s3cret")
 
       error = with_key(@other_key, fn -> boot_error() end)
 

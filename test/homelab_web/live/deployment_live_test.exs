@@ -443,6 +443,20 @@ defmodule HomelabWeb.DeploymentLiveTest do
   end
 
   describe "environment editing" do
+    defp edit_env(conn, dep) do
+      {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}?tab=environment")
+      view |> element("#env-edit") |> render_click()
+      view
+    end
+
+    defp add_var(view, id, key, value) do
+      view |> element("#env-add-var") |> render_click()
+
+      view
+      |> form("#env-form", %{"env" => %{id => %{"key" => key, "value" => value}}})
+      |> render_change()
+    end
+
     test "start_env_edit enters edit mode", %{conn: conn, deployment: dep} do
       {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}")
       render_click(view, "switch_tab", %{"tab" => "environment"})
@@ -452,91 +466,75 @@ defmodule HomelabWeb.DeploymentLiveTest do
     end
 
     test "cancel_env_edit exits edit mode", %{conn: conn, deployment: dep} do
-      {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}")
-      render_click(view, "switch_tab", %{"tab" => "environment"})
-      render_click(view, "start_env_edit", %{})
+      view = edit_env(conn, dep)
       html = render_click(view, "cancel_env_edit", %{})
       refute has_element?(view, "#env-form")
       assert html =~ "Edit"
     end
 
-    test "save_env updates environment variables", %{conn: conn, deployment: dep} do
-      {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}")
-      render_click(view, "switch_tab", %{"tab" => "environment"})
-      render_click(view, "start_env_edit", %{})
-      html = render_click(view, "save_env", %{"env" => %{"APP_ENV" => "staging"}})
+    test "saving updates the environment, and only what was changed", %{
+      conn: conn,
+      deployment: dep
+    } do
+      view = edit_env(conn, dep)
+
+      html =
+        view
+        |> form("#env-form", %{"env" => %{"0" => %{"value" => "staging"}}})
+        |> render_submit()
+
       assert html =~ "Environment updated"
+      assert env_of(dep) == %{"APP_ENV" => "staging"}
     end
 
     # The editor used to render one input per EXISTING key, so a variable the template
     # never declared could not be added at all. example.org needed REVERB_* on an already
     # deployed stack and there was no way to put them there.
     test "a variable the template never declared can be added", %{conn: conn, deployment: dep} do
-      {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}")
-      render_click(view, "switch_tab", %{"tab" => "environment"})
-      render_click(view, "start_env_edit", %{})
+      view = edit_env(conn, dep)
+      add_var(view, "1", "REVERB_APP_KEY", "pub-key")
+      add_var(view, "2", "REVERB_APP_SECRET", "s3cret")
+      add_var(view, "3", "BROADCAST_DRIVER", "reverb")
 
-      html =
-        render_click(view, "save_env", %{
-          "env" => %{
-            "0" => %{"key" => "REVERB_APP_KEY", "value" => "pub-key"},
-            "1" => %{"key" => "REVERB_APP_SECRET", "value" => "s3cret"},
-            "2" => %{"key" => "BROADCAST_DRIVER", "value" => "reverb"}
-          }
-        })
+      assert view |> form("#env-form") |> render_submit() =~ "Environment updated"
 
-      assert html =~ "Environment updated"
-
-      env = Homelab.Deployments.get_deployment!(dep.id).env_overrides
-      assert env["REVERB_APP_KEY"] == "pub-key"
-      assert env["REVERB_APP_SECRET"] == "s3cret"
-      assert env["BROADCAST_DRIVER"] == "reverb"
+      # The template's own variable was not touched, so it is not copied to the deployment.
+      assert env_of(dep) == %{
+               "REVERB_APP_KEY" => "pub-key",
+               "REVERB_APP_SECRET" => "s3cret",
+               "BROADCAST_DRIVER" => "reverb"
+             }
     end
 
     test "a row with a blank key is dropped rather than saved as an empty var", %{
       conn: conn,
       deployment: dep
     } do
-      {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}")
-      render_click(view, "switch_tab", %{"tab" => "environment"})
-      render_click(view, "start_env_edit", %{})
+      view = edit_env(conn, dep)
+      add_var(view, "1", "REAL_VAR", "yes")
+      add_var(view, "2", "   ", "orphaned")
+      view |> form("#env-form") |> render_submit()
 
-      render_click(view, "save_env", %{
-        "env" => %{
-          "0" => %{"key" => "REAL_VAR", "value" => "yes"},
-          "1" => %{"key" => "   ", "value" => "orphaned"}
-        }
-      })
-
-      env = Homelab.Deployments.get_deployment!(dep.id).env_overrides
-      assert env["REAL_VAR"] == "yes"
-      refute Map.has_key?(env, "")
-      refute Map.has_key?(env, "   ")
+      assert env_of(dep) == %{"REAL_VAR" => "yes"}
     end
 
     # Found in production, on a gluetun container holding VPN credentials. The Save in
     # the section HEADER was `type="button" phx-click="save_env"` and sat outside
-    # `#env-form`, so the browser sent the event with no form data at all. Every test
-    # above invokes the handler directly with params the real button never sent, which
-    # is exactly why a total wipe survived a green suite.
+    # `#env-form`, so the browser sent the event with no form data at all. A test that
+    # invokes the handler with params the real button never sends cannot see that.
     test "the header Save submits the form rather than firing a bare click", %{
       conn: conn,
       deployment: dep
     } do
-      {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}")
-      render_click(view, "switch_tab", %{"tab" => "environment"})
-      html = render_click(view, "start_env_edit", %{})
+      view = edit_env(conn, dep)
 
-      refute html =~ ~s(phx-click="save_env"),
+      refute has_element?(view, ~s([phx-click="save_env"])),
              "a control fires save_env as a bare click — no <input> value reaches the handler"
 
       # Save sits in the save bar, which shows once a row differs from what is saved.
-      html =
-        view
-        |> form("#env-form", %{"env" => %{"0" => %{"key" => "APP_ENV", "value" => "staging"}}})
-        |> render_change()
+      view |> form("#env-form", %{"env" => %{"0" => %{"value" => "staging"}}}) |> render_change()
 
-      refute html =~ ~s(phx-click="save_env"),
+      refute has_element?(view, ~s([phx-click="save_env"])),
              "a control fires save_env as a bare click — no <input> value reaches the handler"
 
       assert has_element?(view, ~s(#env-save[type="submit"][form="env-form"])),
@@ -552,66 +550,53 @@ defmodule HomelabWeb.DeploymentLiveTest do
     } do
       {:ok, dep} =
         Homelab.Deployments.update_deployment(dep, %{
-          env_overrides: %{"OPENVPN_USER" => "austin", "OPENVPN_PASSWORD" => "hunter2"}
+          env: %{"OPENVPN_USER" => "someone", "OPENVPN_PASSWORD" => "hunter2"}
         })
 
-      {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}")
-      render_click(view, "switch_tab", %{"tab" => "environment"})
-      render_click(view, "start_env_edit", %{})
-
+      view = edit_env(conn, dep)
       html = render_click(view, "save_env", %{})
 
-      env = Homelab.Deployments.get_deployment!(dep.id).env_overrides
-      assert env["OPENVPN_USER"] == "austin"
-      assert env["OPENVPN_PASSWORD"] == "hunter2"
+      assert env_of(dep) == %{"OPENVPN_USER" => "someone", "OPENVPN_PASSWORD" => "hunter2"}
       refute html =~ "Environment updated"
     end
 
     test "deleting every row still clears the environment", %{conn: conn, deployment: dep} do
       {:ok, dep} =
-        Homelab.Deployments.update_deployment(dep, %{env_overrides: %{"GOING_AWAY" => "yes"}})
+        Homelab.Deployments.update_deployment(dep, %{env: %{"GOING_AWAY" => "yes"}})
 
-      {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}")
-      render_click(view, "switch_tab", %{"tab" => "environment"})
-      render_click(view, "start_env_edit", %{})
+      view = edit_env(conn, dep)
+      view |> element("#env-remove-1") |> render_click()
 
-      html = render_click(view, "save_env", %{"env_submitted" => "1"})
-
-      assert html =~ "Environment updated"
-      assert Homelab.Deployments.get_deployment!(dep.id).env_overrides == %{}
+      assert view |> form("#env-form") |> render_submit() =~ "Environment updated"
+      assert env_of(dep) == %{}
     end
 
     # A credential here often has no other copy: the wizard generates one, the compose
-    # import reads one out of a file the operator never sees. A masked input was then the
-    # only place the value existed on screen, and editing `type` in devtools the only way
-    # to read it back.
+    # import reads one out of a file the operator never sees. The page is then the only
+    # place to read it.
     test "a secret value is masked until the operator reveals it", %{conn: conn, deployment: dep} do
       {:ok, dep} =
-        Homelab.Deployments.update_deployment(dep, %{
-          env_overrides: %{"OPENVPN_PASSWORD" => "hunter2"}
-        })
+        Homelab.Deployments.update_deployment(dep, %{env: %{"OPENVPN_PASSWORD" => "hunter2"}})
 
-      {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}")
-      render_click(view, "switch_tab", %{"tab" => "environment"})
-      render_click(view, "start_env_edit", %{})
+      view = edit_env(conn, dep)
 
       # Rows sort by key: APP_ENV from the template first, then the password.
       assert has_element?(view, ~s(input[name="env[1][value]"][type="password"]))
+      refute render(view) =~ "hunter2"
 
       render_click(view, "toggle_env_visibility", %{"secret" => "1"})
-      assert has_element?(view, ~s(input[name="env[1][value]"][type="text"]))
+      assert has_element?(view, ~s(input[name="env[1][value]"][type="text"][value="hunter2"]))
 
       render_click(view, "toggle_env_visibility", %{"secret" => "1"})
       assert has_element?(view, ~s(input[name="env[1][value]"][type="password"]))
+      refute render(view) =~ "hunter2"
     end
 
     test "a value that is not a credential is plain text with no toggle", %{
       conn: conn,
       deployment: dep
     } do
-      {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}")
-      render_click(view, "switch_tab", %{"tab" => "environment"})
-      render_click(view, "start_env_edit", %{})
+      view = edit_env(conn, dep)
 
       assert has_element?(view, ~s(input[name="env[0][value]"][type="text"]))
 
@@ -622,70 +607,60 @@ defmodule HomelabWeb.DeploymentLiveTest do
              "APP_ENV holds no credential; an eye button there only invites the question"
     end
 
-    # Reveal is addressed by row position, and deleting a row renumbers every row below
-    # it. Left alone the set keeps pointing at the old slots, so a delete unmasks
-    # whichever credential slid into one — a leak opened by the feature meant to make
-    # secrets legible only on request.
     test "a reveal follows its row when a row above it is deleted", %{
       conn: conn,
       deployment: dep
     } do
       {:ok, dep} =
         Homelab.Deployments.update_deployment(dep, %{
-          env_overrides: %{"OPENVPN_PASSWORD" => "hunter2", "SMTP_PASS" => "mailer"}
+          env: %{
+            "BEFORE" => %{"value" => "x", "secret" => false},
+            "OPENVPN_PASSWORD" => "hunter2",
+            "SMTP_PASS" => "mailer"
+          }
         })
 
-      {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}")
-      render_click(view, "switch_tab", %{"tab" => "environment"})
-      render_click(view, "start_env_edit", %{})
+      view = edit_env(conn, dep)
 
-      # APP_ENV, OPENVPN_PASSWORD, SMTP_PASS.
-      render_click(view, "toggle_env_visibility", %{"secret" => "1"})
-      render_click(view, "remove_env_var", %{"index" => "0"})
+      # APP_ENV, BEFORE, OPENVPN_PASSWORD, SMTP_PASS.
+      render_click(view, "toggle_env_visibility", %{"secret" => "2"})
+      view |> element("#env-remove-1") |> render_click()
 
-      assert has_element?(view, ~s(input[name="env[0][key]"][value="OPENVPN_PASSWORD"]))
-      assert has_element?(view, ~s(input[name="env[0][value]"][type="text"]))
+      refute has_element?(view, "#env-row-1")
+      assert has_element?(view, ~s(input[name="env[2][key]"][value="OPENVPN_PASSWORD"]))
+      assert has_element?(view, ~s(input[name="env[2][value]"][type="text"]))
 
-      assert has_element?(view, ~s(input[name="env[1][value]"][type="password"])),
+      assert has_element?(view, ~s(input[name="env[3][value]"][type="password"])),
              "SMTP_PASS was never revealed and must not be dragged into view by a delete"
     end
 
     test "leaving edit mode masks everything again", %{conn: conn, deployment: dep} do
       {:ok, dep} =
-        Homelab.Deployments.update_deployment(dep, %{
-          env_overrides: %{"OPENVPN_PASSWORD" => "hunter2"}
-        })
+        Homelab.Deployments.update_deployment(dep, %{env: %{"OPENVPN_PASSWORD" => "hunter2"}})
 
-      {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}")
-      render_click(view, "switch_tab", %{"tab" => "environment"})
-      render_click(view, "start_env_edit", %{})
+      view = edit_env(conn, dep)
       render_click(view, "toggle_env_visibility", %{"secret" => "1"})
       render_click(view, "cancel_env_edit", %{})
-      render_click(view, "start_env_edit", %{})
+      refute render(view) =~ "hunter2"
 
+      render_click(view, "start_env_edit", %{})
       assert has_element?(view, ~s(input[name="env[1][value]"][type="password"]))
+      refute render(view) =~ "hunter2"
     end
 
     test "add_env_var appends an empty row and remove_env_var drops one", %{
       conn: conn,
       deployment: dep
     } do
-      {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}")
-      render_click(view, "switch_tab", %{"tab" => "environment"})
-      render_click(view, "start_env_edit", %{})
+      view = edit_env(conn, dep)
+      refute has_element?(view, "#env-row-1")
 
-      before = view |> element("#env-form") |> render()
-      rows_before = before |> String.split(~s(name="env[)) |> length()
+      view |> element("#env-add-var") |> render_click()
+      assert has_element?(view, ~s(#env-row-1 input#env-key-1[value=""]))
 
-      after_add = render_click(view, "add_env_var", %{})
-      rows_after = after_add |> String.split(~s(name="env[)) |> length()
-
-      assert rows_after > rows_before, "add_env_var did not add a row"
-
-      after_remove = render_click(view, "remove_env_var", %{"index" => "0"})
-      rows_removed = after_remove |> String.split(~s(name="env[)) |> length()
-
-      assert rows_removed < rows_after, "remove_env_var did not drop a row"
+      view |> element("#env-remove-1") |> render_click()
+      refute has_element?(view, "#env-row-1")
+      assert has_element?(view, "#env-row-0")
     end
   end
 
@@ -1588,7 +1563,7 @@ defmodule HomelabWeb.DeploymentLiveTest do
           app_template: template,
           status: :running,
           external_id: "c_shared_rule",
-          env_overrides: %{"DATABASE_URL" => "postgres://app:url-password@db/app"}
+          env_vars: env_vars(%{"DATABASE_URL" => "postgres://app:url-password@db/app"})
         )
 
       {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}?tab=environment")
@@ -1613,12 +1588,14 @@ defmodule HomelabWeb.DeploymentLiveTest do
   end
 
   describe "save_env with empty values" do
-    test "strips blank env values", %{conn: conn, deployment: dep} do
-      {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}")
-      render_click(view, "switch_tab", %{"tab" => "environment"})
-      render_click(view, "start_env_edit", %{})
-      html = render_click(view, "save_env", %{"env" => %{"APP_ENV" => "", "NEW_VAR" => "hello"}})
+    test "keeps an empty value, which an app can tell from none", %{conn: conn, deployment: dep} do
+      view = edit_env(conn, dep)
+      add_var(view, "1", "NEW_VAR", "hello")
+
+      html = view |> form("#env-form", %{"env" => %{"0" => %{"value" => ""}}}) |> render_submit()
+
       assert html =~ "Environment updated"
+      assert env_of(dep) == %{"APP_ENV" => "", "NEW_VAR" => "hello"}
     end
   end
 
@@ -1711,7 +1688,7 @@ defmodule HomelabWeb.DeploymentLiveTest do
           app_template: template,
           status: :running,
           external_id: "container_env",
-          env_overrides: %{"DB_HOST" => "db.internal", "CUSTOM_VAR" => "custom_value"}
+          env_vars: env_vars(%{"DB_HOST" => "db.internal", "CUSTOM_VAR" => "custom_value"})
         )
 
       {:ok, env_deployment: deployment}
@@ -2165,32 +2142,17 @@ defmodule HomelabWeb.DeploymentLiveTest do
       refute has_element?(view, "#env-form")
     end
 
-    test "save_env success updates environment", %{conn: conn, deployment: dep} do
-      {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}")
-      render_click(view, "switch_tab", %{"tab" => "environment"})
-      render_click(view, "start_env_edit", %{})
-      html = render_click(view, "save_env", %{"env" => %{"APP_ENV" => "test_val"}})
-      assert html =~ "Environment updated"
-    end
-
-    test "save_env with invalid data shows error", %{
+    test "a name that no environment can hold is refused, and the edits stay", %{
       conn: conn,
-      tenant: tenant,
-      template: template
+      deployment: dep
     } do
-      dep =
-        insert(:deployment,
-          tenant: tenant,
-          app_template: template,
-          status: :running,
-          external_id: "env_fail_container"
-        )
+      view = edit_env(conn, dep)
+      add_var(view, "1", "NEW=KEY", "new_value")
+      view |> form("#env-form") |> render_submit()
 
-      {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}")
-      render_click(view, "switch_tab", %{"tab" => "environment"})
-      render_click(view, "start_env_edit", %{})
-      html = render_click(view, "save_env", %{"env" => %{"NEW_KEY" => "new_value"}})
-      assert html =~ "Environment updated" or html =~ "Failed to update"
+      assert has_element?(view, "#flash-error", "cannot be the name of a variable")
+      assert has_element?(view, ~s(#env-key-1[value="NEW=KEY"]))
+      assert env_of(dep) == %{}
     end
   end
 

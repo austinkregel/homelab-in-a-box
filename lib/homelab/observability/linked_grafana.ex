@@ -11,27 +11,30 @@ defmodule Homelab.Observability.LinkedGrafana do
   """
 
   alias Homelab.Backups.Contents
-  alias Homelab.Deployments.{Access, Deployment, SpecBuilder}
+  alias Homelab.Deployments.{Access, Deployment, Environment, SpecBuilder}
   alias Homelab.Docker.HelperContainer
   alias Homelab.Observability.StackRoles
 
   @doc """
-  What has to change on the deployment, as attributes for its changeset. There is nothing
-  to change when it has been linked before.
+  What has to change on the deployment, as attributes for its changeset, with the variables
+  to set under `:env`. A volume to mount is the last one in its `:volumes_override`. There is
+  nothing to change when it has been linked before.
 
   Refused with `{:error, :data_in_container}` when its data would be lost with its
-  container.
+  container, and with `{:error, {:undecryptable_env, keys}}` when that cannot be told.
   """
-  @spec changes(Deployment.t()) :: {:ok, map()} | {:error, :data_in_container}
+  @spec changes(Deployment.t()) ::
+          {:ok, map()} | {:error, :data_in_container | Environment.unreadable()}
   def changes(%Deployment{} = deployment) do
-    if keeps_data?(deployment),
-      do: {:ok, Map.merge(plugins(deployment), volumes(deployment))},
-      else: {:error, :data_in_container}
+    with {:ok, env} <- Environment.effective(deployment) do
+      if keeps_data?(deployment, env),
+        do: {:ok, Map.merge(plugins(env), volumes(deployment, env))},
+        else: {:error, :data_in_container}
+    end
   end
 
   # SQLite and its file is what Grafana uses unless it is told of a database elsewhere.
-  defp keeps_data?(deployment) do
-    env = env(deployment)
+  defp keeps_data?(deployment, env) do
     data = env["GF_PATHS_DATA"] || "/var/lib/grafana"
 
     env["GF_DATABASE_TYPE"] in ["mysql", "postgres"] or
@@ -42,23 +45,19 @@ defmodule Homelab.Observability.LinkedGrafana do
       )
   end
 
-  defp plugins(deployment) do
-    installed = env(deployment)["GF_PLUGINS_PREINSTALL"]
+  defp plugins(env) do
+    installed = env["GF_PLUGINS_PREINSTALL"]
 
     case StackRoles.grafana_plugins(installed) do
-      ^installed ->
-        %{}
-
-      plugins ->
-        overrides = Map.put(deployment.env_overrides || %{}, "GF_PLUGINS_PREINSTALL", plugins)
-        %{env_overrides: overrides}
+      ^installed -> %{}
+      plugins -> %{env: %{"GF_PLUGINS_PREINSTALL" => plugins}}
     end
   end
 
-  defp volumes(deployment) do
-    case mount(deployment) do
+  defp volumes(deployment, env) do
+    case mount(deployment, env) do
       nil ->
-        added = %{"container_path" => folder(deployment), "type" => "volume"}
+        added = %{"container_path" => folder(env), "type" => "volume"}
         %{volumes_override: Access.effective_volumes(deployment) ++ [added]}
 
       _mount ->
@@ -66,19 +65,15 @@ defmodule Homelab.Observability.LinkedGrafana do
     end
   end
 
-  @doc "The folder Grafana reads its provisioned data sources from."
-  @spec folder(Deployment.t()) :: String.t()
-  def folder(deployment), do: Path.join(provisioning(deployment), "datasources")
+  # The folder Grafana reads its provisioned data sources from.
+  defp folder(env), do: Path.join(provisioning(env), "datasources")
 
-  defp provisioning(deployment),
-    do: env(deployment)["GF_PATHS_PROVISIONING"] || StackRoles.config_path(:dashboards)
-
-  defp env(%{app_template: template, env_overrides: overrides}),
-    do: Map.merge(template.default_env || %{}, overrides || %{})
+  defp provisioning(env),
+    do: env["GF_PATHS_PROVISIONING"] || StackRoles.config_path(:dashboards)
 
   # What the app mounts where its data sources are, the innermost mount when there are more.
-  defp mount(deployment) do
-    folder = folder(deployment)
+  defp mount(deployment, env) do
+    folder = folder(env)
 
     deployment
     |> SpecBuilder.volumes()
@@ -95,9 +90,10 @@ defmodule Homelab.Observability.LinkedGrafana do
   """
   @spec write(Deployment.t(), [{String.t(), iodata()}]) :: :ok | {:error, term()}
   def write(deployment, files) do
-    with {:ok, mount} <- mounted(deployment),
+    with {:ok, env} <- Environment.effective(deployment),
+         {:ok, mount} <- mounted(deployment, env),
          {:ok, helper} <- HelperContainer.create_from(helper(deployment, mount)) do
-      "/" <> root = provisioning(deployment)
+      "/" <> root = provisioning(env)
       files = for {path, contents} <- files, do: {Path.join(root, path), contents}
       written = HelperContainer.put_files(helper, files)
 
@@ -105,9 +101,9 @@ defmodule Homelab.Observability.LinkedGrafana do
     end
   end
 
-  defp mounted(deployment) do
-    case mount(deployment) do
-      nil -> {:error, {:config_not_mounted, folder(deployment)}}
+  defp mounted(deployment, env) do
+    case mount(deployment, env) do
+      nil -> {:error, {:config_not_mounted, folder(env)}}
       mount -> {:ok, mount}
     end
   end

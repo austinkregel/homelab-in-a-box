@@ -12,7 +12,7 @@ defmodule Homelab.PluteusTest do
 
   alias Homelab.{Backups, Deployments, Pluteus, Tenants}
   alias Homelab.Catalog.AppTemplate
-  alias Homelab.Deployments.{Deployment, DeploymentSecret, Release, Releases, SpecBuilder}
+  alias Homelab.Deployments.{Deployment, Environment, EnvVar, Release, SpecBuilder}
   alias Homelab.Mocks.{DockerClient, Orchestrator}
   alias Homelab.Pluteus.Roles
 
@@ -69,7 +69,7 @@ defmodule Homelab.PluteusTest do
 
   defp nothing_left do
     assert Repo.all(Deployment) == []
-    assert Repo.all(DeploymentSecret) == []
+    assert Repo.all(EnvVar) == []
     assert Repo.all(Release) == []
   end
 
@@ -142,11 +142,14 @@ defmodule Homelab.PluteusTest do
 
   test "the secrets are stored encrypted and nowhere else" do
     {apps, _} = install!()
-    values = for {_, app} <- apps, {_, v} <- Releases.decrypted_secrets(app.id), do: v
+
+    values =
+      for {_, app} <- apps, env = env_of(app), key <- Environment.secret_keys(app), do: env[key]
+
     assert length(values) == 8
 
     stored =
-      inspect([Repo.all(Deployment), Repo.all(AppTemplate), Repo.all(DeploymentSecret)],
+      inspect([Repo.all(Deployment), Repo.all(AppTemplate), Repo.all(EnvVar)],
         limit: :infinity,
         printable_limit: :infinity
       )
@@ -156,7 +159,7 @@ defmodule Homelab.PluteusTest do
 
   test "a secret that is replaced is what the next deploy gives the app" do
     {apps, _} = install!()
-    assert {:ok, _} = Releases.put_secret(apps.app.id, "OIDC_CLIENT_SECRET", "rotated")
+    assert :ok = Environment.put_platform(apps.app.id, "OIDC_CLIENT_SECRET", "rotated")
     assert spec(apps.app).env["OIDC_CLIENT_SECRET"] == "rotated"
   end
 
@@ -198,7 +201,7 @@ defmodule Homelab.PluteusTest do
     {second, _} = install!(%{space: other.id, domain: "b.example.test"})
 
     assert second.app.app_template_id == first.app.app_template_id
-    refute Releases.decrypted_secrets(second.db.id) == Releases.decrypted_secrets(first.db.id)
+    refute env_of(second.db) == env_of(first.db)
     assert Enum.sort(Enum.map(Pluteus.spaces(), & &1.slug)) == ["media", "other"]
   end
 

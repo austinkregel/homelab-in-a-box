@@ -5,7 +5,7 @@ defmodule Homelab.Deployments.ReleaseSteps.GreenfieldTest do
   import Homelab.Factory
 
   alias Homelab.Deployments
-  alias Homelab.Deployments.{Releases, ReleaseStep}
+  alias Homelab.Deployments.ReleaseStep
 
   alias Homelab.Deployments.ReleaseSteps.{
     AwaitHealth,
@@ -49,8 +49,8 @@ defmodule Homelab.Deployments.ReleaseSteps.GreenfieldTest do
       assert {:ok, handle} = ProvisionCredentials.run(s, ctx(app))
       assert "DB_PASSWORD" in handle["provisioned"]
 
-      app_secrets = Releases.decrypted_secrets(app.id)
-      companion_secrets = Releases.decrypted_secrets(companion.id)
+      app_secrets = env_of(app)
+      companion_secrets = env_of(companion)
 
       # Same value propagated to both; literal honored; password is non-trivial.
       assert app_secrets["DB_PASSWORD"] == companion_secrets["DB_PASSWORD"]
@@ -59,7 +59,7 @@ defmodule Homelab.Deployments.ReleaseSteps.GreenfieldTest do
 
       # Idempotent: re-running reuses the same password.
       {:ok, _} = ProvisionCredentials.run(s, ctx(app))
-      assert Releases.decrypted_secrets(app.id)["DB_PASSWORD"] == app_secrets["DB_PASSWORD"]
+      assert env_of(app)["DB_PASSWORD"] == app_secrets["DB_PASSWORD"]
     end
   end
 

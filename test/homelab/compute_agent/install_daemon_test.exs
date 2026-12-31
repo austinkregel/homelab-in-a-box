@@ -6,6 +6,8 @@ defmodule Homelab.ComputeAgent.InstallDaemonTest do
 
   use Homelab.DataCase, async: false
 
+  import Homelab.Factory, only: [env_of: 1]
+
   @moduletag :integration
   @moduletag :capture_log
   @moduletag timeout: 600_000
@@ -16,7 +18,7 @@ defmodule Homelab.ComputeAgent.InstallDaemonTest do
 
   alias Homelab.{Backups, BackupTarget, ComputeAgent, Deployments, StackDaemon, SwarmTestDaemon}
   alias Homelab.ComputeAgent.Roles
-  alias Homelab.Deployments.Releases
+  alias Homelab.Deployments.Environment
   alias Homelab.Docker.{Client, HelperContainer}
 
   @space "agenttest"
@@ -67,7 +69,7 @@ defmodule Homelab.ComputeAgent.InstallDaemonTest do
     assert query["redirect_uri"] == "https://#{@domain}/auth/callback"
     assert query["scope"] == "openid profile email"
 
-    start_agent!("hiabtest-agent", app.env_overrides["AUTH_TOKEN"])
+    start_agent!("hiabtest-agent", env_of(app)["AUTH_TOKEN"])
     start_agent!("hiabtest-stranger", "another-token")
     assert eventually(fn -> log(app) end, &(&1 =~ "agent auth: validation failed"))
     assert eventually(fn -> log(app) end, &connected?(&1, "hiabtest-agent"))
@@ -90,7 +92,7 @@ defmodule Homelab.ComputeAgent.InstallDaemonTest do
     assert Enum.map(job.manifest["mounts"], & &1["path"]) == ["/app/data"]
 
     # A replaced secret reaches the container with the next deploy, and the records stay.
-    assert {:ok, _} = Releases.put_secret(app.id, "OIDC_CLIENT_SECRET", "rotated")
+    assert :ok = Environment.put_platform(app.id, "OIDC_CLIENT_SECRET", "rotated")
     assert {:ok, release} = Deployments.redeploy(Deployments.get_deployment!(app.id))
     run!(release)
     assert health(app) == "healthy"

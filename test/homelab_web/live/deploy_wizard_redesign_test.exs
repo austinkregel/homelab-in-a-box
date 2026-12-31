@@ -318,7 +318,7 @@ defmodule HomelabWeb.DeployWizardRedesignTest do
              )
 
       assert has_element?(view, "#wizard-env-rows input[name='env[0][key]']")
-      assert has_element?(view, "#wizard-env", "2 variables · 1 secret")
+      assert has_element?(view, "#wizard-env", "2 variables · 2 secrets")
     end
 
     test "behind the proxy, each port has a publish switch and a host port", %{
@@ -498,7 +498,10 @@ defmodule HomelabWeb.DeployWizardRedesignTest do
       template: template,
       tenant: tenant
     } do
-      view = walk_to(conn, template, tenant, "review")
+      view = walk_to(conn, template, tenant, "config")
+      settle_discovery(view)
+      view |> element("[role=switch][aria-label='USER_UID is secret']") |> render_click()
+      render_click(view, "go_step", %{"step" => "review"})
 
       assert has_element?(view, "#wizard-review-env", "2 variables · 1 secret")
       assert has_element?(view, "#wizard-review-env-rows td.hl-mono", "GITEA_SECRET_KEY")

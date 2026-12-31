@@ -25,6 +25,17 @@ If you use `latest`, the same two commands move you to the newest full release. 
 
 > **If your compose file is an old copy,** check that the `homelab-iab-secrets` volume has `external: true`. Without it, `docker compose down -v` deletes the encryption key and keeps the database, and every stored password is lost.
 
+### From 0.1.0-rc.7 or earlier
+
+The first start encrypts the environment variables of every app. **There is no way back:** the older version cannot use the database afterwards. Before you upgrade, [back up the app database and the secrets volume](#hiabs-own-backup). To return to the older version, restore both.
+
+- Apps keep running, and get the same environment as before the next time they are deployed.
+- If a value cannot be moved, HIAB stops before it changes anything, and names the variable and the app. The usual cause is a password that was encrypted with another key. The message says how to encrypt it again, or remove it.
+- The start takes longer than usual, because three tables are written again without the readable values. That needs as much free disk space as those tables take.
+- The values of a compose file you imported move from its template to the apps made from it. A template that no app uses loses them, and `docker logs homelab` names their variables.
+- Dumps of the database that you made before the upgrade still hold the values as readable text. Keep them as you would keep a password, or delete them. Postgres's write-ahead log holds them too, until Postgres writes over it.
+- [The API](using.md#environment-variables) takes `env` in place of `env_overrides`.
+
 ## Locked out
 
 When your sign-in provider is down, or there is no certificate yet, sign in with a one-time token instead. On the host:
@@ -51,8 +62,8 @@ HIAB backs up your apps, not itself. Keep these three things somewhere else:
 
 | What | Why |
 |---|---|
-| The app database | Every space, app, setting and stored password |
-| The `homelab-iab-secrets` volume, or your own `SECRET_KEY_BASE` | Without it, the passwords in the database cannot be read |
+| The app database | Every space, app and setting, with the environment variables of the apps |
+| The `homelab-iab-secrets` volume, or your own `SECRET_KEY_BASE` | Without it, the passwords and environment variables in the database cannot be read |
 | The recovery key, from Settings → Backups | Without it, no app backup can be read |
 
 ```bash
@@ -68,7 +79,7 @@ The second file holds the keys to everything. Store it like a password.
 
 ## The encryption key
 
-HIAB encrypts the passwords and tokens in its database with one key, `secret_key_base`. It comes from `SECRET_KEY_BASE`, or from the file of that name in the `homelab-iab-secrets` volume when the variable is unset.
+HIAB encrypts the passwords and tokens in its database, and every environment variable of every app, with one key, `secret_key_base`. It comes from `SECRET_KEY_BASE`, or from the file of that name in the `homelab-iab-secrets` volume when the variable is unset.
 
 Every start checks the key before it touches the database. HIAB stops, and `docker logs homelab` says why, when:
 
@@ -89,6 +100,10 @@ docker compose -f docker-compose.prod.yml up -d
 It moves every value or none. If it names values that neither key opens, start HIAB with the old key, enter or remove those, and try again.
 
 If the old key is gone, what it encrypted is gone too. Restore the secrets volume from your backup.
+
+An app with a variable that cannot be read is not deployed. **Production readiness** on its page names the variable, and you can enter it again on the **Environment** tab.
+
+**What encryption covers.** It keeps the values out of the database and its backups. A container gets its environment as readable text, so anyone who can use Docker on the host can read it with `docker inspect`.
 
 ## Health
 

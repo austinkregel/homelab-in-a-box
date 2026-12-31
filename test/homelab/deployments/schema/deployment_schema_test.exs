@@ -22,7 +22,6 @@ defmodule Homelab.Deployments.DeploymentSchemaTest do
 
       deployment = Ecto.Changeset.apply_changes(changeset)
       assert deployment.status == :pending
-      assert deployment.env_overrides == %{}
     end
 
     test "is invalid when tenant_id is missing" do
@@ -64,7 +63,6 @@ defmodule Homelab.Deployments.DeploymentSchemaTest do
           status: :running,
           external_id: "ext-123",
           domain: "app.example.com",
-          env_overrides: %{"FOO" => "bar"},
           computed_spec: %{"image" => "x"},
           last_reconciled_at: now,
           error_message: "boom"
@@ -75,7 +73,6 @@ defmodule Homelab.Deployments.DeploymentSchemaTest do
       assert d.status == :running
       assert d.external_id == "ext-123"
       assert d.domain == "app.example.com"
-      assert d.env_overrides == %{"FOO" => "bar"}
       assert d.computed_spec == %{"image" => "x"}
       assert d.last_reconciled_at == now
       assert d.error_message == "boom"

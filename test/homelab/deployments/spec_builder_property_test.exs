@@ -55,13 +55,12 @@ defmodule Homelab.Deployments.SpecBuilderPropertyTest do
     constant(%Homelab.Deployments.Deployment{
       id: System.unique_integer([:positive]),
       network_children: [],
-      secrets: [],
       tenant: tenant,
       tenant_id: tenant.id,
       app_template: template,
       app_template_id: template.id,
       status: :pending,
-      env_overrides: %{}
+      env_vars: []
     })
   end
 
@@ -166,13 +165,12 @@ defmodule Homelab.Deployments.SpecBuilderPropertyTest do
       deployment = %Homelab.Deployments.Deployment{
         id: 1,
         network_children: [],
-        secrets: [],
         tenant: tenant,
         tenant_id: tenant.id,
         app_template: template,
         app_template_id: template.id,
         status: :pending,
-        env_overrides: %{}
+        env_vars: []
       }
 
       assert {:error, {:missing_required_env, [^required_key]}} =

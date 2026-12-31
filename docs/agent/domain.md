@@ -21,7 +21,9 @@
 | DNS / registrars | `lib/homelab/networking.ex`, `lib/homelab/networking/`, `lib/homelab/dns_providers/`, `lib/homelab/registrars/` |
 | Backups | `lib/homelab/backups.ex`, `lib/homelab/backups/`, `lib/homelab/services/backup_scheduler.ex` |
 | Storage (ZFS) | `lib/homelab/storage/` |
-| Settings / encryption | `lib/homelab/settings.ex` |
+| Settings | `lib/homelab/settings.ex` |
+| Encryption, its key check and re-keying | `lib/homelab/crypto.ex`, `lib/homelab/crypto/` |
+| A deployment's environment | `lib/homelab/deployments/environment.ex` |
 | Secrets facade | `lib/homelab/storage/secrets.ex` |
 
 ## Behaviour injection

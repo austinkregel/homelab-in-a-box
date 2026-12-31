@@ -58,7 +58,7 @@ defmodule HomelabWeb.DeploymentMemberAccessTest do
         app_template: template,
         status: :running,
         external_id: "member_container",
-        env_overrides: %{"APP_ENV" => "prod"},
+        env_vars: env_vars(%{"APP_ENV" => "prod"}),
         volumes_override: [%{"container_path" => "/data", "type" => "volume"}]
       )
 
@@ -194,7 +194,7 @@ defmodule HomelabWeb.DeploymentMemberAccessTest do
         "env" => %{"0" => %{"key" => "APP_ENV", "value" => "member-was-here"}}
       })
 
-      assert %{env_overrides: %{"APP_ENV" => "prod"}} = unchanged!(dep)
+      assert env_of(dep) == %{"APP_ENV" => "prod"}
       assert has_element?(view, "#flash-error", @refused)
     end
 

@@ -411,23 +411,4 @@ defmodule Homelab.Deployments.ReleasesTest do
       refute_received {:release_updated, _}
     end
   end
-
-  describe "get_or_create_secret/3 (generate-once)" do
-    test "generates on first call and reuses thereafter" do
-      deployment = insert(:deployment)
-      ref = :counters.new(1, [])
-
-      gen = fn ->
-        :counters.add(ref, 1, 1)
-        "password-#{:counters.get(ref, 1)}"
-      end
-
-      first = Releases.get_or_create_secret(deployment.id, "db_password", gen)
-      second = Releases.get_or_create_secret(deployment.id, "db_password", gen)
-
-      assert first == second
-      assert :counters.get(ref, 1) == 1
-      assert Releases.decrypted_secrets(deployment.id) == %{"db_password" => first}
-    end
-  end
 end

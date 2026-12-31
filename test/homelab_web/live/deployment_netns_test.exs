@@ -262,12 +262,9 @@ defmodule HomelabWeb.DeploymentNetnsTest do
     end
 
     test "an environment change takes everything on its network round with it", ctx do
-      {:ok, view, _html} = live(ctx.conn, ~p"/deployments/#{ctx.donor.id}")
+      html = add_variable(ctx.conn, ctx.donor, "VPN_SERVICE_PROVIDER", "custom")
 
-      html =
-        render_click(view, "save_env", %{"env" => %{"VPN_SERVICE_PROVIDER" => "custom"}})
-
-      assert Repo.reload!(ctx.donor).env_overrides["VPN_SERVICE_PROVIDER"] == "custom"
+      assert env_of(ctx.donor)["VPN_SERVICE_PROVIDER"] == "custom"
       assert_whole_group_redeployed(ctx)
       assert html =~ "for the whole network group"
     end
@@ -287,14 +284,26 @@ defmodule HomelabWeb.DeploymentNetnsTest do
     end
 
     test "an environment change to an app on that network replaces only the app", ctx do
-      {:ok, view, _html} = live(ctx.conn, ~p"/deployments/#{ctx.app.id}")
-
-      html = render_click(view, "save_env", %{"env" => %{"TZ" => "UTC"}})
+      html = add_variable(ctx.conn, ctx.app, "TZ", "UTC")
 
       release = Repo.one!(Homelab.Deployments.Release) |> Repo.preload(:steps)
       assert release.deployment_id == ctx.app.id
       refute Enum.any?(release.steps, &(&1.type == :set_aside_stack))
       refute html =~ "for the whole network group"
+    end
+
+    defp add_variable(conn, deployment, key, value) do
+      {:ok, view, _html} = live(conn, ~p"/deployments/#{deployment.id}?tab=environment")
+      view |> element("#env-edit") |> render_click()
+      view |> element("#env-add-var") |> render_click()
+
+      # The new row is the last one, and rows are numbered from 0.
+      rows = view |> render() |> LazyHTML.from_fragment() |> LazyHTML.query("#env-rows > tr")
+      id = to_string(Enum.count(rows) - 1)
+
+      view
+      |> form("#env-form", %{"env" => %{id => %{"key" => key, "value" => value}}})
+      |> render_submit()
     end
 
     defp assert_whole_group_redeployed(%{app: app, donor: donor}) do

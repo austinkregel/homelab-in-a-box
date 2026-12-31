@@ -2,12 +2,13 @@ defmodule HomelabWeb.Api.V1.DeploymentController do
   use HomelabWeb, :controller
 
   alias Homelab.Deployments
+  alias Homelab.Deployments.Environment
 
   action_fallback HomelabWeb.Api.V1.FallbackController
 
   def index(conn, %{"space_id" => space_id}) do
     deployments = Deployments.list_deployments_for_tenant(space_id)
-    render(conn, :index, deployments: deployments)
+    render(conn, :index, deployments: Environment.preload(deployments))
   end
 
   def create(conn, %{"space_id" => space_id, "deployment" => deployment_params}) do

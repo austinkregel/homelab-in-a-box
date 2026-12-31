@@ -20,7 +20,9 @@ defmodule Homelab.Observability.Stacks do
   """
 
   import Ecto.Query
-  import Homelab.Deployments.StackRows, only: [insert!: 1, space!: 2, template!: 1, value!: 1]
+
+  import Homelab.Deployments.StackRows,
+    only: [deployment!: 3, insert!: 1, space!: 2, template!: 1, value!: 1]
 
   alias Homelab.{
     Backups,
@@ -32,7 +34,7 @@ defmodule Homelab.Observability.Stacks do
     Tenants
   }
 
-  alias Homelab.Deployments.{Access, Deployment, SpecBuilder, StackRows}
+  alias Homelab.Deployments.{Access, Deployment, Environment, SpecBuilder, StackRows}
   alias Homelab.Docker.{Client, HelperContainer, Network}
   alias Homelab.Observability.{LinkedGrafana, Stack, StackCheck, StackMember, StackRoles}
   alias Homelab.Services.ActivityLog
@@ -514,7 +516,7 @@ defmodule Homelab.Observability.Stacks do
       |> Map.merge(%{tenant_id: tenant.id, app_template_id: template.id})
       |> Map.merge(names(nil, replaces))
 
-    deployment = insert!(Deployment.changeset(%Deployment{}, attrs))
+    deployment = deployment!(attrs, StackRoles.env(role, context), StackRoles.secrets(role))
 
     # HIAB writes the configuration again whenever it starts, and the host's folders are
     # only read: neither is this app's data.
@@ -540,10 +542,9 @@ defmodule Homelab.Observability.Stacks do
 
   defp part!(%{role: :dashboards, deployment: deployment}, _tenant, _context) do
     case LinkedGrafana.changes(deployment) do
-      {:ok, %{volumes_override: _} = attrs} ->
-        :dashboards
-        |> change!(deployment, attrs)
-        |> Map.put(:mounted, [LinkedGrafana.folder(deployment)])
+      {:ok, %{volumes_override: volumes} = attrs} ->
+        %{"container_path" => folder} = List.last(volumes)
+        :dashboards |> change!(deployment, attrs) |> Map.put(:mounted, [folder])
 
       {:ok, attrs} ->
         change!(:dashboards, deployment, attrs)
@@ -560,9 +561,26 @@ defmodule Homelab.Observability.Stacks do
     do: %{role: role, deployment: deployment, deploy?: false}
 
   defp change!(role, deployment, attrs) do
-    before = Map.take(deployment, Map.keys(attrs))
+    {env, attrs} = Map.pop(attrs, :env, %{})
+
+    before = %{
+      fields: Map.take(deployment, Map.keys(attrs)),
+      env: Environment.snapshot(deployment.id, Map.keys(env))
+    }
+
     changed = deployment |> Deployment.changeset(attrs) |> Repo.update() |> value!()
+    for {key, value} <- env, do: set_env!(changed, key, value)
     %{role: role, deployment: changed, before: before, deploy?: true}
+  end
+
+  # `value` is the operator's own with HIAB's part added, when the variable is theirs, so it
+  # stays theirs.
+  defp set_env!(deployment, key, value) do
+    with {:error, {:operator_value, ^key}} <-
+           Environment.put_platform(deployment.id, key, value, secret: false),
+         {:error, reason} <- Environment.apply(deployment, [{:put, key, value, []}]) do
+      Repo.rollback(reason)
+    end
   end
 
   # The names a replaced app answered to on the network, for the one in its place: other
@@ -659,8 +677,10 @@ defmodule Homelab.Observability.Stacks do
         for {id, before} <- made.changed do
           Deployment
           |> Repo.get!(id)
-          |> Ecto.Changeset.change(before)
+          |> Ecto.Changeset.change(before.fields)
           |> Repo.update!()
+
+          :ok = Environment.restore(id, before.env)
         end
 
         if made.created_space, do: Repo.delete!(made.created_space)

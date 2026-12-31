@@ -64,14 +64,13 @@ defmodule Homelab.Deployments.ImageOverrideTest do
       %Deployment{
         id: 1,
         network_children: [],
-        secrets: [],
         tenant: tenant(),
         tenant_id: 1,
         app_template: t,
         app_template_id: t.id,
         status: :running,
         domain: "gitlab.homelab.local",
-        env_overrides: %{},
+        env_vars: [],
         extra_routes: [],
         proxy_options: %{}
       },

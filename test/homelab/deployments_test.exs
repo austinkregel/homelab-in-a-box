@@ -544,18 +544,18 @@ defmodule Homelab.DeploymentsTest do
       assert errors_on(changeset).app_template_id != []
     end
 
-    test "creates deployment with env_overrides" do
+    test "creates a deployment with variables" do
       tenant = insert(:tenant)
       template = insert(:app_template)
 
       attrs = %{
         tenant_id: tenant.id,
         app_template_id: template.id,
-        env_overrides: %{"CUSTOM_VAR" => "value"}
+        env: %{"CUSTOM_VAR" => "value"}
       }
 
       assert {:ok, deployment} = Deployments.create_deployment(attrs)
-      assert deployment.env_overrides == %{"CUSTOM_VAR" => "value"}
+      assert env_of(deployment) == %{"CUSTOM_VAR" => "value"}
     end
   end
 
@@ -1040,7 +1040,7 @@ defmodule Homelab.DeploymentsTest do
       template = insert(:app_template, required_env: ["NEEDED_VAR"])
 
       deployment =
-        insert(:deployment, status: :stopped, app_template: template, env_overrides: %{})
+        insert(:deployment, status: :stopped, app_template: template, env_vars: [])
 
       assert {:error, {:missing_required_env, ["NEEDED_VAR"]}} =
                Deployments.start_deployment(deployment)

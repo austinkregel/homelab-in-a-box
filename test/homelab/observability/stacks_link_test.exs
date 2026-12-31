@@ -11,7 +11,7 @@ defmodule Homelab.Observability.StacksLinkTest do
   import Mox
 
   alias Homelab.{Backups, StackDaemon}
-  alias Homelab.Deployments.{Deployment, Release, SpecBuilder}
+  alias Homelab.Deployments.{Deployment, Environment, EnvVar, Release, SpecBuilder}
   alias Homelab.Mocks.DockerClient
   alias Homelab.Observability.{StackMember, StackRoles, Stacks}
 
@@ -160,7 +160,7 @@ defmodule Homelab.Observability.StacksLinkTest do
       assert {:ok, %{stack: stack}} = link(space, parts)
 
       changed = row(grafana)
-      assert changed.env_overrides["GF_PLUGINS_PREINSTALL"] == StackRoles.grafana_plugins(nil)
+      assert env_of(changed)["GF_PLUGINS_PREINSTALL"] == StackRoles.grafana_plugins(nil)
 
       assert [%{target: "/var/lib/grafana"}, %{target: @sources, source: sources}] =
                changed |> Repo.preload([:tenant, :app_template]) |> SpecBuilder.volumes()
@@ -175,6 +175,34 @@ defmodule Homelab.Observability.StacksLinkTest do
       assert Stacks.config_current?(stack, member(stack, :dashboards))
       refute Stacks.own?(member(stack, :dashboards).deployment)
     end
+
+    test "adds to the plugins its owner chose, which stay theirs", context do
+      %{space: space, grafana: grafana, parts: parts} = context
+      :ok = Environment.apply(grafana, [{:put, "GF_PLUGINS_PREINSTALL", "a-panel", secret: true}])
+
+      assert {:ok, _} = link(space, parts)
+
+      assert env_of(grafana)["GF_PLUGINS_PREINSTALL"] ==
+               "a-panel," <> StackRoles.grafana_plugins(nil)
+
+      assert [%{origin: :operator, secret: true}] = Repo.all(EnvVar) |> of(grafana)
+    end
+
+    test "leaves its Grafana's variables as they were when linking fails", context do
+      %{space: space, grafana: grafana, parts: parts} = context
+      stub(DockerClient, :upload_archive, fn _volume, "/", _ -> {:error, :enospc} end)
+
+      for own <- [%{}, %{"GF_PLUGINS_PREINSTALL" => "a-panel"}] do
+        {:ok, _} = Homelab.Deployments.update_deployment(row(grafana), %{env: own})
+        before = Repo.all(EnvVar) |> of(grafana)
+
+        assert link(space, parts) == {:error, :enospc}
+        assert Repo.all(EnvVar) |> of(grafana) == before
+        assert env_of(grafana) == own
+      end
+    end
+
+    defp of(vars, deployment), do: Enum.filter(vars, &(&1.deployment_id == deployment.id))
 
     test "has HIAB on its network, and Traefik joins it for vmagent", context do
       %{space: space, parts: parts} = context

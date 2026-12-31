@@ -22,14 +22,15 @@ defmodule Homelab.Deployments.Datastore.Connection do
       only for a client doing implicit TLS. `unsupported_engine` says so rather than
       rendering a string that will not connect.
 
-  No password is rendered. The value lives in the deployment's secrets and the Environment
-  tab is what reveals it, with the masking that page already applies; duplicating it into
-  a string on another tab would put a credential on screen with no control to hide it.
+  No password is rendered, and a user or a database that comes from a variable marked
+  secret is a placeholder. The Environment tab is where those are shown, to whoever may
+  see them.
   """
 
   alias Homelab.Deployments.Access
   alias Homelab.Deployments.Datastore.Databases
   alias Homelab.Deployments.Datastore.Engine
+  alias Homelab.Deployments.Environment
 
   @type connection :: %{
           host: String.t(),
@@ -50,17 +51,19 @@ defmodule Homelab.Deployments.Datastore.Connection do
   Returns `[]` when the deployment has no TCP routes, declares no databases, or runs an
   engine whose TLS negotiation Traefik cannot drive. Empty is the honest answer for all
   three: there is nothing to connect to, nothing to connect to it with, or nothing that
-  would work.
+  would work. It is `[]` too when the variables cannot be read, which is a gap in
+  `Homelab.Deployments.Readiness`.
   """
   @spec for_deployment(map()) :: [connection()]
   def for_deployment(deployment) do
-    env = effective_env(deployment)
-
     with {:ok, module} <- postgres_engine(deployment),
+         {:ok, env} <- Environment.effective(deployment),
          {:ok, databases} when databases != [] <- Databases.declared(env) do
+      shown = Map.drop(env, Enum.to_list(Environment.secret_keys(deployment)))
       user = module.admin_user(env)
+      user = if module.admin_user(shown) == user, do: user, else: "<user>"
 
-      for route <- routes(deployment), database <- databases do
+      for route <- routes(deployment), database <- shown_databases(databases, shown) do
         build(route["host"], database, user)
       end
     else
@@ -85,10 +88,14 @@ defmodule Homelab.Deployments.Datastore.Connection do
     |> Enum.filter(&(is_binary(&1["host"]) and &1["host"] != ""))
   end
 
-  defp effective_env(deployment) do
-    template_env = (deployment.app_template && deployment.app_template.default_env) || %{}
+  defp shown_databases(databases, shown) do
+    named =
+      case Databases.declared(shown) do
+        {:ok, named} -> named
+        {:error, _reason} -> []
+      end
 
-    Map.merge(template_env, deployment.env_overrides || %{})
+    databases |> Enum.map(&if(&1 in named, do: &1, else: "<database>")) |> Enum.uniq()
   end
 
   defp build(host, database, user) do
@@ -98,8 +105,10 @@ defmodule Homelab.Deployments.Datastore.Connection do
       database: database,
       user: user,
       engine: :postgres,
-      url:
-        "postgresql://#{user}@#{host}:#{@client_port}/#{URI.encode(database)}?sslmode=verify-full"
+      url: "postgresql://#{user}@#{host}:#{@client_port}/#{path(database)}?sslmode=verify-full"
     }
   end
+
+  defp path("<database>"), do: "<database>"
+  defp path(database), do: URI.encode(database)
 end

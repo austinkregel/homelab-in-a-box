@@ -109,7 +109,7 @@ defmodule Homelab.Observability.StackInstallDaemonTest do
     assert eventually(fn -> ask(self, :alerts, "/api/v2/alerts") end, &(&1 =~ "HIABDown"), 300)
 
     grafana = Enum.find(stack.members, &(&1.role == :dashboards)).deployment
-    password = grafana.env_overrides["GF_SECURITY_ADMIN_PASSWORD"]
+    password = env_of(grafana)["GF_SECURITY_ADMIN_PASSWORD"]
     assert String.length(password) == 32
     login = "Authorization: Basic " <> Base.encode64("admin:#{password}")
 

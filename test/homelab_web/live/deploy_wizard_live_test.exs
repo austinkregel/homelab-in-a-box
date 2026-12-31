@@ -438,6 +438,8 @@ defmodule HomelabWeb.DeployWizardLiveTest do
 
       {:ok, view, _html} = live(conn, ~p"/deploy/new?step=config&template_id=#{updated.id}")
 
+      type_env(view, "APP_SECRET", "s3cret")
+
       render_submit(view, "deploy", %{
         "tenant_id" => to_string(tenant.id),
         "domain" => "app.example.com",
@@ -450,8 +452,7 @@ defmodule HomelabWeb.DeployWizardLiveTest do
           }
         },
         "ports" => %{},
-        "env" => %{},
-        "env_overrides" => %{"APP_SECRET" => "s3cret"}
+        "env" => %{}
       })
 
       assert [vol] = deployed_volumes(updated)
@@ -486,6 +487,8 @@ defmodule HomelabWeb.DeployWizardLiveTest do
       assert html =~ ~s(name="volumes[0][source]")
       assert html =~ "/srv/homelab/app/storage"
 
+      type_env(view, "APP_SECRET", "s3cret")
+
       render_submit(view, "deploy", %{
         "tenant_id" => to_string(tenant.id),
         "domain" => "app.example.com",
@@ -498,8 +501,7 @@ defmodule HomelabWeb.DeployWizardLiveTest do
           }
         },
         "ports" => %{},
-        "env" => %{},
-        "env_overrides" => %{"APP_SECRET" => "s3cret"}
+        "env" => %{}
       })
 
       assert [vol] = deployed_volumes(updated)
@@ -642,6 +644,8 @@ defmodule HomelabWeb.DeployWizardLiveTest do
     } do
       {:ok, view, _html} = live(conn, ~p"/deploy/new?step=config&template_id=#{template.id}")
 
+      type_env(view, "APP_SECRET", "s3cret")
+
       render_submit(view, "deploy", %{
         "tenant_id" => to_string(tenant.id),
         "domain" => "app.example.com",
@@ -655,8 +659,7 @@ defmodule HomelabWeb.DeployWizardLiveTest do
           }
         },
         "ports" => %{},
-        "env" => %{},
-        "env_overrides" => %{"APP_SECRET" => "s3cret"}
+        "env" => %{}
       })
 
       assert [vol] = deployed_volumes(template)
@@ -676,6 +679,8 @@ defmodule HomelabWeb.DeployWizardLiveTest do
 
       {:ok, view, _html} = live(conn, ~p"/deploy/new?step=config&template_id=#{template.id}")
 
+      type_env(view, "APP_SECRET", "s3cret")
+
       render_submit(view, "deploy", %{
         "tenant_id" => to_string(tenant.id),
         "domain" => "app.example.com",
@@ -693,8 +698,7 @@ defmodule HomelabWeb.DeployWizardLiveTest do
           }
         },
         "ports" => %{},
-        "env" => %{},
-        "env_overrides" => %{"APP_SECRET" => "s3cret"}
+        "env" => %{}
       })
 
       borrowed = Map.new(deployed_volumes(template), &{&1["source"], &1["borrowed"]})
@@ -786,9 +790,14 @@ defmodule HomelabWeb.DeployWizardLiveTest do
              "the re-render put the mask back, which is what a client-only toggle would do"
     end
 
-    test "a plain value renders as text with no toggle", %{conn: conn, template: template} do
+    test "a value that is marked as not secret renders as text with no toggle", %{
+      conn: conn,
+      template: template
+    } do
       {:ok, view, _html} = live(conn, ~p"/deploy/new?step=config&template_id=#{template.id}")
 
+      assert has_element?(view, ~s(input[name="env[1][value]"][type="password"]))
+      view |> element("#wizard-env-secret-1") |> render_click()
       assert has_element?(view, ~s(input[name="env[1][value]"][type="text"]))
 
       refute has_element?(
@@ -832,15 +841,12 @@ defmodule HomelabWeb.DeployWizardLiveTest do
         "volumes" => %{}
       })
 
-      # The value is in the page either way — the hidden input that carries it to deploy
-      # is right there — so the question is only whether it is legible.
       html = render_click(view, "go_step", %{"step" => "review"})
       assert html =~ Homelab.SecretKeys.mask()
+      refute html =~ "hunter2"
 
       render_click(view, "toggle_env_visibility", %{"secret" => "0"})
-
-      refute render(view) =~ Homelab.SecretKeys.mask()
-      assert has_element?(view, "span", "hunter2")
+      assert has_element?(view, "#wizard-review-env-rows span", "hunter2")
     end
   end
 
@@ -2012,6 +2018,11 @@ defmodule HomelabWeb.DeployWizardLiveTest do
 
   # The wizard records the volumes it deployed on the deployment, as its override; the
   # template is shared and stays as it was.
+  # APP_SECRET, which the template requires, is the first row.
+  defp type_env(view, key, value) do
+    render_change(view, "config_changed", %{"env" => %{"0" => %{"key" => key, "value" => value}}})
+  end
+
   defp deployed_volumes(template) do
     Homelab.Repo.get_by!(Homelab.Deployments.Deployment, app_template_id: template.id).volumes_override
   end

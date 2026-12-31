@@ -35,18 +35,23 @@ defmodule Homelab.Deployments.ReleaseSteps.EnsureDatabases do
   require Logger
 
   alias Homelab.Deployments
-  alias Homelab.Deployments.{Access, Releases, SpecBuilder}
+  alias Homelab.Deployments.{Access, Environment, SpecBuilder}
   alias Homelab.Deployments.Datastore.{Databases, Engine}
 
   @impl true
   def skip?(step, ctx) do
     with {:ok, datastore} <- load_datastore(step, ctx),
          {:ok, _engine} <- Engine.for_image(image(datastore)),
-         {:ok, [_ | _]} <- Databases.declared(effective_env(datastore)) do
+         {:ok, env} <- Environment.effective(datastore),
+         {:ok, [_ | _]} <- Databases.declared(env) do
       :run
     else
       {:ok, []} ->
         {:skip, "this datastore declares no #{Databases.declaration_key()}"}
+
+      # Which databases it declares is not known, so it runs and fails with the reason.
+      {:error, {:undecryptable_env, _keys}} ->
+        :run
 
       {:error, {:unsupported_engine, _image}} ->
         {:skip, "this deployment is not a datastore homelab can create databases on"}
@@ -60,7 +65,7 @@ defmodule Homelab.Deployments.ReleaseSteps.EnsureDatabases do
   def run(step, ctx) do
     with {:ok, datastore} <- load_datastore(step, ctx),
          {:ok, engine} <- Engine.for_image(image(datastore)),
-         env = effective_env(datastore),
+         {:ok, env} <- Environment.effective(datastore),
          {:ok, databases} <- Databases.declared(env),
          {:ok, admin_password} <- admin_password(engine, env, datastore),
          {:ok, host} <- reachable_host(datastore) do
@@ -140,16 +145,6 @@ defmodule Homelab.Deployments.ReleaseSteps.EnsureDatabases do
       nil -> {:error, {:ensure_databases_failed, datastore.id, :no_admin_password}}
       password -> {:ok, password}
     end
-  end
-
-  # The same merge DeployContainer performs, so we reconcile against exactly the
-  # credentials the container was handed -- not the template defaults.
-  defp effective_env(datastore) do
-    base = datastore.app_template.default_env || %{}
-
-    base
-    |> Map.merge(datastore.env_overrides || %{})
-    |> Map.merge(Releases.decrypted_secrets(datastore.id))
   end
 
   defp database_engine do

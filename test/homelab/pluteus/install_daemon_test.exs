@@ -6,6 +6,8 @@ defmodule Homelab.Pluteus.InstallDaemonTest do
 
   use Homelab.DataCase, async: false
 
+  import Homelab.Factory, only: [env_of: 1]
+
   @moduletag :integration
   @moduletag :capture_log
   @moduletag timeout: 600_000
@@ -15,7 +17,7 @@ defmodule Homelab.Pluteus.InstallDaemonTest do
   import Mox, only: [set_mox_global: 1]
 
   alias Homelab.{Backups, BackupTarget, Deployments, Pluteus, Repo}
-  alias Homelab.Deployments.{Deployment, ReleaseRunner, Releases}
+  alias Homelab.Deployments.{Deployment, Environment, ReleaseRunner}
   alias Homelab.Docker.HelperContainer
   alias Homelab.Pluteus.Roles
   alias Homelab.{StackDaemon, SwarmTestDaemon}
@@ -132,7 +134,7 @@ defmodule Homelab.Pluteus.InstallDaemonTest do
 
   defp keeps_its_secrets!(apps) do
     secrets = fn ->
-      Map.new(apps, fn {role, a} -> {role, Releases.decrypted_secrets(a.id)} end)
+      Map.new(apps, fn {role, a} -> {role, env_of(a)} end)
     end
 
     before = secrets.()
@@ -143,7 +145,7 @@ defmodule Homelab.Pluteus.InstallDaemonTest do
     assert health(apps.app) == "healthy"
 
     # A replaced one reaches the container with the next deploy.
-    assert {:ok, _} = Releases.put_secret(apps.app.id, "OIDC_CLIENT_SECRET", "rotated")
+    assert :ok = Environment.put_platform(apps.app.id, "OIDC_CLIENT_SECRET", "rotated")
     assert {:ok, release} = Deployments.redeploy(Deployments.get_deployment!(apps.app.id))
     run!(release)
     assert exec!(apps.app, ["printenv", "OIDC_CLIENT_SECRET"]) == {0, "rotated"}

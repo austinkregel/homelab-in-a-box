@@ -1,14 +1,14 @@
 defmodule Homelab.Deployments.ReleaseSteps.AdoptCredentials do
   @moduledoc """
   Imports the user-supplied environment of the container being adopted into the
-  deployment's encrypted secrets, so the managed replacement starts with the same
+  deployment's environment, so the managed replacement starts with the same
   credentials the original used.
 
   It diffs the live container's env against the image's baked-in env and keeps
   only the pairs the operator actually set (dropping image defaults and the
-  always-noise `PATH`/`HOME`). Each surviving pair is stored via
-  `Releases.put_secret/3` (encrypted at rest) — never as plaintext in the
-  AppTemplate. Zero user env is an honest success.
+  always-noise `PATH`/`HOME`). Each surviving pair is stored encrypted via
+  `Environment.put_platform/4`, which leaves a value the operator has set as it is.
+  Zero user env is an honest success.
 
   Expects `step.resource_handle` with `"container"` (id/name) and `"image"`.
   `compensate/2` deletes exactly the keys it imported.
@@ -18,8 +18,8 @@ defmodule Homelab.Deployments.ReleaseSteps.AdoptCredentials do
 
   require Logger
 
+  alias Homelab.Deployments.Environment
   alias Homelab.Deployments.Migrate.ContainerControl
-  alias Homelab.Deployments.Releases
 
   @always_drop ~w(PATH HOME)
 
@@ -30,14 +30,21 @@ defmodule Homelab.Deployments.ReleaseSteps.AdoptCredentials do
 
     with {:ok, container_env} <- ops().env(container),
          {:ok, image_env} <- image_env(image) do
-      user_env = user_supplied_env(container_env, image_env)
+      {imported, kept} =
+        container_env
+        |> user_supplied_env(image_env)
+        |> Enum.split_with(fn {key, value} ->
+          Environment.put_platform(ctx.deployment.id, key, value) == :ok
+        end)
 
-      Enum.each(user_env, fn {key, value} ->
-        Releases.put_secret(ctx.deployment.id, key, value)
-      end)
-
-      keys = Map.keys(user_env)
+      keys = Enum.map(imported, &elem(&1, 0))
       Logger.info("[adopt_credentials] imported #{length(keys)} env var(s) for #{container}")
+
+      if kept != [] do
+        names = Enum.map_join(kept, ", ", &elem(&1, 0))
+        Logger.info("[adopt_credentials] kept the operator's own value of #{names}")
+      end
+
       {:ok, %{"imported_keys" => keys, "container" => container}}
     else
       {:error, reason} -> {:error, {:adopt_credentials_failed, container, reason}}
@@ -47,7 +54,7 @@ defmodule Homelab.Deployments.ReleaseSteps.AdoptCredentials do
   @impl true
   def compensate(step, ctx) do
     keys = step.resource_handle["imported_keys"] || []
-    _ = Releases.delete_secrets(ctx.deployment.id, keys)
+    {:ok, _count} = Environment.delete_platform(ctx.deployment.id, keys)
     :ok
   end
 

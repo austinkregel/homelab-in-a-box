@@ -23,6 +23,7 @@ defmodule Homelab.Deployments.Datastore.ContainerGrantsEngine do
 
   alias Homelab.Deployments.Datastore.Grants
   alias Homelab.Docker.Client
+  alias Homelab.SecretKeys
 
   @wait_timeout 120_000
 
@@ -45,16 +46,16 @@ defmodule Homelab.Deployments.Datastore.ContainerGrantsEngine do
   end
 
   defp interpret(0, _log, params) do
-    Logger.info(
-      "[datastore_grants] reconciled #{params.app_user}@#{params.database} on #{params.host}"
-    )
+    Logger.info("[datastore_grants] reconciled the app's user on #{params.host}")
 
-    {:ok, %{"user" => params.app_user, "database" => params.database, "reconciled" => true}}
+    {:ok, %{"reconciled" => true}}
   end
 
   # The admin credential is the one thing this cannot repair: if root is rejected,
   # the volume predates homelab's provisioning and needs a human.
-  defp interpret(status, log, _params) do
+  defp interpret(status, log, params) do
+    log = SecretKeys.redact(log, [params.admin_password, params.app_password])
+
     if String.contains?(log, "Access denied for user") do
       {:error, {:admin_access_denied, String.slice(log, -500, 500)}}
     else

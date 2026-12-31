@@ -907,7 +907,7 @@ defmodule HomelabWeb.DeploymentSettings do
       :if={@connections != []}
       id="settings-row-connections"
       label="Connection strings"
-      help="Password omitted — it's the datastore's password secret, on the Environment tab."
+      help="The password, and a user or database marked secret, are left out. They are on the Environment tab."
     >
       <code
         :for={conn <- @connections}

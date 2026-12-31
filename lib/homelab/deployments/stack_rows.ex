@@ -9,7 +9,7 @@ defmodule Homelab.Deployments.StackRows do
   import Ecto.Query
 
   alias Homelab.Catalog.AppTemplate
-  alias Homelab.Deployments.Deployment
+  alias Homelab.Deployments.{Deployment, Environment}
   alias Homelab.Networking.AppAddress
   alias Homelab.{Repo, Tenants}
   alias Homelab.Tenants.Tenant
@@ -71,6 +71,21 @@ defmodule Homelab.Deployments.StackRows do
   defp free(slug, taken) do
     taken = MapSet.new(taken)
     slug |> AppAddress.numbered() |> Enum.find(&(not MapSet.member?(taken, &1)))
+  end
+
+  @doc """
+  A new deployment with HIAB's own variables: `env`, which can be read in the UI, and
+  `secrets`, which are masked there.
+  """
+  @spec deployment!(map(), env :: map(), secrets :: map()) :: Deployment.t()
+  def deployment!(attrs, env, secrets) do
+    deployment = insert!(Deployment.changeset(%Deployment{}, attrs))
+
+    for {values, secret?} <- [{env, false}, {secrets, true}], {key, value} <- values do
+      :ok = Environment.put_platform(deployment.id, key, value, secret: secret?)
+    end
+
+    deployment
   end
 
   @doc "The inserted record."

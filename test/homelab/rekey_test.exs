@@ -10,7 +10,7 @@ defmodule Homelab.RekeyTest do
   alias Homelab.Crypto.KeyCheck
   alias Homelab.Crypto.Rekey
   alias Homelab.Crypto.StoredValues
-  alias Homelab.Deployments.Releases
+  alias Homelab.Deployments.Environment
   alias Homelab.Settings
 
   @old_key String.duplicate("the-old-key-", 6)
@@ -24,7 +24,7 @@ defmodule Homelab.RekeyTest do
     with_key(@old_key, fn ->
       KeyCheck.record!()
       {:ok, _} = Settings.set("oidc_client_secret", "oidc-s3cret", encrypt: true)
-      Releases.put_secret(deployment.id, "DB_PASSWORD", "db-s3cret")
+      Environment.put_platform(deployment.id, "DB_PASSWORD", "db-s3cret")
     end)
 
     Settings.reset_cache()
@@ -41,7 +41,7 @@ defmodule Homelab.RekeyTest do
     refute output =~ "s3cret"
     assert KeyCheck.verify!() == :ok
     assert Settings.get("oidc_client_secret") == "oidc-s3cret"
-    assert Releases.decrypted_secrets(ctx.deployment.id) == %{"DB_PASSWORD" => "db-s3cret"}
+    assert env_of(ctx.deployment) == %{"DB_PASSWORD" => "db-s3cret"}
   end
 
   test "values the current key already opens stay as they are" do

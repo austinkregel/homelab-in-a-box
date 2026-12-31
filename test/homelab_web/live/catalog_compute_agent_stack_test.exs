@@ -2,13 +2,14 @@ defmodule HomelabWeb.CatalogComputeAgentStackTest do
   @moduledoc "compute-agent-server's row in the catalog, and the dialog that installs it."
   use HomelabWeb.ConnCase, async: false
 
+  import Homelab.Factory, only: [env_of: 1]
+
   @moduletag :capture_log
 
   import Mox
   import Phoenix.LiveViewTest
 
   alias Homelab.{Deployments, StackDaemon}
-  alias Homelab.Deployments.Releases
   alias Homelab.Mocks.Orchestrator
   alias HomelabWeb.DaisyClasses
 
@@ -86,12 +87,13 @@ defmodule HomelabWeb.CatalogComputeAgentStackTest do
 
     assert [app] = Deployments.list_deployments()
     assert path == "/deployments/#{app.id}?tab=releases"
-    assert app.env_overrides["OIDC_ADMIN_PERMISSION"] == "delete"
-    assert Releases.decrypted_secrets(app.id)["OIDC_CLIENT_SECRET"] == "from-the-provider"
+    env = env_of(app)
+    assert env["OIDC_ADMIN_PERMISSION"] == "delete"
+    assert env["OIDC_CLIENT_SECRET"] == "from-the-provider"
 
     {:ok, view, _html} = live(conn, ~p"/deployments/#{app.id}?tab=environment")
     assert render(view) =~ "AUTH_TOKEN"
-    refute render(view) =~ app.env_overrides["AUTH_TOKEN"]
+    refute render(view) =~ env["AUTH_TOKEN"]
 
     {:ok, view, _html} = live(conn, ~p"/catalog?install=compute-agent")
     assert has_element?(view, "#catalog-stack-compute-agent", "Installed in Compute agent")

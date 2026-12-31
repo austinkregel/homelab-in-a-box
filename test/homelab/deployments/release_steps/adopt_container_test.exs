@@ -5,7 +5,7 @@ defmodule Homelab.Deployments.ReleaseSteps.AdoptContainerTest do
   import Homelab.Factory
 
   alias Homelab.Deployments
-  alias Homelab.Deployments.{PermanentHome, Releases}
+  alias Homelab.Deployments.{Environment, PermanentHome}
   alias Homelab.Deployments.ReleaseSteps.AdoptContainer
 
   setup :set_mox_global
@@ -130,7 +130,7 @@ defmodule Homelab.Deployments.ReleaseSteps.AdoptContainerTest do
     deployment: deployment,
     targets: targets
   } do
-    Releases.put_secret(deployment.id, "POSTGRES_PASSWORD", "s3cret")
+    Environment.put_platform(deployment.id, "POSTGRES_PASSWORD", "s3cret")
 
     stub(Homelab.Mocks.Orchestrator, :deploy, fn spec ->
       send(self(), {:deploy_env, spec.env})

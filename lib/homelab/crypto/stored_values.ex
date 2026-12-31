@@ -25,6 +25,14 @@ defmodule Homelab.Crypto.StoredValues do
      JOIN deployments d ON d.id = s.deployment_id
      JOIN app_templates t ON t.id = d.app_template_id
      ORDER BY s.id
+     """},
+    {"deployment_env",
+     """
+     SELECT s.id, s.key || ' of ' || t.name || ' (deployment ' || s.deployment_id || ')', s.value
+     FROM deployment_env s
+     JOIN deployments d ON d.id = s.deployment_id
+     JOIN app_templates t ON t.id = d.app_template_id
+     ORDER BY s.id
      """}
   ]
 

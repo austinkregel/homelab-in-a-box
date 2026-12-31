@@ -5,7 +5,7 @@ defmodule Homelab.Deployments.AdoptionPolicy do
 
   This module is deliberately **secret-free** — it holds only `path -> tier`
   knowledge, so it is safe to keep versioned in the repo. Actual credentials live
-  in the encrypted secret store (`Homelab.Crypto` + `deployment_secret`) and are
+  in the encrypted secret store (`Homelab.Deployments.Environment`) and are
   *imported*, never inlined here.
 
   ## Tiers

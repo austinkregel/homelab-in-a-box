@@ -8,7 +8,7 @@ defmodule Homelab.Observability.StackInstall do
 
   import Ecto.Changeset
 
-  alias Homelab.Deployments.StackRows
+  alias Homelab.Deployments.{Environment, StackRows}
   alias Homelab.Networking.{AppAddress, Hostname}
   alias Homelab.Observability.Stacks
 
@@ -95,5 +95,7 @@ defmodule Homelab.Observability.StackInstall do
     do: "Docker did not say where it keeps its data, which cAdvisor and vlagent read."
 
   def describe({:docker_unreachable, reason}), do: "Docker does not answer: #{inspect(reason)}."
+  def describe({:undecryptable_env, keys}), do: Environment.describe_unreadable(keys)
+
   def describe(reason), do: "It stopped with #{inspect(reason)}."
 end

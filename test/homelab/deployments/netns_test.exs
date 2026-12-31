@@ -325,7 +325,7 @@ defmodule Homelab.Deployments.NetnsTest do
 
       {:ok, donor} =
         Deployments.update_deployment(ctx.donor, %{
-          env_overrides: %{"FIREWALL_INPUT_PORTS" => "9999"}
+          env: %{"FIREWALL_INPUT_PORTS" => "9999"}
         })
 
       assert {:ok, spec} = SpecBuilder.build(Deployments.get_deployment!(donor.id))

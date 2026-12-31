@@ -8,6 +8,8 @@ defmodule Homelab.Deployments.Datastore.ConnectionTest do
   """
   use ExUnit.Case, async: true
 
+  import Homelab.Factory, only: [env_vars: 1]
+
   alias Homelab.Deployments.Datastore.Connection
 
   defp deployment(overrides \\ %{}, template_overrides \\ %{}) do
@@ -29,7 +31,7 @@ defmodule Homelab.Deployments.Datastore.ConnectionTest do
         id: 1,
         app_template: template,
         app_template_id: template.id,
-        env_overrides: %{},
+        env_vars: [],
         tcp_routes: [%{"host" => "postgres-media.example.com", "port" => 5432}]
       },
       overrides
@@ -69,7 +71,7 @@ defmodule Homelab.Deployments.Datastore.ConnectionTest do
 
   test "an env override wins over the template default" do
     [conn | _] =
-      Connection.for_deployment(deployment(%{env_overrides: %{"POSTGRES_USER" => "app"}}))
+      Connection.for_deployment(deployment(%{env_vars: env_vars(%{"POSTGRES_USER" => "app"})}))
 
     assert conn.user == "app"
   end
