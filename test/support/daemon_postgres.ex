@@ -156,6 +156,13 @@ defmodule Homelab.DaemonPostgres do
     %{pid: pid, default: default}
   end
 
+  @doc "Does to a database what HIAB does at its first start, without making it HIAB's."
+  def first_start!(config) do
+    {:ok, pid} = Repo.start_link(Keyword.merge(config, name: nil, pool_size: 2, log: false))
+    migrate!(%{pid: pid})
+    Supervisor.stop(pid)
+  end
+
   @doc "Runs HIAB's migrations on the database `use!/1` made its own."
   def migrate!(%{pid: pid}) do
     path = Ecto.Migrator.migrations_path(Repo)

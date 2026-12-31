@@ -338,6 +338,125 @@ defmodule Homelab.Backups.Failure do
     %{summary: "Docker stopped sending the database dump part way through.", fix: nil}
   end
 
+  # -- restoring HIAB itself (`Homelab.Backups.Instance.Restore`) --
+
+  defp classify({:secrets_not_kept, dir}) do
+    %{
+      summary: "No volume is mounted at #{dir}, so the restored keys would be lost.",
+      fix: "Mount the volume homelab-iab-secrets there, as docker-compose.prod.yml does."
+    }
+  end
+
+  defp classify({:database_in_use, _count}) do
+    %{
+      summary: "Something else is connected to HIAB's database.",
+      fix: "Stop HIAB, and anything else that uses this database, then run this again."
+    }
+  end
+
+  defp classify({:database_not_hiabs, tables}) do
+    %{
+      summary: "The database has tables that are not HIAB's: #{Enum.join(tables, ", ")}.",
+      fix: "Give HIAB a database of its own, with nothing in it."
+    }
+  end
+
+  defp classify({:database_not_empty, found}) do
+    found = Enum.map_join(found, ", ", fn {what, count} -> "#{what}: #{count}" end)
+
+    %{
+      summary: "This HIAB is in use, and a restore would replace what is in it (#{found}).",
+      fix: "Restore into an empty database. docs/operations.md says how to start one."
+    }
+  end
+
+  defp classify({:destination_unreadable, _reason}) do
+    %{
+      summary: "The backups at that destination could not be listed.",
+      fix: "Check the address, the bucket and the credentials."
+    }
+  end
+
+  defp classify({:no_instance_backups, place}) do
+    %{
+      summary: "There are no backups of HIAB at #{place}.",
+      fix: "Check that this is where HIAB wrote them, and that a folder is mounted here."
+    }
+  end
+
+  defp classify({:no_readable_instance_backups, _count}) do
+    %{summary: "None of the backups of HIAB there can be read.", fix: storage_fix()}
+  end
+
+  defp classify(:nothing_typed) do
+    %{summary: "There was no answer, so nothing was restored.", fix: "Run it in a terminal."}
+  end
+
+  defp classify(:not_an_instance_backup) do
+    %{summary: "This archive is not a backup of HIAB.", fix: nil}
+  end
+
+  defp classify({:backup_newer, theirs, ours}) do
+    %{
+      summary: "The backup was made by a newer HIAB (#{theirs}) than this one (#{ours}).",
+      fix: "Restore it with that version of HIAB, or a newer one."
+    }
+  end
+
+  defp classify(:secret_key_base_differs) do
+    %{
+      summary: "SECRET_KEY_BASE is set, and is not the key this backup's passwords need.",
+      fix: "Take it out of .env. The restore then puts the backup's key in the secrets volume."
+    }
+  end
+
+  defp classify({:postgres_older, from, to}) do
+    %{
+      summary: "The backup is from PostgreSQL #{from}, and this server is PostgreSQL #{to}.",
+      fix: "Use a server of version #{from} or newer."
+    }
+  end
+
+  defp classify({:timescaledb_missing, version}) do
+    %{
+      summary: "The backup needs TimescaleDB #{version}, and this server does not have it.",
+      fix:
+        "Use a server that has it, or unset DATABASE_URL and OBAN_DATABASE_URL so HIAB runs its own."
+    }
+  end
+
+  defp classify({:timescaledb_needs_superuser, user}) do
+    %{
+      summary: "The backup needs TimescaleDB, which only a superuser can restore.",
+      fix: "Make the database user #{user} a superuser until the restore is done."
+    }
+  end
+
+  defp classify({:dump_not_restorable, {:helper_failed, _status, output}}) do
+    %{summary: "The database dump in the backup cannot be read.", fix: last_line(output)}
+  end
+
+  defp classify({:database_not_restored, {:helper_failed, _status, output}}) do
+    %{
+      summary: "Restoring the database failed, and it was left empty.",
+      fix: last_line(output)
+    }
+  end
+
+  defp classify({:key_not_written, name, _reason}) do
+    %{
+      summary: "The key #{name} could not be written to HIAB's secrets directory.",
+      fix: "Nothing was restored. Check that the volume homelab-iab-secrets can be written to."
+    }
+  end
+
+  defp classify(:interrupted_by_restore) do
+    %{
+      summary: "HIAB was restored from a backup made while this was going on.",
+      fix: "Run it again."
+    }
+  end
+
   # -- restoring (`Homelab.Backups.Restore`) --
 
   defp classify(:no_mounts_recorded) do

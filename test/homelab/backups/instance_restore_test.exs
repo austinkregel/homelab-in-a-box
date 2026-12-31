@@ -1,0 +1,149 @@
+defmodule Homelab.Backups.InstanceRestoreTest do
+  @moduledoc """
+  What a restore of HIAB itself refuses before it needs a server to restore into, and the
+  conversation it is asked for in. `Homelab.Backups.InstanceRestoreDaemonTest` restores.
+  """
+  use Homelab.DataCase, async: false
+
+  import ExUnit.CaptureIO
+  import Homelab.Factory
+
+  alias Homelab.Backups.Instance
+  alias Homelab.Backups.Instance.{Database, Restore}
+  alias Homelab.Backups.Keys
+  alias Homelab.Backups.Targets.LocalDisk
+  alias Homelab.BackupTarget
+  alias Homelab.DumpDaemon
+  alias Homelab.Release
+  alias Homelab.Settings
+
+  @moduletag :capture_log
+
+  setup do
+    target = BackupTarget.configure_local(daemon: false)
+    DumpDaemon.use!("a dump")
+    :ok = Keys.mark_escrowed()
+
+    on_exit(fn ->
+      for key <- ~w(backup_recovery_key_escrowed setup_completed), do: Settings.evict(key)
+    end)
+
+    {:ok, key} = Keys.read()
+    Map.merge(target, %{config: %{root: target.backup_root}, key: key})
+  end
+
+  defp back_up! do
+    {:ok, backup} = Instance.request_backup()
+    {:ok, running} = Instance.start_run(backup)
+    {:ok, %{status: :completed} = ended} = Instance.run(running)
+    ended
+  end
+
+  defp put_env(name, value) do
+    previous = System.get_env(name)
+    if value, do: System.put_env(name, value), else: System.delete_env(name)
+
+    on_exit(fn ->
+      if previous, do: System.put_env(name, previous), else: System.delete_env(name)
+    end)
+  end
+
+  # An empty database is still refused here, for the rest of the test's own connections.
+  describe "an empty database" do
+    test "is one that was migrated and has no records, while nobody uses it" do
+      assert {:error, {:database_in_use, count}} = Restore.check()
+      assert count > 0
+    end
+
+    test "is not one with somebody else's tables" do
+      Repo.query!("CREATE TABLE recipes (id int)")
+      assert Restore.check() == {:error, {:database_not_hiabs, ["recipes"]}}
+    end
+
+    test "is not one with a space, an app, a user or a finished setup" do
+      insert(:deployment)
+      insert(:user)
+      Settings.mark_setup_completed()
+
+      assert {:error, {:database_not_empty, found}} = Restore.check()
+      assert Keyword.keys(found) == [:space, :app, :"app template", :user, :"finished setup"]
+    end
+
+    test "is one that has only what the seed makes, where HIAB is seeded" do
+      insert(:tenant, name: "Development", slug: "development")
+      Settings.mark_setup_completed()
+      assert {:error, {:database_not_empty, _}} = Restore.check()
+
+      put_env("HOMELAB_SEED_SETUP", "true")
+      assert {:error, {:database_in_use, _}} = Restore.check()
+
+      insert(:tenant, name: "Orchard", slug: "orchard")
+      assert Restore.check() == {:error, {:database_not_empty, [space: 1]}}
+    end
+  end
+
+  test "the secrets have to be on a volume, or the keys would go with the container" do
+    Application.put_env(:homelab, :containerized, true)
+    on_exit(fn -> Application.delete_env(:homelab, :containerized) end)
+    put_env("HOMELAB_SECRETS_DIR", "/dev/shm/hiab-secrets")
+
+    assert Restore.check() == {:error, {:secrets_not_kept, "/dev/shm/hiab-secrets"}}
+  end
+
+  describe "a backup" do
+    setup ctx do
+      {:ok, server} = Database.server()
+      %{manifest: manifest} = back_up!()
+      made = DumpDaemon.removed()
+
+      prepare = fn manifest, key ->
+        Restore.prepare(manifest, LocalDisk, ctx.config, key, server)
+      end
+
+      %{manifest: manifest, prepare: prepare, server: server, made: made}
+    end
+
+    test "is refused with another recovery key", ctx do
+      other = :crypto.strong_rand_bytes(32)
+      assert ctx.prepare.(ctx.manifest, other) == {:error, :key_mismatch}
+    end
+
+    test "is refused when a part of it is damaged, before a container is made", ctx do
+      [frame | _] =
+        Path.wildcard(Path.join([ctx.backup_root, ctx.manifest["key"], "frames", "*"]))
+
+      <<head::binary-size(200), byte, rest::binary>> = File.read!(frame)
+      File.write!(frame, <<head::binary, Bitwise.bxor(byte, 1), rest::binary>>)
+
+      assert {:error, {:frame_tampered, 0}} = ctx.prepare.(ctx.manifest, ctx.key)
+      assert DumpDaemon.removed() == ctx.made
+    end
+
+    test "is refused when it is from a newer HIAB", ctx do
+      Repo.query!(
+        "INSERT INTO schema_migrations (version, inserted_at) VALUES (99990101000000, now())"
+      )
+
+      %{manifest: newer} = back_up!()
+
+      version = to_string(Application.spec(:homelab, :vsn))
+      assert ctx.prepare.(newer, ctx.key) == {:error, {:backup_newer, version, version}}
+    end
+
+    test "is refused when SECRET_KEY_BASE is set to another key", ctx do
+      put_env("SECRET_KEY_BASE", "another key")
+      assert ctx.prepare.(ctx.manifest, ctx.key) == {:error, :secret_key_base_differs}
+    end
+  end
+
+  describe "the command" do
+    test "asks nothing of an install in use, and says what is in it" do
+      insert(:deployment)
+      output = capture_io(fn -> assert Release.Restore.converse() == :error end)
+
+      assert output =~ "This HIAB is in use"
+      assert output =~ "app: 1"
+      refute output =~ "Recovery key"
+    end
+  end
+end

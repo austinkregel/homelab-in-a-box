@@ -1,0 +1,372 @@
+defmodule Homelab.Backups.InstanceRestoreDaemonTest do
+  @moduledoc """
+  Restoring HIAB itself with real servers on a real daemon (`:integration`; see
+  `Homelab.SwarmTestDaemon`): one server is the machine that was lost, another the new one.
+  """
+  use Homelab.DataCase, async: false
+
+  @moduletag :integration
+  @moduletag :capture_log
+  @moduletag timeout: 300_000
+
+  import ExUnit.CaptureIO
+  import Homelab.Factory
+
+  alias Homelab.Backups
+
+  alias Homelab.Backups.{
+    BackupJob,
+    BackupSchedule,
+    Hold,
+    Instance,
+    Keys,
+    RestoreRun,
+    TargetConfig
+  }
+
+  alias Homelab.Backups.Instance.{Backup, Database, Restore}
+  alias Homelab.BackupTarget
+  alias Homelab.DaemonPostgres
+  alias Homelab.Deployments
+  alias Homelab.Docker.Client
+  alias Homelab.FakeS3
+  alias Homelab.Release
+  alias Homelab.Settings
+  alias Homelab.SwarmTestDaemon
+  alias Homelab.Tenants.Tenant
+
+  setup do
+    SwarmTestDaemon.use!(global: true)
+    target = BackupTarget.configure_local(daemon: false)
+    start_supervised!({Task.Supervisor, name: Homelab.Backups.RunSupervisor})
+
+    on_exit(fn ->
+      for key <-
+            ~w(backup_recovery_key_escrowed reconciler_sweep_mode oidc_client_secret setup_completed),
+          do: Settings.evict(key)
+    end)
+
+    Map.put(target, :config, %{root: target.backup_root})
+  end
+
+  # -- the machine that is lost --
+
+  # A HIAB with two apps, one of them being deployed, caught with a backup going.
+  defp fill! do
+    keys = TargetConfig.settings_keys()
+
+    # Written to this server too, which the settings of the test's own database are not on.
+    for {key, value} <- [
+          {keys.kind, Settings.get(keys.kind)},
+          {keys.root, Settings.get(keys.root)},
+          {"backup_recovery_key_escrowed", "true"},
+          {"reconciler_sweep_mode", "armed"},
+          {"setup_completed", "true"}
+        ],
+        value,
+        do: {:ok, _} = Settings.set(key, value)
+
+    {:ok, _} = Settings.set("oidc_client_secret", "it's a secret", encrypt: true)
+
+    space = insert(:tenant, name: "Orchard", slug: "orchard")
+
+    photos =
+      insert(:deployment, tenant: space, app_template: insert(:app_template, name: "Photos"))
+
+    notes = insert(:deployment, tenant: space, app_template: insert(:app_template, name: "Notes"))
+    insert(:user, email: "sam@example.com")
+
+    {:ok, _} = Backups.put_schedule(photos.id, %{enabled: true, time_of_day: ~T[03:00:00]})
+    kept = insert(:backup_job, deployment: photos, status: :completed)
+    going = insert(:backup_job, deployment: photos, status: :running)
+    Repo.insert!(%RestoreRun{backup_job_id: kept.id, status: :running})
+    Repo.insert!(%Hold{kind: :backup, deployment_ids: [photos.id]})
+
+    Repo.insert!(%Deployments.Release{
+      tenant_id: space.id,
+      app_template_id: notes.app_template_id,
+      deployment_id: notes.id,
+      status: :provisioning,
+      lease_owner: "the machine that is gone",
+      lease_expires_at: ~U[2026-12-01 00:00:00Z]
+    })
+
+    insert_metric!()
+    %{photos: photos, kept: kept, going: going}
+  end
+
+  defp insert_metric! do
+    Repo.query!(
+      "INSERT INTO metric_samples (recorded_at, source, metric, value) VALUES (now(), 'host', 'cpu', 1)"
+    )
+  end
+
+  defp back_up! do
+    {:ok, backup} = Instance.request_backup()
+    {:ok, running} = Instance.start_run(backup)
+    {:ok, %{status: :completed} = ended} = Instance.run(running)
+    ended
+  end
+
+  # -- the new one --
+
+  # One connection, as the command has: any other is somebody using the database.
+  defp new_machine!(server, base) do
+    System.put_env("HOMELAB_SECRETS_DIR", Path.join(base, "new-secrets"))
+    DaemonPostgres.use!(Keyword.put(server, :pool_size, 1))
+  end
+
+  defp plain_user!(server) do
+    DaemonPostgres.query!(server, [
+      "CREATE ROLE plain LOGIN PASSWORD 'plain'",
+      "CREATE DATABASE plain OWNER plain"
+    ])
+
+    Keyword.merge(server, username: "plain", password: "plain", database: "plain")
+  end
+
+  defp restore(manifest, target, config, key) do
+    with {:ok, server} <- Restore.check(),
+         {:ok, plan} <- Restore.prepare(manifest, target, config, key, server),
+         do: Restore.finish(plan)
+  end
+
+  # The command, given one answer a line.
+  defp converse(answers) do
+    test = self()
+    input = Enum.map_join(answers, &(&1 <> "\n"))
+
+    output =
+      capture_io([input: input], fn -> send(test, {:result, Release.Restore.converse()}) end)
+
+    assert_received {:result, result}
+    {result, output}
+  end
+
+  defp helpers! do
+    filters = URI.encode_www_form(~s({"label":["homelab.helper"]}))
+    {:ok, containers} = Client.get("/containers/json?all=true&filters=#{filters}")
+    containers
+  end
+
+  defp hypertables do
+    %{rows: rows} =
+      Repo.query!("SELECT hypertable_name::text FROM timescaledb_information.hypertables")
+
+    List.flatten(rows)
+  end
+
+  test "HIAB's own TimescaleDB, onto a machine where HIAB has started once", ctx do
+    {:ok, key} = Keys.read()
+    lost = DaemonPostgres.timescaledb() |> DaemonPostgres.start!()
+    lost |> DaemonPostgres.use!() |> DaemonPostgres.migrate!()
+    ids = fill!()
+    migrated = Database.newest_migration()
+    backup = back_up!()
+
+    new = DaemonPostgres.timescaledb() |> DaemonPostgres.start!()
+    DaemonPostgres.first_start!(new)
+    new_machine!(new, ctx.base)
+    secrets = Path.join(ctx.base, "new-secrets")
+    File.mkdir_p!(secrets)
+    File.write!(Path.join(secrets, "secret_key_base"), "the key this machine made")
+
+    assert Repo.aggregate(Tenant, :count) == 0
+    assert hypertables() == ["metric_samples"]
+
+    {:ok, output} = converse([Keys.format(key), "1", ctx.backup_root, "1"])
+
+    assert output =~ "Restored: HIAB as it was on"
+    assert output =~ "Spaces: 1. Apps: 2."
+    assert output =~ ~r/daily backups are now off.*\n  Photos\n/
+    assert output =~ ~r/being deployed.*\n  Notes\n/
+    assert output =~ "The orphan sweep was armed"
+    refute output =~ "HIAB's settings write backups to"
+
+    # HIAB starts, with connections of its own.
+    DaemonPostgres.use!(new)
+
+    # The records, and the password in them with the key that came with it.
+    assert [%{name: "Orchard"}] = Repo.all(Tenant)
+    assert Repo.aggregate(Deployments.Deployment, :count) == 2
+    secret = Application.fetch_env!(:homelab, HomelabWeb.Endpoint)[:secret_key_base]
+    assert File.read!(Path.join(secrets, "secret_key_base")) == secret
+    assert {:ok, ^key} = Keys.read()
+    Settings.evict("oidc_client_secret")
+    assert Settings.get("oidc_client_secret") == "it's a secret"
+
+    assert [aside] = Path.wildcard(Path.join(secrets, "secret_key_base.before-restore-*"))
+    assert File.read!(aside) == "the key this machine made"
+    assert output =~ aside
+
+    # What was so while the backup was made and is not any more.
+    assert %{enabled: false, next_run_at: nil} = Repo.one(BackupSchedule)
+    assert Repo.get(BackupJob, ids.kept.id).status == :completed
+    assert %{status: :failed, error_message: why} = Repo.get(BackupJob, ids.going.id)
+    assert why =~ "restored from a backup made while this was going on"
+    assert %{status: :failed} = Repo.one(RestoreRun)
+    assert %{released_at: %DateTime{}} = Repo.one(Hold)
+
+    assert %{status: :failed, lease_owner: nil, lease_expires_at: nil} =
+             Repo.one(Deployments.Release)
+
+    assert %{rows: [["sever_only"]]} = setting("reconciler_sweep_mode")
+
+    # The backup is one of its own database's again.
+    assert %Backup{status: :completed, helper_id: nil} = itself = Repo.one(Backup)
+    assert itself.id == backup.id
+    assert itself.manifest == backup.manifest
+    assert itself.archive_key == backup.archive_key
+    assert Instance.last_completed().id == backup.id
+    assert {:ok, _next} = Instance.request_backup()
+
+    # The charts start empty, on a table that still splits by time.
+    assert %{rows: [[0]]} = Repo.query!("SELECT count(*) FROM metric_samples")
+    assert hypertables() == ["metric_samples"]
+    insert_metric!()
+    assert %{rows: [[1]]} = Repo.query!("SELECT count(*) FROM timescaledb_information.chunks")
+
+    assert Database.newest_migration() == migrated
+    assert helpers!() == []
+
+    # It is in use now.
+    assert {:error, {:database_not_empty, found}} = Restore.check()
+    assert Keyword.take(found, [:space, :app, :user]) == [space: 1, app: 2, user: 1]
+  end
+
+  defp setting(key), do: Repo.query!("SELECT value FROM system_settings WHERE key = $1", [key])
+
+  test "an operator's Postgres 16 onto their Postgres 17, neither user a superuser, from S3",
+       ctx do
+    s3 = FakeS3.start!()
+    FakeS3.configure!(s3)
+    {:ok, key} = Keys.read()
+
+    lost = "postgres:16-alpine" |> DaemonPostgres.start!() |> plain_user!()
+    lost |> DaemonPostgres.use!() |> DaemonPostgres.migrate!()
+    fill!()
+    backup = back_up!()
+
+    # HIAB has never started on this one, so it has no tables.
+    new = "postgres:17-alpine" |> DaemonPostgres.start!() |> plain_user!()
+    new_machine!(new, ctx.base)
+    assert Database.tables() == []
+
+    assert {:ok, summary} =
+             restore(backup.manifest, Homelab.Backups.Targets.S3, s3, key)
+
+    assert summary.schedules_off == ["Photos"]
+    assert summary.set_aside == []
+    assert [%{name: "Orchard"}] = Repo.all(Tenant)
+
+    assert %{rows: [["plain"]]} =
+             Repo.query!("SELECT tableowner::text FROM pg_tables WHERE tablename = 'tenants'")
+
+    assert Repo.one(Backup).status == :completed
+    assert helpers!() == []
+  end
+
+  describe "is refused, with nothing changed," do
+    setup ctx do
+      {:ok, key} = Keys.read()
+      server = DaemonPostgres.start!(DaemonPostgres.timescaledb())
+      server |> DaemonPostgres.use!() |> DaemonPostgres.migrate!()
+      :ok = Keys.mark_escrowed()
+      backup = back_up!()
+
+      %{
+        key: key,
+        backup: backup,
+        timescaledb: server,
+        target: Homelab.Backups.Targets.LocalDisk,
+        config: ctx.config
+      }
+    end
+
+    test "by a server that does not have the TimescaleDB it needs", ctx do
+      "postgres:17-alpine" |> DaemonPostgres.start!() |> new_machine!(ctx.base)
+
+      assert restore(ctx.backup.manifest, ctx.target, ctx.config, ctx.key) ==
+               {:error, {:timescaledb_missing, "2.17.2"}}
+
+      assert Database.tables() == []
+      refute Keys.provisioned?()
+    end
+
+    test "by an older server", ctx do
+      "postgres:16-alpine" |> DaemonPostgres.start!() |> new_machine!(ctx.base)
+
+      assert restore(ctx.backup.manifest, ctx.target, ctx.config, ctx.key) ==
+               {:error, {:postgres_older, 17, 16}}
+    end
+
+    test "to a user who cannot restore TimescaleDB", ctx do
+      ctx.timescaledb |> plain_user!() |> new_machine!(ctx.base)
+
+      assert restore(ctx.backup.manifest, ctx.target, ctx.config, ctx.key) ==
+               {:error, {:timescaledb_needs_superuser, "plain"}}
+    end
+
+    test "while something else uses the database", ctx do
+      new = ctx.timescaledb |> plain_user!()
+      new_machine!(new, ctx.base)
+      assert {:ok, _} = Restore.check()
+
+      {:ok, hiab} = Postgrex.start_link(Keyword.put(new, :pool_size, 1))
+      Postgrex.query!(hiab, "SELECT 1", [])
+      assert Restore.check() == {:error, {:database_in_use, 1}}
+    end
+  end
+
+  test "the command asks again for what it cannot use, and ends when there is no answer", ctx do
+    {:ok, key} = Keys.read()
+    server = DaemonPostgres.start!("postgres:17-alpine")
+    new_machine!(server, ctx.base)
+    empty = Path.join(ctx.base, "empty")
+    <<first, rest::binary>> = right = Keys.format(key)
+    mistyped = <<if(first == ?A, do: ?B, else: ?A), rest::binary>>
+
+    {result, output} =
+      converse(["hunter2", mistyped, right, "3", "1", "backups", "1", empty])
+
+    assert result == :error
+    assert output =~ "That is not a recovery key."
+    assert output =~ "That key has a character wrong somewhere."
+    assert output =~ "backups is not an absolute"
+    assert output =~ "There are no backups of HIAB at #{empty}."
+
+    {result, output} = converse([right])
+    assert result == :error
+    assert output =~ "There was no answer, so nothing was restored."
+    assert Database.tables() == []
+  end
+
+  test "SQL that fails part way leaves an empty database, and can be tried again", ctx do
+    {:ok, key} = Keys.read()
+    lost = DaemonPostgres.start!("postgres:17-alpine")
+    lost |> DaemonPostgres.use!() |> DaemonPostgres.migrate!()
+    fill!()
+    backup = back_up!()
+
+    DaemonPostgres.query!(lost, "CREATE DATABASE new")
+    new_machine!(Keyword.put(lost, :database, "new"), ctx.base)
+
+    # A view of the same name as one of the last tables stops the dump's SQL at that table.
+    DaemonPostgres.query!(
+      Keyword.put(lost, :database, "new"),
+      "CREATE VIEW users AS SELECT 1 AS id"
+    )
+
+    assert {:error, {:database_not_restored, {:helper_failed, _, output}}} =
+             restore(backup.manifest, Homelab.Backups.Targets.LocalDisk, ctx.config, key)
+
+    assert output =~ ~s(relation "users" already exists)
+    assert Database.tables() == []
+    assert helpers!() == []
+
+    DaemonPostgres.query!(Keyword.put(lost, :database, "new"), "DROP VIEW users")
+
+    assert {:ok, %{spaces: 1}} =
+             restore(backup.manifest, Homelab.Backups.Targets.LocalDisk, ctx.config, key)
+  end
+end

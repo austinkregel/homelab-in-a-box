@@ -15,6 +15,7 @@ defmodule Homelab.Backups.Instance.PostgresTools do
   """
 
   alias Homelab.Backups.Instance.Database
+  alias Homelab.Backups.ReadError
   alias Homelab.Backups.TarIndex
   alias Homelab.Docker.{Client, HelperContainer}
   alias Homelab.Infrastructure
@@ -22,6 +23,7 @@ defmodule Homelab.Backups.Instance.PostgresTools do
 
   @dir "/hiab"
   @dump "database.dump"
+  @restore "restore.sql"
 
   # A hypertable's rows are in chunks of their own, which excluding the table does not
   # name. A server without TimescaleDB has none, and pg_dump accepts a pattern that
@@ -34,7 +36,7 @@ defmodule Homelab.Backups.Instance.PostgresTools do
   @doc "The image that has the client programs for a server of `major`."
   def image(major), do: "postgres:#{major}-alpine"
 
-  @doc "Creates the container, ready for `dump/1` or `restore/3`. `purpose` is its label's value."
+  @doc "Creates the container, ready for `dump/1` or `load/2`. `purpose` is its label's value."
   @spec create(Database.connection(), pos_integer(), String.t()) ::
           {:ok, String.t()} | {:error, term()}
   def create(connection, major, purpose) do
@@ -158,6 +160,106 @@ defmodule Homelab.Backups.Instance.PostgresTools do
     else
       {:error, reason} -> {:halt, reason}
       {:halt, reason} -> {:halt, reason}
+    end
+  end
+
+  @doc """
+  Puts a dump, given as the tar `source/1` read it as, in the container and has
+  `pg_restore` turn it into SQL for `restore/3`. Reads the whole dump and changes nothing.
+  """
+  @spec load(String.t(), Enumerable.t()) :: :ok | {:error, term()}
+  def load(id, tar) do
+    # Everything is made anew by the user HIAB connects as, whoever owned it before.
+    script = """
+    set -eu
+    pg_restore --no-owner --no-privileges --no-comments \\
+      --file=#{@dir}/#{@restore} #{@dir}/#{@dump}
+    rm #{@dir}/#{@dump}
+    """
+
+    with :ok <- put_dump(id, tar),
+         {:error, reason} <- run(id, script),
+         do: {:error, {:dump_not_restorable, reason}}
+  end
+
+  defp put_dump(id, tar) do
+    with {:error, reason} <- Client.put_stream("/containers/#{id}/archive?path=#{@dir}", tar),
+         do: {:error, {:postgres_tools_unavailable, reason}}
+  rescue
+    error in ReadError -> {:error, error.reason}
+  end
+
+  @doc """
+  Empties the database of `tables`. With `timescaledb`, the version the dump needs, the
+  extension is made anew too: its catalog has rows about the tables that were here.
+  """
+  @spec clear(String.t(), [String.t()], String.t() | nil) :: :ok | {:error, term()}
+  def clear(id, tables, timescaledb) do
+    drop = for table <- tables, do: "DROP TABLE public.#{quoted(table)} CASCADE;\n"
+
+    # A session that has had one version of the extension cannot create another.
+    steps =
+      if timescaledb,
+        do: [
+          drop ++ ["DROP EXTENSION IF EXISTS timescaledb CASCADE;\n"],
+          ["CREATE EXTENSION timescaledb VERSION '#{timescaledb}';\n"]
+        ],
+        else: [drop]
+
+    Enum.reduce_while(steps, :ok, fn step, :ok ->
+      case psql(id, [{"clear.sql", step}], ["clear.sql"]) do
+        {:ok, _output} -> {:cont, :ok}
+        error -> {:halt, error}
+      end
+    end)
+  end
+
+  defp quoted(name), do: ~s("#{String.replace(name, ~s("), ~s(""))}")
+
+  @doc """
+  Runs the SQL `load/2` made and then `after_sql`, as one transaction: either both are in
+  the database afterwards, or neither. Returns what `after_sql` printed: nothing, unless it
+  says `\\o` first, because what the dump's own statements return is discarded.
+  """
+  @spec restore(String.t(), String.t() | nil, String.t()) :: {:ok, String.t()} | {:error, term()}
+  def restore(id, timescaledb, after_sql) do
+    before = if timescaledb, do: "SELECT timescaledb_pre_restore();\n", else: ""
+    finish = if timescaledb, do: "SELECT timescaledb_post_restore();\n", else: ""
+
+    # The dump's SQL empties the search path, and these name nothing by its schema.
+    after_sql = "RESET search_path;\n" <> finish <> after_sql
+    files = [{"before.sql", before}, {"after.sql", after_sql}]
+    psql(id, files, ["before.sql", @restore, "after.sql"])
+  end
+
+  # Each call is one session and one transaction.
+  defp psql(id, files, order) do
+    files = for {name, sql} <- files, do: {in_dir(name), IO.iodata_to_binary(sql)}
+
+    script = """
+    set -eu
+    chmod 600 #{@dir}/pgpass
+    psql --no-psqlrc --quiet --no-password --set=ON_ERROR_STOP=1 --single-transaction \\
+      --tuples-only --no-align --output=/dev/null \\
+      #{Enum.map_join(order, " ", &"--file=#{@dir}/#{&1}")}
+    """
+
+    with :ok <- HelperContainer.put_files(id, files),
+         {:ok, output} <- HelperContainer.run(id, script) do
+      {:ok, output}
+    else
+      {:error, reason} -> {:error, {:database_not_restored, reason}}
+    end
+  end
+
+  @doc "Removes the containers `create/3` made for `purpose` that are still there."
+  @spec remove_left(String.t()) :: :ok | {:error, term()}
+  def remove_left(purpose) do
+    filters = Jason.encode!(%{"label" => ["homelab.helper=#{purpose}"]})
+
+    with {:ok, left} <-
+           Client.get("/containers/json?all=true&filters=#{URI.encode_www_form(filters)}") do
+      left |> Enum.map(&HelperContainer.remove(&1["Id"])) |> Enum.find(:ok, &(&1 != :ok))
     end
   end
 

@@ -19,12 +19,15 @@ defmodule Homelab.Backups.TargetConfig do
   @kind_setting "backup_target_kind"
   @compression_setting "backup_compression"
 
-  @doc "The configured target, or why there isn't one."
-  @spec resolve() :: {:ok, module(), map()} | {:error, term()}
-  def resolve do
-    case Settings.get(@kind_setting) do
-      "local_disk" -> local_disk()
-      "s3" -> s3()
+  @doc """
+  The configured target, or why there isn't one. `get` gives the value of a setting's key:
+  a restore of HIAB itself has no Settings to read, and passes what the operator typed.
+  """
+  @spec resolve((String.t() -> String.t() | nil)) :: {:ok, module(), map()} | {:error, term()}
+  def resolve(get \\ &Settings.get/1) do
+    case get.(@kind_setting) do
+      "local_disk" -> local_disk(get)
+      "s3" -> s3(get)
       nil -> {:error, :no_target_configured}
       other -> {:error, {:unknown_target_kind, other}}
     end
@@ -85,8 +88,8 @@ defmodule Homelab.Backups.TargetConfig do
 
   # -- kinds --
 
-  defp local_disk do
-    case present(Settings.get("backup_root")) do
+  defp local_disk(get) do
+    case present(get.("backup_root")) do
       nil ->
         {:error, {:missing_settings, ["backup_root"]}}
 
@@ -99,19 +102,19 @@ defmodule Homelab.Backups.TargetConfig do
     end
   end
 
-  defp s3 do
+  defp s3(get) do
     keys = settings_keys().s3
 
     required = [:endpoint, :bucket, :access_key_id, :secret_access_key]
-    values = Map.new(required, fn key -> {key, present(Settings.get(keys[key]))} end)
+    values = Map.new(required, fn key -> {key, present(get.(keys[key]))} end)
 
     case Enum.filter(required, &is_nil(values[&1])) do
       [] ->
         {:ok, S3,
          values
-         |> Map.put(:region, Settings.get(keys.region) || "us-east-1")
-         |> Map.put(:prefix, Settings.get(keys.prefix) || "")
-         |> Map.put(:storage_class, present(Settings.get(keys.storage_class)))}
+         |> Map.put(:region, get.(keys.region) || "us-east-1")
+         |> Map.put(:prefix, get.(keys.prefix) || "")
+         |> Map.put(:storage_class, present(get.(keys.storage_class)))}
 
       missing ->
         {:error, {:missing_settings, Enum.map(missing, &keys[&1])}}
