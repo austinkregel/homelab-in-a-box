@@ -53,9 +53,20 @@ Behind a VPN container, this takes away the route of every app that uses its net
 
 So an app reaches the other apps in its space, and nothing in another space except through that app's public address. It cannot connect to HIAB's databases. An app that shares another container's network, such as one behind a VPN container, uses that container's route network.
 
-HIAB joins a space's network too when one of its own settings names an app there by its container's name, such as `http://homelab_network_pihole` as the Pi-hole URL. That covers the Pi-hole and UniFi addresses, the OIDC issuer and the S3 endpoint for backups, and takes up to 20 seconds after you save the setting.
+HIAB and Traefik join a space's network too when one of HIAB's own settings names an app there by its container's name, such as `http://homelab_network_pihole` as the Pi-hole URL. That takes up to 20 seconds after you save the setting.
+
+| Setting | Who joins |
+|---|---|
+| Pi-hole and UniFi addresses, the OIDC issuer, the S3 endpoint for backups | HIAB |
+| The [`OTEL_EXPORTER_OTLP_…`](configuration.md#hiabs-own-metrics-logs-and-traces) addresses | HIAB |
+| The forward-auth address | Traefik |
 
 This does not hold for an app on **Host network**, which is on none of these. Neither does it hold for ports published on the host: any app can reach those at the host's address.
+
+Two things stay open to other apps:
+
+- **Traefik's own API**, to every app that has a route, on port 8080 of the network it shares with Traefik. Whoever gets into such an app can read which domains and apps there are. The API changes nothing, and is not published on the host.
+- **Apps on LAN only**, to every app. A request that comes from another container has a private address, so Traefik takes it for one from your home network and lets it in.
 
 HIAB deletes an app's route network when it deletes the app or the app no longer has a route.
 
@@ -63,13 +74,21 @@ HIAB deletes an app's route network when it deletes the app or the app no longer
 
 Before route networks, every app with a domain was on `homelab-iab-internal`, together with the apps of other spaces and HIAB's databases. So was an app without a domain, if an early version deployed it and it was not deployed again since. After an update HIAB moves those apps by itself, one at a time. **Each one restarts once.** An app and the VPN container it runs behind move together. An app that is stopped stays stopped, and moves when you start or deploy it again. An app without a domain gets no network of its own: it is on its space's network only.
 
-A move deploys the app with its settings as they are now. One you saved and did not deploy yet takes effect with it.
+A move deploys the app with its settings as they are now. One you saved and did not deploy yet takes effect with it. The container is a new one, so files the app wrote outside its volumes are gone, as after any deploy.
 
 While an app moves, HIAB refuses to deploy, stop, restart or delete it, and the same goes for every app that moves with it. A setting you save is kept: deploy the app when the move is done. If HIAB itself stops during a move, it finishes the move when it is back.
 
-Before it stops anything, HIAB checks which of the app's addresses answer. It counts the app as moved once those answer through Traefik on the new network, and waits up to five minutes for that, so an app that starts slowly has time. If one does not, HIAB starts the previous container again, on the network it was on, and watches whether it stays up. The notification has the reason, and says so if the app is down now. HIAB does not try that app again by itself. An app that did not work before the move is moved without waiting for it to work, and the release says so.
+Before it stops anything, HIAB checks which of the app's addresses answer. It counts the app as moved once those answer through Traefik on the new network, and waits up to five minutes for that, so an app that starts slowly has time. An address that opened a page before and gives an error (400 or higher) at the end of that time does not count, although it answers. If one does not answer as it did, HIAB starts the previous container again, on the network it was on, and watches whether it stays up. The notification has the reason, and says so if the app is down now. HIAB does not try that app again by itself. An app that did not work before the move is moved without waiting for it to work, and the release says so.
+
+A setting you saved and did not deploy can be what changes the answer: with a login switched on, a page that opened answers 401. HIAB cannot tell that from a fault, so that move fails too. Deploy the app to move it. When you deploy an app yourself, HIAB does not compare the answers.
 
 **Settings → Infrastructure → App networks** lists the apps that have not moved with what each one waits for, the ones that failed and why, and the ones that moved in the last seven days. An app that is down moves when you press **Start** on its page, and an unhealthy one once it is healthy. When you have solved the cause of a failed move, press **Move again**, or deploy the app. No app with a domain or a TCP route moves while Traefik has to be replaced and that fails, for example because another program has port 443. The list says so with Docker's reason. The list is gone when there is nothing left to move.
+
+#### Containers and networks that are not HIAB's
+
+A container of your own on `homelab-iab-internal` can no longer reach an app once it has moved, by name or by address. Give it the app's public address, or connect it to `homelab_tenant_<space>`.
+
+HIAB does not move an app by itself while its container is on a network that HIAB did not put it on, because the new container would not be on it. That is a network you connected by hand, or the old network of a space whose slug was changed. The list names the network. Disconnect the app from it, or deploy the app if it can do without.
 
 #### Apps that use an app in another space
 
@@ -87,10 +106,10 @@ HIAB's databases are not meant for apps, and nothing takes the place of their na
 
 Deploying one of the two by hand, or pressing **Start** on it, moves it too, and the name stops working then. If the app does not come up without it, the error says which name that is.
 
-HIAB cannot see a name in a file inside a volume. An app that needs the other one to start then fails its move:
+HIAB cannot see a name in a file inside a volume, so no message says which app such a name belongs to. An app that needs the other one to start then fails its move:
 
-- If the other app has moved before it, the previous container cannot start again either. The notification says that the app is down and which apps in other spaces moved before it. Change the address in that file, then press **Start**.
-- If the other app has not moved yet, the previous container runs again. The other app moves after it, and the failed one runs only until it is next stopped. Its entry on the list says which apps in other spaces have moved since. Change the address in that file before you press **Move again**.
+- If the other app has moved before it, the previous container cannot start again either. The notification says that the app is down. Look in its log for the name, change the address in that file, then press **Start**.
+- If the other app has not moved yet, the previous container runs again. The other app moves after it, and the failed one runs only until it is next stopped. Change the address in that file before you press **Move again**.
 
 ### When Docker runs out of network addresses
 
