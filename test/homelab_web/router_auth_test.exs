@@ -28,7 +28,7 @@ defmodule HomelabWeb.RouterAuthTest do
     "/auth/oidc/callback",
     "/auth/logout",
     "/auth/break-glass",
-    # A container HEALTHCHECK and the post-deploy smoke test in PRODUCTION.md call this
+    # A container HEALTHCHECK and the post-deploy smoke test in docs/install.md call this
     # before anyone could be logged in. It reveals per-service up/down and a version.
     "/api/v1/health",
     # Phoenix's own LiveView socket + static assets.

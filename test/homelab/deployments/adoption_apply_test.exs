@@ -230,7 +230,7 @@ defmodule Homelab.Deployments.AdoptionApplyTest do
       assert only.tenant.id == space.id
     end
 
-    # PRODUCTION.md's policy: a fix stops the bleeding and never rewrites existing rows,
+    # The policy in docs/operations.md: a fix stops the damage and never rewrites existing rows,
     # because the platform cannot tell damage from a deliberate choice.
     test "is read-only — listing them deletes nothing" do
       space = insert(:tenant)
