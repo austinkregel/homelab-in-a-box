@@ -185,6 +185,88 @@ defmodule Homelab.Infrastructure.HoldIngressTest do
     end
   end
 
+  # Docker takes the old file away before it puts the new one there, and Traefik drops every
+  # app's route when it reads the directory in between.
+  describe "a file Traefik has already" do
+    setup do
+      previous = Application.fetch_env(:homelab, :self_service_url)
+      Application.put_env(:homelab, :self_service_url, "http://homelab-iab:4000")
+
+      on_exit(fn ->
+        case previous do
+          {:ok, url} -> Application.put_env(:homelab, :self_service_url, url)
+          :error -> Application.delete_env(:homelab, :self_service_url)
+        end
+      end)
+    end
+
+    @writers [
+      ensure_hold_ingress: "hold.yml",
+      ensure_self_ingress: "homelab.yml",
+      ensure_internal_tls_transport: "internal-tls.yml",
+      ensure_postgres_tls_options: "postgres-tls.yml"
+    ]
+
+    # Traefik's directory as a map from path to archive, which an upload changes.
+    defp dynamic_dir do
+      test_pid = self()
+
+      stub(Homelab.Mocks.DockerClient, :get, fn
+        "/containers/homelab-traefik/archive?path=" <> path, _opts ->
+          case Process.get({:file, URI.decode_www_form(path)}) do
+            nil -> {:error, {:not_found, %{"message" => "Could not find the file"}}}
+            tar -> {:ok, tar}
+          end
+
+        _path, _opts ->
+          {:error, {:not_found, %{}}}
+      end)
+
+      stub(Homelab.Mocks.DockerClient, :upload_archive, fn "homelab-traefik", dir, tar ->
+        {:ok, [name]} = :erl_tar.table({:binary, tar})
+        Process.put({:file, Path.join(dir, to_string(name))}, tar)
+        send(test_pid, {:uploaded, Path.basename(to_string(name))})
+        :ok
+      end)
+    end
+
+    for {writer, file} <- @writers do
+      test "is not written again by #{writer}/0 unless its content changed" do
+        dynamic_dir()
+        apply(Infrastructure, unquote(writer), [])
+        assert_received {:uploaded, unquote(file)}
+
+        apply(Infrastructure, unquote(writer), [])
+        refute_received {:uploaded, _file}
+
+        [{key, _tar}] = for {{:file, _path} = key, tar} <- Process.get(), do: {key, tar}
+        Process.put(key, tar_of(unquote(file), "http: {}"))
+        apply(Infrastructure, unquote(writer), [])
+        assert_received {:uploaded, unquote(file)}
+      end
+    end
+
+    test "is left alone when it cannot be read" do
+      stub(Homelab.Mocks.DockerClient, :get, fn _path, _opts -> {:error, :timeout} end)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:error, {:dynamic_config_unreadable, "hold.yml", :timeout}} =
+                   Infrastructure.ensure_hold_ingress()
+        end)
+
+      assert log =~ "hold-page upload failed"
+    end
+
+    defp tar_of(name, content) do
+      path = Path.join(System.tmp_dir!(), "hold-ingress-#{System.unique_integer([:positive])}")
+      :ok = :erl_tar.create(path, [{to_charlist(name), content}])
+      tar = File.read!(path)
+      File.rm!(path)
+      tar
+    end
+  end
+
   # Every recorded call in the order it was made, as a flat list of tags. The hold
   # config is identified by its filename, which the tar header carries.
   defp drain(acc \\ []) do
