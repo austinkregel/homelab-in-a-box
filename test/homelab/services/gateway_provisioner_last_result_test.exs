@@ -45,6 +45,25 @@ defmodule Homelab.Services.GatewayProvisionerLastResultTest do
     assert GatewayProvisioner.last_result() == {:ok, :already_running}
   end
 
+  describe "settled?/0" do
+    test "waits for the first ensure, whatever comes of it" do
+      Application.put_env(:homelab, :ingress_proxy_ensurer, fn -> {:error, :no_token} end)
+      start_supervised!(GatewayProvisioner)
+      refute GatewayProvisioner.settled?()
+
+      capture_log(fn -> GatewayProvisioner.ensure_now() end)
+      assert GatewayProvisioner.settled?()
+    end
+
+    test "waits for nothing where the gateway is not Traefik, or nothing provisions it" do
+      assert GatewayProvisioner.settled?()
+
+      Application.put_env(:homelab, :gateway, Homelab.Mocks.Gateway)
+      start_supervised!(GatewayProvisioner)
+      assert GatewayProvisioner.settled?()
+    end
+  end
+
   # The ensure runs inside the provisioner, and creating Traefik pulls its image. A reader
   # that had to ask the process would wait for all of that.
   test "is answered while an ensure is still running" do

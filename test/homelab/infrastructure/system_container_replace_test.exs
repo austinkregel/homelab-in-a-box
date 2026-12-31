@@ -200,6 +200,47 @@ defmodule Homelab.Infrastructure.SystemContainerReplaceTest do
     end
   end
 
+  # The gateway provisioner and the first release after HIAB started.
+  describe "two callers that both find Traefik out of date" do
+    for {name, second} <- [ensure_traefik: :already_running, recreate_gateway: :started] do
+      test "replace it one after the other, when the second calls #{name}/0", %{daemon: daemon} do
+        old = add_traefik(daemon)
+        test_pid = self()
+
+        hold_first_stop(daemon, fn ->
+          send(test_pid, {:stopping, self()})
+          receive(do: (:go_on -> :ok))
+        end)
+
+        first = asks(fn -> Infrastructure.ensure_traefik() end)
+        assert_receive {:stopping, stopper}
+
+        second =
+          asks(fn ->
+            send(test_pid, :asking)
+            apply(Infrastructure, unquote(name), [])
+          end)
+
+        assert_receive :asking
+        # Long enough for the second to get in the way of the first, if it could.
+        refute_receive _anything, 200
+        assert creates(daemon, "homelab-traefik") == 1
+
+        send(stopper, :go_on)
+        assert Task.await(first) == {:ok, :started}
+        assert Task.await(second) == {:ok, unquote(second)}
+
+        assert [%{id: new, name: "homelab-traefik", state: "running"}] = containers(daemon)
+        assert new != old
+        assert overlap(daemon) == []
+
+        # Each replacement asks for the name twice: it is refused while the previous one has it.
+        replacements = if unquote(second) == :started, do: 2, else: 1
+        assert creates(daemon, "homelab-traefik") == 2 * replacements
+      end
+    end
+  end
+
   describe "provision_service/1 on a stale container that will not start" do
     test "whose image pull fails keeps the container", %{daemon: daemon} do
       old =
@@ -318,6 +359,17 @@ defmodule Homelab.Infrastructure.SystemContainerReplaceTest do
     )
   end
 
+  # A process of its own that asks this daemon.
+  defp asks(fun) do
+    Task.async(fn ->
+      Process.put(:docker_client, Homelab.Mocks.DockerClient)
+      fun.()
+    end)
+  end
+
+  # Runs `fun` in the process that stops the next container, before it stops.
+  defp hold_first_stop(daemon, fun), do: Agent.update(daemon, &Map.put(&1, :on_stop, fun))
+
   defp add_registry(daemon, name, role) do
     add_container(daemon, name, "running", %{
       "homelab.system" => "true",
@@ -339,6 +391,7 @@ defmodule Homelab.Infrastructure.SystemContainerReplaceTest do
         env: Keyword.get(opts, :env, []),
         restart_policy: %{"Name" => "unless-stopped"},
         network_mode: Infrastructure.internal_network(),
+        ports: %{},
         plan: %{},
         uploads: []
       }
@@ -446,7 +499,7 @@ defmodule Homelab.Infrastructure.SystemContainerReplaceTest do
            },
            "HostConfig" => %{"RestartPolicy" => c.restart_policy},
            "Config" => %{"Cmd" => c.cmd, "Env" => c.env, "Labels" => c.labels},
-           "NetworkSettings" => %{"Networks" => %{c.network_mode => %{}}}
+           "NetworkSettings" => %{"Networks" => %{c.network_mode => %{}}, "Ports" => c.ports}
          }}
     end
   end
@@ -462,6 +515,8 @@ defmodule Homelab.Infrastructure.SystemContainerReplaceTest do
     do: Agent.get_and_update(daemon, &start(&1, ref))
 
   defp post(daemon, ["containers", ref, "stop"], _body) do
+    if fun = Agent.get_and_update(daemon, &Map.pop(&1, :on_stop)), do: fun.()
+
     Agent.get_and_update(daemon, fn s ->
       case find(s, ref) do
         nil -> {not_found(), s}
@@ -523,6 +578,7 @@ defmodule Homelab.Infrastructure.SystemContainerReplaceTest do
         env: body["Env"] || [],
         restart_policy: get_in(body, ["HostConfig", "RestartPolicy"]),
         network_mode: get_in(body, ["HostConfig", "NetworkMode"]),
+        ports: get_in(body, ["HostConfig", "PortBindings"]),
         plan: Map.get(s.plans, name, %{}),
         uploads: []
       }

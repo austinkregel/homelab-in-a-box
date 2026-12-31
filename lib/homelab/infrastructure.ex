@@ -241,7 +241,7 @@ defmodule Homelab.Infrastructure do
          # whoever is holding a psql prompt rather than to this process.
          _ <- ensure_postgres_tls_options(),
          result when result in [{:ok, :already_running}, {:ok, :started}] <-
-           ensure_traefik_current(template) do
+           one_at_a_time(@traefik, fn -> ensure_traefik_current(template) end) do
       synced = sync_traefik_networks()
       # Register the plane's OWN route + wildcard cert with the proxy it just
       # ensured. Best-effort: a failure here shouldn't fail the whole ensure.
@@ -820,7 +820,8 @@ defmodule Homelab.Infrastructure do
   @spec recreate_gateway() :: {:ok, term()} | {:error, term()}
   def recreate_gateway do
     with {:ok, template} <- build_traefik_template(),
-         {:ok, _started} = started <- put_system_container(@traefik, template) do
+         {:ok, _started} = started <-
+           one_at_a_time(@traefik, fn -> put_system_container(@traefik, template) end) do
       _ = ensure_self_ingress()
 
       # The new container is on the system network only, and every app's route runs over a
@@ -1216,6 +1217,15 @@ defmodule Homelab.Infrastructure do
     end
   end
 
+  # Runs `fun`, which may replace the container named `container`, while nothing else does.
+  # The gateway provisioner and a release of a routed app both look at Traefik in the first
+  # seconds after HIAB starts, and would both replace one that is out of date, each renaming
+  # and removing the containers of the other. The one that waits looks at what the first left.
+  #
+  # The lock goes when the process that holds it does.
+  defp one_at_a_time(container, fun),
+    do: :global.trans({{__MODULE__, container}, self()}, fun, [node()])
+
   # Like provision_template/2, but force-recreates Traefik when its running
   # command/env drifts from the desired ACME config, or when it does not publish every
   # port the template binds — otherwise the idempotent "already running" short-circuit
@@ -1298,7 +1308,7 @@ defmodule Homelab.Infrastructure do
     container_name = "homelab-#{service_key}"
 
     with :ok <- ensure_network(@network) do
-      provision_template(container_name, template)
+      one_at_a_time(container_name, fn -> provision_template(container_name, template) end)
     end
   end
 
