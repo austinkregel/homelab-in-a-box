@@ -182,7 +182,7 @@ defmodule HomelabWeb.SettingsSectionsTest do
         "/version", _ ->
           {:ok, %{"Version" => "26.1.4"}}
 
-        "/containers/json?all=true&filters=" <> _network, _ ->
+        "/containers/json?all=true" <> _filters, _ ->
           {:ok, []}
 
         "/services", _ ->

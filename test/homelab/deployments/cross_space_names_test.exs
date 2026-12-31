@@ -8,7 +8,6 @@ defmodule Homelab.Deployments.CrossSpaceNamesTest do
   import Homelab.Factory
   import Mox
 
-  alias Homelab.Deployments
   alias Homelab.Deployments.{CrossSpaceNames, Environment, EnvVar}
 
   @network "shared"
@@ -39,8 +38,8 @@ defmodule Homelab.Deployments.CrossSpaceNamesTest do
   defp named(apps, running \\ %{}) do
     {:ok, links} = links(apps, running)
 
-    for {id, %{names: names}} <- links, {other, name} <- names do
-      assert Enum.any?(links[other.id].named_by, fn {by, as} -> {by.id, as} == {id, name} end)
+    for {id, %{names: names}} <- links, %{app: other, name: name, by: by} <- names do
+      assert Enum.any?(links[other.id].named_by, &({&1.app.id, &1.name} == {by.id, name}))
       {id, other.id, name}
     end
   end
@@ -49,8 +48,17 @@ defmodule Homelab.Deployments.CrossSpaceNamesTest do
     containers = Map.new(apps, &{&1.external_id, Map.get(running, &1.id, %{})})
 
     stub(Homelab.Mocks.DockerClient, :get, fn
-      "/containers/json?" <> _, _opts ->
-        {:ok, for({id, _} <- containers, do: %{"Id" => id})}
+      "/containers/json?all=true", _opts ->
+        {:ok,
+         for {id, _} <- containers do
+           %{
+             "Id" => id,
+             "Names" => ["/anything"],
+             "State" => "running",
+             "Labels" => %{"homelab.managed" => "true"},
+             "NetworkSettings" => %{"Networks" => %{@network => %{}}}
+           }
+         end}
 
       "/services", _opts ->
         {:error, {:http_error, 503, %{"message" => "not a swarm manager"}}}
@@ -67,9 +75,7 @@ defmodule Homelab.Deployments.CrossSpaceNamesTest do
          }}
     end)
 
-    apps
-    |> Enum.map(&Deployments.get_deployment!(&1.id))
-    |> CrossSpaceNames.links(@network)
+    CrossSpaceNames.links(@network)
   end
 
   describe "an app names another" do
@@ -81,7 +87,14 @@ defmodule Homelab.Deployments.CrossSpaceNamesTest do
           "HOMELAB_MEDIA_WEB:8000",
           "one:1,homelab_media_web:2",
           "homelab_media_web.shared:80",
-          "--upstream=homelab_media_web:80"
+          "--upstream=homelab_media_web:80",
+          ~S({"url": "http:\/\/homelab_media_web"}),
+          "http%3A%2F%2Fhomelab_media_web",
+          "next=http%3a%2f%2fhomelab_media_web%3A80%2Fx",
+          ~S(one\nhomelab_media_web),
+          ~S(server {\n\tproxy_pass http://homelab_media_web:80;\n}),
+          "/homelab_media_web:80",
+          "a/homelab_media_web:80"
         ] do
       test "in its environment, as in #{text}", ctx do
         web = app(ctx.media, "web")
@@ -126,12 +139,23 @@ defmodule Homelab.Deployments.CrossSpaceNamesTest do
       assert named([web, vpn]) == [{vpn.id, web.id, "homelab_media_web"}]
     end
 
-    test "that has left the network", ctx do
+    test "that has left the network, or both have, and then the name does not work", ctx do
       web = app(ctx.media, "web")
       naming = app(ctx.home, "checker", default_env: %{"UPSTREAM" => "homelab_media_web"})
+
+      for {apps, works?} <- [{[web, naming], true}, {[naming], false}, {[], false}] do
+        assert {:ok, links} = links(apps)
+        assert [%{name: "homelab_media_web", works?: ^works?} = link] = links[naming.id].names
+        assert link.app.id == web.id
+        assert [%{works?: ^works?}] = links[web.id].named_by
+      end
+    end
+
+    test "that is not there any more, by the name HIAB gave it", ctx do
+      naming = app(ctx.home, "checker", default_env: %{"UPSTREAM" => "homelab_media_gone:80"})
       assert {:ok, links} = links([naming])
-      assert [{other, "homelab_media_web"}] = links[naming.id].names
-      assert other.id == web.id
+      assert [%{what: {:deleted_from, space}, works?: false} = other] = links[naming.id].others
+      assert {space, other.name} == {ctx.media.name, "homelab_media_gone"}
     end
   end
 
@@ -181,14 +205,14 @@ defmodule Homelab.Deployments.CrossSpaceNamesTest do
     assert {:ok, links} =
              links([web, naming], %{naming.id => %{env: ["UPSTREAM=homelab_media_web"]}})
 
-    assert [{by, "homelab_media_web"}] = links[web.id].named_by
+    assert [%{app: by, name: "homelab_media_web"}] = links[web.id].named_by
     assert by.id == naming.id
     refute Map.has_key?(links, naming.id)
   end
 
   test "is an error when Docker does not answer", ctx do
-    web = app(ctx.media, "web")
+    app(ctx.media, "web")
     stub(Homelab.Mocks.DockerClient, :get, fn _path, _opts -> {:error, :timeout} end)
-    assert {:error, _} = CrossSpaceNames.links([web], @network)
+    assert {:error, _} = CrossSpaceNames.links(@network)
   end
 end

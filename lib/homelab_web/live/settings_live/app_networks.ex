@@ -11,10 +11,12 @@ defmodule HomelabWeb.SettingsLive.AppNetworks do
   @groups [
     failed: {"Failed", "error"},
     down: {"Down", "error"},
+    crashed: {"Crashed", "error"},
     deploy_failed: {"Deploy failed", "error"},
     unhealthy: {"Unhealthy", "warning"},
     held: {"Not moved", "warning"},
     moving: {"Moving", "info"},
+    deploying: {"Deploying", "info"},
     starting: {"Starting", "neutral"},
     waiting: {"Waiting", "neutral"},
     moved: {"Moved", "success"}

@@ -148,11 +148,22 @@ defmodule Homelab.Docker.NetworkTest do
     end
   end
 
-  describe "describe_on/2" do
+  describe "survey/1 and describe/2" do
+    @containers [
+      %{
+        "Id" => "c1",
+        "Names" => ["/Web"],
+        "State" => "running",
+        "Labels" => %{"app" => "web"},
+        "NetworkSettings" => %{"Networks" => %{"app_net" => %{}, "other" => %{}}}
+      },
+      %{"Id" => "gone", "Names" => ["/gone"], "State" => "exited", "Labels" => nil}
+    ]
+
     defp stub_described(answers) do
       stub(Homelab.Mocks.DockerClient, :get, fn
-        "/containers/json?" <> _, _opts ->
-          {:ok, [%{"Id" => "c1"}, %{"Id" => "c2"}, %{"Id" => "gone"}]}
+        "/containers/json?all=true", _opts ->
+          {:ok, @containers}
 
         path, _opts ->
           Map.get(answers, path, {:error, {:not_found, %{}}})
@@ -176,19 +187,25 @@ defmodule Homelab.Docker.NetworkTest do
       }
     }
 
-    test "is what a container is known as on the network, and what it runs with" do
+    test "a container on the network or off it, and what it is known as and runs with" do
       stub_described(%{"/services" => @not_a_manager, "/containers/c1/json" => {:ok, @container}})
 
-      # c2 is there and not asked for, and `gone` was removed since the list was read.
+      assert {:ok, [on, off] = workloads} = Network.survey("app_net")
+
+      assert %{id: "c1", kind: :container, on?: true, running?: true, names: ["web"]} = on
+      assert %{labels: %{"app" => "web"}, networks: ["app_net", "other"], runs_with: nil} = on
+      assert %{id: "gone", on?: false, running?: false, labels: %{}, networks: []} = off
+
+      # `gone` was removed since the list was read.
       assert {:ok, %{"c1" => %{names: names, runs_with: runs_with}} = described} =
-               Network.describe_on("app_net", ["c1", "gone", "off-the-network"])
+               Network.describe("app_net", workloads)
 
       assert map_size(described) == 1
       assert Enum.sort(names) == ["abc", "frontend", "web"]
       assert runs_with == ["http://db:80/?a=b", "", "serve", "--to", "db", "/init"]
     end
 
-    test "is read from the spec of a service" do
+    test "a service, from its spec" do
       spec = %{
         "Name" => "Web",
         "TaskTemplate" => %{
@@ -200,23 +217,35 @@ defmodule Homelab.Docker.NetworkTest do
         }
       }
 
+      off = %{"Name" => "Off", "Labels" => %{"a" => "b"}, "TaskTemplate" => %{}}
+
       stub_described(%{
-        "/services" => {:ok, [%{"ID" => "s1", "Spec" => spec}, %{"ID" => "s2", "Spec" => spec}]},
+        "/services" => {:ok, [%{"ID" => "s1", "Spec" => spec}, %{"ID" => "s2", "Spec" => off}]},
         "/networks/app_net" => {:ok, %{"Id" => "net-id"}}
       })
 
-      assert Network.describe_on("app_net", ["s1"]) ==
-               {:ok, %{"s1" => %{names: ["web", "frontend"], runs_with: ["db", "/init", "--to"]}}}
+      assert {:ok, workloads} = Network.survey("app_net")
+      assert [service, off] = for(%{kind: :service} = workload <- workloads, do: workload)
+
+      assert %{id: "s1", on?: true, running?: true, names: ["web", "frontend"]} = service
+      assert service.runs_with == ["db", "/init", "--to"]
+      assert %{id: "s2", on?: false, names: ["off"], labels: %{"a" => "b"}} = off
+      assert Network.describe("app_net", [service]) == {:ok, %{"s1" => service}}
     end
 
-    test "is unknown when a container cannot be read" do
+    test "is unknown when a container cannot be read, or the lists cannot" do
       stub_described(%{
         "/services" => @not_a_manager,
         "/containers/c1/json" => {:error, :timeout}
       })
 
-      assert Network.describe_on("app_net", ["c1"]) ==
+      assert {:ok, workloads} = Network.survey("app_net")
+
+      assert Network.describe("app_net", workloads) ==
                {:error, {:container_unreadable, "c1", :timeout}}
+
+      stub(Homelab.Mocks.DockerClient, :get, fn _path, _opts -> {:error, :timeout} end)
+      assert Network.survey("app_net") == {:error, {:containers_unlisted, :timeout}}
     end
   end
 

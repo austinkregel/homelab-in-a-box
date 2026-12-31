@@ -19,15 +19,18 @@ defmodule Homelab.Deployments.RouteMove do
   restart the app on every pass. It stays on the list with its reason until
   `retry_failed/0`, or until any release of it succeeds.
 
-  Two apps in different spaces of which one names the other in its settings
-  (`Homelab.Deployments.CrossSpaceNames`). Neither end is moved, whichever comes first: the
-  one that needs the other could not reach it any more, and may not even start again. They
-  wait for the operator to change the settings of the one, or to deploy either by hand.
+  Two apps in different spaces of which one names the other in its settings, and an app that
+  names HIAB or one of its containers (`Homelab.Deployments.CrossSpaceNames`, which says
+  what counts). Neither end is moved, whichever comes first and whatever state either is in:
+  the one that needs the other could not reach it any more, and may not even start again.
+  They wait for the operator to change the settings of the one, or to deploy either by hand.
 
   Nothing is moved before Traefik has been looked at once since HIAB started, which may
   replace it (`GatewayProvisioner.settled?/0`). No app with a route is moved while Traefik
-  cannot be asked whether it answers, and nothing more once Docker has no addresses left for
-  another network, since every further move would fail the same way.
+  cannot be asked whether it answers, or is due to be replaced: every release of a routed
+  app makes sure of Traefik first, and a replacement that fails cuts every app's traffic
+  while it is tried. Nothing more is moved once Docker has no addresses left for another
+  network, since every further move would fail the same way.
 
   ## Where its state is
 
@@ -42,8 +45,8 @@ defmodule Homelab.Deployments.RouteMove do
   require Logger
 
   alias Homelab.Deployments
-  alias Homelab.Deployments.{CrossSpaceNames, Deployment, Release, RouteNetwork}
-  alias Homelab.Deployments.{RouteMoveFailure, SpecBuilder}
+  alias Homelab.Deployments.{CrossSpaceNames, Deployment, Release, Releases}
+  alias Homelab.Deployments.{RouteHold, RouteMoveFailure, RouteNetwork, SpecBuilder}
   alias Homelab.Docker.Network
   alias Homelab.Infrastructure
   alias Homelab.Repo
@@ -64,8 +67,11 @@ defmodule Homelab.Deployments.RouteMove do
 
     * `:failed` - its last move failed, and none is made until someone asks
     * `:moving` - its move is in progress
-    * `:held` - it names an app of another space, or is named by one
-    * `:down`, `:deploy_failed` - it has to be started, which moves it
+    * `:held` - it names something a network of its own cuts it off from, or is named by an
+      app of another space
+    * `:deploying` - another release has it in hand, which moves it
+    * `:down`, `:crashed`, `:deploy_failed` - it has to be started, which moves it. The
+      container of the last two runs: Docker started it again, or a deploy put it back
     * `:unhealthy`, `:starting` - it is moved once it is up
     * `:waiting` - it is moved as soon as those before it are
     * `:moved` - it was, in the last #{@shown_for_days} days
@@ -74,7 +80,9 @@ defmodule Homelab.Deployments.RouteMove do
           :failed
           | :moving
           | :held
+          | :deploying
           | :down
+          | :crashed
           | :deploy_failed
           | :unhealthy
           | :starting
@@ -85,7 +93,9 @@ defmodule Homelab.Deployments.RouteMove do
     :failed,
     :moving,
     :held,
+    :deploying,
     :down,
+    :crashed,
     :deploy_failed,
     :unhealthy,
     :starting,
@@ -136,7 +146,7 @@ defmodule Homelab.Deployments.RouteMove do
       Enum.any?(Map.values(moves), &in_progress?/1) -> :ok
       # `status/0` shows the reason, for as long as it lasts.
       reason = settling() || out_of_addresses(moves) -> not_moving(reason)
-      true -> plan_next(waiting, links(movable, shared))
+      true -> plan_next(waiting, CrossSpaceNames.links(Infrastructure.internal_network()))
     end
   end
 
@@ -193,7 +203,7 @@ defmodule Homelab.Deployments.RouteMove do
          {:ok, shared} <- Network.workloads_on(Infrastructure.internal_network()),
          moves = latest_moves(),
          movable = movable(shared, Map.keys(moves)),
-         {:ok, links} <- links(movable, shared) do
+         {:ok, links} <- CrossSpaceNames.links(Infrastructure.internal_network()) do
       workloads = Map.new(services, &{&1.id, &1})
 
       groups =
@@ -201,14 +211,19 @@ defmodule Homelab.Deployments.RouteMove do
         |> Enum.map(fn deployment ->
           move = moves[deployment.id]
           links = links[deployment.id]
-          group = deployment |> group(workloads, shared, move) |> held(links)
+
+          group =
+            deployment
+            |> group(workloads, shared, move)
+            |> last_deploy(deployment)
+            |> held(links)
 
           {group,
            %{
              deployment: deployment,
              release: move,
              at: move && move.updated_at,
-             reason: reason(group, move, links)
+             reason: reason(group, deployment, move, links)
            }}
         end)
         |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
@@ -241,12 +256,6 @@ defmodule Homelab.Deployments.RouteMove do
     |> Enum.sort_by(& &1.id)
   end
 
-  defp links(movable, shared) do
-    movable
-    |> Enum.filter(&(&1.external_id in shared))
-    |> CrossSpaceNames.links(Infrastructure.internal_network())
-  end
-
   defp group(deployment, workloads, shared, move) do
     workload = workloads[deployment.external_id]
     place = place(deployment, workload, shared)
@@ -272,7 +281,7 @@ defmodule Homelab.Deployments.RouteMove do
   # again. Only a running one is moved without anybody doing anything.
   defp unmoved(:running, _workload), do: :waiting
   defp unmoved(:stopped, _workload), do: :down
-  defp unmoved(:failed, %{state: :running}), do: :deploy_failed
+  defp unmoved(:failed, %{state: :running}), do: :crashed
   defp unmoved(:failed, _workload), do: :down
 
   defp unmoved(status, %{health: :unhealthy}) when status in [:pending, :deploying],
@@ -281,50 +290,77 @@ defmodule Homelab.Deployments.RouteMove do
   defp unmoved(status, _workload) when status in [:pending, :deploying], do: :starting
   defp unmoved(:removing, _workload), do: :nothing
 
+  # What the newest release of an app says about one that is not up, or not on its network.
+  defp last_deploy(group, _deployment) when group in [:moving, :moved, :waiting, :nothing],
+    do: group
+
+  defp last_deploy(group, deployment) do
+    release = Releases.driving_release(deployment.id)
+
+    cond do
+      release == nil -> group
+      not Release.terminal?(release) -> :deploying
+      group == :crashed and release.status in @failed -> :deploy_failed
+      true -> group
+    end
+  end
+
   defp held(:waiting, links) when links != nil, do: :held
   defp held(group, _links), do: group
 
-  defp reason(:failed, move, _links), do: move.error_message
-  defp reason(group, _move, _links) when group in [:moving, :moved, :nothing], do: nil
-
-  defp reason(group, move, links) do
-    [next(group, links != nil), last_failure(move), links && apart(links)]
-    |> Enum.reject(&is_nil/1)
-    |> Enum.join(" ")
+  defp reason(:failed, deployment, move, _links) do
+    sentences([
+      move.error_message,
+      RouteMoveFailure.since(move),
+      if(deployment.status in [:stopped, :failed], do: "It is not running now.")
+    ])
   end
 
-  # What brings the app on. Whether it is held as well: then it is not moved by itself.
-  defp next(:held, _held?), do: nil
-  defp next(:down, _held?), do: "It is not running. Press Start on its page: that moves it too."
+  defp reason(group, _deployment, _move, _links) when group in [:moving, :moved, :nothing],
+    do: nil
 
-  defp next(:deploy_failed, _held?),
-    do: "Its last deploy failed. Press Start on its page: that moves it too."
+  defp reason(:deploying, _deployment, _move, _links),
+    do: "It is being deployed, and that moves it too."
 
-  defp next(:unhealthy, true), do: "It is unhealthy."
-  defp next(:unhealthy, false), do: "It is unhealthy. It moves by itself once it is healthy."
-  defp next(:starting, true), do: "It is not up yet."
-  defp next(:starting, false), do: "It is not up yet. It moves by itself once it is."
-  defp next(:waiting, false), do: "It moves by itself when its turn comes."
+  defp reason(:held, _deployment, move, links),
+    do: sentences([RouteHold.held(links), last_failure(move)])
+
+  # A Start moves these, held or not, so what it takes from them comes before it.
+  defp reason(group, deployment, move, links) when group in [:down, :crashed, :deploy_failed] do
+    sentences([
+      not_up(group, deployment),
+      if(links, do: RouteHold.start(links), else: "Press Start on its page: that moves it too."),
+      last_failure(move)
+    ])
+  end
+
+  defp reason(group, _deployment, move, nil), do: sentences([soon(group), last_failure(move)])
+
+  defp reason(group, _deployment, move, links),
+    do: sentences([not_yet(group), RouteHold.held(links), last_failure(move)])
+
+  defp not_up(:down, _deployment), do: "It is not running."
+  defp not_up(:deploy_failed, _deployment), do: "Its last deploy failed."
+
+  defp not_up(:crashed, %{error_message: error}) when error in [nil, ""],
+    do: "It stopped after it was deployed."
+
+  defp not_up(:crashed, %{error_message: error}),
+    do: "It stopped after it was deployed (#{error})."
+
+  defp not_yet(:unhealthy), do: "It is unhealthy."
+  defp not_yet(:starting), do: "It is not up yet."
+
+  defp soon(:unhealthy), do: "It is unhealthy. It moves by itself once it is healthy."
+  defp soon(:starting), do: "It is not up yet. It moves by itself once it is."
+  defp soon(:waiting), do: "It moves by itself when its turn comes."
 
   defp last_failure(%Release{status: status, error_message: error}) when status in @failed,
     do: "Its last move failed: #{error}"
 
   defp last_failure(_move), do: nil
 
-  defp apart(%{names: names, named_by: named_by}) do
-    (Enum.map(names, fn {other, name} ->
-       "Its settings name #{RouteMoveFailure.in_space(other)} (#{name})."
-     end) ++
-       Enum.map(named_by, fn {other, name} ->
-         "The settings of #{RouteMoveFailure.in_space(other)} name it (#{name})."
-       end) ++
-       [
-         "That name stops working between spaces once either app has moved, so HIAB moves " <>
-           "neither by itself. Use the public address in place of the name, or put both in " <>
-           "one space."
-       ])
-    |> Enum.join(" ")
-  end
+  defp sentences(parts), do: parts |> Enum.reject(&is_nil/1) |> Enum.join(" ")
 
   # `:own`, on its route network, or on none for an app without a route; `:elsewhere`, on
   # another, or on the shared one; `:nowhere` for an app with no container, or one whose
@@ -376,17 +412,33 @@ defmodule Homelab.Deployments.RouteMove do
   end
 
   defp traefik_not_ready do
-    case access().ready() do
-      :ok ->
-        nil
+    with :ok <- access().ready(), :ok <- access().up_to_date() do
+      nil
+    else
+      {:error, :due_for_replacement} ->
+        "HIAB's Traefik (#{Infrastructure.traefik_container()}) has to be replaced first, " <>
+          "and HIAB tries that every five minutes." <> last_try(GatewayProvisioner.last_result())
 
       {:error, :traefik_not_running} ->
-        "HIAB's Traefik (#{Homelab.Infrastructure.traefik_container()}) is not running."
+        "HIAB's Traefik (#{Infrastructure.traefik_container()}) is not running."
 
       {:error, reason} ->
         "Traefik cannot be asked whether a route answers: #{inspect(reason)}"
     end
   end
+
+  defp last_try({:error, reason}),
+    do: " The last try failed: #{docker_message(reason) || inspect(reason)}"
+
+  defp last_try(_not_tried_or_done), do: ""
+
+  # What Docker says is the part of a failed create or start an operator can act on.
+  defp docker_message(%{"message" => message}) when is_binary(message), do: message
+
+  defp docker_message(reason) when is_tuple(reason),
+    do: reason |> Tuple.to_list() |> Enum.find_value(&docker_message/1)
+
+  defp docker_message(_reason), do: nil
 
   # The newest move of each deployment that had one.
   defp latest_moves do

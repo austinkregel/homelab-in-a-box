@@ -72,7 +72,8 @@ defmodule Homelab.Deployments.FailedReplaceRestoresStatusTest do
 
     assert {:ok, release} = Deployments.reconverge_release(app)
     assert {:cancel, {:rolled_back, message}} = ReleaseRunner.run(release.id, owner: "t")
-    assert message =~ "replacement_not_proven"
+    assert message =~ "its new container was still unhealthy"
+    assert message =~ "Its health check said: connection refused"
 
     app = row(app)
     assert app.status == :running
@@ -105,7 +106,8 @@ defmodule Homelab.Deployments.FailedReplaceRestoresStatusTest do
 
     assert {:ok, release} = Deployments.reconverge_release(app)
     assert {:cancel, {:rolled_back, message}} = ReleaseRunner.run(release.id, owner: "t")
-    assert message =~ "replacement_not_proven"
+    assert message =~ "its new container was still unhealthy"
+    assert message =~ "Its previous container could not be looked at: "
     assert message =~ "daemon_unreachable"
     assert row(app).status == :stopped
   end

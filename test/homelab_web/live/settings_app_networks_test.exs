@@ -164,7 +164,7 @@ defmodule HomelabWeb.SettingsAppNetworksTest do
   for {state, status, health, says} <- [
         {"Down", :failed, nil, "Press Start"},
         {"Down", :stopped, nil, "Press Start"},
-        {"Deploy failed", :failed, :healthy, "Press Start"},
+        {"Crashed", :failed, :healthy, "Press Start"},
         {"Unhealthy", :deploying, :unhealthy, "once it is healthy"},
         {"Starting", :deploying, :none, "once it is"}
       ] do
@@ -176,6 +176,22 @@ defmodule HomelabWeb.SettingsAppNetworksTest do
       assert has_element?(view, state(app), unquote(state))
       assert has_element?(view, reason(app), unquote(says))
       refute has_element?(view, reason(app), "when its turn comes")
+    end
+  end
+
+  for {state, status, release, says} <- [
+        {"Deploying", :deploying, :provisioning, "that moves it too"},
+        {"Deploy failed", :failed, :rolled_back, "Its last deploy failed."}
+      ] do
+    test "shows one whose newest release is #{release} as #{state}", ctx do
+      app = app(ctx.tenant, "wiki", status: unquote(status))
+      on_networks([{app, "homelab-iab-internal", :healthy}])
+      {:ok, release} = Deployments.reconverge_release(Deployments.get_deployment!(app.id))
+      release |> Ecto.Changeset.change(status: unquote(release)) |> Repo.update!()
+      view = open(ctx.conn)
+
+      assert has_element?(view, state(app), unquote(state))
+      assert has_element?(view, reason(app), unquote(says))
     end
   end
 
@@ -196,7 +212,7 @@ defmodule HomelabWeb.SettingsAppNetworksTest do
 
     stub(DockerClient, :get, fn path, opts ->
       case path do
-        "/containers/json?" <> _ -> {:ok, for(id <- ids, do: %{"Id" => id})}
+        "/containers/json?" <> _ -> {:ok, for(id <- ids, do: on_shared(id))}
         "/containers/c-" <> _ -> {:ok, %{}}
         _other -> PlainEngineClient.get(path, opts)
       end
@@ -209,6 +225,16 @@ defmodule HomelabWeb.SettingsAppNetworksTest do
       assert has_element?(view, reason(app), other)
       assert has_element?(view, reason(app), "Use the public address")
     end
+  end
+
+  defp on_shared(id) do
+    %{
+      "Id" => id,
+      "Names" => ["/#{id}"],
+      "State" => "running",
+      "Labels" => %{"homelab.managed" => "true"},
+      "NetworkSettings" => %{"Networks" => %{"homelab-iab-internal" => %{}}}
+    }
   end
 
   test "asking again leaves a failed app that is down as down, with its reason", ctx do

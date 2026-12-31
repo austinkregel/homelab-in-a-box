@@ -1054,8 +1054,7 @@ defmodule HomelabWeb.SettingsLiveTest do
     end
 
     test "shows an error when discovery cannot reach the daemon", %{conn: conn} do
-      # The default test docker_client (PlainEngineClient) answers no discovery request,
-      # so discovery errors.
+      Homelab.StackDaemon.put_env(:docker_client, Homelab.Docker.UnavailableClient)
       {:ok, view, _html} = live(conn, ~p"/settings")
       render_click(view, "switch_section", %{"section" => "import"})
 

@@ -7,13 +7,18 @@ defmodule Homelab.Deployments.RouteMoveFailure do
   them after that. One that needs an app in another space to start exits again when that app
   has moved and no longer answers to its name. So the containers are watched here until they
   have been up for as long as a deploy asks for, or are down, and the text says which.
+
+  An app that names one of another space where HIAB can read it is not moved
+  (`Homelab.Deployments.CrossSpaceNames`). One that has the name in a file in a volume is,
+  and all there is to see of that is a move that failed. So the text says that this may be
+  the cause, and `since/1` which apps it may have been are gone from the network they shared.
   """
 
   import Ecto.Query
 
   alias Homelab.Config
   alias Homelab.Deployments
-  alias Homelab.Deployments.{Deployment, Release}
+  alias Homelab.Deployments.{Deployment, Release, RouteHold}
   alias Homelab.Deployments.ReleaseSteps.AwaitHealth
   alias Homelab.Repo
 
@@ -38,7 +43,11 @@ defmodule Homelab.Deployments.RouteMoveFailure do
         text(release, why, "")
 
       Enum.all?(fates, &match?({_deployment, :up}, &1)) ->
-        text(release, why, " Its previous container runs again.")
+        text(
+          release,
+          tried(release, why),
+          " Its previous container was started again, and was up when HIAB stopped watching it."
+        )
 
       true ->
         unknown(release, why)
@@ -47,8 +56,13 @@ defmodule Homelab.Deployments.RouteMoveFailure do
 
   @doc "The text when the containers could not be watched."
   @spec unknown(Release.t(), String.t()) :: text()
-  def unknown(release, why),
-    do: text(release, why, " HIAB could not find out whether its previous container runs.")
+  def unknown(release, why) do
+    text(
+      release,
+      tried(release, why),
+      " HIAB could not find out whether its previous container runs."
+    )
+  end
 
   defp text(release, why, state) do
     label = label(Deployments.get_deployment!(release.deployment_id))
@@ -56,16 +70,28 @@ defmodule Homelab.Deployments.RouteMoveFailure do
     %{title: title(label), reason: why, notice: notice}
   end
 
+  # A new container was made for the app and did not work.
+  defp tried(release, why) do
+    if other_spaces?(release),
+      do:
+        "#{why} If it needs an app in another space, by a name in a file that HIAB does not " <>
+          "see, use the public address of that app there first.",
+      else: why
+  end
+
+  defp other_spaces?(release),
+    do: Repo.exists?(from d in Deployment, where: d.tenant_id != ^release.tenant_id)
+
   defp title(label), do: "Moving #{label} failed"
 
   defp down(release, down, why) do
-    names = down |> Enum.map(&label/1) |> join()
+    names = down |> Enum.map(&label/1) |> RouteHold.join()
     {is, it, its} = if match?([_], down), do: {"is", "it", "its"}, else: {"are", "them", "their"}
 
     text =
       "#{names} #{is} down now. The move to a network of its own failed, and #{its} previous " <>
-        "container did not stay up when HIAB put it back. #{advice(moved_before(release), it)} " <>
-        "The move failed with: #{why}"
+        "container did not stay up when HIAB put it back. " <>
+        "#{advice(moved(release, :before), it)} The move failed with: #{why}"
 
     label = label(Deployments.get_deployment!(release.deployment_id))
     %{title: title(label), reason: text, notice: text}
@@ -75,36 +101,50 @@ defmodule Homelab.Deployments.RouteMoveFailure do
 
   defp advice(moved, it) do
     "It may need an app in another space, which it can no longer reach by name once that app " <>
-      "has moved. These have moved: #{join(Enum.map(moved, &in_space/1))}. If it needs one of " <>
-      "them, use that app's public address in its settings, or put both in one space. Then " <>
-      "start #{it}."
+      "has moved. These have moved: #{list(moved)}. If it needs one of them, use the public " <>
+      "address of that app in its settings. Then start #{it}."
   end
+
+  @doc """
+  What has changed for the app since its move, `release`, failed: the apps of other spaces
+  that moved after it. `nil` when there are none, or when the move failed before it had
+  started the app anew, which then says nothing about what the app needs.
+  """
+  @spec since(Release.t()) :: String.t() | nil
+  def since(release) do
+    release = Repo.preload(release, :steps)
+
+    with [_ | _] <- recorded(release, :set_aside_stack, "set_aside"),
+         [_ | _] = moved <- moved(release, :after) do
+      "Since then these apps in other spaces have moved: #{list(moved)}. If it needs one of " <>
+        "them, it does not come up again once it is stopped or moved, until it uses the " <>
+        "public address of that app. Check that before you press Move again."
+    else
+      [] -> nil
+    end
+  end
+
+  defp list(apps), do: apps |> Enum.map(&RouteHold.in_space/1) |> RouteHold.join()
 
   defp label(%{app_template: %{name: name}}), do: name
 
-  @doc "An app and the space it is in, as a text names it."
-  @spec in_space(Deployment.t()) :: String.t()
-  def in_space(%{app_template: %{name: app}, tenant: %{name: space}}), do: "#{app} in #{space}"
-
-  @doc "The items as a sentence lists them."
-  @spec join([String.t()]) :: String.t()
-  def join([one]), do: one
-
-  def join(items) do
-    {last, others} = List.pop_at(items, -1)
-    "#{Enum.join(others, ", ")} and #{last}"
-  end
-
-  # The apps of other spaces that a move took off the shared network before this one.
-  defp moved_before(release) do
+  # The apps of other spaces that a move took off the shared network before or after this one.
+  defp moved(release, side) do
     kind = Deployments.route_move_kind()
+
+    side =
+      case side do
+        :before -> dynamic([d, r], r.id < ^release.id)
+        :after -> dynamic([d, r], r.id > ^release.id)
+      end
 
     Repo.all(
       from d in Deployment,
         join: r in Release,
         on: r.deployment_id == d.id,
         where: fragment("?->>'kind'", r.plan) == ^kind and r.status == :running,
-        where: r.id < ^release.id and d.tenant_id != ^release.tenant_id,
+        where: d.tenant_id != ^release.tenant_id,
+        where: ^side,
         distinct: d.id,
         order_by: d.id,
         preload: [:tenant, :app_template]

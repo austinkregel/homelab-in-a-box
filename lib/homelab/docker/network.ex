@@ -231,69 +231,117 @@ defmodule Homelab.Docker.Network do
          do: {:ok, MapSet.new(Enum.map(containers, & &1["Id"]) ++ services)}
   end
 
-  @doc """
-  What each workload among `ids` that is on `name` is known as there, and what it runs with:
-  `names`, in lower case, are what Docker resolves on this network to it, and `runs_with`
-  the values of its environment, its command and its entrypoint. By workload id.
+  @typedoc """
+  A container or a Swarm service: whether it is on the network asked about (`on?`), and the
+  networks a container is on. `names`, in lower case, are the names it has there; those of
+  a container are complete, and `runs_with` is known, once `describe/2` has read it.
+  `runs_with` are the values of its environment, its command and its entrypoint.
   """
-  @spec describe_on(String.t(), [String.t()]) ::
-          {:ok, %{String.t() => %{names: [String.t()], runs_with: [String.t()]}}}
-          | {:error, term()}
-  def describe_on(name, ids) do
-    with {:ok, containers} <- list_containers(name),
-         {:ok, services} <- service_specs_on(name),
-         {:ok, described} <-
-           describe_containers(name, for(%{"Id" => id} <- containers, id in ids, do: id)) do
-      services =
-        for {%{"ID" => id} = service, aliases} <- services,
-            id in ids,
-            into: %{},
-            do: {id, describe_service(service, aliases)}
+  @type workload :: %{
+          id: String.t(),
+          kind: :container | :service,
+          labels: map(),
+          running?: boolean(),
+          on?: boolean(),
+          networks: [String.t()],
+          names: [String.t()],
+          runs_with: [String.t()] | nil
+        }
 
-      {:ok, Map.merge(described, services)}
+  @doc """
+  Every container, running or stopped, and every Swarm service, as `name` sees it. A Swarm
+  service counts as running.
+  """
+  @spec survey(String.t()) :: {:ok, [workload()]} | {:error, term()}
+  def survey(name) do
+    with {:ok, containers} <- list_all_containers(),
+         {:ok, services} <- service_specs(name) do
+      {:ok,
+       Enum.map(containers, &container_workload(&1, name)) ++
+         Enum.map(services, fn {service, aliases} -> service_workload(service, aliases) end)}
     end
   end
 
-  defp describe_containers(network, ids) do
-    Enum.reduce_while(ids, {:ok, %{}}, fn id, {:ok, described} ->
-      case Client.get("/containers/#{id}/json") do
-        {:ok, %{} = container} ->
-          {:cont, {:ok, Map.put(described, id, describe_container(container, network))}}
+  defp list_all_containers do
+    case Client.get("/containers/json?all=true") do
+      {:ok, containers} when is_list(containers) -> {:ok, containers}
+      {:ok, other} -> {:error, {:unexpected_containers_body, other}}
+      {:error, reason} -> {:error, {:containers_unlisted, reason}}
+    end
+  end
 
-        # Removed since the list was read.
-        {:error, {:not_found, _body}} ->
-          {:cont, {:ok, described}}
+  defp container_workload(container, network) do
+    networks = Map.keys(get_in(container, ["NetworkSettings", "Networks"]) || %{})
 
-        {:error, reason} ->
-          {:halt, {:error, {:container_unreadable, id, reason}}}
+    %{
+      id: container["Id"],
+      kind: :container,
+      labels: container["Labels"] || %{},
+      running?: container["State"] == "running",
+      on?: network in networks,
+      networks: networks,
+      names: downcased([container_name(container)]),
+      runs_with: nil
+    }
+  end
+
+  defp service_workload(%{"ID" => id, "Spec" => spec}, aliases) do
+    container = get_in(spec, ["TaskTemplate", "ContainerSpec"]) || %{}
+
+    %{
+      id: id,
+      kind: :service,
+      labels: spec["Labels"] || %{},
+      running?: true,
+      on?: aliases != nil,
+      networks: [],
+      names: downcased([spec["Name"] | List.wrap(aliases)]),
+      runs_with:
+        env_values(container["Env"]) ++
+          List.wrap(container["Command"]) ++ List.wrap(container["Args"])
+    }
+  end
+
+  @doc """
+  The `workloads` of `survey/1` by id, each with every name it has on `name` and what it
+  runs with. One that was removed since is left out.
+  """
+  @spec describe(String.t(), [workload()]) ::
+          {:ok, %{String.t() => workload()}} | {:error, term()}
+  def describe(name, workloads) do
+    Enum.reduce_while(workloads, {:ok, %{}}, fn workload, {:ok, described} ->
+      case describe_one(name, workload) do
+        {:ok, workload} -> {:cont, {:ok, Map.put(described, workload.id, workload)}}
+        :gone -> {:cont, {:ok, described}}
+        {:error, reason} -> {:halt, {:error, {:container_unreadable, workload.id, reason}}}
       end
     end)
   end
 
+  defp describe_one(_network, %{kind: :service} = service), do: {:ok, service}
+
+  defp describe_one(network, %{kind: :container} = workload) do
+    case Client.get("/containers/#{workload.id}/json") do
+      {:ok, %{} = container} -> {:ok, describe_container(workload, container, network)}
+      {:error, {:not_found, _body}} -> :gone
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
   # `DNSNames` is there from Docker 25 on, and has the aliases in it.
-  defp describe_container(container, network) do
+  defp describe_container(workload, container, network) do
     endpoint = get_in(container, ["NetworkSettings", "Networks", network]) || %{}
     config = container["Config"] || %{}
 
     %{
-      names:
-        downcased(
-          [String.trim_leading(container["Name"] || "", "/")] ++
-            List.wrap(endpoint["DNSNames"]) ++ List.wrap(endpoint["Aliases"])
-        ),
-      runs_with:
-        env_values(config["Env"]) ++ List.wrap(config["Cmd"]) ++ List.wrap(config["Entrypoint"])
-    }
-  end
-
-  defp describe_service(%{"Spec" => spec}, aliases) do
-    container = get_in(spec, ["TaskTemplate", "ContainerSpec"]) || %{}
-
-    %{
-      names: downcased([spec["Name"] | aliases]),
-      runs_with:
-        env_values(container["Env"]) ++
-          List.wrap(container["Command"]) ++ List.wrap(container["Args"])
+      workload
+      | names:
+          downcased(
+            workload.names ++ List.wrap(endpoint["DNSNames"]) ++ List.wrap(endpoint["Aliases"])
+          ),
+        runs_with:
+          env_values(config["Env"]) ++
+            List.wrap(config["Cmd"]) ++ List.wrap(config["Entrypoint"])
     }
   end
 
@@ -307,19 +355,19 @@ defmodule Homelab.Docker.Network do
   end
 
   defp services_on(name) do
-    with {:ok, services} <- service_specs_on(name),
-         do: {:ok, for({service, _aliases} <- services, do: service["ID"])}
+    with {:ok, services} <- service_specs(name),
+         do: {:ok, for({service, aliases} <- services, aliases != nil, do: service["ID"])}
   end
 
-  # The services whose spec names the network, each with its aliases there.
-  defp service_specs_on(name) do
+  # Every service, each with its aliases on the network, nil for one that is not on it.
+  defp service_specs(name) do
     case Client.get("/services") do
       {:ok, []} ->
         {:ok, []}
 
       {:ok, services} when is_list(services) ->
         with {:ok, id} <- network_id(name),
-             do: {:ok, Enum.flat_map(services, &on_network(&1, [name, id]))}
+             do: {:ok, Enum.map(services, &{&1, aliases_on(&1, [name, id])})}
 
       {:ok, other} ->
         {:error, {:unexpected_service_list, other}}
@@ -334,14 +382,14 @@ defmodule Homelab.Docker.Network do
   end
 
   # A service names a network by the id Docker resolved when it was created.
-  defp on_network(service, networks) do
+  defp aliases_on(service, networks) do
     service
     |> get_in(["Spec", "TaskTemplate", "Networks"])
     |> List.wrap()
     |> Enum.filter(&(&1["Target"] in networks))
     |> case do
-      [] -> []
-      attached -> [{service, Enum.flat_map(attached, &List.wrap(&1["Aliases"]))}]
+      [] -> nil
+      attached -> Enum.flat_map(attached, &List.wrap(&1["Aliases"]))
     end
   end
 

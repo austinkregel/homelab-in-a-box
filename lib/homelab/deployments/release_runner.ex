@@ -60,6 +60,7 @@ defmodule Homelab.Deployments.ReleaseRunner do
 
   alias Homelab.Deployments.{
     Access,
+    DeployFailure,
     FailedInstall,
     LeaseLostError,
     Release,
@@ -625,6 +626,7 @@ defmodule Homelab.Deployments.ReleaseRunner do
         end
 
       {:error, reason} ->
+        reason = DeployFailure.describe(reason) || reason
         fail_step(step, ctx, reason, format_error(reason), owner)
 
       {:lease_lost, holder} ->

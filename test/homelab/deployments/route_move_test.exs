@@ -859,8 +859,37 @@ defmodule Homelab.Deployments.RouteMoveTest do
     end
 
     test "is a Start, for one whose last deploy failed with its container running", ctx do
+      NetnsDaemon.plan(ctx.daemon, ctx.app.id, %{exits_after_ms: 0})
+      {:ok, release} = Deployments.reconverge_release(reload(ctx.app))
+      assert run(release).status == :rolled_back
       {:ok, _} = Deployments.update_deployment(reload(ctx.app), %{status: :failed})
-      assert reason(:deploy_failed, ctx.app) =~ "Press Start"
+
+      reason = reason(:deploy_failed, ctx.app)
+      assert reason =~ "Its last deploy failed."
+      assert reason =~ "Press Start"
+    end
+
+    test "is a Start, for one that crashed and that Docker started again", ctx do
+      {:ok, _} =
+        Deployments.update_deployment(reload(ctx.app), %{
+          status: :failed,
+          error_message: "Container exited with code 1"
+        })
+
+      reason = reason(:crashed, ctx.app)
+      assert reason =~ "It stopped after it was deployed (Container exited with code 1)."
+      assert reason =~ "Press Start"
+      refute reason =~ "deploy failed"
+    end
+
+    test "is nothing while a deploy has it in hand", ctx do
+      goes_down(ctx.daemon, ctx.app)
+      {:ok, release} = Deployments.start_deployment(reload(ctx.app))
+
+      assert reason(:deploying, ctx.app) == "It is being deployed, and that moves it too."
+      assert listed(:down) == []
+      assert run(release).status == :running
+      assert listed(:deploying) == []
     end
 
     test "is becoming healthy, and then it moves", ctx do
@@ -944,9 +973,10 @@ defmodule Homelab.Deployments.RouteMoveTest do
                  "The settings of checker in Home name it (homelab_media_web)."
 
         for app <- [named, naming] do
-          assert reason(:held, app) =~ "Use the public address in place of the name"
-          assert reason(:held, app) =~ "put both in one space"
-          refute reason(:held, app) =~ "It moves by itself"
+          reason = reason(:held, app)
+          assert reason =~ "That name stops working once either app has moved."
+          assert reason =~ "Use the public address of web (web.example.com)"
+          assert reason =~ "HIAB does not move it by itself"
         end
       end
     end
@@ -987,15 +1017,225 @@ defmodule Homelab.Deployments.RouteMoveTest do
       assert listed(:held) == [naming.id]
     end
 
-    test "says so beside being down", ctx do
+    test "is told what to change before it is started, once it is down", ctx do
       named = app(ctx.tenant, "web")
       naming = naming(ctx.home, "checker", "homelab_media_web")
       for app <- [named, naming], do: deployed_before(ctx.daemon, app)
       goes_down(ctx.daemon, naming)
 
-      assert reason(:down, naming) =~ "Press Start"
       assert reason(:down, naming) =~ "(homelab_media_web)"
+      assert reason(:down, naming) =~ "Change that first, then press Start"
+      assert reason(:down, naming) =~ "where that name does not work"
+      assert reason(:held, named) =~ "That name does not work at the moment."
+      refute reason(:held, named) =~ "stops working"
+    end
+
+    test "the one it names is told what its Start takes away, once that is down", ctx do
+      named = app(ctx.tenant, "web")
+      naming = naming(ctx.home, "checker", "homelab_media_web")
+      for app <- [named, naming], do: deployed_before(ctx.daemon, app)
+      goes_down(ctx.daemon, named)
+
+      assert reason(:down, named) =~ "Change that first, then press Start"
+      assert reason(:down, named) =~ "that name stops working for checker"
+      assert listed(:held) == [naming.id]
+
+      {:ok, start} = Deployments.start_deployment(reload(named))
+      assert run(start).status == :running
+      assert reason(:held, naming) =~ "That name does not work at the moment."
+    end
+
+    test "is told how that one gets a public address when it has none", ctx do
+      named =
+        app(ctx.tenant, "db", domain: nil, template: [name: "DB", exposure_mode: :service])
+
+      naming = naming(ctx.home, "checker", "postgres://db_user@homelab_media_db:5432/x")
+      deployed_before(ctx.daemon, naming)
+      shared_without_route(ctx.daemon, named)
+
+      for app <- [named, naming] do
+        reason = reason(:held, app)
+        assert reason =~ "DB has no public address yet"
+        assert reason =~ "TCP route"
+      end
+
+      advance()
+      for app <- [named, naming], do: assert(planned(app) == nil)
+    end
+
+    test "still waits once that one was deleted", ctx do
+      named = app(ctx.tenant, "web")
+      naming = naming(ctx.home, "checker", "homelab_media_web")
+      for app <- [named, naming], do: deployed_before(ctx.daemon, app)
+      assert {:ok, _} = Deployments.destroy_deployment(reload(named))
+
+      advance()
+      assert planned(naming) == nil
+      assert reason(:held, naming) =~ "is not there any more"
+    end
+
+    # The names of the setting are those of the app behind the VPN container, whose settings
+    # are the ones to change.
+    test "is found by what an app behind it names", ctx do
+      named = app(ctx.tenant, "web")
+      deployed_before(ctx.daemon, named)
+
+      vpn =
+        app(ctx.home, "vpn", domain: nil, template: [netns_donor_kind: "gluetun", ports: []])
+
+      behind = naming(ctx.home, "sonarr", "homelab_media_web", network_parent_id: vpn.id)
+      {:ok, release} = Deployments.redeploy_netns_stack(vpn)
+      assert run(release).status == :running
+
+      NetnsDaemon.put_on_network(
+        ctx.daemon,
+        reload(vpn).external_id,
+        Infrastructure.internal_network()
+      )
+
+      for app <- [vpn, behind],
+          do: {:ok, _} = Deployments.update_deployment(reload(app), %{status: :running})
+
+      advance()
+      for app <- [vpn, named], do: assert(planned(app) == nil)
+      assert reason(:held, vpn) =~ "The settings of sonarr, which runs behind it, name"
+      assert reason(:held, named) =~ "The settings of sonarr in Home name it"
+    end
+
+    test "says why when it is deployed by hand and does not come up", ctx do
+      named = app(ctx.tenant, "web", template: [name: "Web"])
+      naming = naming(ctx.home, "checker", "homelab_media_web")
+      for app <- [named, naming], do: deployed_before(ctx.daemon, app)
+      NetnsDaemon.plan(ctx.daemon, naming.id, %{exits_after_ms: 0})
+
+      {:ok, release} = Deployments.start_deployment(reload(naming))
+      release = run(release)
+      assert release.status == :rolled_back
+
+      for text <- [release.error_message | notices()] do
+        assert text =~ "checker did not come up: its new container exited with code 1."
+        assert text =~ "Its settings name Web in #{ctx.tenant.name} (homelab_media_web)."
+        assert text =~ "Use the public address of Web (web.example.com)"
+        assert text =~ "change that first, then press Start"
+        refute text =~ "{:"
+      end
+
+      assert length(notices()) == 1
+
+      # The previous container is back, with the shared network, and holds the other one.
+      assert Infrastructure.internal_network() in networks_of(ctx, naming)
+      advance()
+      assert planned(named) == nil
+    end
+
+    # What becomes of the app that names the other one, on the shared network or off it. Only
+    # one that works on a network of its own lets the other one go.
+    defp becomes(_ctx, app, :stopped_by_operator), do: {:ok, _} = Deployments.stop_deployment(app)
+    defp becomes(ctx, app, :exited), do: goes_down(ctx.daemon, app)
+    defp becomes(ctx, app, :crashed), do: goes_down(ctx.daemon, app, :failed)
+
+    defp becomes(_ctx, app, :without_container) do
+      :ok = DockerEngine.undeploy(app.external_id)
+      {:ok, _} = Deployments.update_deployment(app, %{external_id: nil, status: :failed})
+    end
+
+    defp becomes(_ctx, app, status),
+      do: {:ok, _} = Deployments.update_deployment(app, %{status: status})
+
+    for state <- [
+          :stopped_by_operator,
+          :exited,
+          :crashed,
+          :deploying,
+          :removing,
+          :without_container
+        ],
+        attached? <- [true, false] do
+      where = if attached?, do: "", else: " and off the shared network"
+
+      test "keeps that one where it is while it is #{state}#{where}", ctx do
+        named = app(ctx.tenant, "web")
+        naming = naming(ctx.home, "checker", "homelab_media_web")
+        for app <- [named, naming], do: deployed_before(ctx.daemon, app)
+
+        unless unquote(attached?) do
+          id = reload(naming).external_id
+          NetnsDaemon.set_networks(ctx.daemon, id, ["homelab_tenant_home"])
+        end
+
+        becomes(ctx, reload(naming), unquote(state))
+
+        advance()
+        assert planned(named) == nil
+        assert listed(:held) == [named.id]
+        assert reason(:held, named) =~ "(homelab_media_web)"
+      end
+    end
+
+    test "keeps that one while it runs off the shared network, still labelled for it", ctx do
+      named = app(ctx.tenant, "web")
+      naming = naming(ctx.home, "checker", "homelab_media_web")
+      for app <- [named, naming], do: deployed_before(ctx.daemon, app)
+      id = reload(naming).external_id
+      NetnsDaemon.set_networks(ctx.daemon, id, ["homelab_tenant_home"])
+
+      advance()
+      assert planned(named) == nil
+      assert listed(:held) == [named.id, naming.id]
+    end
+
+    test "keeps that one while it does not work on the network it moved to", ctx do
+      named = app(ctx.tenant, "web")
+      naming = naming(ctx.home, "checker", "homelab_media_web")
+      for app <- [named, naming], do: deployed_before(ctx.daemon, app)
+      {:ok, release} = Deployments.reconverge_release(reload(naming))
+      assert run(release).status == :running
+      goes_down(ctx.daemon, naming, :failed)
+
+      advance()
+      assert planned(named) == nil
       assert listed(:held) == [named.id]
+    end
+
+    # The other way round: what becomes of the app that is named, on the shared network or off
+    # it.
+    for state <- [
+          :stopped_by_operator,
+          :exited,
+          :crashed,
+          :deploying,
+          :removing,
+          :without_container
+        ],
+        attached? <- [true, false] do
+      where = if attached?, do: "", else: " and off the shared network"
+
+      test "stays where it is while that one is #{state}#{where}", ctx do
+        named = app(ctx.tenant, "web")
+        naming = naming(ctx.home, "checker", "homelab_media_web")
+        for app <- [named, naming], do: deployed_before(ctx.daemon, app)
+
+        unless unquote(attached?) do
+          id = reload(named).external_id
+          NetnsDaemon.set_networks(ctx.daemon, id, ["homelab_tenant_media"])
+        end
+
+        becomes(ctx, reload(named), unquote(state))
+
+        advance()
+        assert {planned(named), planned(naming)} == {nil, nil}
+        assert listed(:held) == [naming.id]
+        assert reason(:held, naming) =~ "(homelab_media_web)"
+        assert reason(:held, naming) =~ "That name does not work at the moment."
+      end
+    end
+
+    test "lets that one go once it is deleted", ctx do
+      named = app(ctx.tenant, "web")
+      naming = naming(ctx.home, "checker", "homelab_media_web")
+      for app <- [named, naming], do: deployed_before(ctx.daemon, app)
+      assert {:ok, _} = Deployments.destroy_deployment(reload(naming))
+      assert move(named).status == :running
     end
 
     test "is no pair when both are in one space", ctx do
@@ -1025,6 +1265,106 @@ defmodule Homelab.Deployments.RouteMoveTest do
 
       assert log =~ "which names the apps have"
       assert planned(app) == nil
+    end
+  end
+
+  # HIAB and its own containers are on the shared network and belong to no app.
+  describe "an app that names HIAB or a container of its own" do
+    defp own_containers(daemon, networks \\ []) do
+      StackDaemon.in_container(true)
+      shared = [Infrastructure.internal_network() | networks]
+      NetnsDaemon.put_container(daemon, "a1b2c3d4e5f60a1b", "homelab", shared)
+      NetnsDaemon.put_container(daemon, "d1", "homelab-iab-postgres", shared)
+      NetnsDaemon.put_container(daemon, "d2", "homelab-traefik", shared)
+    end
+
+    for {what, value, says, instead} <- [
+          {"HIAB", "http://homelab:4000/api", "Its settings name HIAB itself (homelab).",
+           "Use the public address of HIAB"},
+          {"HIAB's database", "postgres://homelab-iab-postgres/x",
+           "Its settings name homelab-iab-postgres, a container of HIAB's own",
+           "Take that name out"}
+        ] do
+      test "is not moved: #{what}", ctx do
+        own_containers(ctx.daemon)
+        value = unquote(value)
+        naming = app(ctx.tenant, "bot", template: [default_env: %{"API" => value}])
+        deployed_before(ctx.daemon, naming)
+
+        advance()
+        assert planned(naming) == nil
+        reason = reason(:held, naming)
+        assert reason =~ unquote(says)
+        assert reason =~ "That name stops working once the app has moved."
+        assert reason =~ unquote(instead)
+
+        goes_down(ctx.daemon, naming)
+        assert reason(:down, naming) =~ unquote(says)
+        assert reason(:down, naming) =~ "Change that first, then press Start"
+      end
+    end
+
+    test "is moved when the container is on the network of its space too", ctx do
+      own_containers(ctx.daemon, ["homelab_tenant_media"])
+      value = "http://homelab:4000 homelab-iab-postgres"
+      naming = app(ctx.tenant, "bot", template: [default_env: %{"API" => value}])
+      deployed_before(ctx.daemon, naming)
+      assert move(naming).status == :running
+    end
+
+    # `homelab` is also what people call the machine, and Traefik is on every route network.
+    test "is moved when the name is only a word, or is Traefik's", ctx do
+      own_containers(ctx.daemon)
+      env = %{"TITLE" => "homelab", "PROXY" => "http://homelab-traefik:8080"}
+      naming = app(ctx.tenant, "bot", template: [default_env: env])
+      deployed_before(ctx.daemon, naming)
+      assert move(naming).status == :running
+    end
+  end
+
+  # The name is in a file in a volume, which HIAB does not see.
+  describe "an app that needs one in another space without HIAB knowing" do
+    setup ctx do
+      home = insert(:tenant, slug: "home", name: "Home")
+      naming = app(home, "checker", template: [name: "Checker"])
+      named = app(ctx.tenant, "web", template: [name: "Web"])
+      for app <- [naming, named], do: deployed_before(ctx.daemon, app)
+      %{naming: naming, named: named}
+    end
+
+    test "is told, once its move failed, which apps have moved since", ctx do
+      NetnsDaemon.plan(ctx.daemon, ctx.naming.id, %{exits_after_ms: 0})
+      release = move(ctx.naming)
+      assert release.status == :rolled_back
+
+      failed = reason(:failed, ctx.naming)
+      assert failed =~ "Checker did not come up: its new container exited with code 1."
+      assert failed =~ "If it needs an app in another space"
+      refute failed =~ "{:"
+      refute failed =~ "Since then"
+      assert [notice] = notices()
+      assert notice =~ "was up when HIAB stopped watching it"
+      assert notice =~ "If it needs an app in another space"
+
+      assert move(ctx.named).status == :running
+
+      failed = reason(:failed, ctx.naming)
+      assert failed =~ "Since then these apps in other spaces have moved: Web in "
+      assert failed =~ "Check that before you press Move again."
+      refute failed =~ "It is not running now."
+
+      goes_down(ctx.daemon, ctx.naming)
+      failed = reason(:failed, ctx.naming)
+      assert failed =~ "Since then these apps in other spaces have moved: Web in "
+      assert failed =~ "It is not running now."
+    end
+
+    test "is told nothing of the sort when its move failed before it was started", ctx do
+      advance()
+      release = planned(ctx.naming)
+      {:ok, _} = Releases.transition_release(release, :failed, [:planning], error: "No image.")
+      assert move(ctx.named).status == :running
+      assert reason(:failed, ctx.naming) == "No image."
     end
   end
 
@@ -1120,7 +1460,8 @@ defmodule Homelab.Deployments.RouteMoveTest do
     assert [%{title: "Moving Gitea failed", body: body}] = Repo.all(Notification)
 
     assert body ==
-             "Gitea was not moved to a network of its own. Its previous container runs again. " <>
+             "Gitea was not moved to a network of its own. Its previous container was started " <>
+               "again, and was up when HIAB stopped watching it. " <>
                "The reason: Traefik gets no answer from gitea.example.com (502)."
   end
 
@@ -1150,6 +1491,34 @@ defmodule Homelab.Deployments.RouteMoveTest do
       assert planned(app) == nil
       assert {:ok, %{blocked: blocked}} = RouteMove.status()
       assert blocked =~ "homelab-traefik"
+    end
+
+    # Every move of an app with a route would try the replacement again, which stops Traefik.
+    test "a Traefik that has to be replaced and cannot be", ctx do
+      db = app(ctx.tenant, "db", domain: nil, template: [exposure_mode: :service])
+      app = app(ctx.tenant, "gitea")
+      deployed_before(ctx.daemon, app)
+      due = fn -> {:error, :due_for_replacement} end
+      TraefikAccessStub.stage(%{ready: fn -> :ok end, up_to_date: due})
+
+      docker = %{"message" => "Bind for 0.0.0.0:443 failed: port is already allocated"}
+      failure = {:error, {:create_failed, {:http_error, 500, docker}}}
+      StackDaemon.put_env(:gateway, Homelab.Gateways.Traefik)
+      StackDaemon.put_env(:ingress_proxy_ensurer, fn -> failure end)
+      start_supervised!(GatewayProvisioner)
+      GatewayProvisioner.ensure_now()
+
+      for _pass <- 1..3, do: advance()
+      assert planned(app) == nil
+      assert {:ok, %{blocked: blocked}} = RouteMove.status()
+      assert blocked =~ "homelab-traefik) has to be replaced first"
+      assert blocked =~ "The last try failed: Bind for 0.0.0.0:443 failed"
+      refute blocked =~ "{:"
+
+      # One without a route needs no Traefik.
+      shared_without_route(ctx.daemon, db)
+      advance()
+      assert planned(db)
     end
 
     test "Docker with no addresses left, until someone asks again", ctx do

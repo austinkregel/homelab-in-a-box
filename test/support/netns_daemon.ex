@@ -108,6 +108,8 @@ defmodule Homelab.Test.NetnsDaemon do
 
   def get(_daemon, "/volumes"), do: {:ok, %{"Volumes" => []}}
 
+  def get(daemon, "/containers/json?all=true"), do: list_containers(daemon, %{})
+
   def get(daemon, "/containers/json?all=true&filters=" <> filters),
     do: list_containers(daemon, filters |> URI.decode_www_form() |> Jason.decode!())
 
@@ -268,6 +270,24 @@ defmodule Homelab.Test.NetnsDaemon do
     end)
   end
 
+  @doc "Adds a running container that no deployment made, on `networks`."
+  def put_container(daemon, id, name, networks) do
+    Agent.update(daemon, fn s ->
+      {_, s} = add_container(s, name, %{"HostConfig" => %{"NetworkMode" => hd(networks)}}, %{})
+      {container, containers} = Map.pop!(s.containers, "c#{s.next - 1}")
+
+      container = %{
+        container
+        | id: id,
+          networks: networks,
+          state: "running",
+          started_at: DateTime.utc_now()
+      }
+
+      %{s | containers: Map.put(containers, id, container)}
+    end)
+  end
+
   @doc "Puts container `id` on exactly `networks`, with its labels as they are."
   def set_networks(daemon, id, networks),
     do: Agent.update(daemon, &put_in(&1.containers[id].networks, networks))
@@ -416,7 +436,8 @@ defmodule Homelab.Test.NetnsDaemon do
          "State" => c.state,
          "Status" => "",
          "Image" => c.image,
-         "Labels" => c.labels
+         "Labels" => c.labels,
+         "NetworkSettings" => %{"Networks" => Map.new(c.networks, &{&1, %{}})}
        }
      end}
   end

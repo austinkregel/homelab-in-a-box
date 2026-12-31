@@ -183,7 +183,7 @@ defmodule HomelabWeb.DeploymentLive.OverviewTab do
         tone="error"
         title="The last deploy failed"
       >
-        <span class="hl-mono">{@driving_release.error_message}</span>.
+        <span class="hl-mono">{String.trim_trailing(@driving_release.error_message || "", ".")}</span>.
         The previous version is still running.
         <button
           id="last-deploy-failed-releases"
