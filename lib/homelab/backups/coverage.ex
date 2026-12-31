@@ -116,7 +116,7 @@ defmodule Homelab.Backups.Coverage do
   Whether a completed backup is known not to be readable any more: it is gone from the
   destination or damaged there, or needs another recovery key.
   """
-  def lost?(%BackupJob{archive_state: state}), do: state in [:missing, :damaged, :other_key]
+  def lost?(%{archive_state: state}), do: state in [:missing, :damaged, :other_key]
 
   @doc "The paths an app mounts that are another app's to back up."
   def borrowed_paths(%Deployment{} = deployment) do

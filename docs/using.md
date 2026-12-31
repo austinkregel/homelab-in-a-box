@@ -121,7 +121,7 @@ If another app writes to the same folder during a backup, and files come or go, 
 
 ### How long they are kept
 
-With its daily schedule on, HIAB keeps the newest backup of each of the last 7 days and 4 weeks. You can change both numbers. Backups you make by hand are kept until you delete them.
+With its daily schedule on, HIAB keeps the newest backup of each of the last 7 days and 4 weeks. You can change both numbers. A backup that HIAB knows it cannot restore takes no place of one it can: then it keeps as many days and weeks of the others too. Backups you make by hand are kept until you delete them.
 
 ### Restoring
 

@@ -16,6 +16,11 @@ defmodule Homelab.Backups.Retention do
   days back from today, means a schedule that stopped running for a while never deletes
   every backup it made.
 
+  A run that is known not to be restorable (`Homelab.Backups.Coverage.lost?/1`) takes no
+  other's place: the days and weeks are counted once with all runs, and once without those.
+  What either keeps is kept, so a backup that turns out to be damaged is deleted no sooner
+  than a whole one, and one that could not be looked for counts as whole.
+
   A deletion that fails keeps the record and is reported on the activity feed and to
   every administrator; the next pass tries again. A run whose archive the configured
   destination does not hold (the destination changed kind since it was written, or the
@@ -28,6 +33,7 @@ defmodule Homelab.Backups.Retention do
   alias Homelab.Backups
   alias Homelab.Backups.BackupJob
   alias Homelab.Backups.BackupSchedule
+  alias Homelab.Backups.Coverage
   alias Homelab.Backups.Destination
   alias Homelab.Backups.RestoreRun
   alias Homelab.Backups.StoredManifest
@@ -94,11 +100,18 @@ defmodule Homelab.Backups.Retention do
 
     kept =
       MapSet.union(
-        newest_per(newest_first, daily, &DateTime.to_date(&1.completed_at)),
-        newest_per(newest_first, weekly, &(&1.completed_at |> DateTime.to_date() |> iso_week()))
+        kept(newest_first, daily, weekly),
+        newest_first |> Enum.reject(&Coverage.lost?/1) |> kept(daily, weekly)
       )
 
     Enum.split_with(newest_first, &MapSet.member?(kept, &1.id))
+  end
+
+  defp kept(newest_first, daily, weekly) do
+    MapSet.union(
+      newest_per(newest_first, daily, &DateTime.to_date(&1.completed_at)),
+      newest_per(newest_first, weekly, &(&1.completed_at |> DateTime.to_date() |> iso_week()))
+    )
   end
 
   defp iso_week(date), do: :calendar.iso_week_number(Date.to_erl(date))
