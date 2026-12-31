@@ -265,7 +265,9 @@ defmodule HomelabWeb.SettingsLive do
     {:noreply,
      socket
      |> assign(:mail_publishing?, true)
-     |> start_async(:publish_mail_records, fn -> Stalwart.Records.publish(server) end)}
+     |> start_async(:publish_mail_records, fn ->
+       to_the_end(fn -> Stalwart.Records.publish(server) end)
+     end)}
   end
 
   def handle_event("ask_remove_mail", _params, %{assigns: %{mail_removing: nil}} = socket),
@@ -286,9 +288,7 @@ defmodule HomelabWeb.SettingsLive do
      socket
      |> assign(:mail_removing, :removing)
      |> start_async(:remove_mail, fn ->
-       Homelab.Workers.TaskSupervisor
-       |> Task.Supervisor.async_nolink(fn -> Deployments.destroy_deployment(deployment) end)
-       |> Task.await(:infinity)
+       to_the_end(fn -> Deployments.destroy_deployment(deployment) end)
      end)}
   end
 
@@ -2136,8 +2136,17 @@ defmodule HomelabWeb.SettingsLive do
   defp read_mail_accounts(socket) do
     case installed_mail(socket) do
       nil -> socket
-      server -> start_async(socket, :mail_accounts, fn -> Stalwart.Accounts.read(server) end)
+      server -> start_async(socket, :mail_accounts, fn -> mail_accounts(server) end)
     end
+  end
+
+  defp mail_accounts(server), do: to_the_end(fn -> Stalwart.Accounts.read(server) end)
+
+  # Closing the page ends its own tasks where they are, with what they had yet to remove.
+  defp to_the_end(fun) do
+    Homelab.Workers.TaskSupervisor
+    |> Task.Supervisor.async_nolink(fun)
+    |> Task.await(:infinity)
   end
 
   # The server, once its install has given it a certificate.

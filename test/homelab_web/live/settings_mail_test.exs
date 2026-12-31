@@ -221,6 +221,26 @@ defmodule HomelabWeb.SettingsMailTest do
     refute render(view) =~ password
   end
 
+  test "closing the page leaves no container that has the password", %{conn: conn} = context do
+    installed!(context)
+    test = self()
+
+    MailDaemon.answer_cli(context.daemon, fn _, _ ->
+      send(test, {:asked, self()})
+      receive do: (:answer -> {0, ""})
+    end)
+
+    {:ok, view, _html} = live(conn, ~p"/settings?section=mail")
+    assert_receive {:asked, asking}
+    asked = Process.monitor(asking)
+    Process.flag(:trap_exit, true)
+    GenServer.stop(view.pid, {:shutdown, :closed})
+
+    for _query <- 1..2, do: send(asking, :answer)
+    assert_receive {:DOWN, ^asked, :process, ^asking, :normal}
+    assert MailDaemon.left(context.daemon) == []
+  end
+
   describe "the catch-all inbox" do
     defp choose(view, address),
       do: view |> form("#settings-form", mail: %{catch_all: address}) |> render_change()
