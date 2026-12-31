@@ -148,6 +148,78 @@ defmodule Homelab.Docker.NetworkTest do
     end
   end
 
+  describe "describe_on/2" do
+    defp stub_described(answers) do
+      stub(Homelab.Mocks.DockerClient, :get, fn
+        "/containers/json?" <> _, _opts ->
+          {:ok, [%{"Id" => "c1"}, %{"Id" => "c2"}, %{"Id" => "gone"}]}
+
+        path, _opts ->
+          Map.get(answers, path, {:error, {:not_found, %{}}})
+      end)
+    end
+
+    @not_a_manager {:error, {:http_error, 503, %{"message" => "not a swarm manager"}}}
+
+    @container %{
+      "Name" => "/Web",
+      "Config" => %{
+        "Env" => ["URL=http://db:80/?a=b", "EMPTY=", "UNSET"],
+        "Cmd" => ["serve", "--to", "db"],
+        "Entrypoint" => ["/init"]
+      },
+      "NetworkSettings" => %{
+        "Networks" => %{
+          "app_net" => %{"Aliases" => ["frontend"], "DNSNames" => ["Web", "frontend", "abc"]},
+          "other" => %{"Aliases" => ["elsewhere"]}
+        }
+      }
+    }
+
+    test "is what a container is known as on the network, and what it runs with" do
+      stub_described(%{"/services" => @not_a_manager, "/containers/c1/json" => {:ok, @container}})
+
+      # c2 is there and not asked for, and `gone` was removed since the list was read.
+      assert {:ok, %{"c1" => %{names: names, runs_with: runs_with}} = described} =
+               Network.describe_on("app_net", ["c1", "gone", "off-the-network"])
+
+      assert map_size(described) == 1
+      assert Enum.sort(names) == ["abc", "frontend", "web"]
+      assert runs_with == ["http://db:80/?a=b", "", "serve", "--to", "db", "/init"]
+    end
+
+    test "is read from the spec of a service" do
+      spec = %{
+        "Name" => "Web",
+        "TaskTemplate" => %{
+          "Networks" => [
+            %{"Target" => "net-id", "Aliases" => ["Frontend"]},
+            %{"Target" => "other-id", "Aliases" => ["elsewhere"]}
+          ],
+          "ContainerSpec" => %{"Env" => ["URL=db"], "Command" => ["/init"], "Args" => ["--to"]}
+        }
+      }
+
+      stub_described(%{
+        "/services" => {:ok, [%{"ID" => "s1", "Spec" => spec}, %{"ID" => "s2", "Spec" => spec}]},
+        "/networks/app_net" => {:ok, %{"Id" => "net-id"}}
+      })
+
+      assert Network.describe_on("app_net", ["s1"]) ==
+               {:ok, %{"s1" => %{names: ["web", "frontend"], runs_with: ["db", "/init", "--to"]}}}
+    end
+
+    test "is unknown when a container cannot be read" do
+      stub_described(%{
+        "/services" => @not_a_manager,
+        "/containers/c1/json" => {:error, :timeout}
+      })
+
+      assert Network.describe_on("app_net", ["c1"]) ==
+               {:error, {:container_unreadable, "c1", :timeout}}
+    end
+  end
+
   # Docker's built-in networks are neither creatable nor removable. `host` in particular
   # is named by every host-network workload, and its driver ("host") never matches the
   # bridge/overlay this daemon wants — which lands squarely in the driver-mismatch path.

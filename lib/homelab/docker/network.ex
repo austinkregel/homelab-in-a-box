@@ -231,14 +231,95 @@ defmodule Homelab.Docker.Network do
          do: {:ok, MapSet.new(Enum.map(containers, & &1["Id"]) ++ services)}
   end
 
+  @doc """
+  What each workload among `ids` that is on `name` is known as there, and what it runs with:
+  `names`, in lower case, are what Docker resolves on this network to it, and `runs_with`
+  the values of its environment, its command and its entrypoint. By workload id.
+  """
+  @spec describe_on(String.t(), [String.t()]) ::
+          {:ok, %{String.t() => %{names: [String.t()], runs_with: [String.t()]}}}
+          | {:error, term()}
+  def describe_on(name, ids) do
+    with {:ok, containers} <- list_containers(name),
+         {:ok, services} <- service_specs_on(name),
+         {:ok, described} <-
+           describe_containers(name, for(%{"Id" => id} <- containers, id in ids, do: id)) do
+      services =
+        for {%{"ID" => id} = service, aliases} <- services,
+            id in ids,
+            into: %{},
+            do: {id, describe_service(service, aliases)}
+
+      {:ok, Map.merge(described, services)}
+    end
+  end
+
+  defp describe_containers(network, ids) do
+    Enum.reduce_while(ids, {:ok, %{}}, fn id, {:ok, described} ->
+      case Client.get("/containers/#{id}/json") do
+        {:ok, %{} = container} ->
+          {:cont, {:ok, Map.put(described, id, describe_container(container, network))}}
+
+        # Removed since the list was read.
+        {:error, {:not_found, _body}} ->
+          {:cont, {:ok, described}}
+
+        {:error, reason} ->
+          {:halt, {:error, {:container_unreadable, id, reason}}}
+      end
+    end)
+  end
+
+  # `DNSNames` is there from Docker 25 on, and has the aliases in it.
+  defp describe_container(container, network) do
+    endpoint = get_in(container, ["NetworkSettings", "Networks", network]) || %{}
+    config = container["Config"] || %{}
+
+    %{
+      names:
+        downcased(
+          [String.trim_leading(container["Name"] || "", "/")] ++
+            List.wrap(endpoint["DNSNames"]) ++ List.wrap(endpoint["Aliases"])
+        ),
+      runs_with:
+        env_values(config["Env"]) ++ List.wrap(config["Cmd"]) ++ List.wrap(config["Entrypoint"])
+    }
+  end
+
+  defp describe_service(%{"Spec" => spec}, aliases) do
+    container = get_in(spec, ["TaskTemplate", "ContainerSpec"]) || %{}
+
+    %{
+      names: downcased([spec["Name"] | aliases]),
+      runs_with:
+        env_values(container["Env"]) ++
+          List.wrap(container["Command"]) ++ List.wrap(container["Args"])
+    }
+  end
+
+  defp downcased(names),
+    do: for(name <- names, name not in [nil, ""], uniq: true, do: String.downcase(name))
+
+  defp env_values(env) do
+    for variable <- List.wrap(env),
+        [_key, value] <- [String.split(variable, "=", parts: 2)],
+        do: value
+  end
+
   defp services_on(name) do
+    with {:ok, services} <- service_specs_on(name),
+         do: {:ok, for({service, _aliases} <- services, do: service["ID"])}
+  end
+
+  # The services whose spec names the network, each with its aliases there.
+  defp service_specs_on(name) do
     case Client.get("/services") do
       {:ok, []} ->
         {:ok, []}
 
       {:ok, services} when is_list(services) ->
         with {:ok, id} <- network_id(name),
-             do: {:ok, for(service <- services, names?(service, [name, id]), do: service["ID"])}
+             do: {:ok, Enum.flat_map(services, &on_network(&1, [name, id]))}
 
       {:ok, other} ->
         {:error, {:unexpected_service_list, other}}
@@ -253,11 +334,15 @@ defmodule Homelab.Docker.Network do
   end
 
   # A service names a network by the id Docker resolved when it was created.
-  defp names?(service, networks) do
+  defp on_network(service, networks) do
     service
     |> get_in(["Spec", "TaskTemplate", "Networks"])
     |> List.wrap()
-    |> Enum.any?(&(&1["Target"] in networks))
+    |> Enum.filter(&(&1["Target"] in networks))
+    |> case do
+      [] -> []
+      attached -> [{service, Enum.flat_map(attached, &List.wrap(&1["Aliases"]))}]
+    end
   end
 
   defp network_id(name) do
