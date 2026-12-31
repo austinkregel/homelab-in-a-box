@@ -432,7 +432,8 @@ defmodule Homelab.Networking do
              | :no_internal_dns_provider
              | {:unsupported_record_types, String.t(), [String.t()]}
              | {:no_dns_zone_for, String.t()}
-             | {:internal_records_busy, String.t()}}
+             | {:internal_records_busy, String.t()}
+             | {:owner_removed, String.t()}}
   defdelegate ensure_internal_records(owner, domain, specs), to: OwnedRecords, as: :ensure
 
   @doc """
@@ -505,8 +506,22 @@ defmodule Homelab.Networking do
   """
   @spec cleanup_deployment_dns_records(integer()) ::
           :ok | {:error, {:dns_deletion_failed, [{String.t(), String.t()}]}}
-  def cleanup_deployment_dns_records(deployment_id) do
-    case OwnedRecords.with_rows(deployment_owner(deployment_id), &clean_up(deployment_id, &1)) do
+  def cleanup_deployment_dns_records(deployment_id),
+    do: with_owned_records(deployment_id, &clean_up(deployment_id, &1))
+
+  @doc """
+  Runs `fun`, which removes the deployment, records first. The internal records that go with
+  it cannot be published until `fun` returns, and not after it either once the deployment is
+  gone. Refused as `cleanup_deployment_dns_records/1` is while they are being published.
+  """
+  @spec while_removing(integer(), (-> result)) ::
+          result | {:error, {:dns_deletion_failed, [{String.t(), String.t()}]}}
+        when result: term()
+  def while_removing(deployment_id, fun),
+    do: with_owned_records(deployment_id, fn _ -> fun.() end)
+
+  defp with_owned_records(deployment_id, fun) do
+    case OwnedRecords.with_rows(deployment_owner(deployment_id), fun) do
       {:error, {:internal_records_busy, _owner}} ->
         {:error, {:dns_deletion_failed, [{"MX and SRV", "HIAB is publishing them right now"}]}}
 

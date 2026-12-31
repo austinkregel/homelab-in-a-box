@@ -68,6 +68,31 @@ defmodule Homelab.Networking.DeploymentOwnedRecordsTest do
       assert {:ok, _} = Deployments.get_deployment(deployment.id)
     end
 
+    test "lets nobody publish them again until it is gone, or then", %{deployment: deployment} do
+      dns = FakeDns.start()
+      owner = publish(deployment)
+
+      # Another connection, as another process has outside of a test.
+      config = Keyword.take(Repo.config(), [:hostname, :port, :username, :password, :database])
+      other = start_supervised!({Postgrex, config})
+      lock = "SELECT pg_try_advisory_lock(hashtextextended($1, 0))"
+      deployment = deployment |> Ecto.Changeset.change(external_id: "app") |> Repo.update!()
+
+      expect(Homelab.Mocks.Orchestrator, :undeploy, fn "app" ->
+        assert FakeDns.records(dns) == []
+        assert %{rows: [[false]]} = Postgrex.query!(other, lock, ["dns_owner:" <> owner])
+        :ok
+      end)
+
+      assert {:ok, _} = Deployments.destroy_deployment(deployment)
+
+      assert Networking.ensure_internal_records(owner, "example.com", [@mx, @srv]) ==
+               {:error, {:owner_removed, owner}}
+
+      assert FakeDns.records(dns) == []
+      assert %{rows: [[true]]} = Postgrex.query!(other, lock, ["dns_owner:" <> owner])
+    end
+
     test "leaves the records of another deployment", %{deployment: deployment} do
       dns = FakeDns.start()
       publish(deployment)

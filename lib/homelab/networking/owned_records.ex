@@ -21,6 +21,7 @@ defmodule Homelab.Networking.OwnedRecords do
 
   import Ecto.Query
 
+  alias Homelab.Deployments.Deployment
   alias Homelab.Networking
   alias Homelab.Networking.{DnsRecord, DnsZone, ProviderError}
   alias Homelab.Repo
@@ -32,9 +33,18 @@ defmodule Homelab.Networking.OwnedRecords do
          :ok <- writes_types(provider, specs),
          {:ok, zone} <- zone_for(domain),
          {:ok, wanted} <- validate(specs, owner, domain, zone) do
-      locked(owner, fn -> reconcile(owner, wanted) end)
+      locked(owner, fn -> with :ok <- still_there(owner), do: reconcile(owner, wanted) end)
     end
   end
+
+  # Records of an app that was removed would have nothing left to delete them.
+  defp still_there("deployment:" <> id = owner) do
+    if Repo.exists?(from d in Deployment, where: d.id == ^id),
+      do: :ok,
+      else: {:error, {:owner_removed, owner}}
+  end
+
+  defp still_there(_owner), do: :ok
 
   def remove(owner) do
     locked(owner, fn -> owner |> rows() |> Networking.delete_dns_records() end)

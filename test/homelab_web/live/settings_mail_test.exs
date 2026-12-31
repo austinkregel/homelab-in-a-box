@@ -9,6 +9,7 @@ defmodule HomelabWeb.SettingsMailTest do
   import Phoenix.LiveViewTest
 
   alias Homelab.{Backups, Deployments, FakeDns, MailDaemon, Repo, StackDaemon, Stalwart}
+  alias Homelab.Deployments.Releases
   alias Homelab.Mocks.{DockerClient, Orchestrator}
   alias Homelab.Stalwart.{Password, Records, Roles, Server}
   alias HomelabWeb.DaisyClasses
@@ -66,6 +67,11 @@ defmodule HomelabWeb.SettingsMailTest do
       end)
 
     deployment
+  end
+
+  defp release!(deployment, status) do
+    {:ok, release} = Releases.plan_release(deployment, [])
+    release |> Ecto.Changeset.change(status: status) |> Repo.update!()
   end
 
   defp open(conn) do
@@ -141,6 +147,35 @@ defmodule HomelabWeb.SettingsMailTest do
     _ = render_async(view)
     assert has_element?(view, "#mail-records-row", "6 of 6 in UniFi Network.")
     assert length(FakeDns.records(dns)) == 6
+  end
+
+  test "none are published for an app that was removed behind the page", context do
+    deployment = installed!(context)
+    view = open(context.conn)
+    {:ok, _} = deployment |> Ecto.Changeset.change(external_id: nil) |> Repo.update()
+    {:ok, _} = deployment.id |> Deployments.get_deployment!() |> Deployments.destroy_deployment()
+
+    view |> element("#mail-publish") |> render_click()
+    _ = render_async(view)
+    assert render(view) =~ "Stalwart was removed, so its DNS records were not published."
+    assert FakeDns.records(context.dns) == []
+  end
+
+  test "none are published while a release of the app runs, which may be undoing itself",
+       context do
+    deployment = installed!(context)
+
+    for %{name: name, type: type} <- FakeDns.records(context.dns),
+        do: FakeDns.drop(context.dns, type, name)
+
+    release!(deployment, :rolling_back)
+
+    view = open(context.conn)
+
+    view |> element("#mail-publish") |> render_click()
+    _ = render_async(view)
+    assert render(view) =~ "A release of Stalwart is running. Publish them when it is done."
+    assert FakeDns.records(context.dns) == []
   end
 
   test "two missing ones are both named", %{conn: conn, dns: dns} = context do

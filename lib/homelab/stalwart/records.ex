@@ -9,6 +9,7 @@ defmodule Homelab.Stalwart.Records do
   """
 
   alias Homelab.{Config, Networking}
+  alias Homelab.Deployments.Releases
   alias Homelab.Stalwart.Server
 
   @type spec :: Networking.internal_record_spec()
@@ -61,6 +62,17 @@ defmodule Homelab.Stalwart.Records do
          {:ok, _records} <-
            Networking.ensure_internal_records(owner, domain, specs(deployment.domain)),
          do: :ok
+  end
+
+  @doc """
+  `publish/1` for the operator, who can ask at any time. Refused while a release of the app
+  runs: one that is undoing an install has deleted them, or is about to.
+  """
+  @spec publish_again(Server.t()) :: :ok | {:error, term()}
+  def publish_again(%Server{deployment_id: id} = server) do
+    if Releases.active_release_driving(id),
+      do: {:error, :release_running},
+      else: publish(server)
   end
 
   @doc "Every record of `server`, with whether the provider has it now."
@@ -116,7 +128,13 @@ defmodule Homelab.Stalwart.Records do
   end
 
   def describe({:internal_records_busy, _owner}),
-    do: "HIAB is publishing its DNS records right now."
+    do: "HIAB is publishing or deleting its DNS records right now."
+
+  def describe({:owner_removed, _owner}),
+    do: "Stalwart was removed, so its DNS records were not published."
+
+  def describe(:release_running),
+    do: "A release of Stalwart is running. Publish them when it is done."
 
   def describe({:dns_deletion_failed, failures}),
     do: "Its DNS records were not deleted. #{Networking.describe_deletion_failure(failures)}"

@@ -1180,9 +1180,14 @@ defmodule Homelab.Deployments do
   end
 
   defp destroy_unless_held(deployment) do
-    with :ok <- not_held(deployment),
-         :ok <- Homelab.Networking.cleanup_deployment_dns_records(deployment.id),
-         do: do_destroy(deployment)
+    with :ok <- not_held(deployment), do: destroy_with_records(deployment)
+  end
+
+  defp destroy_with_records(deployment) do
+    Homelab.Networking.while_removing(deployment.id, fn ->
+      with :ok <- Homelab.Networking.cleanup_deployment_dns_records(deployment.id),
+           do: do_destroy(deployment)
+    end)
   end
 
   defp do_destroy(deployment) do

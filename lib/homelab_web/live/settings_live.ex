@@ -266,7 +266,7 @@ defmodule HomelabWeb.SettingsLive do
      socket
      |> assign(:mail_publishing?, true)
      |> start_async(:publish_mail_records, fn ->
-       to_the_end(fn -> Stalwart.Records.publish(server) end)
+       to_the_end(fn -> Stalwart.Records.publish_again(server) end)
      end)}
   end
 
