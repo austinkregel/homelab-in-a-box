@@ -453,6 +453,22 @@ defmodule Homelab.Networking do
   @spec deployment_owner(integer()) :: String.t()
   def deployment_owner(deployment_id), do: "deployment:#{deployment_id}"
 
+  @doc "What an owner is called: the app's name for one of `deployment_owner/1`."
+  @spec owner_name(String.t() | nil) :: String.t() | nil
+  def owner_name("deployment:" <> id = owner) do
+    name =
+      Repo.one(
+        from d in Deployment,
+          join: t in assoc(d, :app_template),
+          where: d.id == ^id,
+          select: t.name
+      )
+
+    name || owner
+  end
+
+  def owner_name(owner), do: owner
+
   @doc """
   What the internal DNS provider holds for `specs`: which of them are published, and the other
   records of their types at their names, besides those of `owner`.

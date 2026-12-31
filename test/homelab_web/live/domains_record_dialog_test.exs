@@ -211,4 +211,17 @@ defmodule HomelabWeb.DomainsRecordDialogTest do
 
     assert {:ok, _} = Networking.get_dns_record(record.id)
   end
+
+  test "a record that goes with an app names the app", context do
+    template = insert(:app_template, name: "Stalwart")
+    app = insert(:deployment, app_template: template)
+    owner = Networking.deployment_owner(app.id)
+    record = insert(:dns_record, dns_zone: context.zone, name: "@", type: "MX", owner: owner)
+
+    {:ok, view, _html} = live(context.conn, ~p"/domains?tab=records")
+    assert has_element?(view, "#record-#{record.id}-owner", "Stalwart")
+
+    render_click(view, "delete_record", %{"id" => to_string(record.id)})
+    assert has_element?(view, "#flash-error", "home.example is kept in step by Stalwart.")
+  end
 end

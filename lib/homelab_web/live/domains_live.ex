@@ -353,7 +353,8 @@ defmodule HomelabWeb.DomainsLive do
 
   # The page offers neither action on a record with an owner, whose next pass would undo it.
   defp owned_message(record),
-    do: "#{Networking.record_fqdn(record)} is kept in step by #{record.owner}."
+    do:
+      "#{Networking.record_fqdn(record)} is kept in step by #{Networking.owner_name(record.owner)}."
 
   defp edited_record(%{assigns: %{editing_record_id: nil}}), do: %DnsRecord{}
   defp edited_record(%{assigns: %{editing_record_id: id}}), do: Networking.get_dns_record!(id)
@@ -403,12 +404,19 @@ defmodule HomelabWeb.DomainsLive do
         |> Enum.map(&Map.put(&1, :zone_name, zone.name))
       end)
 
+    owner_names =
+      all_records
+      |> Enum.map(& &1.owner)
+      |> Enum.uniq()
+      |> Map.new(&{&1, Networking.owner_name(&1)})
+
     socket
     |> assign(:zones, zones)
     |> assign(:domains, domains)
     |> assign(:tls_tally, Enum.frequencies_by(domains, &tls_tone(tls_state(&1.tls))))
     |> assign_acme_notices(GatewayProvisioner.last_result())
     |> assign(:dns_records, all_records)
+    |> assign(:owner_names, owner_names)
     |> assign(:deployments_without_domain, deployments_without_domain)
   end
 
@@ -637,7 +645,7 @@ defmodule HomelabWeb.DomainsLive do
             admin?={@admin?}
           />
         <% "records" -> %>
-          <.records_tab dns_records={@dns_records} admin?={@admin?} />
+          <.records_tab dns_records={@dns_records} owner_names={@owner_names} admin?={@admin?} />
       <% end %>
 
       <.dialog
@@ -984,6 +992,7 @@ defmodule HomelabWeb.DomainsLive do
   end
 
   attr :dns_records, :list, required: true
+  attr :owner_names, :map, required: true, doc: "what each record's owner is called"
   attr :admin?, :boolean, required: true
 
   defp records_tab(assigns) do
@@ -1016,8 +1025,8 @@ defmodule HomelabWeb.DomainsLive do
         <span id={"record-#{record.id}-managed"}>
           {if record.managed, do: "Auto", else: "Manual"}
         </span>
-        <div :if={record.owner} id={"record-#{record.id}-owner"} class="hl-subtle hl-mono">
-          {record.owner}
+        <div :if={record.owner} id={"record-#{record.id}-owner"} class="hl-subtle">
+          {@owner_names[record.owner]}
         </div>
         <%!-- A record that never reached its provider used to look exactly like one
               serving traffic: every failure was swallowed and the flash said success.
