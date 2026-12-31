@@ -1,8 +1,8 @@
 defmodule Homelab.Deployments.RouteIsolationDaemonTest do
   @moduledoc """
   What an app can connect to, tried from inside its container, on a daemon outside a swarm
-  and on a Swarm manager (`:integration`; see `Homelab.SwarmTestDaemon`), and moving an app
-  that was deployed before route networks onto its own.
+  and on a Swarm manager (`:integration`; see `Homelab.SwarmTestDaemon`), and moving apps
+  that were deployed before route networks off the network they shared.
 
   Real releases create the apps, with the driver of each daemon, behind a real Traefik. Each
   app answers HTTP on port 8000. A container that listens on 5432 under the name of HIAB's
@@ -17,17 +17,28 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
 
   import Homelab.Factory
   import Homelab.LiveApp
-  import Homelab.LiveStack, only: [eventually: 2, run!: 1, start_container!: 2]
+  import Homelab.LiveStack, only: [eventually: 2, eventually: 3, run!: 1, start_container!: 2]
   import Mox, only: [set_mox_global: 1]
 
   alias Homelab.Deployments
-  alias Homelab.Deployments.{ReleaseRunner, Releases, RouteMove, RouteNetwork, SpecBuilder}
+
+  alias Homelab.Deployments.{
+    Release,
+    ReleaseRunner,
+    Releases,
+    RouteMove,
+    RouteNetwork,
+    SpecBuilder
+  }
+
   alias Homelab.Docker.{Client, Network, ReqClient}
   alias Homelab.{LiveTraefik, StackDaemon, SwarmTestDaemon}
   alias Homelab.Orchestrators.{DockerEngine, DockerSwarm}
+  alias Homelab.Services.{DockerEventListener, Reconciler}
 
   @image "python:3-alpine"
   @port 8000
+  @tick_ms 3_000
   @database "homelab-iab-postgres"
 
   setup :set_mox_global
@@ -155,9 +166,7 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
         assert_receive {:DOWN, ^ref, :process, ^pid, _killed}, 120_000
         Application.put_env(:homelab, LiveTraefik, [])
 
-        Repo.update_all(Homelab.Deployments.Release,
-          set: [lease_expires_at: ~U[2020-01-01 00:00:00Z]]
-        )
+        Repo.update_all(Release, set: [lease_expires_at: ~U[2020-01-01 00:00:00Z]])
 
         assert [%{id: id}] = Releases.list_resumable_releases()
         assert id == release.id
@@ -168,19 +177,194 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
         assert RouteNetwork.name(app) in container_networks(container!(app))
         refute ingress() in container_networks(container!(app))
       end
+
+      test "HIAB killed before the new container is made keeps the app for the move" do
+        app = app!("isolationstart")
+        deployed_before!(app)
+        release = planned_move(app)
+
+        kill_at_replace!(release)
+        if unquote(daemon) == :plain, do: assert(containers(app) == [])
+
+        moving = {:error, {:moving_to_own_network, app.id}}
+        assert Deployments.start_deployment(reload(app)) == moving
+        assert Deployments.stop_deployment(reload(app)) == moving
+        run!(release)
+
+        assert LiveTraefik.status(app.domain) == {:ok, 200}
+        assert [_only] = containers(app)
+
+        assert {:ok, start} = Deployments.start_deployment(reload(app))
+        run!(start)
+        assert eventually(fn -> LiveTraefik.status(app.domain) end, &(&1 == {:ok, 200}))
+        assert [_only] = containers(app)
+      end
+
+      # Everything that acts on an app by itself runs, as it does in HIAB: the reconciler on
+      # its tick, the listener on Docker's events, and a runner for the releases they plan.
+      test "several apps move by themselves, and stay reachable" do
+        for {key, value} <- [await_health_stable_ms: 10_000, await_health_interval_ms: 1_000],
+            do: StackDaemon.put_env(key, value)
+
+        routed = for space <- ~w(isolationa isolationb isolationc), do: app!(space)
+        for app <- routed, do: deployed_before!(app)
+        db = app!("isolationd", domain: nil, access: :service)
+        deployed_before!(db)
+        assert LiveTraefik.connect(container!(db), @database, 5432) == "open"
+        apps = [db | routed]
+
+        events = record_events!()
+        start_supervised!({Task, &run_planned_releases/0})
+        start_supervised!(DockerEventListener)
+        start_supervised!({Reconciler, interval: @tick_ms})
+
+        ids = Enum.sort(Enum.map(apps, & &1.id))
+        assert eventually(fn -> Enum.sort(moved_ids()) end, &(&1 == ids), 300)
+
+        for _pass <- 1..2, do: :ok = Reconciler.sync_now(60_000)
+        Process.sleep(3 * @tick_ms)
+
+        # A route that is cut and granted again answers only if no other container started
+        # in between, so an answer now does not show that it was never cut.
+        for app <- routed do
+          assert {app.domain, detached(events, RouteNetwork.name(app))} == {app.domain, []}
+          assert {app.domain, LiveTraefik.status(app.domain)} == {app.domain, {:ok, 200}}
+          assert RouteNetwork.name(app) in container_networks(container!(app))
+        end
+
+        for app <- apps do
+          assert {app.domain, reload(app).status} == {app.domain, :running}
+          assert {app.domain, started(events, app)} == {app.domain, 1}
+          refute ingress() in container_networks(container!(app))
+          assert "closed" <> _ = LiveTraefik.connect(container!(app), @database, 5432)
+        end
+
+        assert {:ok, %{waiting: [], failed: [], moving: []}} = RouteMove.status()
+      end
     end
+  end
+
+  # -- HIAB, running --
+
+  # A move whose runner dies with the previous container set aside, as it asks the daemon for
+  # the new one. Its lease runs out before anything else looks at the release.
+  defp kill_at_replace!(release) do
+    Mox.stub_with(Homelab.Mocks.DockerClient, ReqClient)
+
+    Mox.stub(Homelab.Mocks.DockerClient, :post, fn path, body, opts ->
+      if path =~ ~r"^/containers/create\?name=homelab_isolation|^/services/[^/]+/update",
+        do: Process.exit(self(), :kill),
+        else: ReqClient.post(path, body, opts)
+    end)
+
+    Application.put_env(:homelab, :docker_client, Homelab.Mocks.DockerClient)
+    {pid, ref} = spawn_monitor(fn -> ReleaseRunner.run(release.id, owner: "dead") end)
+    assert_receive {:DOWN, ^ref, :process, ^pid, :killed}, 120_000
+    Application.put_env(:homelab, :docker_client, ReqClient)
+
+    steps = Releases.get_release(release.id).steps
+    assert %{status: :completed} = Enum.find(steps, &(&1.type == :set_aside_stack))
+    assert %{status: :running} = Enum.find(steps, &(&1.type == :app_container))
+
+    Repo.update_all(Release, set: [lease_expires_at: ~U[2020-01-01 00:00:00Z]])
+  end
+
+  # What the job queue does with the releases the reconciler enqueues.
+  defp run_planned_releases do
+    for id <- Repo.all(from r in Release, where: r.status == :planning, select: r.id),
+        do: ReleaseRunner.run(id, owner: "job-#{id}")
+
+    Process.sleep(200)
+    run_planned_releases()
+  end
+
+  defp moved_ids do
+    {:ok, status} = RouteMove.status()
+    assert status.failed == []
+    Enum.map(status.moved, & &1.deployment.id)
+  end
+
+  # Every container the daemon starts from now on, and every one it takes off a network.
+  defp record_events! do
+    events = start_supervised!({Agent, fn -> [] end})
+    test_pid = self()
+
+    start_supervised!(
+      {Task,
+       fn ->
+         {:ok, response} =
+           Client.stream_events(%{
+             "type" => ["container", "network"],
+             "event" => ["start", "disconnect"]
+           })
+
+         send(test_pid, :recording)
+         record(response, "", events)
+       end},
+      id: :events
+    )
+
+    assert_receive :recording, 10_000
+    events
+  end
+
+  defp record(response, buffer, events) do
+    receive do
+      message ->
+        {:ok, chunks} = Req.parse_message(response, message)
+        data = for {:data, data} <- chunks, into: buffer, do: data
+        {lines, [rest]} = data |> String.split("\n") |> Enum.split(-1)
+        new = for line <- lines, line != "", do: Jason.decode!(line)
+        Agent.update(events, &(&1 ++ new))
+        record(response, rest, events)
+    end
+  end
+
+  defp started(events, app) do
+    service = SpecBuilder.service_name(app.tenant, app.app_template)
+
+    starts =
+      for %{"Action" => "start", "Actor" => %{"Attributes" => attrs}} <- Agent.get(events, & &1),
+          do: attrs
+
+    Enum.count(
+      starts,
+      &(&1["homelab.deployment_id"] == to_string(app.id) or
+          &1["com.docker.swarm.service.name"] == service)
+    )
+  end
+
+  # The ids of the containers that were taken off `network` once they had started. Swarm
+  # can attach a container it is still preparing, detach it and attach it again.
+  defp detached(events, network) do
+    {_started, detached} =
+      events
+      |> Agent.get(& &1)
+      |> Enum.reduce({MapSet.new(), []}, fn
+        %{"Action" => "start", "Actor" => %{"ID" => id}}, {started, detached} ->
+          {MapSet.put(started, id), detached}
+
+        %{"Actor" => %{"Attributes" => %{"name" => ^network, "container" => id}}},
+        {started, detached} ->
+          {started, if(id in started, do: [id | detached], else: detached)}
+
+        _other_network, acc ->
+          acc
+      end)
+
+    detached
   end
 
   # -- apps --
 
-  defp app!(space) do
+  defp app!(space, opts \\ []) do
     tenant = insert(:tenant, name: space, slug: space)
 
     template =
       insert(:app_template,
         slug: "web-#{space}",
         image: @image,
-        exposure_mode: :public,
+        exposure_mode: Keyword.get(opts, :access, :public),
         required_env: [],
         default_env: %{},
         volumes: [],
@@ -194,7 +378,7 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
     |> insert(
       tenant: tenant,
       app_template: template,
-      domain: "#{space}.example.test",
+      domain: Keyword.get(opts, :domain, "#{space}.example.test"),
       status: :pending
     )
     |> reload()
@@ -208,7 +392,7 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
   end
 
   # The app as a release before route networks left it: on the network it shares with HIAB,
-  # which its Traefik label names. Returns its container.
+  # which its Traefik label names if it has a route. Returns its container.
   defp deployed_before!(app) do
     assert {:ok, spec} = SpecBuilder.build(Deployments.with_associations(reload(app)))
     own = RouteNetwork.name(app)
@@ -218,11 +402,17 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
         {key, if(value == own, do: ingress(), else: value)}
       end)
 
-    spec = %{spec | labels: labels, routing_networks: [ingress()]}
+    spec =
+      if app.domain,
+        do: %{spec | labels: labels, routing_networks: [ingress()]},
+        else: %{spec | network: ingress()}
 
     assert {:ok, id} = Homelab.Config.orchestrator().deploy(spec)
     {:ok, _} = Deployments.update_deployment(reload(app), %{external_id: id, status: :running})
-    assert eventually(fn -> LiveTraefik.status(app.domain) end, &(&1 == {:ok, 200}))
+
+    if app.domain,
+      do: assert(eventually(fn -> LiveTraefik.status(app.domain) end, &(&1 == {:ok, 200})))
+
     container!(app)
   end
 
@@ -305,7 +495,9 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
             [@database],
         do: delete!("#{url}/containers/#{name}?force=true&v=true")
 
-    for prefix <- ["homelab_tenant_isolation", RouteNetwork.prefix()],
+    # HIAB's network too. A Swarm manager is still letting go of it when its last container
+    # has gone, and then fails to attach the first container of the next test to it.
+    for prefix <- ["homelab_tenant_isolation", RouteNetwork.prefix(), ingress()],
         %{"Name" => name} <- list(url, "networks", prefix),
         do: remove_network!("#{url}/networks/#{name}", 30)
   end
