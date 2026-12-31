@@ -165,6 +165,18 @@ defmodule HomelabWeb.SettingsLive.MailSection do
         {@server.certificate_error} HIAB tries again every day.
       </.notice>
       <.notice
+        :if={other_name?(@server) and not @state.releasing?}
+        id="mail-certificate-other"
+        tone="error"
+        title="The certificate is for another address"
+      >
+        Stalwart has the one for {@server.certificate_name}, and its address is {@host}. Mail apps
+        refuse that. Redeploy Stalwart to give it the right one.
+        <.link id="mail-open-app" navigate={~p"/deployments/#{@server.deployment_id}"}>
+          Open its page
+        </.link>
+      </.notice>
+      <.notice
         :if={error = records_error(@checked)}
         id="mail-records-error"
         tone="error"
@@ -175,7 +187,7 @@ defmodule HomelabWeb.SettingsLive.MailSection do
 
       <.settings_group id="mail-server" title="Mail server">
         <.server_row server={@server} host={@host} checked={@checked} now={@now} />
-        <.certificate_row server={@server} host={@host} />
+        <.certificate_row server={@server} />
         <.records_row
           checked={@checked}
           provider={@provider}
@@ -399,7 +411,6 @@ defmodule HomelabWeb.SettingsLive.MailSection do
     do: [tone: "warning", status: "Docker did not answer"]
 
   attr :server, :map, required: true
-  attr :host, :string, required: true
 
   defp certificate_row(assigns) do
     assigns =
@@ -408,7 +419,7 @@ defmodule HomelabWeb.SettingsLive.MailSection do
     ~H"""
     <.list_item id="mail-certificate-row" tone={@tone} status={@status} style={@style}>
       <:title>Certificate</:title>
-      <:sub>For <span class="hl-mono">{@host}</span> only</:sub>
+      <:sub>For <span class="hl-mono">{@server.certificate_name}</span> only</:sub>
       <:meta>
         {if @status == "Expired", do: "Expired", else: "Expires"}
         <.local_time
@@ -426,6 +437,9 @@ defmodule HomelabWeb.SettingsLive.MailSection do
       DateTime.before?(server.certificate_expires_at, DateTime.utc_now()) ->
         [tone: "error", status: "Expired"]
 
+      other_name?(server) ->
+        [tone: "error", status: "For another address"]
+
       server.certificate_error ->
         [tone: "warning", status: "Not renewed"]
 
@@ -433,6 +447,9 @@ defmodule HomelabWeb.SettingsLive.MailSection do
         [tone: "success", status: "Valid"]
     end
   end
+
+  # Its app has another address now, and no release has given it the certificate for that yet.
+  defp other_name?(%{certificate_name: name, deployment: %{domain: host}}), do: name != host
 
   attr :checked, :map, default: nil
   attr :provider, :string, required: true

@@ -96,7 +96,7 @@ defmodule Homelab.MailDaemon do
 
   defp answer(_arguments, _plan), do: {0, ""}
 
-  @doc "Has Traefik hold `certificates`, made by `Homelab.AcmeStore.certificate/2`."
+  @doc "Has Traefik hold `certificates`, made by `Homelab.AcmeStore.certificate/3`."
   def traefik_holds(daemon, certificates),
     do: Agent.update(daemon, &%{&1 | certificates: certificates})
 

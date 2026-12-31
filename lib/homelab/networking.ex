@@ -507,7 +507,20 @@ defmodule Homelab.Networking do
   @spec cleanup_deployment_dns_records(integer()) ::
           :ok | {:error, {:dns_deletion_failed, [{String.t(), String.t()}]}}
   def cleanup_deployment_dns_records(deployment_id),
-    do: with_owned_records(deployment_id, &clean_up(deployment_id, &1))
+    do: with_owned_records(deployment_id, &clean_up(deployment_id, managed(deployment_id), &1))
+
+  @doc "The managed records of `deployment` at names it does not answer on any more."
+  @spec former_dns_records(Deployment.t()) :: [DnsRecord.t()]
+  def former_dns_records(%Deployment{} = deployment) do
+    hosts = deployment |> deployment_hostnames() |> Enum.map(&normalize_name/1)
+    Enum.reject(managed(deployment.id), &(record_fqdn(&1) in hosts))
+  end
+
+  @doc "Removes `former_dns_records/1`, as `cleanup_deployment_dns_records/1` does."
+  @spec delete_former_dns_records(Deployment.t()) ::
+          :ok | {:error, {:dns_deletion_failed, [{String.t(), String.t()}]}}
+  def delete_former_dns_records(%Deployment{} = deployment),
+    do: clean_up(deployment.id, former_dns_records(deployment), [])
 
   @doc """
   Runs `fun`, which removes the deployment, records first. The internal records that go with
@@ -530,8 +543,10 @@ defmodule Homelab.Networking do
     end
   end
 
-  defp clean_up(deployment_id, owned) do
-    records = deployment_id |> list_dns_records_for_deployment() |> Enum.filter(& &1.managed)
+  defp managed(deployment_id),
+    do: deployment_id |> list_dns_records_for_deployment() |> Enum.filter(& &1.managed)
+
+  defp clean_up(deployment_id, records, owned) do
     others = if records == [], do: %{}, else: hostnames_of_others(deployment_id)
     {shared, own} = Enum.split_with(records, &Map.has_key?(others, record_fqdn(&1)))
 

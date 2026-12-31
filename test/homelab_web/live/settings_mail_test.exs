@@ -33,7 +33,7 @@ defmodule HomelabWeb.SettingsMailTest do
     expires = DateTime.utc_now() |> DateTime.add(80, :day) |> DateTime.truncate(:second)
 
     Stalwart.server()
-    |> Server.certificate_changeset(%{certificate_expires_at: expires})
+    |> Server.certificate_changeset(%{certificate_name: @host, certificate_expires_at: expires})
     |> Repo.update!()
 
     Server.set_up!(Stalwart.server(), "API_key")
@@ -243,6 +243,41 @@ defmodule HomelabWeb.SettingsMailTest do
     view = open(conn)
     assert has_element?(view, "#mail-certificate-error", "Traefik has none.")
     assert has_element?(view, "#mail-certificate-row [aria-label='Not renewed']")
+  end
+
+  test "a new address that no release has reached is said, with the certificate it has",
+       %{conn: conn} = context do
+    deployment = installed!(context)
+    refute has_element?(open(conn), "#mail-certificate-other")
+
+    deployment |> Ecto.Changeset.change(domain: "post.example.test") |> Repo.update!()
+    view = open(conn)
+    assert has_element?(view, "#mail-certificate-row", "For #{@host} only")
+    assert has_element?(view, "#mail-certificate-row [aria-label='For another address']")
+    assert has_element?(view, "#mail-certificate-other", "its address is post.example.test")
+    assert has_element?(view, "#mail-open-app[href='/deployments/#{deployment.id}']")
+
+    # The release that brings it the right one runs.
+    release!(deployment, :provisioning)
+    view = open(conn)
+    refute has_element?(view, "#mail-certificate-other")
+    assert has_element?(view, "#mail-certificate-row [aria-label='For another address']")
+  end
+
+  test "an address it cannot have is refused on its own page, with the reason",
+       %{conn: conn} = context do
+    deployment = installed!(context)
+    FakeDns.add(context.dns, %{type: "A", name: "nas.example.test", value: "192.0.2.9"})
+
+    stub(Orchestrator, :stats, fn _id -> {:error, :not_found} end)
+    stub(Orchestrator, :logs, fn _id, _opts -> {:ok, []} end)
+    stub(Orchestrator, :get_service, fn _id -> {:error, :not_found} end)
+
+    {:ok, view, _html} = live(conn, ~p"/deployments/#{deployment.id}?tab=settings")
+    routes = %{"0" => %{"host" => "nas.example.test", "port" => "8080"}}
+    render_submit(view, "save_settings", %{"settings" => %{"routes" => routes}})
+    assert render(view) =~ "A nas.example.test → 192.0.2.9"
+    assert Deployments.get_deployment!(deployment.id).domain == @host
   end
 
   test "the last backup and the daily one", %{conn: conn} = context do

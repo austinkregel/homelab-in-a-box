@@ -141,4 +141,55 @@ defmodule Homelab.Stalwart.PreflightTest do
     assert Stalwart.install(%{@opts | space: space.id}) == {:error, :mail_server_exists}
     assert [_] = Deployments.list_deployments()
   end
+
+  describe "another address" do
+    setup do
+      {:ok, %{release: release}} = Stalwart.install(@opts)
+      app = Deployments.get_deployment!(release.deployment_id)
+      assert Stalwart.Records.publish(Stalwart.server()) == :ok
+      %{app: app}
+    end
+
+    defp move_refused(app, host) do
+      assert {:error, changeset} = Deployments.update_deployment(app, %{"domain" => host})
+      assert Deployments.get_deployment!(app.id).domain == "mail.example.test"
+      Homelab.ChangesetErrors.to_sentence(changeset)
+    end
+
+    test "is saved when Stalwart could be installed there, with its own records in place", %{
+      app: app
+    } do
+      assert {:ok, %{domain: "post.example.test"}} =
+               Deployments.update_deployment(app, %{"domain" => "post.example.test"})
+    end
+
+    test "is refused under a wildcard, which it names", %{app: app} = context do
+      MailDaemon.traefik_holds(context.daemon, [AcmeStore.certificate(["*.in.example.test"])])
+      assert move_refused(app, "mail.in.example.test") =~ "certificate for *.in.example.test"
+    end
+
+    test "is refused where a record is that is not HIAB's, which it names",
+         %{app: app} = context do
+      FakeDns.add(context.dns, %{type: "A", name: "nas.example.test", value: "192.0.2.9"})
+      assert move_refused(app, "nas.example.test") =~ "A nas.example.test → 192.0.2.9"
+    end
+
+    test "is refused while somebody else's mail records are there", %{app: app} = context do
+      FakeDns.add(context.dns, %{type: "MX", name: "example.test", value: "mx.example.net"})
+      assert move_refused(app, "post.example.test") =~ "MX example.test → mx.example.net"
+    end
+
+    test "cannot be none", %{app: app} do
+      assert move_refused(app, "") =~ "Stalwart needs an address"
+    end
+
+    test "is not looked at when it stays, or for another app", %{app: app} = context do
+      MailDaemon.setting("acme_email", nil)
+      assert {:ok, _} = Deployments.update_deployment(app, %{domain: "mail.example.test"})
+
+      FakeDns.add(context.dns, %{type: "A", name: "nas.example.test", value: "192.0.2.9"})
+      other = insert(:deployment, domain: "web.example.test")
+      assert {:ok, _} = Deployments.update_deployment(other, %{domain: "nas.example.test"})
+    end
+  end
 end

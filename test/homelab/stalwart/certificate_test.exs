@@ -103,6 +103,49 @@ defmodule Homelab.Stalwart.CertificateTest do
       assert {:error, message} = install(context)
       assert message =~ "Traefik's container is exited."
     end
+
+    test "is skipped while Stalwart has the certificate of its address", context do
+      ctx = %{deployment: context.deployment}
+      assert CopyMailCertificate.skip?(%{}, ctx) == :run
+
+      installed(context, AcmeStore.certificate([@host]))
+      assert {:skip, _} = CopyMailCertificate.skip?(%{}, ctx)
+    end
+  end
+
+  describe "at another address" do
+    @moved "post.example.test"
+
+    setup context do
+      old = AcmeStore.certificate([@host])
+      installed(context, old)
+
+      moved = context.deployment |> Ecto.Changeset.change(domain: @moved) |> Repo.update!()
+      %{old: old, deployment: moved}
+    end
+
+    test "the step gives Stalwart the certificate and the name of that one", context do
+      assert CopyMailCertificate.skip?(%{}, %{deployment: context.deployment}) == :run
+
+      new = AcmeStore.certificate([@moved], 80)
+      MailDaemon.traefik_holds(context.daemon, [context.old, new])
+      assert {:ok, %{"host" => @moved}} = install(context)
+
+      assert MailDaemon.copied(context.daemon) == Map.take(new, [:certificate, :key])
+      assert %{certificate_name: @moved} = Stalwart.server()
+
+      assert {["apply" | _], plan} = List.last(MailDaemon.cli_runs(context.daemon))
+      assert plan =~ ~s("defaultHostname":"#{@moved}")
+    end
+
+    test "the daily look stays with the certificate Stalwart was given", context do
+      new = AcmeStore.certificate([@moved], 80)
+      MailDaemon.traefik_holds(context.daemon, [context.old, new])
+
+      assert Certificate.refresh() == :ok
+      assert MailDaemon.copied(context.daemon) == Map.take(context.old, [:certificate, :key])
+      assert %{certificate_name: @host} = Stalwart.server()
+    end
   end
 
   describe "the daily look" do
@@ -132,6 +175,31 @@ defmodule Homelab.Stalwart.CertificateTest do
       assert hups(context) == 1
     end
 
+    test "says when Traefik is late to renew it, and what Traefik says", context do
+      installed(context, AcmeStore.certificate([@host], 28, 62))
+
+      MailDaemon.traefik_is(context.daemon, "running", """
+      2026-12-31T05:46:31Z ERR Error renewing certificate from LE: {mail.example.test []} error="no such host"
+      """)
+
+      due = Date.utc_today() |> Date.add(-2) |> Date.to_iso8601()
+      assert {:error, {:certificate_overdue, _, _}} = Certificate.refresh()
+      assert Stalwart.server().certificate_error =~ "Traefik was to renew it from #{due}"
+      assert Stalwart.server().certificate_error =~ "no such host"
+
+      MailDaemon.traefik_holds(context.daemon, [AcmeStore.certificate([@host], 89)])
+      assert Certificate.refresh() == :ok
+      assert Stalwart.server().certificate_error == nil
+    end
+
+    test "gives Traefik a day to look, and a short-lived one a day from when it was made",
+         context do
+      for {days, since} <- [{30, 60}, {6, 0}] do
+        installed(context, AcmeStore.certificate([@host], days, since))
+        assert Certificate.refresh() == :ok
+      end
+    end
+
     test "says why it failed, on the server and in Activity, until it works again", context do
       own = AcmeStore.certificate([@host])
       installed(context, own)
@@ -140,7 +208,7 @@ defmodule Homelab.Stalwart.CertificateTest do
       assert {:error, {:no_certificate_only_for, @host}} = Certificate.refresh()
       assert Stalwart.server().certificate_error =~ "no certificate whose only name is"
       assert [%{level: :error, message: message}] = ActivityLog.recent(1)
-      assert message =~ "The mail server's certificate was not checked"
+      assert message =~ "The mail server's certificate was not renewed"
 
       MailDaemon.traefik_holds(context.daemon, [own])
       assert Certificate.refresh() == :ok

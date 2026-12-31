@@ -1,12 +1,12 @@
 defmodule Homelab.Stalwart.Preflight do
   @moduledoc """
-  What has to hold before Stalwart is installed. Everything is looked up before anything is
-  created, so an install that cannot work leaves nothing behind.
+  What has to hold before Stalwart is installed, or gets another address. Everything is looked up
+  before anything is changed, so an install that cannot work leaves nothing behind.
   """
 
   alias Homelab.{Config, Infrastructure, Stalwart}
   alias Homelab.Infrastructure.AcmeCertificates
-  alias Homelab.Stalwart.Records
+  alias Homelab.Stalwart.{Records, Server}
 
   @doc "Whether Stalwart can be installed at `host` for the mail of `domain`."
   @spec check(%{host: String.t(), domain: String.t()}) :: :ok | {:error, term()}
@@ -17,6 +17,17 @@ defmodule Homelab.Stalwart.Preflight do
          :ok <- own_certificate(host),
          :ok <- Records.check_address_free(host),
          do: Records.check_free(domain, host)
+  end
+
+  @doc "Whether `server` can be moved to the address `host`."
+  @spec check_move(Server.t(), String.t() | nil) :: :ok | {:error, term()}
+  def check_move(%Server{}, nil), do: {:error, :mail_server_needs_address}
+
+  def check_move(%Server{domain: domain} = server, host) do
+    with :ok <- certificates_ordered(),
+         :ok <- own_certificate(host),
+         :ok <- Records.check_address_free(host),
+         do: Records.check_free(domain, host, server)
   end
 
   # A Swarm service gets its connections through the routing mesh, which hides who sent them,
@@ -63,6 +74,9 @@ defmodule Homelab.Stalwart.Preflight do
   end
 
   def describe(:mail_server_exists), do: "Stalwart is already installed. See Settings › Mail."
+
+  def describe(:mail_server_needs_address),
+    do: "Stalwart needs an address: mail apps connect to it by name."
 
   def describe(:no_acme_email) do
     "Traefik orders no certificates yet, and mail apps need one. Save an email for them under " <>

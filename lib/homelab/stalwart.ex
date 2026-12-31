@@ -62,6 +62,28 @@ defmodule Homelab.Stalwart do
   end
 
   @doc """
+  Whether `attrs` can be saved on `deployment`. The mail server gets an address only where one
+  could be installed, see `Homelab.Stalwart.Preflight.check_move/2`. The refusal is an error on
+  `:domain`.
+  """
+  @spec check_update(Deployment.t(), map()) :: :ok | {:error, Ecto.Changeset.t()}
+  def check_update(%Deployment{} = deployment, attrs)
+      when is_map_key(attrs, :domain) or is_map_key(attrs, "domain") do
+    changeset = Deployment.changeset(deployment, attrs)
+
+    with true <- changeset.valid?,
+         {:ok, host} <- Ecto.Changeset.fetch_change(changeset, :domain),
+         %Server{} = server <- Repo.get_by(Server, deployment_id: deployment.id),
+         {:error, reason} <- Preflight.check_move(server, host) do
+      {:error, Ecto.Changeset.add_error(changeset, :domain, describe(reason))}
+    else
+      _allowed -> :ok
+    end
+  end
+
+  def check_update(%Deployment{}, _attrs), do: :ok
+
+  @doc """
   Prepares the volumes of the deployments `ids` to be deleted, when one is the mail server:
   removes what a set-up that was stopped left mounted on them, and forgets that they were set
   up.
@@ -122,6 +144,9 @@ defmodule Homelab.Stalwart do
 
   def describe({:certificate_not_ordered, host, state}),
     do: "Traefik did not get a certificate for #{host}. It says: #{state}"
+
+  def describe({:certificate_overdue, due, state}),
+    do: "Traefik was to renew it from #{due}, and still has the same one. It says: #{state}"
 
   def describe(:acme_store_unparseable),
     do: "The file Traefik keeps its certificates in could not be read."

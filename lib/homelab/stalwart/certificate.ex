@@ -17,10 +17,16 @@ defmodule Homelab.Stalwart.Certificate do
   @cert "cert.pem"
   @key "key.pem"
 
+  # When Traefik v3.6 renews a certificate, without its `certificatesDuration` setting, which
+  # HIAB does not set: 30 days before it expires, looking once a day. See
+  # `getCertificateRenewDurations` and `renewCertificates` in its pkg/provider/acme/provider.go.
+  @renewed_before_expiry 30
+  @looks_every 1
+
   @doc """
-  Copies the certificate for the first time and has the mail server use it. Waits for Traefik
-  to have it, and fails with what Traefik says when it still has none after `timeout`
-  milliseconds.
+  Copies the certificate for the address of `deployment` and has the mail server use it, and
+  call itself by that name. Waits for Traefik to have it, and fails with what Traefik says when
+  it still has none after `timeout` milliseconds.
   """
   @spec install(Server.t(), Deployment.t(), non_neg_integer()) :: :ok | {:error, term()}
   def install(%Server{} = server, %Deployment{} = deployment, timeout) do
@@ -29,10 +35,11 @@ defmodule Homelab.Stalwart.Certificate do
     with {:ok, certificate} <- await(deployment.domain, deadline),
          {:ok, _changed?} <- write(deployment, certificate),
          {:ok, login} <- Server.login(server),
-         plan = Plan.certificate(path(@cert), path(@key)),
+         plan = Plan.certificate(deployment.domain, path(@cert), path(@key)),
          :ok <- Cli.apply(deployment.external_id, login, plan),
          :ok <- reload(deployment) do
       record!(server, %{
+        certificate_name: deployment.domain,
         certificate_expires_at: certificate.not_after,
         certificate_error: nil
       })
@@ -40,28 +47,32 @@ defmodule Homelab.Stalwart.Certificate do
   end
 
   @doc """
-  Copies the certificate again when Traefik has renewed it, and has the mail server read it. A
-  failure is kept for the Mail page and goes on the Activity feed.
+  Copies the certificate the mail server has again when Traefik has renewed it, and has the
+  mail server read it. A failure is kept for the Mail page and goes on the Activity feed, and
+  so does a renewal that Traefik is late with.
 
   Does nothing without a mail server, or before its install has copied one.
   """
   @spec refresh() :: :ok | {:error, term()}
   def refresh do
     case Stalwart.server() do
-      %Server{certificate_expires_at: %DateTime{}} = server -> refresh(server)
+      %Server{certificate_name: name} = server when is_binary(name) -> refresh(server)
       _ -> :ok
     end
   end
 
-  defp refresh(%Server{deployment: deployment} = server) do
-    with {:ok, certificate} <- held_by_traefik(deployment.domain),
+  # A release that moves the mail server gives it another certificate. Until then it keeps
+  # this one, whatever its app's address is.
+  defp refresh(%Server{deployment: deployment, certificate_name: host} = server) do
+    with {:ok, certificate} <- held_by_traefik(host),
          {:ok, changed?} <- write(deployment, certificate),
          # After a failure the files can be new ones it was never told about.
-         :ok <- if(changed? or server.certificate_error, do: reload(deployment), else: :ok) do
+         :ok <- if(changed? or server.certificate_error, do: reload(deployment), else: :ok),
+         :ok <- in_time(certificate, host) do
       if changed? do
         ActivityLog.info(
           "tls",
-          "Gave the mail server the renewed certificate for #{deployment.domain}",
+          "Gave the mail server the renewed certificate for #{host}",
           %{deployment_id: deployment.id}
         )
       end
@@ -77,12 +88,25 @@ defmodule Homelab.Stalwart.Certificate do
 
         ActivityLog.error(
           "tls",
-          "The mail server's certificate was not checked: #{message}",
+          "The mail server's certificate was not renewed: #{message}",
           %{deployment_id: deployment.id}
         )
 
         error
     end
+  end
+
+  # One that was made less than 30 days before it expires is renewed the next time Traefik
+  # looks.
+  defp in_time(%{not_before: from, not_after: until}, host) do
+    due =
+      until
+      |> DateTime.add(-@renewed_before_expiry, :day)
+      |> then(&Enum.max([&1, from], DateTime))
+
+    if DateTime.before?(DateTime.add(due, @looks_every, :day), DateTime.utc_now()),
+      do: {:error, {:certificate_overdue, DateTime.to_date(due), traefik_says(host)}},
+      else: :ok
   end
 
   defp record!(server, attrs) do

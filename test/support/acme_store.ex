@@ -7,13 +7,13 @@ defmodule Homelab.AcmeStore do
   @doc "The Docker API path HIAB reads Traefik's certificates at."
   def path, do: "/containers/homelab-traefik/archive?path=%2Fletsencrypt%2Facme.json"
 
-  @doc "A self-signed certificate with exactly `names` in it, that expires in `days`."
-  def certificate(names, days \\ 60) do
+  @doc "A self-signed certificate with exactly `names` in it, made `since` days ago to expire in `days`."
+  def certificate(names, days \\ 60, since \\ 1) do
     now = DateTime.utc_now()
 
     %{cert: der, key: key} =
       :public_key.pkix_test_root_cert(~c"hiab test",
-        validity: {date(now, -1), date(now, days)},
+        validity: {date(now, -since), date(now, days)},
         extensions: [
           {:Extension, {2, 5, 29, 17}, false,
            Enum.map(names, &{:dNSName, String.to_charlist(&1)})}

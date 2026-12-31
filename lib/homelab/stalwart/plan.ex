@@ -17,7 +17,8 @@ defmodule Homelab.Stalwart.Plan do
   # What `Homelab.Stalwart.Accounts` and `Homelab.Stalwart.Certificate` need.
   @api_permissions ~w(authenticate
     sysDomainGet sysDomainQuery sysDomainUpdate sysAccountGet sysAccountQuery
-    sysCertificateGet sysCertificateQuery sysCertificateCreate sysCertificateUpdate)
+    sysCertificateGet sysCertificateQuery sysCertificateCreate sysCertificateUpdate
+    sysSystemSettingsGet sysSystemSettingsUpdate)
 
   @doc """
   Everything but the certificate. `passwords` are those of the inbox and of the
@@ -88,13 +89,14 @@ defmodule Homelab.Stalwart.Plan do
     })
   end
 
-  @doc "Has Stalwart read its certificate from its two files."
-  @spec certificate(cert :: String.t(), key :: String.t()) :: String.t()
-  def certificate(cert, key) do
+  @doc "Has Stalwart read its certificate from its two files, and call itself by the name in it."
+  @spec certificate(String.t(), cert :: String.t(), key :: String.t()) :: String.t()
+  def certificate(host, cert, key) do
     encode([
       upsert("Certificate", "certificate", %{
         "mail" => %{"certificate" => file(cert), "privateKey" => file(key)}
-      })
+      }),
+      update("SystemSettings", %{"defaultHostname" => host})
     ])
   end
 

@@ -26,6 +26,7 @@ defmodule Homelab.Networking.TlsProbe do
           issuer: String.t(),
           subject: String.t(),
           sans: [String.t()],
+          not_before: DateTime.t(),
           not_after: DateTime.t(),
           days_remaining: integer(),
           self_signed?: boolean(),
@@ -142,7 +143,7 @@ defmodule Homelab.Networking.TlsProbe do
      _public_key, _issuer_uid, _subject_uid, extensions} =
       elem(:public_key.pkix_decode_cert(der, :otp), 1)
 
-    {:Validity, _not_before, not_after_asn1} = validity
+    {:Validity, not_before, not_after_asn1} = validity
 
     issuer = rdn_common_name(issuer_rdn)
     subject = rdn_common_name(subject_rdn)
@@ -166,6 +167,7 @@ defmodule Homelab.Networking.TlsProbe do
       issuer: issuer,
       subject: subject,
       sans: sans,
+      not_before: parse_time(not_before),
       not_after: not_after,
       days_remaining: days,
       self_signed?: self_signed?,

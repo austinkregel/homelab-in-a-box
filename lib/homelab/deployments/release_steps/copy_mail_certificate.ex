@@ -7,6 +7,9 @@ defmodule Homelab.Deployments.ReleaseSteps.CopyMailCertificate do
   certificate that does not come fails the release: a mail server without one is no use to an
   app that wants TLS.
 
+  Skipped while the mail server has the certificate of its address. A renewed one is copied by
+  `Homelab.Services.MailUpkeep`.
+
   No compensation: the copy goes with its volume, and Traefik keeps its own.
   """
 
@@ -16,6 +19,15 @@ defmodule Homelab.Deployments.ReleaseSteps.CopyMailCertificate do
 
   # An order over DNS-01 waits for the provider's nameservers to have the record.
   @timeout_ms 5 * 60 * 1000
+
+  @impl true
+  def skip?(_step, ctx) do
+    deployment = Deployments.get_deployment!(ctx.deployment.id)
+
+    if Stalwart.server!(deployment.id).certificate_name == deployment.domain,
+      do: {:skip, "it has the certificate for #{deployment.domain}"},
+      else: :run
+  end
 
   @impl true
   def run(_step, ctx) do

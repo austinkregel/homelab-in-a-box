@@ -278,21 +278,18 @@ defmodule Homelab.Deployments do
   mentioned stay.
   """
   def update_deployment(%Deployment{} = deployment, attrs) do
-    case write_with_env(deployment, attrs, &Repo.update/1) do
-      {:ok, updated} ->
-        updated = Repo.preload(updated, [:tenant, :app_template], force: true)
+    with :ok <- Stalwart.check_update(deployment, attrs),
+         {:ok, updated} <- write_with_env(deployment, attrs, &Repo.update/1) do
+      updated = Repo.preload(updated, [:tenant, :app_template], force: true)
 
-        # The Domain row is DERIVED from the deployment, and it used to be written once
-        # at first deploy and never revisited — only `do_deploy/1` touched it, and that
-        # runs on the create path only. So changing a deployment's domain left the old
-        # row (with its TLS state and DNS-zone link) claiming this deployment, and never
-        # created one for the new name at all.
-        if domain_or_exposure_changed?(deployment, updated), do: sync_domain_records(updated)
+      # The Domain row is DERIVED from the deployment, and it used to be written once
+      # at first deploy and never revisited — only `do_deploy/1` touched it, and that
+      # runs on the create path only. So changing a deployment's domain left the old
+      # row (with its TLS state and DNS-zone link) claiming this deployment, and never
+      # created one for the new name at all.
+      if domain_or_exposure_changed?(deployment, updated), do: sync_domain_records(updated)
 
-        {:ok, updated}
-
-      error ->
-        error
+      {:ok, updated}
     end
   end
 

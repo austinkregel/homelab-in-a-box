@@ -9,6 +9,7 @@ defmodule Homelab.Stalwart.RecordsTest do
   alias Homelab.{Deployments, FakeDns, MailDaemon, Stalwart}
   alias Homelab.Deployments.ReleaseSteps.PublishMailRecords
   alias Homelab.Mocks.DnsProvider
+  alias Homelab.Networking.DnsZone
   alias Homelab.Stalwart.{Records, Roles}
 
   @host "mail.example.test"
@@ -69,6 +70,45 @@ defmodule Homelab.Stalwart.RecordsTest do
     assert {:ok, records} = Records.published(Stalwart.server())
     assert Enum.all?(records, fn {_spec, published?} -> published? end)
     assert length(FakeDns.records(context.dns)) == 6
+  end
+
+  test "the step is skipped while they are published for the address", context do
+    ctx = %{deployment: context.deployment}
+    assert PublishMailRecords.skip?(%{}, ctx) == :run
+    {:ok, _} = publish(context)
+    assert {:skip, _} = PublishMailRecords.skip?(%{}, ctx)
+  end
+
+  test "at another address they point there, and nothing is left at the old one", context do
+    {:ok, _} = publish(context)
+    zone = Repo.get_by!(DnsZone, name: "example.test")
+
+    for name <- ["mail", "post"] do
+      FakeDns.add(context.dns, %{type: "A", name: "#{name}.example.test", value: "192.0.2.1"})
+      %{id: id} = Enum.find(FakeDns.records(context.dns), &(&1.name == "#{name}.example.test"))
+
+      insert(:dns_record,
+        name: name,
+        type: "A",
+        value: "192.0.2.1",
+        dns_zone: zone,
+        managed: true,
+        deployment: context.deployment,
+        provider_record_id: id
+      )
+    end
+
+    moved = "post.example.test"
+    context.deployment |> Ecto.Changeset.change(domain: moved) |> Repo.update!()
+
+    assert PublishMailRecords.skip?(%{}, %{deployment: context.deployment}) == :run
+    assert {:ok, _} = publish(context)
+
+    mail = FakeDns.listing(context.dns, ~w(MX SRV))
+    assert length(mail) == 6
+    assert Enum.all?(mail, fn {_type, _name, value, _port} -> value == moved end)
+    assert FakeDns.listing(context.dns, ["A"]) == [{"A", moved, "192.0.2.1", nil}]
+    assert {:skip, _} = PublishMailRecords.skip?(%{}, %{deployment: context.deployment})
   end
 
   test "a record the provider refuses is named", context do

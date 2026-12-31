@@ -12,12 +12,13 @@ defmodule Homelab.Infrastructure.AcmeCertificates do
           names: [String.t()],
           certificate: String.t(),
           key: String.t(),
+          not_before: DateTime.t(),
           not_after: DateTime.t()
         }
 
   @doc """
-  Every certificate, with the names in it, the PEM chain, the PEM key and when it expires.
-  None when there is no Traefik, or it has ordered none.
+  Every certificate, with the names in it, the PEM chain, the PEM key, and the times it is valid
+  between. None when there is no Traefik, or it has ordered none.
   """
   @spec list() :: {:ok, [t()]} | {:error, term()}
   def list do
@@ -38,14 +39,15 @@ defmodule Homelab.Infrastructure.AcmeCertificates do
     with {:ok, certificate} <- Base.decode64(certificate),
          {:ok, key} <- Base.decode64(key),
          [{:Certificate, der, :not_encrypted} | _] <- :public_key.pem_decode(certificate) do
-      %{sans: sans, subject: subject, not_after: not_after} = TlsProbe.describe(der, "")
+      %{sans: sans, subject: subject} = described = TlsProbe.describe(der, "")
       names = if sans == [], do: [subject], else: sans
 
       %{
         names: names |> Enum.map(&String.downcase/1) |> Enum.uniq(),
         certificate: certificate,
         key: key,
-        not_after: not_after
+        not_before: described.not_before,
+        not_after: described.not_after
       }
     else
       _ -> :error

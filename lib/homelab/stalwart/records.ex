@@ -8,8 +8,11 @@ defmodule Homelab.Stalwart.Records do
   changed, and nothing is published beside it.
   """
 
-  alias Homelab.{Config, Networking}
+  import Ecto.Query
+
+  alias Homelab.{Config, Networking, Repo}
   alias Homelab.Deployments.Releases
+  alias Homelab.Networking.DnsRecord
   alias Homelab.Stalwart.Server
 
   @type spec :: Networking.internal_record_spec()
@@ -53,7 +56,10 @@ defmodule Homelab.Stalwart.Records do
     end
   end
 
-  @doc "Publishes them for `server`, unless somebody else's are there."
+  @doc """
+  Publishes them for `server`, unless somebody else's are there. The ones for an address it had
+  before go, and so does what the app has at that address.
+  """
   @spec publish(Server.t()) :: :ok | {:error, term()}
   def publish(%Server{domain: domain, deployment: deployment} = server) do
     owner = Networking.deployment_owner(deployment.id)
@@ -61,7 +67,21 @@ defmodule Homelab.Stalwart.Records do
     with :ok <- check_free(domain, deployment.domain, server),
          {:ok, _records} <-
            Networking.ensure_internal_records(owner, domain, specs(deployment.domain)),
-         do: :ok
+         do: Networking.delete_former_dns_records(deployment)
+  end
+
+  @doc """
+  Whether HIAB published every record for the address `server` has now, and none is left of
+  another. It does not ask the provider.
+  """
+  @spec up_to_date?(Server.t()) :: boolean()
+  def up_to_date?(%Server{deployment: %{id: id, domain: host} = deployment}) do
+    owner = Networking.deployment_owner(id)
+    rows = Repo.all(from r in DnsRecord, where: r.owner == ^owner)
+
+    length(rows) == length(specs(host)) and
+      Enum.all?(rows, &(&1.value == host and &1.provider_record_id != nil)) and
+      Networking.former_dns_records(deployment) == []
   end
 
   @doc """
