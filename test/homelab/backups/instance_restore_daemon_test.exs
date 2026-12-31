@@ -193,8 +193,8 @@ defmodule Homelab.Backups.InstanceRestoreDaemonTest do
     assert Repo.aggregate(Tenant, :count) == 0
     assert hypertables() == ["metric_samples"]
 
-    # One that cannot be read is in nobody's way.
-    damaged = "_homelab/20261231T000000Z-9-0a0b0c0d"
+    # One that cannot be read is in nobody's way. Its name clears a terminal.
+    damaged = "_homelab/20261231T000000Z-9-0a0b0c0d\e[2J"
     frames = &Path.join([ctx.backup_root, &1, "frames"])
 
     for {object, contents} <- [{damaged, "an archive"}, {damaged <> ".manifest", "{"}] do
@@ -208,7 +208,8 @@ defmodule Homelab.Backups.InstanceRestoreDaemonTest do
     for object <- [damaged, damaged <> ".manifest"],
         do: File.rm_rf!(Path.join(ctx.backup_root, object))
 
-    assert output =~ "Not listed: #{damaged}. "
+    assert output =~ ~S(Not listed: _homelab/20261231T000000Z-9-0a0b0c0d\e[2J. )
+    refute output =~ "\e"
     assert [_only] = Regex.scan(~r/^  \d  \d{4}-/m, output)
     assert output =~ "Restored: HIAB as it was on"
     assert output =~ "Spaces: 1. Apps: 2."

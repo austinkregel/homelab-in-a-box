@@ -197,7 +197,15 @@ defmodule Homelab.Release.Restore do
 
   defp say_not_listed(unreadable) do
     for {:unreadable, key, reason} <- unreadable,
-        do: say("\nNot listed: #{key}. #{Failure.describe(reason).summary}")
+        do: say("\nNot listed: #{printable(key)}. #{Failure.describe(reason).summary}")
+  end
+
+  # Whoever can write to the destination chooses the names there, and a terminal does what a
+  # control character tells it to.
+  defp printable(name) do
+    name
+    |> inspect(binaries: :as_strings, printable_limit: :infinity)
+    |> String.slice(1..-2//1)
   end
 
   defp number(backups) do
