@@ -1,8 +1,8 @@
 defmodule HomelabWeb.SettingsLive.AppNetworks do
   @moduledoc """
   The App networks group of Settings › Infrastructure: which apps still have to move onto
-  a network of their own, the one that is moving, and the ones whose move failed, with the
-  reason (`Homelab.Deployments.RouteMove`).
+  a network of their own, with what each one waits for, the one that is moving, and the ones
+  whose move failed, with the reason (`Homelab.Deployments.RouteMove`).
 
   It renders nothing while there is nothing to move and nothing moved lately.
   """
@@ -10,7 +10,12 @@ defmodule HomelabWeb.SettingsLive.AppNetworks do
 
   @groups [
     failed: {"Failed", "error"},
+    down: {"Down", "error"},
+    deploy_failed: {"Deploy failed", "error"},
+    unhealthy: {"Unhealthy", "warning"},
+    held: {"Not moved", "warning"},
     moving: {"Moving", "info"},
+    starting: {"Starting", "neutral"},
     waiting: {"Waiting", "neutral"},
     moved: {"Moved", "success"}
   ]
@@ -44,7 +49,7 @@ defmodule HomelabWeb.SettingsLive.AppNetworks do
       :if={@rows != []}
       id="infra-app-networks"
       title="App networks"
-      description="An app with a domain or a TCP route has a network it shares with the reverse proxy only. An app that is still on the network they shared with HIAB before moves off it by itself, one app at a time, and restarts once."
+      description="An app with a domain or a TCP route has a network it shares with the reverse proxy only. HIAB moves the apps that are still on the network they shared with it before, one at a time, and each restarts once. An app that needs something from you first says so here."
     >
       <div :if={@status.blocked} class="px-6 py-4">
         <.notice id="app-networks-blocked" tone="warning" title="No app is moved for now.">
@@ -56,7 +61,7 @@ defmodule HomelabWeb.SettingsLive.AppNetworks do
         :if={@status.failed != []}
         id="app-networks-failed"
         label="Failed moves"
-        help="An app whose move failed is not moved again by itself. Deploying it moves it too."
+        help="An app whose move failed is not moved again by itself. Move again tries those that run once more. Deploying or starting an app moves it too."
       >
         <button
           type="button"
@@ -88,7 +93,7 @@ defmodule HomelabWeb.SettingsLive.AppNetworks do
             {if row.at, do: Calendar.strftime(row.at, "%Y-%m-%d %H:%M"), else: "—"}
           </span>
         </:col>
-        <:col :let={row} label="Reason">
+        <:col :let={row} label="Details">
           <span id={"app-network-#{row.deployment.id}-reason"} class="break-words">
             {row.reason || "—"}
           </span>
@@ -100,9 +105,9 @@ defmodule HomelabWeb.SettingsLive.AppNetworks do
 
   defp rows(status) do
     for {group, {state, tone}} <- @groups, entry <- Map.fetch!(status, group) do
-      reason = if group == :failed, do: entry.reason
-      at = if group != :waiting, do: entry.at
-      Map.merge(entry, %{state: state, tone: tone, reason: reason, at: at})
+      # When its move started or ended; the other states are not the move's.
+      at = if group in [:failed, :moving, :moved], do: entry.at
+      Map.merge(entry, %{state: state, tone: tone, at: at})
     end
   end
 end

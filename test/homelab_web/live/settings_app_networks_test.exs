@@ -1,7 +1,7 @@
 defmodule HomelabWeb.SettingsAppNetworksTest do
   @moduledoc """
   The App networks group of Settings › Infrastructure: apps still to move onto a network
-  of their own, the one moving, the ones that failed with the reason, and asking for the
+  of their own and what each waits for, the one moving, the ones that failed with the reason, and asking for the
   failed ones again.
   """
   use HomelabWeb.ConnCase, async: false
@@ -12,11 +12,12 @@ defmodule HomelabWeb.SettingsAppNetworksTest do
 
   alias Homelab.Deployments
   alias Homelab.Deployments.{Releases, RouteNetwork}
-  alias Homelab.Docker.Network
+  alias Homelab.Docker.{Network, PlainEngineClient}
   alias Homelab.Infrastructure.TraefikAccessStub
-  alias Homelab.Mocks.Orchestrator
+  alias Homelab.Mocks.{DockerClient, Orchestrator}
   alias Homelab.Repo
   alias Homelab.Settings
+  alias Homelab.StackDaemon
 
   setup :set_mox_global
 
@@ -39,14 +40,19 @@ defmodule HomelabWeb.SettingsAppNetworksTest do
     %{tenant: insert(:tenant, name: "Media", slug: "media")}
   end
 
-  # What runs: a workload per `{deployment, network}`, whose label names the network.
+  # What there is: a workload per `{deployment, network}`, whose label names the network. It
+  # runs, unless a third element says it has no health to report: then it has exited.
   defp on_networks(workloads) do
     services =
-      for {deployment, network} <- workloads do
+      for workload <- workloads do
+        {deployment, network, health} =
+          if tuple_size(workload) == 2, do: Tuple.insert_at(workload, 2, :none), else: workload
+
         %{
           id: deployment.external_id,
           name: "app-#{deployment.id}",
-          state: :running,
+          state: if(health, do: :running, else: :failed),
+          health: health || :none,
           labels: %{"homelab.managed" => "true", "traefik.docker.network" => network}
         }
       end
@@ -54,15 +60,21 @@ defmodule HomelabWeb.SettingsAppNetworksTest do
     stub(Orchestrator, :list_services, fn -> {:ok, services} end)
   end
 
-  defp app(tenant, slug) do
+  defp app(tenant, slug, attrs \\ []) do
     template = insert(:app_template, slug: slug, name: slug, exposure_mode: :public)
 
-    insert(:deployment,
-      tenant: tenant,
-      app_template: template,
-      domain: "#{slug}.example.com",
-      external_id: "c-#{slug}",
-      status: :running
+    insert(
+      :deployment,
+      Keyword.merge(
+        [
+          tenant: tenant,
+          app_template: template,
+          domain: "#{slug}.example.com",
+          external_id: "c-#{slug}",
+          status: :running
+        ],
+        attrs
+      )
     )
   end
 
@@ -147,6 +159,71 @@ defmodule HomelabWeb.SettingsAppNetworksTest do
 
     assert has_element?(view, state(app), "Waiting")
     refute has_element?(view, "#app-networks-retry")
+  end
+
+  for {state, status, health, says} <- [
+        {"Down", :failed, nil, "Press Start"},
+        {"Down", :stopped, nil, "Press Start"},
+        {"Deploy failed", :failed, :healthy, "Press Start"},
+        {"Unhealthy", :deploying, :unhealthy, "once it is healthy"},
+        {"Starting", :deploying, :none, "once it is"}
+      ] do
+    test "shows one that is #{status} (#{inspect(health)}) as #{state}, and what helps", ctx do
+      app = app(ctx.tenant, "wiki", status: unquote(status))
+      on_networks([{app, "homelab-iab-internal", unquote(health)}])
+      view = open(ctx.conn)
+
+      assert has_element?(view, state(app), unquote(state))
+      assert has_element?(view, reason(app), unquote(says))
+      refute has_element?(view, reason(app), "when its turn comes")
+    end
+  end
+
+  test "says of an app that is to be moved that it moves by itself", ctx do
+    app = app(ctx.tenant, "wiki")
+    on_networks([{app, "homelab-iab-internal"}])
+    assert has_element?(open(ctx.conn), reason(app), "It moves by itself when its turn comes.")
+  end
+
+  test "shows two apps that one keeps from moving, each with the other and its space", ctx do
+    web = app(ctx.tenant, "web")
+    home = insert(:tenant, name: "Home", slug: "home")
+    checker = app(home, "checker", command_override: ["check", "http://homelab_media_web"])
+    on_networks([{web, "homelab-iab-internal"}, {checker, "homelab-iab-internal"}])
+    ids = [web.external_id, checker.external_id]
+
+    StackDaemon.put_env(:docker_client, DockerClient)
+
+    stub(DockerClient, :get, fn path, opts ->
+      case path do
+        "/containers/json?" <> _ -> {:ok, for(id <- ids, do: %{"Id" => id})}
+        "/containers/c-" <> _ -> {:ok, %{}}
+        _other -> PlainEngineClient.get(path, opts)
+      end
+    end)
+
+    view = open(ctx.conn)
+
+    for {app, other} <- [{web, "checker in Home"}, {checker, "web in Media"}] do
+      assert has_element?(view, state(app), "Not moved")
+      assert has_element?(view, reason(app), other)
+      assert has_element?(view, reason(app), "Use the public address")
+    end
+  end
+
+  test "asking again leaves a failed app that is down as down, with its reason", ctx do
+    app = app(ctx.tenant, "wiki", status: :failed)
+    moved(app, :rolled_back, "Traefik gets no answer from wiki.example.com (502).")
+    on_networks([{app, "homelab-iab-internal", nil}])
+    view = open(ctx.conn)
+    assert has_element?(view, state(app), "Failed")
+
+    view |> element("#app-networks-retry") |> render_click()
+
+    assert has_element?(view, "#flash-info", "The running apps whose move failed")
+    assert has_element?(view, state(app), "Down")
+    assert has_element?(view, reason(app), "Press Start")
+    assert has_element?(view, reason(app), "no answer from wiki.example.com (502)")
   end
 
   test "follows a move while the page is open", %{conn: conn, tenant: tenant} do

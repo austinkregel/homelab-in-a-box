@@ -19,6 +19,7 @@ defmodule Homelab.Deployments.RouteMoveTest do
 
   alias Homelab.Deployments.{
     Deployment,
+    Environment,
     OperatorAction,
     ReleaseRunner,
     Releases,
@@ -33,7 +34,7 @@ defmodule Homelab.Deployments.RouteMoveTest do
   alias Homelab.Notifications.Notification
   alias Homelab.Orchestrators.DockerEngine
   alias Homelab.Repo
-  alias Homelab.Services.Reconciler
+  alias Homelab.Services.{GatewayProvisioner, Reconciler}
   alias Homelab.Settings
   alias Homelab.StackDaemon
   alias Homelab.Test.NetnsDaemon
@@ -722,13 +723,17 @@ defmodule Homelab.Deployments.RouteMoveTest do
       assert move(wiki).status == :running
     end
 
-    test "is listed with the reason when its move fails", ctx do
+    test "is listed with the reason when its move fails, until it is deployed", ctx do
       NetnsDaemon.plan(ctx.daemon, ctx.db.id, %{exits_after_ms: 0})
 
       assert move(ctx.db).status == :rolled_back
       assert reload(ctx.db).external_id == ctx.old
       assert {:ok, %{failed: [%{reason: reason}]}} = RouteMove.status()
       assert reason =~ "exited"
+
+      {:ok, release} = Deployments.reconverge_release(reload(ctx.db))
+      assert run(release).status == :running
+      assert listed(:failed) == []
     end
   end
 
@@ -808,16 +813,333 @@ defmodule Homelab.Deployments.RouteMoveTest do
       {:ok, release} = Deployments.reconverge_release(done)
       run(release)
       {:ok, _} = Deployments.update_deployment(reload(done), %{status: :running})
-      {:ok, _} = Deployments.update_deployment(reload(down), %{status: :failed})
+      goes_down(ctx.daemon, down)
 
       advance([held.id])
 
       for app <- [down, held, done], do: assert(planned(app) == nil)
-      assert listed(:waiting) == [down.id, held.id]
+      assert {listed(:waiting), listed(:down)} == {[held.id], [down.id]}
     end
   end
 
+  # The container exits, and the reconciler records it.
+  defp goes_down(daemon, app, status \\ :stopped) do
+    NetnsDaemon.stop_container(daemon, reload(app).external_id)
+    {:ok, _} = Deployments.update_deployment(reload(app), %{status: status})
+  end
+
+  defp reason(group, app) do
+    {:ok, status} = RouteMove.status()
+    Enum.find(Map.fetch!(status, group), &(&1.deployment.id == app.id)).reason
+  end
+
+  describe "what an app that is not moved by itself waits for" do
+    setup ctx do
+      app = app(ctx.tenant, "gitea")
+      deployed_before(ctx.daemon, app)
+      %{app: app}
+    end
+
+    test "is its turn, while it runs", ctx do
+      assert reason(:waiting, ctx.app) == "It moves by itself when its turn comes."
+    end
+
+    for status <- [:stopped, :failed] do
+      test "is a Start, for one that is #{status}, which moves it", ctx do
+        goes_down(ctx.daemon, ctx.app, unquote(status))
+        reason = reason(:down, ctx.app)
+        assert reason =~ "Press Start"
+        refute reason =~ "by itself"
+
+        {:ok, start} = Deployments.start_deployment(reload(ctx.app))
+        assert run(start).status == :running
+        assert RouteNetwork.name(ctx.app) in networks_of(ctx, ctx.app)
+        assert listed(:down) == []
+      end
+    end
+
+    test "is a Start, for one whose last deploy failed with its container running", ctx do
+      {:ok, _} = Deployments.update_deployment(reload(ctx.app), %{status: :failed})
+      assert reason(:deploy_failed, ctx.app) =~ "Press Start"
+    end
+
+    test "is becoming healthy, and then it moves", ctx do
+      {:ok, _} = Deployments.update_deployment(reload(ctx.app), %{status: :deploying})
+      assert reason(:starting, ctx.app) =~ "once it is"
+
+      {:ok, services} = DockerEngine.list_services()
+      unhealthy = Enum.map(services, &%{&1 | health: :unhealthy})
+      stub(Homelab.Mocks.Orchestrator, :list_services, fn -> {:ok, unhealthy} end)
+      StackDaemon.put_env(:orchestrator, Homelab.Mocks.Orchestrator)
+      assert reason(:unhealthy, ctx.app) =~ "once it is healthy"
+
+      StackDaemon.put_env(:orchestrator, DockerEngine)
+      advance()
+      assert planned(ctx.app) == nil
+
+      {:ok, _} = Deployments.update_deployment(reload(ctx.app), %{status: :running})
+      assert move(ctx.app).status == :running
+    end
+
+    test "is still said with why its move failed, once someone asked for it again", ctx do
+      breaks_when_moved(ctx.daemon, ctx.app, ["gitea.example.com"])
+      move(ctx.app)
+      goes_down(ctx.daemon, ctx.app)
+      assert listed(:failed) == [ctx.app.id]
+
+      assert :ok = RouteMove.retry_failed()
+      reason = reason(:down, ctx.app)
+      assert reason =~ "Press Start"
+      assert reason =~ "Its last move failed: Traefik gets no answer from gitea.example.com"
+      assert listed(:waiting) == []
+    end
+
+    test "is said for one whose previous container is gone", ctx do
+      breaks_when_moved(ctx.daemon, ctx.app, ["gitea.example.com"])
+      move(ctx.app)
+      :ok = DockerEngine.undeploy(reload(ctx.app).external_id)
+      {:ok, _} = Deployments.update_deployment(reload(ctx.app), %{status: :failed})
+
+      assert listed(:failed) == [ctx.app.id]
+      assert :ok = RouteMove.retry_failed()
+      assert reason(:down, ctx.app) =~ "Its last move failed: "
+    end
+  end
+
+  defp networks_of(ctx, app), do: container(ctx.daemon, reload(app).external_id).networks
+
+  describe "an app that names one in another space" do
+    setup do
+      %{home: insert(:tenant, slug: "home", name: "Home")}
+    end
+
+    defp naming(tenant, slug, value, attrs \\ []) do
+      app(tenant, slug, [template: [name: slug, default_env: %{"UPSTREAM" => value}]] ++ attrs)
+    end
+
+    for {order, first} <- [{"after", :named}, {"before", :naming}] do
+      test "is not moved, and neither is that one, when it comes #{order} it", ctx do
+        make = %{
+          named: fn -> app(ctx.tenant, "web", template: [name: "web"]) end,
+          naming: fn -> naming(ctx.home, "checker", "http://homelab_media_web:80/") end
+        }
+
+        [one, two] = [unquote(first) | [:named, :naming] -- [unquote(first)]]
+        apps = Enum.map([one, two], &{&1, make[&1].()})
+        [named, naming] = [apps[:named], apps[:naming]]
+        free = app(ctx.home, "blog")
+        for app <- [named, naming, free], do: deployed_before(ctx.daemon, app)
+
+        assert move(free).status == :running
+        advance()
+
+        for app <- [named, naming], do: assert(planned(app) == nil)
+        assert Enum.sort(listed(:held)) == Enum.sort([named.id, naming.id])
+        assert listed(:waiting) == []
+
+        assert reason(:held, naming) =~
+                 "Its settings name web in #{ctx.tenant.name} (homelab_media_web)."
+
+        assert reason(:held, named) =~
+                 "The settings of checker in Home name it (homelab_media_web)."
+
+        for app <- [named, naming] do
+          assert reason(:held, app) =~ "Use the public address in place of the name"
+          assert reason(:held, app) =~ "put both in one space"
+          refute reason(:held, app) =~ "It moves by itself"
+        end
+      end
+    end
+
+    test "moves once its settings name it no more, and that one after it", ctx do
+      named = app(ctx.tenant, "web")
+      naming = naming(ctx.home, "checker", "homelab_media_web")
+      for app <- [named, naming], do: deployed_before(ctx.daemon, app)
+
+      :ok = Environment.apply(naming, [{:put, "UPSTREAM", "https://web.example.com", []}])
+
+      # Its container still runs with the name.
+      assert {listed(:held), listed(:waiting)} == {[named.id], [naming.id]}
+      assert move(naming).status == :running
+      assert move(named).status == :running
+    end
+
+    test "can be deployed by hand, and then keeps nothing back", ctx do
+      named = app(ctx.tenant, "web")
+      naming = naming(ctx.home, "checker", "homelab_media_web")
+      for app <- [named, naming], do: deployed_before(ctx.daemon, app)
+
+      {:ok, release} = Deployments.reconverge_release(reload(naming))
+      assert run(release).status == :running
+      assert {listed(:held), listed(:waiting)} == {[], [named.id]}
+      assert move(named).status == :running
+    end
+
+    test "still waits once that one was deployed by hand", ctx do
+      named = app(ctx.tenant, "web")
+      naming = naming(ctx.home, "checker", "homelab_media_web")
+      for app <- [named, naming], do: deployed_before(ctx.daemon, app)
+
+      {:ok, release} = Deployments.reconverge_release(reload(named))
+      assert run(release).status == :running
+      advance()
+      assert planned(naming) == nil
+      assert listed(:held) == [naming.id]
+    end
+
+    test "says so beside being down", ctx do
+      named = app(ctx.tenant, "web")
+      naming = naming(ctx.home, "checker", "homelab_media_web")
+      for app <- [named, naming], do: deployed_before(ctx.daemon, app)
+      goes_down(ctx.daemon, naming)
+
+      assert reason(:down, naming) =~ "Press Start"
+      assert reason(:down, naming) =~ "(homelab_media_web)"
+      assert listed(:held) == [named.id]
+    end
+
+    test "is no pair when both are in one space", ctx do
+      named = app(ctx.tenant, "web")
+      naming = naming(ctx.tenant, "checker", "homelab_media_web")
+      for app <- [named, naming], do: deployed_before(ctx.daemon, app)
+
+      assert move(named).status == :running
+      assert move(naming).status == :running
+    end
+
+    test "is not moved while Docker does not say which names there are", ctx do
+      app = app(ctx.tenant, "web")
+      id = deployed_before(ctx.daemon, app)
+      {:ok, services} = DockerEngine.list_services()
+
+      stub(Homelab.Mocks.DockerClient, :get, fn
+        "/containers/" <> ^id <> "/json", _opts -> {:error, :timeout}
+        "/services", _opts -> {:ok, []}
+        "/containers/json" <> _, _opts -> {:ok, [%{"Id" => id, "Names" => ["/web"]}]}
+      end)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          RouteMove.advance(Map.new(services, &{&1.id, &1}), MapSet.new())
+        end)
+
+      assert log =~ "which names the apps have"
+      assert planned(app) == nil
+    end
+  end
+
+  # An app that exits when it is started again, on its old container too.
+  describe "a failed move whose previous container does not stay up" do
+    defp needs_what_moved(daemon, app) do
+      old = reload(app).external_id
+
+      NetnsDaemon.on_create(daemon, app.id, fn ->
+        NetnsDaemon.replan(daemon, old, %{exits_after_ms: 0})
+      end)
+
+      NetnsDaemon.plan(daemon, app.id, %{exits_after_ms: 0})
+    end
+
+    defp notices, do: for(%{body: body} <- Repo.all(Notification), do: body)
+
+    test "says the app is down, and names the apps of other spaces that moved before it", ctx do
+      home = insert(:tenant, slug: "home", name: "Home")
+      moved = app(home, "web", template: [name: "Web"])
+      beside = app(ctx.tenant, "wiki", template: [name: "Wiki"])
+      app = app(ctx.tenant, "gitea", template: [name: "Gitea"])
+      later = app(home, "blog", template: [name: "Blog"])
+      for app <- [moved, beside, app, later], do: deployed_before(ctx.daemon, app)
+      for app <- [moved, beside], do: assert(move(app).status == :running)
+      needs_what_moved(ctx.daemon, app)
+
+      release = move(app)
+      assert release.status == :rolled_back
+      assert container(ctx.daemon, reload(app).external_id).state == "exited"
+
+      assert release.error_message =~ "Gitea is down now."
+      assert release.error_message =~ "These have moved: Web in Home."
+      assert release.error_message =~ "public address"
+      assert release.error_message =~ "The move failed with: "
+      assert notices() == [release.error_message]
+      assert reason(:failed, app) == release.error_message
+    end
+
+    test "points at the log when no app of another space has moved", ctx do
+      app = app(ctx.tenant, "gitea", template: [name: "Gitea"])
+      deployed_before(ctx.daemon, app)
+      needs_what_moved(ctx.daemon, app)
+
+      release = move(app)
+      assert release.error_message =~ "Gitea is down now."
+      assert release.error_message =~ "Look in the log"
+      refute release.error_message =~ "another space"
+    end
+
+    test "says nothing about the previous container of an app that was down before", ctx do
+      app = app(ctx.tenant, "gitea", template: [name: "Gitea"])
+      deployed_before(ctx.daemon, app)
+      NetnsDaemon.stop_container(ctx.daemon, reload(app).external_id)
+      NetnsDaemon.plan(ctx.daemon, app.id, %{start: {:error, {:http_error, 500, %{}}}})
+
+      release = move(app)
+      assert release.status == :rolled_back
+      assert [notice] = notices()
+      assert notice =~ "Gitea was not moved"
+      refute notice =~ "previous container"
+    end
+
+    test "says so when Docker does not answer about it", ctx do
+      app = app(ctx.tenant, "gitea", template: [name: "Gitea"])
+      old = deployed_before(ctx.daemon, app)
+      StackDaemon.put_env(:await_health_stable_ms, 0)
+      breaks_when_moved(ctx.daemon, app, ["gitea.example.com"])
+      advance()
+
+      silent = :atomics.new(1, [])
+      NetnsDaemon.on_start(ctx.daemon, old, fn -> :atomics.put(silent, 1, 1) end)
+
+      stub(Homelab.Mocks.DockerClient, :get, fn path, _opts ->
+        if path == "/containers/#{old}/json" and :atomics.get(silent, 1) == 1,
+          do: {:error, :timeout},
+          else: NetnsDaemon.get(ctx.daemon, path)
+      end)
+
+      release = run(planned(app))
+      assert release.error_message == "Traefik gets no answer from gitea.example.com (502)."
+      assert [notice] = notices()
+      assert notice =~ "could not find out whether its previous container runs"
+    end
+  end
+
+  test "a failed move says that the previous container runs again when it does", ctx do
+    app = app(ctx.tenant, "gitea", template: [name: "Gitea"])
+    deployed_before(ctx.daemon, app)
+    breaks_when_moved(ctx.daemon, app, ["gitea.example.com"])
+    move(app)
+
+    assert [%{title: "Moving Gitea failed", body: body}] = Repo.all(Notification)
+
+    assert body ==
+             "Gitea was not moved to a network of its own. Its previous container runs again. " <>
+               "The reason: Traefik gets no answer from gitea.example.com (502)."
+  end
+
   describe "what holds every move back" do
+    test "the first look at Traefik after HIAB started, which may replace it", ctx do
+      app = app(ctx.tenant, "gitea")
+      deployed_before(ctx.daemon, app)
+      StackDaemon.put_env(:gateway, Homelab.Gateways.Traefik)
+      start_supervised!(GatewayProvisioner)
+
+      advance()
+      assert planned(app) == nil
+      assert {:ok, %{blocked: "HIAB has just started" <> _}} = RouteMove.status()
+
+      GatewayProvisioner.ensure_now()
+      assert {:ok, %{blocked: nil}} = RouteMove.status()
+      assert move(app).status == :running
+    end
+
     test "a Traefik that does not run", ctx do
       app = app(ctx.tenant, "gitea")
       deployed_before(ctx.daemon, app)

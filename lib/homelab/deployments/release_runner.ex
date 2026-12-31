@@ -66,6 +66,7 @@ defmodule Homelab.Deployments.ReleaseRunner do
     ReleaseFacts,
     Releases,
     ReleaseSteps,
+    RouteMoveFailure,
     SpecBuilder
   }
 
@@ -1132,9 +1133,16 @@ defmodule Homelab.Deployments.ReleaseRunner do
       :ok ->
         release = Releases.get_release(release_id)
 
-        if FailedInstall.install?(release),
-          do: settle_undone_install(release, owner, ctx, reason),
-          else: settle_rolled_back(release, owner, ctx, reason)
+        cond do
+          FailedInstall.install?(release) ->
+            settle_undone_install(release, owner, ctx, reason)
+
+          Deployments.route_move?(release) ->
+            settle_failed_move(release, owner, ctx, format_error(reason))
+
+          true ->
+            settle_rolled_back(release, owner, ctx, rolled_back_text(ctx, format_error(reason)))
+        end
 
       {:error, comp_reason} ->
         Logger.error("[release] #{release_id} rollback FAILED: #{format_error(comp_reason)}")
@@ -1142,10 +1150,39 @@ defmodule Homelab.Deployments.ReleaseRunner do
     end
   end
 
-  defp settle_rolled_back(release, owner, ctx, reason) do
+  # Watching the containers that were put back takes a while, and nothing else may act on
+  # them meanwhile.
+  defp settle_failed_move(release, owner, ctx, why) do
+    case with_lease_heartbeat(release.id, owner, fn ->
+           {:ok, RouteMoveFailure.describe(release, why)}
+         end) do
+      {:ok, text} ->
+        settle_rolled_back(release, owner, ctx, text)
+
+      {:lease_lost, holder} ->
+        lost_lease(release.id, owner, holder, :before_rolled_back)
+
+      {:error, _lease_not_held} ->
+        settle_rolled_back(release, owner, ctx, RouteMoveFailure.unknown(release, why))
+    end
+  end
+
+  defp rolled_back_text(ctx, why) do
+    %{
+      title: "Release rolled back",
+      reason: why,
+      notice:
+        "The release for #{deployment_label(ctx.deployment)} failed and was rolled back: #{why}"
+    }
+  end
+
+  defp settle_rolled_back(release, owner, ctx, text) do
     mark_proven_running(release)
 
-    case Releases.transition_release(release, :rolled_back, [:rolling_back], lease: owner) do
+    case Releases.transition_release(release, :rolled_back, [:rolling_back],
+           error: text.reason,
+           lease: owner
+         ) do
       {:ok, _} ->
         activity(
           :error,
@@ -1156,13 +1193,8 @@ defmodule Homelab.Deployments.ReleaseRunner do
 
         hand_back_lease(release.id, owner)
 
-        notify_admins_rollback(
-          ctx.deployment,
-          "Release rolled back",
-          "The release for #{deployment_label(ctx.deployment)} failed and was rolled back: #{format_error(reason)}"
-        )
-
-        {:cancel, {:rolled_back, format_error(reason)}}
+        notify_admins_rollback(ctx.deployment, text.title, text.notice)
+        {:cancel, {:rolled_back, text.reason}}
 
       # Settled by someone else after the last compensation: it was not rolled back,
       # so nothing says it was.

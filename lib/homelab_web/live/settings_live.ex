@@ -677,7 +677,11 @@ defmodule HomelabWeb.SettingsLive do
     socket =
       case RouteMove.retry_failed() do
         :ok ->
-          put_flash(socket, :info, "The apps whose move failed are moved again, one at a time.")
+          put_flash(
+            socket,
+            :info,
+            "The running apps whose move failed are moved again, one at a time."
+          )
 
         {:error, changeset} ->
           put_flash(socket, :error, Settings.describe_refusal(changeset))

@@ -85,16 +85,19 @@ defmodule Homelab.Test.NetnsDaemon do
     :ok
   end
 
-  defp get(_daemon, "/info"), do: {:ok, %{"Swarm" => %{"LocalNodeState" => "inactive"}}}
+  @doc "What the daemon answers a GET of `path` with."
+  def get(daemon, path)
+
+  def get(_daemon, "/info"), do: {:ok, %{"Swarm" => %{"LocalNodeState" => "inactive"}}}
 
   # Not part of a swarm, as `/info` says: Docker answers 503 there.
-  defp get(_daemon, "/services"),
+  def get(_daemon, "/services"),
     do: {:error, {:http_error, 503, %{"message" => "This node is not a swarm manager."}}}
 
-  defp get(_daemon, "/version"), do: {:ok, %{"ApiVersion" => "1.47"}}
-  defp get(_daemon, "/networks?" <> _), do: {:ok, []}
+  def get(_daemon, "/version"), do: {:ok, %{"ApiVersion" => "1.47"}}
+  def get(_daemon, "/networks?" <> _), do: {:ok, []}
 
-  defp get(daemon, "/networks/" <> name) do
+  def get(daemon, "/networks/" <> name) do
     {:ok,
      %{
        "Driver" => "bridge",
@@ -103,15 +106,15 @@ defmodule Homelab.Test.NetnsDaemon do
      }}
   end
 
-  defp get(_daemon, "/volumes"), do: {:ok, %{"Volumes" => []}}
+  def get(_daemon, "/volumes"), do: {:ok, %{"Volumes" => []}}
 
-  defp get(daemon, "/containers/json?all=true&filters=" <> filters),
+  def get(daemon, "/containers/json?all=true&filters=" <> filters),
     do: list_containers(daemon, filters |> URI.decode_www_form() |> Jason.decode!())
 
-  defp get(daemon, "/containers/" <> rest),
+  def get(daemon, "/containers/" <> rest),
     do: inspect_container(daemon, String.trim_trailing(rest, "/json"))
 
-  defp get(daemon, "/images/" <> rest),
+  def get(daemon, "/images/" <> rest),
     do: inspect_image(daemon, rest |> String.trim_trailing("/json") |> URI.decode())
 
   defp post(daemon, ["containers", "create", "name=" <> name], body),
@@ -122,7 +125,11 @@ defmodule Homelab.Test.NetnsDaemon do
     stop(daemon, ref)
   end
 
-  defp post(daemon, ["containers", ref, "start"], _body), do: start(daemon, ref)
+  defp post(daemon, ["containers", ref, "start"], _body) do
+    started = start(daemon, ref)
+    run_hook(daemon, {:start, ref})
+    started
+  end
 
   defp post(daemon, ["containers", ref, "restart"], _body) do
     run_stop_hook(daemon, ref)
@@ -170,12 +177,22 @@ defmodule Homelab.Test.NetnsDaemon do
     end)
   end
 
+  @doc "Replaces how the container `id` behaves (`plan/3`). A stopped one shows it once started."
+  def replan(daemon, id, plan), do: Agent.update(daemon, &put_in(&1.containers[id].plan, plan))
+
+  @doc "The names other than its own that the container `id` answers to on `network`."
+  def put_aliases(daemon, id, network, aliases),
+    do: Agent.update(daemon, &put_in(&1.containers[id].aliases[network], aliases))
+
   @doc "`on_create/3` for the next stop or restart of a container of `deployment_id`."
   def on_stop(daemon, deployment_id, fun),
     do: put_hook(daemon, {:stop, to_string(deployment_id)}, fun)
 
   @doc "`on_create/3` for the next remove of container `id`."
   def on_delete(daemon, id, fun), do: put_hook(daemon, {:delete, id}, fun)
+
+  @doc "Runs `fun` in the calling process after the next start of container `id`."
+  def on_start(daemon, id, fun), do: put_hook(daemon, {:start, id}, fun)
 
   defp run_stop_hook(daemon, ref) do
     with %{labels: labels} <- Agent.get(daemon, &find(&1, ref)),
@@ -489,8 +506,11 @@ defmodule Homelab.Test.NetnsDaemon do
       "RestartCount" => c.restart_count,
       "State" => state,
       "HostConfig" => %{"RestartPolicy" => c.restart_policy, "NetworkMode" => c.network_mode},
-      "Config" => %{"Labels" => c.labels, "Image" => c.image, "Tty" => false},
-      "NetworkSettings" => %{"Networks" => Map.new(c.networks, &{&1, %{}})}
+      "Config" =>
+        Map.merge(c.config, %{"Labels" => c.labels, "Image" => c.image, "Tty" => false}),
+      "NetworkSettings" => %{
+        "Networks" => Map.new(c.networks, &{&1, %{"Aliases" => Map.get(c.aliases, &1, [])}})
+      }
     }
   end
 
@@ -540,6 +560,14 @@ defmodule Homelab.Test.NetnsDaemon do
       image: body["Image"],
       image_id: Map.get(s.images, body["Image"], body["Image"]),
       labels: body["Labels"] || %{},
+      config: Map.take(body, ["Env", "Cmd", "Entrypoint"]),
+      aliases:
+        for(
+          {network, %{"Aliases" => aliases}} <-
+            get_in(body, ["NetworkingConfig", "EndpointsConfig"]) || %{},
+          into: %{},
+          do: {network, aliases}
+        ),
       restart_policy: get_in(body, ["HostConfig", "RestartPolicy"]),
       network_mode: get_in(body, ["HostConfig", "NetworkMode"]),
       healthcheck?: Map.has_key?(body, "Healthcheck"),

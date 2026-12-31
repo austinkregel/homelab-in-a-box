@@ -33,8 +33,9 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
 
   alias Homelab.Docker.{Client, Network, ReqClient}
   alias Homelab.{LiveTraefik, StackDaemon, SwarmTestDaemon}
+  alias Homelab.Notifications.Notification
   alias Homelab.Orchestrators.{DockerEngine, DockerSwarm}
-  alias Homelab.Services.{DockerEventListener, Reconciler}
+  alias Homelab.Services.{DockerEventListener, GatewayProvisioner, Reconciler}
 
   @image "python:3-alpine"
   @port 8000
@@ -43,7 +44,7 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
 
   setup :set_mox_global
 
-  setup %{daemon: daemon} do
+  setup %{daemon: daemon} = context do
     case daemon do
       :plain -> SwarmTestDaemon.use_plain!(global: true)
       :swarm -> SwarmTestDaemon.use!(global: true)
@@ -65,7 +66,7 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
     on_exit(fn -> clean_up(url) end)
 
     SwarmTestDaemon.pull!(@image)
-    start_traefik!()
+    start_traefik!([], Map.get(context, :traefik_flags, []))
     LiveTraefik.start_asker!()
 
     start_container!(@database, %{
@@ -200,12 +201,7 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
         assert [_only] = containers(app)
       end
 
-      # Everything that acts on an app by itself runs, as it does in HIAB: the reconciler on
-      # its tick, the listener on Docker's events, and a runner for the releases they plan.
       test "several apps move by themselves, and stay reachable" do
-        for {key, value} <- [await_health_stable_ms: 10_000, await_health_interval_ms: 1_000],
-            do: StackDaemon.put_env(key, value)
-
         routed = for space <- ~w(isolationa isolationb isolationc), do: app!(space)
         for app <- routed, do: deployed_before!(app)
         db = app!("isolationd", domain: nil, access: :service)
@@ -213,11 +209,7 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
         assert LiveTraefik.connect(container!(db), @database, 5432) == "open"
         apps = [db | routed]
 
-        events = record_events!()
-        start_supervised!({Task, &run_planned_releases/0})
-        start_supervised!(DockerEventListener)
-        start_supervised!({Reconciler, interval: @tick_ms})
-
+        events = everything_runs!()
         ids = Enum.sort(Enum.map(apps, & &1.id))
         assert eventually(fn -> Enum.sort(moved_ids()) end, &(&1 == ids), 300)
 
@@ -244,7 +236,159 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
     end
   end
 
+  describe "an app that needs one in another space to start" do
+    @describetag daemon: :plain
+
+    # Moving either end would take the one that needs the other down: `first` is needed by an
+    # app that would move after it, and `last` by one that would move before it.
+    test "is left where it is, and so is the other, when its environment says so" do
+      first = app!("isolationa")
+      after_it = needing!("isolationb", first)
+      last = app!("isolationd")
+      before_it = needing!("isolationc", last, id: first.id - 1)
+      free = app!("isolatione")
+      apps = [first, after_it, last, before_it, free]
+      old = Map.new(apps, &{&1.id, deployed_before!(&1)})
+
+      events = everything_runs!()
+      assert eventually(fn -> moved_ids() end, &(&1 == [free.id]), 120)
+      for _pass <- 1..2, do: :ok = Reconciler.sync_now(60_000)
+      Process.sleep(3 * @tick_ms)
+
+      for app <- apps -- [free] do
+        assert {app.domain, container!(app), started(events, app)} ==
+                 {app.domain, old[app.id], 0}
+
+        assert {app.domain, reload(app).status} == {app.domain, :running}
+      end
+
+      for app <- apps,
+          do: assert({app.domain, LiveTraefik.status(app.domain)} == {app.domain, {:ok, 200}})
+
+      assert {:ok, %{held: held, waiting: [], moving: [], failed: []}} = RouteMove.status()
+      reasons = Map.new(held, &{&1.deployment.id, &1.reason})
+
+      for {one, other} <- [{first, after_it}, {last, before_it}] do
+        assert reasons[one.id] =~ "#{other.app_template.name} in #{other.tenant.name}"
+        assert reasons[other.id] =~ "#{one.app_template.name} in #{one.tenant.name}"
+      end
+
+      # Deploying the one that is needed by hand still moves it.
+      run!(planned_release(first))
+      refute ingress() in container_networks(container!(first))
+    end
+
+    # The name is in a file in a volume, which HIAB does not read.
+    test "goes down when HIAB cannot know, and the message says so and what moved" do
+      needed = app!("isolationa")
+
+      needy =
+        app!("isolationb",
+          command: needing("$(cat /data/need)"),
+          volumes: [%{"source" => "hiabtest-need", "container_path" => "/data"}]
+        )
+
+      write_volume!("hiabtest-need", "need", address(needed))
+      insert(:user, role: :admin)
+      for app <- [needed, needy], do: deployed_before!(app)
+
+      everything_runs!()
+
+      failed = fn ->
+        {:ok, status} = RouteMove.status()
+        for entry <- status.failed, do: {entry.deployment.id, entry.reason}
+      end
+
+      assert eventually(failed, &match?([_], &1), 180)
+      [{id, reason}] = failed.()
+      assert id == needy.id
+      assert moved_ids(failed: 1) == [needed.id]
+      [body] = for %{body: body, severity: "error"} <- Repo.all(Notification), do: body
+
+      for text <- [reason, body] do
+        assert text =~ "is down now"
+        assert text =~ "#{needed.app_template.name} in #{needed.tenant.name}"
+        refute text =~ "runs again"
+      end
+
+      assert containers(needy) == []
+    end
+  end
+
+  describe "HIAB's first minute after an update" do
+    @describetag daemon: :plain
+
+    # The Traefik that was left publishes no port, so it is replaced: by the provisioner two
+    # seconds after boot, and by the first release of an app with a route. It takes a while
+    # to stop, as one with connections open does.
+    @tag traefik_flags: [
+           "--entrypoints.websecure.transport.lifecycle.requestacceptgracetimeout=6s"
+         ]
+    test "replaces Traefik once, and moves nothing before that" do
+      StackDaemon.put_env(:gateway, Homelab.Gateways.Traefik)
+      StackDaemon.put_env(:ingress_proxy_ensurer, nil)
+
+      # Traefik puts the holding page in front of every route, and serves none without it.
+      StackDaemon.put_env(:self_service_url, "http://hiabtest-asker:4000")
+      with_dns_token!()
+      apps = for space <- ~w(isolationa isolationb), do: app!(space)
+      for app <- apps, do: deployed_before!(app)
+
+      start_supervised!(GatewayProvisioner)
+      events = everything_runs!()
+
+      ids = Enum.sort(Enum.map(apps, & &1.id))
+      assert eventually(fn -> Enum.sort(moved_ids()) end, &(&1 == ids), 180)
+
+      assert [started_at] =
+               for(
+                 %{"Action" => "start", "time" => at, "Actor" => actor} <-
+                   Agent.get(events, & &1),
+                 actor["Attributes"]["name"] == "homelab-traefik",
+                 do: DateTime.from_unix!(at)
+               )
+
+      assert GatewayProvisioner.last_result() == {:ok, :started}
+
+      for %{inserted_at: planned_at} <- Repo.all(Release),
+          do:
+            assert(
+              DateTime.compare(DateTime.from_naive!(planned_at, "Etc/UTC"), started_at) != :lt
+            )
+
+      for app <- apps,
+          do:
+            assert(eventually(fn -> LiveTraefik.status(app.domain) end, &(&1 == {:ok, 200}), 30))
+    end
+  end
+
   # -- HIAB, running --
+
+  # Everything that acts on an app by itself runs, as it does in HIAB: the reconciler on its
+  # tick, the listener on Docker's events, and a runner for the releases they plan. Returns
+  # the events of the daemon from here on.
+  defp everything_runs! do
+    for {key, value} <- [await_health_stable_ms: 10_000, await_health_interval_ms: 1_000],
+        do: StackDaemon.put_env(key, value)
+
+    events = record_events!()
+    start_supervised!({Task, &run_planned_releases/0})
+    start_supervised!(DockerEventListener)
+    start_supervised!({Reconciler, interval: @tick_ms})
+    events
+  end
+
+  # HIAB starts no Traefik without a token. With no ACME email Traefik never uses it.
+  defp with_dns_token! do
+    previous = System.get_env("TRAEFIK_DNS_API_TOKEN")
+    System.put_env("TRAEFIK_DNS_API_TOKEN", "a-token")
+
+    on_exit(fn ->
+      if previous,
+        do: System.put_env("TRAEFIK_DNS_API_TOKEN", previous),
+        else: System.delete_env("TRAEFIK_DNS_API_TOKEN")
+    end)
+  end
 
   # A move whose runner dies with the previous container set aside, as it asks the daemon for
   # the new one. Its lease runs out before anything else looks at the release.
@@ -278,9 +422,10 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
     run_planned_releases()
   end
 
-  defp moved_ids do
+  # The apps moved so far, while no more moves than expected have failed.
+  defp moved_ids(opts \\ []) do
     {:ok, status} = RouteMove.status()
-    assert status.failed == []
+    assert length(status.failed) == Keyword.get(opts, :failed, 0), inspect(status.failed)
     Enum.map(status.moved, & &1.deployment.id)
   end
 
@@ -366,9 +511,9 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
         image: @image,
         exposure_mode: Keyword.get(opts, :access, :public),
         required_env: [],
-        default_env: %{},
-        volumes: [],
-        command: ["python", "-m", "http.server", to_string(@port)],
+        default_env: Keyword.get(opts, :env, %{}),
+        volumes: Keyword.get(opts, :volumes, []),
+        command: Keyword.get(opts, :command, ["python", "-m", "http.server", to_string(@port)]),
         ports: [%{"internal" => to_string(@port), "role" => "web"}],
         health_check: %{},
         resource_limits: %{}
@@ -376,12 +521,45 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
 
     :deployment
     |> insert(
-      tenant: tenant,
-      app_template: template,
-      domain: Keyword.get(opts, :domain, "#{space}.example.test"),
-      status: :pending
+      [
+        tenant: tenant,
+        app_template: template,
+        domain: Keyword.get(opts, :domain, "#{space}.example.test"),
+        status: :pending
+      ] ++ Keyword.take(opts, [:id])
     )
     |> reload()
+  end
+
+  # An app whose environment names `other`, and which exits when it cannot connect to it.
+  defp needing!(space, other, opts \\ []),
+    do: app!(space, [env: %{"NEEDS" => address(other)}, command: needing("$NEEDS")] ++ opts)
+
+  @connect "import socket, sys; socket.create_connection(sys.argv[1].split(':'), 3).close()"
+
+  defp needing(address) do
+    [
+      "sh",
+      "-c",
+      ~s(python -c "#{@connect}" "#{address}" || exit 4; exec python -m http.server #{@port})
+    ]
+  end
+
+  defp address(app), do: "#{SpecBuilder.service_name(app.tenant, app.app_template)}:#{@port}"
+
+  # Writes `text` to the file `name` in a volume.
+  defp write_volume!(volume, name, text) do
+    id =
+      start_container!("hiabtest-writer", %{
+        "Image" => @image,
+        "Cmd" => ["sh", "-c", ~s(printf %s "$TEXT" > /data/#{name})],
+        "Env" => ["TEXT=#{text}"],
+        "HostConfig" => %{
+          "Mounts" => [%{"Type" => "volume", "Source" => volume, "Target" => "/data"}]
+        }
+      })
+
+    assert {:ok, %{"StatusCode" => 0}} = Client.post("/containers/#{id}/wait")
   end
 
   defp reload(app), do: Deployments.get_deployment!(app.id)
@@ -491,9 +669,12 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
         do: delete!("#{url}/#{path}/#{id}?force=true&v=true")
 
     for name <-
-          ~w(homelab-traefik hiabtest-asker hiabtest-isolationone hiabtest-isolationthree) ++
+          ~w(homelab-traefik hiabtest-asker hiabtest-writer hiabtest-isolationone
+             hiabtest-isolationthree) ++
             [@database],
         do: delete!("#{url}/containers/#{name}?force=true&v=true")
+
+    delete!("#{url}/volumes/hiabtest-need")
 
     # HIAB's network too. A Swarm manager is still letting go of it when its last container
     # has gone, and then fails to attach the first container of the next test to it.

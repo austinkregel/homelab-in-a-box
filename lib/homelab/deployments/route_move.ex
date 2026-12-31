@@ -14,20 +14,27 @@ defmodule Homelab.Deployments.RouteMove do
   ## What it leaves alone
 
   An app that is not running, stopped by its operator or not. One that is in another
-  release, or stopped for a backup. One whose last move failed: a move that fails puts the
-  previous container back, still on the network it was on, and trying again by itself would
+  release, or stopped for a backup. One whose last move failed: such a move starts the
+  previous container again, still on the network it was on, and trying again by itself would
   restart the app on every pass. It stays on the list with its reason until
   `retry_failed/0`, or until any release of it succeeds.
 
-  No app with a route is moved while Traefik cannot be asked whether it answers, and nothing
-  more once Docker has no addresses left for another network, since every further move would
-  fail the same way.
+  Two apps in different spaces of which one names the other in its settings
+  (`Homelab.Deployments.CrossSpaceNames`). Neither end is moved, whichever comes first: the
+  one that needs the other could not reach it any more, and may not even start again. They
+  wait for the operator to change the settings of the one, or to deploy either by hand.
+
+  Nothing is moved before Traefik has been looked at once since HIAB started, which may
+  replace it (`GatewayProvisioner.settled?/0`). No app with a route is moved while Traefik
+  cannot be asked whether it answers, and nothing more once Docker has no addresses left for
+  another network, since every further move would fail the same way.
 
   ## Where its state is
 
   Which network an app is on is read from Docker: its workload's Traefik label, and what is
-  on the shared network. What happened to a move is read from its release. There is nothing else to keep, so HIAB can stop at any
-  moment: the release is resumed like any other, and the next pass reads the rest again.
+  on the shared network. What happened to a move is read from its release. There is nothing
+  else to keep, so HIAB can stop at any moment: the release is resumed like any other, and
+  the next pass reads the rest again.
   """
 
   import Ecto.Query
@@ -35,12 +42,12 @@ defmodule Homelab.Deployments.RouteMove do
   require Logger
 
   alias Homelab.Deployments
-  alias Homelab.Deployments.{Deployment, Release, RouteNetwork}
-  alias Homelab.Deployments.SpecBuilder
+  alias Homelab.Deployments.{CrossSpaceNames, Deployment, Release, RouteNetwork}
+  alias Homelab.Deployments.{RouteMoveFailure, SpecBuilder}
   alias Homelab.Docker.Network
   alias Homelab.Infrastructure
   alias Homelab.Repo
-  alias Homelab.Services.Reconciler
+  alias Homelab.Services.{GatewayProvisioner, Reconciler}
   alias Homelab.Settings
 
   @failed [:rolled_back, :rollback_failed, :failed]
@@ -52,6 +59,40 @@ defmodule Homelab.Deployments.RouteMove do
   # How long a finished move stays on the list once there is nothing left to do.
   @shown_for_days 7
 
+  @typedoc """
+  Where an app stands:
+
+    * `:failed` - its last move failed, and none is made until someone asks
+    * `:moving` - its move is in progress
+    * `:held` - it names an app of another space, or is named by one
+    * `:down`, `:deploy_failed` - it has to be started, which moves it
+    * `:unhealthy`, `:starting` - it is moved once it is up
+    * `:waiting` - it is moved as soon as those before it are
+    * `:moved` - it was, in the last #{@shown_for_days} days
+  """
+  @type group ::
+          :failed
+          | :moving
+          | :held
+          | :down
+          | :deploy_failed
+          | :unhealthy
+          | :starting
+          | :waiting
+          | :moved
+
+  @groups [
+    :failed,
+    :moving,
+    :held,
+    :down,
+    :deploy_failed,
+    :unhealthy,
+    :starting,
+    :waiting,
+    :moved
+  ]
+
   @type entry :: %{
           deployment: Deployment.t(),
           release: Release.t() | nil,
@@ -59,13 +100,7 @@ defmodule Homelab.Deployments.RouteMove do
           reason: String.t() | nil
         }
 
-  @type status :: %{
-          waiting: [entry()],
-          moving: [entry()],
-          failed: [entry()],
-          moved: [entry()],
-          blocked: String.t() | nil
-        }
+  @type status :: %{required(group()) => [entry()], required(:blocked) => String.t() | nil}
 
   @doc """
   Plans the next move, unless one is in progress. `workloads` are the orchestrator's
@@ -88,31 +123,45 @@ defmodule Homelab.Deployments.RouteMove do
 
   defp advance(workloads, shared, held) do
     moves = latest_moves()
+    movable = movable(shared, [])
 
     waiting =
-      for deployment <- movable(shared, []),
-          place(deployment, workloads, shared) == :elsewhere,
-          deployment.status == :running,
+      for deployment <- movable,
+          group(deployment, workloads, shared, moves[deployment.id]) == :waiting,
           not MapSet.member?(held, deployment.id),
-          not failed?(moves[deployment.id]),
           do: deployment
 
     cond do
       waiting == [] -> :ok
-      Enum.any?(moves, fn {_id, move} -> not Release.terminal?(move) end) -> :ok
+      Enum.any?(Map.values(moves), &in_progress?/1) -> :ok
       # `status/0` shows the reason, for as long as it lasts.
-      reason = out_of_addresses(moves) -> not_moving(reason)
-      true -> waiting |> Enum.split_with(&SpecBuilder.carries_route?/1) |> plan_next()
+      reason = settling() || out_of_addresses(moves) -> not_moving(reason)
+      true -> plan_next(waiting, links(movable, shared))
     end
+  end
+
+  defp plan_next(_waiting, {:error, reason}) do
+    Logger.warning(
+      "[route_move] no app moved in this pass: Docker does not say which names the apps " <>
+        "have: #{inspect(reason)}"
+    )
   end
 
   # An app without a route goes before the others: it may be the database of one of them,
   # which finds it again once both are off the shared network.
-  defp plan_next({routed, []}) do
-    if reason = traefik_not_ready(), do: not_moving(reason), else: plan_first(routed)
+  defp plan_next(waiting, {:ok, links}) do
+    waiting
+    |> Enum.reject(&Map.has_key?(links, &1.id))
+    |> Enum.split_with(&SpecBuilder.carries_route?/1)
+    |> case do
+      {[], []} -> :ok
+      {routed, []} -> plan_routed(routed)
+      {_routed, unrouted} -> plan_first(unrouted)
+    end
   end
 
-  defp plan_next({_routed, unrouted}), do: plan_first(unrouted)
+  defp plan_routed(routed),
+    do: if(reason = traefik_not_ready(), do: not_moving(reason), else: plan_first(routed))
 
   defp not_moving(reason), do: Logger.debug("[route_move] not moving apps: #{reason}")
 
@@ -134,36 +183,42 @@ defmodule Homelab.Deployments.RouteMove do
   end
 
   @doc """
-  Where the move stands: the apps waiting for theirs, the one in progress, those whose last
-  move failed (`reason` says why) and those moved in the last #{@shown_for_days} days, and
-  what keeps the waiting ones waiting (`blocked`).
+  Where the move stands: the apps in each `t:group/0`, with what the operator has to know or
+  do as the `reason`, and what keeps the waiting ones waiting (`blocked`).
   """
   @spec status() :: {:ok, status()} | {:error, term()}
   def status do
     with {:ok, orchestrator} <- Homelab.Config.fetch_orchestrator(),
          {:ok, services} <- orchestrator.list_services(),
-         {:ok, shared} <- Network.workloads_on(Infrastructure.internal_network()) do
+         {:ok, shared} <- Network.workloads_on(Infrastructure.internal_network()),
+         moves = latest_moves(),
+         movable = movable(shared, Map.keys(moves)),
+         {:ok, links} <- links(movable, shared) do
       workloads = Map.new(services, &{&1.id, &1})
-      moves = latest_moves()
 
       groups =
-        movable(shared, Map.keys(moves))
-        |> Enum.map(&{group(&1, place(&1, workloads, shared), moves[&1.id]), &1})
-        |> Enum.map(fn {group, deployment} ->
-          {group, entry(deployment, moves[deployment.id])}
+        movable
+        |> Enum.map(fn deployment ->
+          move = moves[deployment.id]
+          links = links[deployment.id]
+          group = deployment |> group(workloads, shared, move) |> held(links)
+
+          {group,
+           %{
+             deployment: deployment,
+             release: move,
+             at: move && move.updated_at,
+             reason: reason(group, move, links)
+           }}
         end)
         |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
 
       waiting = Map.get(groups, :waiting, [])
 
       {:ok,
-       %{
-         waiting: waiting,
-         moving: Map.get(groups, :moving, []),
-         failed: Map.get(groups, :failed, []),
-         moved: Map.get(groups, :moved, []),
-         blocked: blocked(waiting, moves)
-       }}
+       @groups
+       |> Map.new(&{&1, Map.get(groups, &1, [])})
+       |> Map.put(:blocked, blocked(waiting, moves))}
     end
   end
 
@@ -177,8 +232,6 @@ defmodule Homelab.Deployments.RouteMove do
          do: Reconciler.request_sync()
   end
 
-  # A failed move is listed for as long as the app is not on its own network, whether or
-  # not it still has a container: putting the previous one back may be what failed.
   # Every deployment a move can be for: those with a route, those on the shared network and
   # those with one of `ids`.
   defp movable(shared, ids) do
@@ -188,43 +241,101 @@ defmodule Homelab.Deployments.RouteMove do
     |> Enum.sort_by(& &1.id)
   end
 
-  defp group(deployment, place, move) do
+  defp links(movable, shared) do
+    movable
+    |> Enum.filter(&(&1.external_id in shared))
+    |> CrossSpaceNames.links(Infrastructure.internal_network())
+  end
+
+  defp group(deployment, workloads, shared, move) do
+    workload = workloads[deployment.external_id]
+    place = place(deployment, workload, shared)
+
     cond do
+      in_progress?(move) -> :moving
       place != :elsewhere and recently_moved?(move) -> :moved
-      place == :own -> :nothing
-      true -> unmoved_group(deployment, place, move)
-    end
-  end
-
-  defp unmoved_group(deployment, place, move) do
-    cond do
-      Deployment.operator_stopped?(deployment) -> :nothing
-      move != nil and not Release.terminal?(move) -> :moving
+      place == :own or Deployment.operator_stopped?(deployment) -> :nothing
       failed?(move) -> :failed
-      place == :elsewhere -> :waiting
-      true -> :nothing
+      place == :elsewhere -> unmoved(deployment.status, workload)
+      true -> without_place(workload, move)
     end
   end
 
-  defp entry(deployment, move) do
-    %{
-      deployment: deployment,
-      release: move,
-      at: move && move.updated_at,
-      reason: move && move.error_message
-    }
+  # Putting the previous container back may be what failed.
+  defp without_place(nil, %Release{status: status}) when status in @failed, do: :down
+  defp without_place(_workload, _move), do: :nothing
+
+  defp in_progress?(nil), do: false
+  defp in_progress?(%Release{} = move), do: not Release.terminal?(move)
+
+  # An app that is still where it was and that no move has tried, or that may be tried
+  # again. Only a running one is moved without anybody doing anything.
+  defp unmoved(:running, _workload), do: :waiting
+  defp unmoved(:stopped, _workload), do: :down
+  defp unmoved(:failed, %{state: :running}), do: :deploy_failed
+  defp unmoved(:failed, _workload), do: :down
+
+  defp unmoved(status, %{health: :unhealthy}) when status in [:pending, :deploying],
+    do: :unhealthy
+
+  defp unmoved(status, _workload) when status in [:pending, :deploying], do: :starting
+  defp unmoved(:removing, _workload), do: :nothing
+
+  defp held(:waiting, links) when links != nil, do: :held
+  defp held(group, _links), do: group
+
+  defp reason(:failed, move, _links), do: move.error_message
+  defp reason(group, _move, _links) when group in [:moving, :moved, :nothing], do: nil
+
+  defp reason(group, move, links) do
+    [next(group, links != nil), last_failure(move), links && apart(links)]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.join(" ")
   end
 
-  # `:own`, on its route network; `:elsewhere`, on another, or on the shared one; `:nowhere`
-  # without a workload whose labels name one. The last is an app with no container, one
-  # without a route, or one whose route was added in its settings and is not on its
-  # container yet.
-  defp place(deployment, workloads, shared) do
+  # What brings the app on. Whether it is held as well: then it is not moved by itself.
+  defp next(:held, _held?), do: nil
+  defp next(:down, _held?), do: "It is not running. Press Start on its page: that moves it too."
+
+  defp next(:deploy_failed, _held?),
+    do: "Its last deploy failed. Press Start on its page: that moves it too."
+
+  defp next(:unhealthy, true), do: "It is unhealthy."
+  defp next(:unhealthy, false), do: "It is unhealthy. It moves by itself once it is healthy."
+  defp next(:starting, true), do: "It is not up yet."
+  defp next(:starting, false), do: "It is not up yet. It moves by itself once it is."
+  defp next(:waiting, false), do: "It moves by itself when its turn comes."
+
+  defp last_failure(%Release{status: status, error_message: error}) when status in @failed,
+    do: "Its last move failed: #{error}"
+
+  defp last_failure(_move), do: nil
+
+  defp apart(%{names: names, named_by: named_by}) do
+    (Enum.map(names, fn {other, name} ->
+       "Its settings name #{RouteMoveFailure.in_space(other)} (#{name})."
+     end) ++
+       Enum.map(named_by, fn {other, name} ->
+         "The settings of #{RouteMoveFailure.in_space(other)} name it (#{name})."
+       end) ++
+       [
+         "That name stops working between spaces once either app has moved, so HIAB moves " <>
+           "neither by itself. Use the public address in place of the name, or put both in " <>
+           "one space."
+       ])
+    |> Enum.join(" ")
+  end
+
+  # `:own`, on its route network, or on none for an app without a route; `:elsewhere`, on
+  # another, or on the shared one; `:nowhere` for an app with no container, or one whose
+  # route was added in its settings and is not on its container yet.
+  defp place(deployment, workload, shared) do
     own = RouteNetwork.name(deployment)
-    labelled = labelled_network(workloads[deployment.external_id])
+    labelled = labelled_network(workload)
 
     cond do
       deployment.external_id in shared -> :elsewhere
+      workload != nil and not SpecBuilder.carries_route?(deployment) -> :own
       labelled == nil -> :nowhere
       labelled == own -> :own
       true -> :elsewhere
@@ -248,8 +359,13 @@ defmodule Homelab.Deployments.RouteMove do
   defp blocked([], _moves), do: nil
 
   defp blocked(waiting, moves) do
-    out_of_addresses(moves) ||
+    settling() || out_of_addresses(moves) ||
       if(Enum.all?(waiting, &SpecBuilder.carries_route?(&1.deployment)), do: traefik_not_ready())
+  end
+
+  defp settling do
+    if not GatewayProvisioner.settled?(),
+      do: "HIAB has just started and looks after its Traefik first."
   end
 
   defp out_of_addresses(moves) do

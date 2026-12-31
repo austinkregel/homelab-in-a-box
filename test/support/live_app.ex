@@ -36,9 +36,10 @@ defmodule Homelab.LiveApp do
   @doc """
   Starts a Traefik with HIAB's provider settings, which answers to `aliases` too. It reads
   the daemon over its TCP port, at the address the daemon has on its bridge, and its
-  services too on a Swarm manager. Its API is on 8080, as that of HIAB's own is.
+  services too on a Swarm manager. Its API is on 8080, as that of HIAB's own is. `flags` are
+  added to its command.
   """
-  def start_traefik!(aliases \\ []) do
+  def start_traefik!(aliases \\ [], flags \\ []) do
     SwarmTestDaemon.pull!(@traefik)
     assert :ok = Infrastructure.ensure_internal_network()
 
@@ -52,7 +53,7 @@ defmodule Homelab.LiveApp do
           "--api.insecure=true",
           "--entrypoints.web.address=:80",
           "--entrypoints.websecure.address=:443"
-        ] ++ Enum.flat_map(providers(), &provider_flags(&1, host)),
+        ] ++ flags ++ Enum.flat_map(providers(), &provider_flags(&1, host)),
       "HostConfig" => %{"NetworkMode" => ingress()},
       "NetworkingConfig" => %{"EndpointsConfig" => %{ingress() => %{"Aliases" => aliases}}}
     })

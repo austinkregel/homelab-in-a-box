@@ -1,7 +1,7 @@
 defmodule Homelab.LiveTraefik do
   @moduledoc """
   Asks a Traefik on a test daemon what `Homelab.Infrastructure.TraefikAccess` asks HIAB's,
-  for the `:integration` tests of apps' networks (`Homelab.LiveApp.start_traefik!/1`).
+  for the `:integration` tests of apps' networks (`Homelab.LiveApp.start_traefik!/2`).
 
   The test runs outside the daemon and cannot connect to Traefik's address, so the
   questions are asked from a container on HIAB's network, where HIAB would be.
