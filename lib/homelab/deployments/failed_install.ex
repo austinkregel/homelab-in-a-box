@@ -7,13 +7,14 @@ defmodule Homelab.Deployments.FailedInstall do
   a database keeps the password it was first started with, and the next install generates
   another.
 
-  `ReleaseRunner` calls `delete_volumes/1` while the release is still rolling back, so an
-  interrupted run tries again, and `delete_apps!/1` in the transaction that settles it.
+  `ReleaseRunner` calls `delete_dns_records/1` and `delete_volumes/1` while the release is
+  still rolling back, so an interrupted run tries again, and `delete_apps!/1` in the
+  transaction that settles it.
   """
 
   import Ecto.Query
 
-  alias Homelab.{Backups, Repo, Storage}
+  alias Homelab.{Backups, Networking, Repo, Storage}
   alias Homelab.Deployments.{Deployment, Release, Releases}
   alias Homelab.Tenants.Tenant
 
@@ -30,6 +31,27 @@ defmodule Homelab.Deployments.FailedInstall do
   @doc "Whether `release` is an app's or a stack's install."
   @spec install?(Release.t()) :: boolean()
   def install?(%Release{plan: plan}), do: plan["kind"] == "install"
+
+  @doc """
+  Deletes the DNS records the install's apps still hold, as removing an app does. The
+  release's own rollback deletes the ones it created; these are the ones it took over from a
+  row that was there before. One the provider refuses to delete is an error, and the apps
+  stay.
+  """
+  @spec delete_dns_records(Release.t()) ::
+          :ok | {:error, {:dns_deletion_failed, [{String.t(), String.t()}]}}
+  def delete_dns_records(%Release{plan: %{"kind" => "install"}} = release) do
+    release
+    |> Releases.deployed_ids()
+    |> Enum.reduce_while(:ok, fn id, :ok ->
+      case Networking.cleanup_deployment_dns_records(id) do
+        :ok -> {:cont, :ok}
+        refused -> {:halt, refused}
+      end
+    end)
+  end
+
+  def delete_dns_records(%Release{}), do: :ok
 
   @doc """
   Deletes the volumes the install created. One that another app mounts by now is kept. Any

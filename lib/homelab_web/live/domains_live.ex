@@ -4,6 +4,7 @@ defmodule HomelabWeb.DomainsLive do
   alias Homelab.Accounts
   alias Homelab.Tenants
   alias Homelab.Networking
+  alias Homelab.Networking.DnsRecord
   alias Homelab.Networking.TlsObserver
   alias Homelab.Deployments
   alias Homelab.Deployments.Access
@@ -190,59 +191,37 @@ defmodule HomelabWeb.DomainsLive do
   end
 
   def handle_event("open_add_record", _params, socket) do
-    form =
-      to_form(
-        %{
-          "dns_zone_id" => "",
-          "name" => "",
-          "type" => "A",
-          "value" => "",
-          "ttl" => "300",
-          "scope" => "public"
-        },
-        as: :record
-      )
-
+    form = record_form(%DnsRecord{type: "A"}, %{})
     {:noreply, assign(socket, show_modal: :add_record, modal_form: form, editing_record_id: nil)}
   end
 
   def handle_event("open_edit_record", %{"id" => id}, socket) do
-    record = Networking.get_dns_record!(String.to_integer(id))
+    case Networking.get_dns_record!(String.to_integer(id)) do
+      %DnsRecord{owner: nil} = record ->
+        {:noreply,
+         assign(socket,
+           show_modal: :add_record,
+           modal_form: record_form(record, %{}),
+           editing_record_id: record.id
+         )}
 
-    form =
-      to_form(
-        %{
-          "dns_zone_id" => to_string(record.dns_zone_id),
-          "name" => record.name,
-          "type" => record.type,
-          "value" => record.value,
-          "ttl" => to_string(record.ttl),
-          "scope" => to_string(record.scope)
-        },
-        as: :record
-      )
+      owned ->
+        {:noreply, put_flash(socket, :error, owned_message(owned))}
+    end
+  end
 
-    {:noreply,
-     assign(socket, show_modal: :add_record, modal_form: form, editing_record_id: record.id)}
+  def handle_event("validate_record", %{"record" => params}, socket) do
+    form = socket |> edited_record() |> record_form(params, action: :validate)
+    {:noreply, assign(socket, :modal_form, form)}
   end
 
   def handle_event("save_record", %{"record" => params}, socket) do
-    attrs = %{
-      dns_zone_id: String.to_integer(params["dns_zone_id"]),
-      name: params["name"],
-      type: params["type"],
-      value: params["value"],
-      ttl: String.to_integer(params["ttl"] || "300"),
-      scope: params["scope"]
-    }
+    attrs = record_attrs(params)
 
     result =
       case socket.assigns.editing_record_id do
-        nil ->
-          Networking.create_dns_record(Map.put(attrs, :managed, false))
-
-        id ->
-          Networking.update_dns_record(Networking.get_dns_record!(id), attrs)
+        nil -> Networking.create_dns_record(Map.put(attrs, "managed", false))
+        _id -> Networking.update_dns_record(edited_record(socket), attrs)
       end
 
     case result do
@@ -282,17 +261,21 @@ defmodule HomelabWeb.DomainsLive do
   end
 
   def handle_event("delete_record", %{"id" => id}, socket) do
-    record = Networking.get_dns_record!(String.to_integer(id))
+    case Networking.get_dns_record!(String.to_integer(id)) do
+      %DnsRecord{owner: nil} = record ->
+        case Networking.delete_dns_record(record) do
+          {:ok, _} ->
+            {:noreply,
+             socket
+             |> load_all_data()
+             |> put_flash(:info, "DNS record deleted.")}
 
-    case Networking.delete_dns_record(record) do
-      {:ok, _} ->
-        {:noreply,
-         socket
-         |> load_all_data()
-         |> put_flash(:info, "DNS record deleted.")}
+          {:error, _} ->
+            {:noreply, put_flash(socket, :error, "Failed to delete record.")}
+        end
 
-      {:error, _} ->
-        {:noreply, put_flash(socket, :error, "Failed to delete record.")}
+      owned ->
+        {:noreply, put_flash(socket, :error, owned_message(owned))}
     end
   end
 
@@ -367,6 +350,31 @@ defmodule HomelabWeb.DomainsLive do
   def handle_info({:setting_changed, _key}, socket) do
     {:noreply, assign_acme_notices(socket, GatewayProvisioner.last_result())}
   end
+
+  # The page offers neither action on a record with an owner, whose next pass would undo it.
+  defp owned_message(record),
+    do: "#{Networking.record_fqdn(record)} is kept in step by #{record.owner}."
+
+  defp edited_record(%{assigns: %{editing_record_id: nil}}), do: %DnsRecord{}
+  defp edited_record(%{assigns: %{editing_record_id: id}}), do: Networking.get_dns_record!(id)
+
+  defp record_form(record, params, opts \\ []) do
+    record |> Networking.change_dns_record(record_attrs(params)) |> to_form([as: :record] ++ opts)
+  end
+
+  # The dialog has no input for a field the chosen type does not have, so a record that had
+  # one loses it when its type changes.
+  defp record_attrs(params) when params == %{}, do: %{}
+
+  defp record_attrs(params) do
+    %{"priority" => nil, "weight" => nil, "port" => nil}
+    |> Map.merge(params)
+    |> Map.take(~w(dns_zone_id name type value ttl scope priority weight port))
+  end
+
+  # Which of the three the type picked in the dialog has. A changeset's form gives the
+  # field's value whether it was typed or was there before.
+  defp has_field?(form, field), do: field in DnsRecord.number_fields(form[:type].value)
 
   defp end_recheck(socket), do: assign(socket, rechecking: false, recheck_ref: nil)
 
@@ -740,7 +748,13 @@ defmodule HomelabWeb.DomainsLive do
         <%!-- Every select takes its value from `@modal_form`, so editing a record opens
               with its own zone, type and scope selected rather than each list's first
               option, which is what the browser would otherwise post. --%>
-        <.form for={@modal_form} id="add-record-form" phx-submit="save_record" class="flex flex-col">
+        <.form
+          for={@modal_form}
+          id="add-record-form"
+          phx-change="validate_record"
+          phx-submit="save_record"
+          class="flex flex-col"
+        >
           <.input
             field={@modal_form[:dns_zone_id]}
             type="select"
@@ -762,17 +776,45 @@ defmodule HomelabWeb.DomainsLive do
               field={@modal_form[:type]}
               type="select"
               label="Type"
-              options={~w(A AAAA CNAME MX TXT SRV NS)}
+              options={DnsRecord.types()}
             />
           </div>
           <.input
             field={@modal_form[:value]}
             type="text"
             label="Value"
-            placeholder="192.168.1.10"
+            placeholder={value_placeholder(@modal_form[:type].value)}
             required
             class="hl-input hl-mono"
           />
+          <div :if={has_field?(@modal_form, :priority)} class="grid grid-cols-3 gap-3">
+            <.input
+              field={@modal_form[:priority]}
+              type="number"
+              label="Priority"
+              min="0"
+              max="65535"
+              required
+            />
+            <.input
+              :if={has_field?(@modal_form, :weight)}
+              field={@modal_form[:weight]}
+              type="number"
+              label="Weight"
+              min="0"
+              max="65535"
+              required
+            />
+            <.input
+              :if={has_field?(@modal_form, :port)}
+              field={@modal_form[:port]}
+              type="number"
+              label="Port"
+              min="0"
+              max="65535"
+              required
+            />
+          </div>
           <div class="grid grid-cols-2 gap-3">
             <.input field={@modal_form[:ttl]} type="number" label="TTL" />
             <.input
@@ -955,7 +997,13 @@ defmodule HomelabWeb.DomainsLive do
       <:col :let={record} label="Name" mono>{record.name}</:col>
       <:col :let={record} label="Type"><span class="hl-tag hl-mono">{record.type}</span></:col>
       <:col :let={record} label="Value" mono>
-        <span class="block max-w-[200px] truncate" title={record.value}>{record.value}</span>
+        <span
+          id={"record-#{record.id}-value"}
+          class="block max-w-[200px] truncate"
+          title={record_value(record)}
+        >
+          {record_value(record)}
+        </span>
       </:col>
       <:col :let={record} label="Zone" mono>{record.zone_name}</:col>
       <:col :let={record} label="Scope">
@@ -968,6 +1016,9 @@ defmodule HomelabWeb.DomainsLive do
         <span id={"record-#{record.id}-managed"}>
           {if record.managed, do: "Auto", else: "Manual"}
         </span>
+        <div :if={record.owner} id={"record-#{record.id}-owner"} class="hl-subtle hl-mono">
+          {record.owner}
+        </div>
         <%!-- A record that never reached its provider used to look exactly like one
               serving traffic: every failure was swallowed and the flash said success.
               The flash is gone by the next page load; this is not. --%>
@@ -982,7 +1033,11 @@ defmodule HomelabWeb.DomainsLive do
         </div>
       </:col>
       <:action :let={record} :if={@admin?}>
-        <.overflow_menu id={"record-#{record.id}-menu"} label={"Actions for #{record.name}"}>
+        <.overflow_menu
+          :if={is_nil(record.owner)}
+          id={"record-#{record.id}-menu"}
+          label={"Actions for #{record.name}"}
+        >
           <:item
             id={"record-#{record.id}-edit"}
             icon="hero-pencil-square"
@@ -1131,6 +1186,16 @@ defmodule HomelabWeb.DomainsLive do
   end
 
   defp tls_checked_ago(_), do: nil
+
+  # As a zone file writes it: `10 mail.example.com`, or `0 1 993 mail.example.com`.
+  defp record_value(record) do
+    [record.priority, record.weight, record.port, record.value]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.join(" ")
+  end
+
+  defp value_placeholder(type) when type in ~w(MX SRV), do: "mail.example.com"
+  defp value_placeholder(_type), do: "192.168.1.10"
 
   defp scope_icon(:public), do: "hero-globe-alt-mini"
   defp scope_icon(:internal), do: "hero-home-mini"

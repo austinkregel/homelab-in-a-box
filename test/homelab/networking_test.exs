@@ -865,43 +865,203 @@ defmodule Homelab.NetworkingTest do
       assert updated.provider_record_id == "stored_7"
     end
 
-    test "falls back to create when read-back errors" do
+    # Creating without the list could write a second copy of a record that is there already.
+    test "a list that cannot be read is a failure, and nothing is created" do
+      # No create_record expectation => it must not be called.
       Homelab.Mocks.DnsProvider
-      |> expect(:list_records, fn _zone_ref -> {:error, :timeout} end)
-      |> expect(:create_record, fn _zone_ref, _attrs -> {:ok, %{id: "created_after_fallback"}} end)
+      |> expect(:list_records, fn _zone -> {:error, {:api_error, 503, "busy"}} end)
 
       zone = insert(:dns_zone, name: "example.com")
       record = insert(:dns_record, dns_zone: zone, name: "www", type: "A", scope: :public)
 
-      log = capture_log(fn -> Networking.push_record_to_provider(record) end)
-      assert log =~ "DNS read-back failed for www/A; creating without dedup check"
+      assert {:error, message} = Networking.push_record_to_provider(record)
+      assert message =~ "Mock DNS answered 503: busy"
 
       assert {:ok, updated} = Networking.get_dns_record(record.id)
-      assert updated.provider_record_id == "created_after_fallback"
+      assert updated.provider_record_id == nil
+      assert updated.last_sync_error == message
     end
 
-    test "retries as create when a stored id is stale (provider 404)" do
+    test "a record whose stored id is gone is created again when it is not in the list" do
       Homelab.Mocks.DnsProvider
-      |> expect(:update_record, fn _zone_ref, "stale_id", _attrs ->
+      |> expect(:update_record, fn _zone, "stale_id", _attrs ->
         {:error, {:api_error, 404, "not found"}}
       end)
-      |> expect(:create_record, fn _zone_ref, _attrs -> {:ok, %{id: "fresh_id"}} end)
+      |> expect(:list_records, fn _zone -> {:ok, []} end)
+      |> expect(:create_record, fn _zone, _attrs -> {:ok, %{id: "fresh_id"}} end)
+
+      record = insert(:dns_record, name: "www", provider_record_id: "stale_id")
+
+      assert :ok = Networking.push_record_to_provider(record)
+      assert {:ok, %{provider_record_id: "fresh_id"}} = Networking.get_dns_record(record.id)
+    end
+
+    # 400 is what an id gets that is not in the form the provider's ids take now.
+    test "a record that is in the list under another id is updated there, not duplicated" do
+      zone = insert(:dns_zone, name: "example.com")
+
+      for status <- [400, 404] do
+        Homelab.Mocks.DnsProvider
+        |> expect(:update_record, fn _zone, "old_id", _attrs ->
+          {:error, {:api_error, status, "no such record"}}
+        end)
+        |> expect(:list_records, fn _zone ->
+          {:ok, [%{id: "new_id", name: "www.example.com", type: "A", value: "192.168.1.10"}]}
+        end)
+        |> expect(:update_record, fn _zone, "new_id", _attrs -> {:ok, %{id: "new_id"}} end)
+
+        record =
+          insert(:dns_record,
+            dns_zone: zone,
+            name: "www",
+            scope: :internal,
+            provider_record_id: "old_id"
+          )
+
+        assert :ok = Networking.push_record_to_provider(record)
+        assert {:ok, %{provider_record_id: "new_id"}} = Networking.get_dns_record(record.id)
+      end
+    end
+
+    test "a refused update of a record that is there under its id stays a refusal" do
+      Homelab.Mocks.DnsProvider
+      |> expect(:update_record, fn _zone, "id_1", _attrs ->
+        {:error, {:api_error, 400, %{"message" => "invalid address"}}}
+      end)
+      |> expect(:list_records, fn _zone ->
+        {:ok, [%{id: "id_1", name: "www.example.com", type: "A", value: "192.168.1.10"}]}
+      end)
 
       zone = insert(:dns_zone, name: "example.com")
+      record = insert(:dns_record, dns_zone: zone, name: "www", provider_record_id: "id_1")
+
+      assert {:error, "Mock DNS answered 400: invalid address"} =
+               Networking.push_record_to_provider(record)
+    end
+
+    test "a type the provider does not hold is refused before any request" do
+      # No other expectation => no request may be made.
+      Homelab.Mocks.DnsProvider
+      |> stub(:supported_types, fn -> ~w(A CNAME) end)
+
+      record = insert(:dns_record, type: "MX", value: "mail.example.com", priority: 10)
+
+      assert {:error, "HIAB does not write MX records to Mock DNS"} =
+               Networking.push_record_to_provider(record)
+    end
+
+    test "a driver gets the zone's row, and the record's priority, weight and port" do
+      zone = insert(:dns_zone, name: "example.com", provider_zone_id: "cf_1")
+      zone_id = zone.id
+
+      Homelab.Mocks.DnsProvider
+      |> expect(:list_records, fn %DnsZone{id: ^zone_id} -> {:ok, []} end)
+      |> expect(:create_record, fn %DnsZone{id: ^zone_id, name: "example.com"}, attrs ->
+        assert attrs == %{
+                 name: "_imaps._tcp",
+                 type: "SRV",
+                 value: "mail.example.com",
+                 ttl: 300,
+                 priority: 0,
+                 weight: 1,
+                 port: 993
+               }
+
+        {:ok, %{id: "srv_1"}}
+      end)
 
       record =
         insert(:dns_record,
           dns_zone: zone,
-          name: "www",
-          type: "A",
-          scope: :public,
-          provider_record_id: "stale_id"
+          name: "_imaps._tcp",
+          type: "SRV",
+          value: "mail.example.com",
+          priority: 0,
+          weight: 1,
+          port: 993
         )
 
-      Networking.push_record_to_provider(record)
+      assert :ok = Networking.push_record_to_provider(record)
+    end
 
-      assert {:ok, updated} = Networking.get_dns_record(record.id)
-      assert updated.provider_record_id == "fresh_id"
+    # A name can hold several MX records; an A record takes over the one at its name.
+    test "an MX record does not take over another MX at its name" do
+      Homelab.Mocks.DnsProvider
+      |> expect(:list_records, fn _zone ->
+        {:ok,
+         [
+           %{
+             id: "other",
+             name: "example.com",
+             type: "MX",
+             value: "other.example.com",
+             priority: 10
+           },
+           %{
+             id: "backup",
+             name: "example.com",
+             type: "MX",
+             value: "mail.example.com",
+             priority: 20
+           }
+         ]}
+      end)
+      |> expect(:create_record, fn _zone, _attrs -> {:ok, %{id: "mine"}} end)
+
+      record =
+        insert(:dns_record,
+          dns_zone: insert(:dns_zone, name: "example.com"),
+          name: "@",
+          type: "MX",
+          value: "mail.example.com",
+          priority: 10
+        )
+
+      assert :ok = Networking.push_record_to_provider(record)
+      assert {:ok, %{provider_record_id: "mine"}} = Networking.get_dns_record(record.id)
+    end
+
+    test "an MX record that is there already is updated" do
+      Homelab.Mocks.DnsProvider
+      |> expect(:list_records, fn _zone ->
+        {:ok,
+         [
+           %{
+             id: "mx_1",
+             name: "Example.com",
+             type: "MX",
+             value: "Mail.Example.com.",
+             priority: 10
+           }
+         ]}
+      end)
+      |> expect(:update_record, fn _zone, "mx_1", _attrs -> {:ok, %{id: "mx_1"}} end)
+
+      record =
+        insert(:dns_record,
+          dns_zone: insert(:dns_zone, name: "example.com"),
+          name: "@",
+          type: "MX",
+          value: "mail.example.com",
+          priority: 10
+        )
+
+      assert :ok = Networking.push_record_to_provider(record)
+    end
+
+    # An MX saved before HIAB kept a priority has none, and its row still has to say how
+    # publishing it went.
+    test "a long refusal is stored on a row that is no longer valid" do
+      Homelab.Mocks.DnsProvider
+      |> expect(:list_records, fn _zone ->
+        {:error, {:api_error, 500, %{"message" => String.duplicate("long ", 100)}}}
+      end)
+
+      record = insert(:dns_record, type: "MX", value: "mail.example.com", priority: nil)
+
+      assert {:error, _} = Networking.push_record_to_provider(record)
+      assert {:ok, %{last_sync_error: stored}} = Networking.get_dns_record(record.id)
+      assert String.length(stored) == 255
     end
 
     test "handles provider error gracefully" do

@@ -131,6 +131,52 @@ defmodule Homelab.Pluteus.InstallReleaseTest do
     assert length(Repo.all(Deployment)) == 4
   end
 
+  describe "that fails after it took over a DNS record" do
+    # The release's own rollback deletes the records it created, and this one was there.
+    setup %{daemon: daemon} do
+      release = install!()
+
+      record =
+        insert(:dns_record,
+          dns_zone: insert(:dns_zone, name: "example.test"),
+          deployment: Deployments.get_deployment!(release.deployment_id),
+          name: "media",
+          scope: :internal,
+          provider_record_id: "rec_before"
+        )
+
+      fail_app(daemon, release)
+      %{release: release, record: record}
+    end
+
+    test "deletes it with the apps", %{release: release, record: record} do
+      test = self()
+
+      stub(Homelab.Mocks.DnsProvider, :delete_record, fn _zone, id ->
+        send(test, {:deleted, id})
+        :ok
+      end)
+
+      run(release)
+      assert_received {:deleted, "rec_before"}
+      assert Homelab.Networking.get_dns_record(record.id) == {:error, :not_found}
+      assert Repo.all(Deployment) == []
+    end
+
+    test "keeps the apps and their volumes when the provider refuses", context do
+      stub(Homelab.Mocks.DnsProvider, :delete_record, fn _zone, _id ->
+        {:error, {:api_error, 403, "read only"}}
+      end)
+
+      run(context.release)
+      release = Releases.get_release(context.release.id)
+      assert release.status == :rollback_failed
+      assert release.error_message =~ "Mock DNS answered 403: read only"
+      assert length(Repo.all(Deployment)) == 4
+      assert NetnsDaemon.removed_volumes(context.daemon) == []
+    end
+  end
+
   test "whose rollback was interrupted finishes it when it is resumed", %{daemon: daemon} do
     release = install!()
 

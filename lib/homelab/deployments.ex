@@ -615,11 +615,16 @@ defmodule Homelab.Deployments do
   traffic OUTSIDE the VPN, which for the apps people put behind gluetun is the one
   outcome the whole arrangement exists to prevent. The database enforces this too
   (`on_delete: :restrict`); this is the version that can explain itself.
+
+  Its DNS records go first, and a provider that refuses to delete one refuses the deletion:
+  `{:error, {:dns_deletion_failed, [{name, reason}]}}`, with the row kept. See
+  `Networking.cleanup_deployment_dns_records/1`.
   """
   def delete_deployment(%Deployment{} = deployment) do
     case Netns.children(Repo.preload(deployment, :network_children)) do
       [] ->
-        deployment |> Repo.delete() |> announce_deployment_change()
+        with :ok <- Homelab.Networking.cleanup_deployment_dns_records(deployment.id),
+             do: deployment |> Repo.delete() |> announce_deployment_change()
 
       children ->
         {:error, {:netns_donor_in_use, Enum.map(children, & &1.id)}}
@@ -810,10 +815,16 @@ defmodule Homelab.Deployments do
   end
 
   @doc """
-  Removes a deployment's container and then its DB row. The row is deleted *only*
-  if the container removal succeeds, so a failed undeploy can never strand a
-  labeled container with no deployment record (which the orphan sweep would then
-  reap). On failure the row is kept and marked `:failed` with the error, so the
+  Removes a deployment's DNS records, its container and then its DB row.
+
+  The DNS records go first, while nothing has been stopped: a provider that refuses to
+  delete one refuses the removal, `{:error, {:dns_deletion_failed, [{name, reason}]}}`, and
+  the app keeps running at its names. Deleting the row without them would leave records
+  live that nothing in HIAB points at any more.
+
+  The row is deleted *only* if the container removal succeeds, so a failed undeploy can
+  never strand a labeled container with no deployment record (which the orphan sweep would
+  then reap). On failure the row is kept and marked `:failed` with the error, so the
   user sees it and can retry the delete once Docker is reachable.
 
   Refused outright while anything lives in this deployment's network namespace — see
@@ -824,7 +835,9 @@ defmodule Homelab.Deployments do
 
     case Netns.children(deployment) do
       [] ->
-        with :ok <- not_held(deployment), do: do_destroy(deployment)
+        with :ok <- not_held(deployment),
+             :ok <- Homelab.Networking.cleanup_deployment_dns_records(deployment.id),
+             do: do_destroy(deployment)
 
       children ->
         {:error, {:netns_donor_in_use, Enum.map(children, & &1.id)}}

@@ -34,6 +34,18 @@ defmodule HomelabWeb.Api.V1.FallbackController do
     |> render(:error, status: 502, message: "Container removal failed: #{inspect(reason)}")
   end
 
+  def call(conn, {:error, {:dns_deletion_failed, failures}}) do
+    conn
+    |> put_status(:bad_gateway)
+    |> put_view(json: HomelabWeb.Api.V1.ErrorJSON)
+    |> render(:error,
+      status: 502,
+      message:
+        "DNS records could not be deleted, so the deployment was kept: " <>
+          Homelab.Networking.describe_deletion_failure(failures)
+    )
+  end
+
   def call(conn, {:error, :held_for_backup}) do
     conn
     |> put_status(:conflict)

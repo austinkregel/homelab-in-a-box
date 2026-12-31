@@ -19,6 +19,8 @@ defmodule Homelab.Networking.DnsZone do
     timestamps()
   end
 
+  @type t :: %__MODULE__{}
+
   @required_fields ~w(name)a
   @optional_fields ~w(provider provider_zone_id sync_status last_synced_at)a
 

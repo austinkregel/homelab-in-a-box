@@ -1267,8 +1267,13 @@ defmodule Homelab.Deployments.ReleaseRunner do
 
   defp undo(release, owner, ctx, settled?) do
     with :ok <- compensate_all(Releases.completed_steps_desc(release), ctx, owner, settled?) do
-      if settled?.(), do: :settled, else: FailedInstall.delete_volumes(release)
+      if settled?.(), do: :settled, else: undo_install(release)
     end
+  end
+
+  defp undo_install(release) do
+    with :ok <- FailedInstall.delete_dns_records(release),
+         do: FailedInstall.delete_volumes(release)
   end
 
   # The highest-positioned, which is the one the walk reached first.

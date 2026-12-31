@@ -14,6 +14,7 @@ defmodule HomelabWeb.DeploymentLive do
   alias Homelab.Deployments.VolumeSpec
   alias Homelab.Catalog.Tags
   alias Homelab.Infrastructure.GpuFacts
+  alias Homelab.Networking
   alias Homelab.Orchestrators.DockerSwarm
   alias Homelab.Backups
   alias Homelab.Backups.Retention
@@ -948,6 +949,17 @@ defmodule HomelabWeb.DeploymentLive do
          socket
          |> put_flash(:info, "Deployment deleted.")
          |> push_navigate(to: ~p"/")}
+
+      {:error, {:dns_deletion_failed, failures}} ->
+        {:noreply,
+         put_flash(
+           socket,
+           :error,
+           "The app was kept, because its DNS records could not be deleted. " <>
+             Networking.describe_deletion_failure(failures) <>
+             ". To delete the app and leave its records where they are, set that provider to " <>
+             "None in Settings › DNS & Domains first."
+         )}
 
       {:error, {:undeploy_failed, _reason}} ->
         {:noreply,

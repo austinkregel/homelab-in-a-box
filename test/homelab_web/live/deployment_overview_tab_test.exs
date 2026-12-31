@@ -223,6 +223,33 @@ defmodule HomelabWeb.DeploymentOverviewTabTest do
       assert_raise Ecto.NoResultsError, fn -> Deployments.get_deployment!(dep.id) end
     end
 
+    test "Delete keeps the app and says why when the DNS provider refuses", context do
+      %{conn: conn, deployment: dep} = context
+
+      insert(:dns_record,
+        dns_zone: insert(:dns_zone, name: "example.test"),
+        deployment: dep,
+        name: "plex",
+        scope: :internal,
+        provider_record_id: "rec_plex"
+      )
+
+      expect(Homelab.Mocks.DnsProvider, :delete_record, fn _zone, "rec_plex" ->
+        {:error, {:api_error, 403, "read only"}}
+      end)
+
+      view = open(conn, dep)
+      view |> element("#delete-deployment") |> render_click()
+
+      assert has_element?(
+               view,
+               "#flash-error",
+               "plex.example.test: Mock DNS answered 403: read only"
+             )
+
+      assert Deployments.get_deployment!(dep.id).status == :running
+    end
+
     test "Check certificate again probes the domain again", %{conn: conn, deployment: dep} do
       view = open(conn, dep)
 

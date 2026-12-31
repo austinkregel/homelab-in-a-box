@@ -113,6 +113,33 @@ defmodule Homelab.Deployments.ReplaceReleaseTest do
     assert NetnsDaemon.removed_volumes(daemon) == []
   end
 
+  test "an app whose DNS record will not go stays as it is, and the release goes on", context do
+    %{daemon: daemon, old: old, new: new} = context
+
+    insert(:dns_record,
+      dns_zone: insert(:dns_zone, name: "example.com"),
+      deployment: old,
+      name: "old",
+      scope: :internal,
+      provider_record_id: "rec_old"
+    )
+
+    expect(Homelab.Mocks.DnsProvider, :delete_record, fn _zone, "rec_old" ->
+      {:error, {:api_error, 403, "read only"}}
+    end)
+
+    assert {:ok, release} = replace(new, old)
+    release = run(release)
+
+    assert release.status == :running
+    assert %{status: :failed, reason_message: message} = removal(release)
+    assert message =~ "old.example.com"
+    assert message =~ "Mock DNS answered 403: read only"
+    assert row(old).status == old.status
+    assert NetnsDaemon.named(daemon, "homelab_home_old").state == "running"
+    assert NetnsDaemon.removed_volumes(daemon) == []
+  end
+
   test "an app Docker will not delete stays, and the release goes on", context do
     %{daemon: daemon, old: old, new: new} = context
     NetnsDaemon.fail_remove(daemon, old.external_id, {:error, {:http_error, 500, "busy"}})
