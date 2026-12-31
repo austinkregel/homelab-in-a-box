@@ -12,7 +12,7 @@ defmodule Homelab.Stalwart.Certificate do
   alias Homelab.Infrastructure.AcmeCertificates
   alias Homelab.{Repo, Stalwart}
   alias Homelab.Services.ActivityLog
-  alias Homelab.Stalwart.{Cli, Password, Plan, Roles, Server}
+  alias Homelab.Stalwart.{Cli, Helpers, Password, Plan, Roles, Server}
 
   @cert "cert.pem"
   @key "key.pem"
@@ -151,10 +151,12 @@ defmodule Homelab.Stalwart.Certificate do
 
     mounts = [%{"Type" => "volume", "Source" => volume, "Target" => folder}]
 
-    with {:ok, helper} <- HelperContainer.create(mounts, "mail-certificate") do
-      result = write_with(helper, certificate)
-      with :ok <- HelperContainer.remove(helper), do: result
-    end
+    Helpers.with_none_left(Helpers.certificate(), fn ->
+      with {:ok, helper} <- HelperContainer.create(mounts, Helpers.certificate()) do
+        result = write_with(helper, certificate)
+        with :ok <- HelperContainer.remove(helper), do: result
+      end
+    end)
   end
 
   # Each file is replaced in one move, so the mail server never reads half of one.

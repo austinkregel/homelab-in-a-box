@@ -5,7 +5,7 @@ defmodule Homelab.Stalwart.Cli do
   """
 
   alias Homelab.Docker.HelperContainer
-  alias Homelab.Stalwart.Roles
+  alias Homelab.Stalwart.{Helpers, Roles}
 
   @image "ghcr.io/stalwartlabs/cli:2.0.2"
   @plan "plan.ndjson"
@@ -37,7 +37,8 @@ defmodule Homelab.Stalwart.Cli do
     end
   end
 
-  # The password is in the environment of a container that is gone when this returns.
+  # The password is in the environment of a container that is gone when this returns, and the
+  # plan can have others.
   defp run(container, {user, password}, arguments, plan) do
     body = %{
       "Image" => @image,
@@ -49,18 +50,20 @@ defmodule Homelab.Stalwart.Cli do
         "STALWART_USER=#{user}",
         "STALWART_PASSWORD=#{password}"
       ],
-      "Labels" => %{"homelab.helper" => "stalwart-cli"},
+      "Labels" => %{"homelab.helper" => Helpers.cli()},
       "HostConfig" => %{
         "NetworkMode" => "container:#{container}",
         "LogConfig" => %{"Type" => "json-file", "Config" => %{}}
       }
     }
 
-    with :ok <- HelperContainer.ensure_image(@image),
-         {:ok, id} <- HelperContainer.create_from(body) do
-      result = output(id, plan)
-      with :ok <- HelperContainer.remove(id), do: result
-    end
+    Helpers.with_none_left(Helpers.cli(), fn ->
+      with :ok <- HelperContainer.ensure_image(@image),
+           {:ok, id} <- HelperContainer.create_from(body) do
+        result = output(id, plan)
+        with :ok <- HelperContainer.remove(id), do: result
+      end
+    end)
   end
 
   defp output(id, plan) do

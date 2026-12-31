@@ -10,7 +10,7 @@ defmodule Homelab.Stalwart.Setup do
 
   alias Homelab.Deployments.{Deployment, SpecBuilder}
   alias Homelab.Docker.{Client, HelperContainer}
-  alias Homelab.Stalwart.{Cli, Password, Plan, Roles, Server, WebAdmin}
+  alias Homelab.Stalwart.{Cli, Helpers, Password, Plan, Roles, Server, WebAdmin}
 
   @web_admin "web-admin.zip"
   @recovery_user "recovery"
@@ -20,10 +20,12 @@ defmodule Homelab.Stalwart.Setup do
   try left in them is cleared first.
   """
   @spec run(Deployment.t(), Server.t()) :: :ok | {:error, term()}
-  def run(%Deployment{} = deployment, %Server{} = server) do
+  def run(%Deployment{} = deployment, %Server{} = server),
+    do: Helpers.with_none_left(Helpers.setup(), fn -> set_up(deployment, server) end)
+
+  defp set_up(deployment, server) do
     with {:ok, passwords} <- passwords(server),
          {:ok, web_admin} <- WebAdmin.fetch(),
-         :ok <- HelperContainer.remove(container_name(server)),
          :ok <- seed(deployment, web_admin) do
       web_admin = "#{Roles.config_path()}/#{@web_admin}"
       plan = Plan.build(server, deployment.domain, passwords, web_admin)
@@ -50,7 +52,7 @@ defmodule Homelab.Stalwart.Setup do
   defp container_name(server), do: "homelab-mail-setup-#{server.deployment_id}"
 
   defp seed(deployment, web_admin) do
-    with {:ok, helper} <- HelperContainer.create(mounts(deployment), "mail-setup") do
+    with {:ok, helper} <- HelperContainer.create(mounts(deployment), Helpers.setup()) do
       result = seed_with(helper, web_admin)
       with :ok <- HelperContainer.remove(helper), do: result
     end
@@ -97,7 +99,7 @@ defmodule Homelab.Stalwart.Setup do
     body = %{
       "Image" => SpecBuilder.image_spec(deployment).image,
       "Env" => env,
-      "Labels" => %{"homelab.helper" => "mail-setup"},
+      "Labels" => %{"homelab.helper" => Helpers.setup()},
       "Healthcheck" => %{
         "Test" => Roles.template(:server).health_check["test"],
         "Interval" => 1_000_000_000,

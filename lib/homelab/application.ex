@@ -76,7 +76,7 @@ defmodule Homelab.Application do
         Homelab.Services.DockerEventListener,
         Homelab.Services.BackupSupervisor,
         Homelab.Services.CertManager,
-        Homelab.Services.MailCertificate,
+        Homelab.Services.MailUpkeep,
         Homelab.Services.CatalogSyncer,
         Homelab.Services.MetricsCollector,
         Homelab.Services.RegistrarSyncer,

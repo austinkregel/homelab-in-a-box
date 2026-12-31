@@ -9,7 +9,7 @@ defmodule Homelab.Stalwart.CertificateTest do
   alias Homelab.{AcmeStore, MailDaemon, Stalwart}
   alias Homelab.Deployments.ReleaseSteps.CopyMailCertificate
   alias Homelab.Mocks.DockerClient
-  alias Homelab.Services.{ActivityLog, MailCertificate}
+  alias Homelab.Services.{ActivityLog, MailUpkeep}
   alias Homelab.Stalwart.{Certificate, Password, Roles}
 
   setup :set_mox_global
@@ -180,7 +180,7 @@ defmodule Homelab.Stalwart.CertificateTest do
       installed(context, AcmeStore.certificate([@host], 20))
       MailDaemon.traefik_holds(context.daemon, [AcmeStore.certificate([@host], 80)])
 
-      service = start_supervised!({MailCertificate, first_after: :timer.hours(1)})
+      service = start_supervised!({MailUpkeep, first_after: :timer.hours(1)})
       send(service, :refresh)
       _ = :sys.get_state(service)
 

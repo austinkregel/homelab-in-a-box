@@ -104,6 +104,19 @@ defmodule Homelab.MailDaemon do
   def containers(daemon),
     do: daemon |> Agent.get(&Map.values(&1.containers)) |> Enum.sort_by(& &1.number)
 
+  @doc "Has it hold a helper for `purpose` that somebody else made."
+  def leave(daemon, purpose) do
+    {:ok, %{"Id" => id}} =
+      post(
+        daemon,
+        "/containers/create",
+        %{"Image" => "a", "Labels" => %{"homelab.helper" => purpose}},
+        []
+      )
+
+    id
+  end
+
   @doc "The containers that were not removed."
   def left(daemon), do: Enum.reject(containers(daemon), & &1.removed?)
 
@@ -121,11 +134,23 @@ defmodule Homelab.MailDaemon do
   defp get(daemon, path, _opts) do
     cond do
       path == AcmeStore.path() -> AcmeStore.archive(Agent.get(daemon, & &1.certificates))
+      String.starts_with?(path, "/containers/json?") -> {:ok, labelled(daemon, path)}
       path == "/info" -> {:ok, %{"Swarm" => %{"LocalNodeState" => "inactive"}}}
       String.starts_with?(path, "/networks/") -> {:ok, %{"Driver" => "bridge"}}
       String.starts_with?(path, "/images/") -> {:ok, %{"Id" => "sha256:1"}}
       true -> container(daemon, String.split(path, ["/", "?"], trim: true))
     end
+  end
+
+  # Every label that is asked for has to be there, as the daemon does it.
+  defp labelled(daemon, path) do
+    %{"filters" => filters} = path |> URI.parse() |> Map.fetch!(:query) |> URI.decode_query()
+    %{"label" => wanted} = Jason.decode!(filters)
+
+    for %{id: id, body: body} <- left(daemon),
+        labels = for({key, value} <- body["Labels"] || %{}, do: "#{key}=#{value}"),
+        wanted -- labels == [],
+        do: %{"Id" => id}
   end
 
   defp container(daemon, ["containers", "homelab-traefik", what | _]) do

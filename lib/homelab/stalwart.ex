@@ -91,6 +91,10 @@ defmodule Homelab.Stalwart do
   def describe({:stalwart_not_healthy, state}),
     do: "Stalwart did not start: its container is #{inspect(state)}."
 
+  def describe({:mail_helpers_not_removed, reason}) do
+    "Docker did not remove a container that an earlier try left behind: #{inspect(reason)}."
+  end
+
   def describe({:undeploy_failed, _reason}),
     do: "Docker did not remove the container. Try again when Docker answers."
 
