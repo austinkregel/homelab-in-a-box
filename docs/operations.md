@@ -161,6 +161,7 @@ The command says why, and has changed nothing.
 | This HIAB is in use | It only restores into an empty database. See below. |
 | There is more in the database than HIAB's own tables | Something else uses it too, in any schema. Give HIAB a database of its own. |
 | Something else is connected to HIAB's database | Stop HIAB: `docker compose -f docker-compose.prod.yml stop` |
+| HIAB's database did not answer | The password of the database HIAB runs is in the secrets volume. If you lost that volume, empty the database, as below. With your own database, check `DATABASE_URL`. |
 | Another restore of HIAB into this database is running | Wait for it, or stop its container, which `docker ps` shows with `homelab-run` in its name. |
 | `SECRET_KEY_BASE` is set, and is not the key this backup's passwords need | Take it out of `.env`, or set it to the one you had. |
 | The backup was made by a newer HIAB | Set `HOMELAB_IMAGE_TAG` to the release that made it, or a newer one. |
@@ -203,7 +204,7 @@ It moves every value or none. If it names values that neither key opens, start H
 
 ### If the old key is gone
 
-HIAB's own backup has the key. [Restore it](#restoring-hiab-on-a-new-machine), and HIAB is as it was when the backup was made. A copy of the secrets volume that you made yourself works too, and keeps what changed since.
+HIAB's own backup has the key. [Empty the database](#when-it-refuses), then [restore the backup](#restoring-hiab-on-a-new-machine), and HIAB is as it was when the backup was made. A copy of the secrets volume that you made yourself works too, and keeps what changed since.
 
 Without either, nobody can read what the key encrypted, and the only way to start HIAB is to delete it:
 
