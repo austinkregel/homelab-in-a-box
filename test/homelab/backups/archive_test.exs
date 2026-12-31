@@ -248,7 +248,7 @@ defmodule Homelab.Backups.ArchiveTest do
       test = self()
 
       source = fn acc, fun ->
-        File.rm_rf!(Path.join(config.root, "vol/full"))
+        File.rm_rf!(Path.join(config.root, "vol/full.partial"))
         result = fun.(:crypto.strong_rand_bytes(20_000), acc)
         send(test, result)
         {:halt, reason} = result

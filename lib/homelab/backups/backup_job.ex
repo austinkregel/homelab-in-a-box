@@ -28,6 +28,9 @@ defmodule Homelab.Backups.BackupJob do
     # configured destination does not hold it.
     field :prune_blocked, :string
 
+    # `Homelab.Backups.Unfinished`.
+    field :unfinished, :map
+
     belongs_to :deployment, Homelab.Deployments.Deployment
     has_many :restores, Homelab.Backups.RestoreRun, preload_order: [desc: :id]
 
@@ -89,6 +92,8 @@ defmodule Homelab.Backups.BackupJob do
         :manifest
       ]
     )
+    # The struct can be from before the run noted it.
+    |> force_change(:unfinished, nil)
   end
 
   # Stored as JSON, so it comes back with string keys whatever it went in as. Writing it

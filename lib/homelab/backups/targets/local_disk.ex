@@ -18,6 +18,10 @@ defmodule Homelab.Backups.Targets.LocalDisk do
 
   @frames_dir "frames"
 
+  # An archive is written beside its place, under its name and this, and renamed when it is
+  # whole.
+  @partial ".partial"
+
   @impl true
   def kind, do: "local_disk"
 
@@ -27,32 +31,74 @@ defmodule Homelab.Backups.Targets.LocalDisk do
   @impl true
   def open(config, key, _opts \\ []) do
     dir = object_dir(config, key)
+    partial = dir <> @partial
 
-    with :ok <- File.mkdir_p(Path.join(dir, @frames_dir)) do
-      {:ok, %{dir: dir, index: 0, bytes: 0}}
+    with :ok <- make_dir(Path.join(partial, @frames_dir)) do
+      {:ok, %{dir: dir, partial: partial, index: 0, bytes: 0}}
     end
   end
 
   @impl true
-  def write(%{dir: dir, index: index, bytes: bytes} = handle, frame) do
-    path = frame_path(dir, index)
+  def write(%{partial: partial, index: index, bytes: bytes} = handle, frame) do
+    path = frame_path(partial, index)
     data = IO.iodata_to_binary(frame)
 
-    case File.write(path, data) do
+    case write_synced(path, data) do
       :ok -> {:ok, %{handle | index: index + 1, bytes: bytes + byte_size(data)}}
       {:error, reason} -> {:error, {:write_failed, path, reason}}
     end
   end
 
   @impl true
-  def close(%{bytes: bytes, index: index}) do
-    {:ok, %{bytes: bytes, frames: index}}
+  def close(%{dir: dir, partial: partial, bytes: bytes, index: index}) do
+    with :ok <- sync_dir(Path.join(partial, @frames_dir)),
+         :ok <- File.rename(partial, dir),
+         :ok <- sync_dir(Path.dirname(dir)) do
+      {:ok, %{bytes: bytes, frames: index}}
+    else
+      {:error, reason} -> {:error, {:write_failed, dir, reason}}
+    end
   end
 
   @impl true
-  def abort(%{dir: dir}) do
-    File.rm_rf(dir)
+  def abort(%{partial: partial}) do
+    File.rm_rf(partial)
     :ok
+  end
+
+  # -- what a power cut leaves --
+  #
+  # The kernel writes a file, and its name in the directory, some time after it says it
+  # has. Each is synced here: the file, and every directory that got a new name.
+
+  defp write_synced(path, data) do
+    with {:ok, file} <- :file.open(path, [:write, :raw, :binary]) do
+      written = with :ok <- :file.write(file, data), do: :file.sync(file)
+      closed = :file.close(file)
+      with :ok <- written, do: closed
+    end
+  end
+
+  defp make_dir(dir) do
+    if File.dir?(dir) do
+      :ok
+    else
+      parent = Path.dirname(dir)
+
+      with :ok <- make_dir(parent),
+           made when made in [:ok, {:error, :eexist}] <- File.mkdir(dir),
+           do: sync_dir(parent)
+    end
+  end
+
+  # A filesystem that cannot sync a directory says `:einval`, and there is no other way to
+  # ask it. Postgres goes on there too.
+  defp sync_dir(dir) do
+    with {:ok, file} <- :file.open(dir, [:read, :raw, :directory]) do
+      synced = :file.sync(file)
+      :ok = :file.close(file)
+      if synced == {:error, :einval}, do: :ok, else: synced
+    end
   end
 
   @impl true
@@ -133,6 +179,7 @@ defmodule Homelab.Backups.Targets.LocalDisk do
         case File.ls(dir) do
           {:ok, entries} ->
             entries
+            |> Enum.reject(&String.ends_with?(&1, @partial))
             |> Enum.map(&Path.join(dir, &1))
             |> Enum.filter(&File.dir?/1)
             |> Enum.flat_map(&archive_dirs/1)
@@ -144,8 +191,16 @@ defmodule Homelab.Backups.Targets.LocalDisk do
   end
 
   @impl true
-  def delete(config, key) do
-    case File.rm_rf(object_dir(config, key)) do
+  def delete(config, key), do: remove(object_dir(config, key))
+
+  @impl true
+  def discard(config, key) do
+    dir = object_dir(config, key)
+    with :ok <- remove(dir <> @partial), do: remove(dir)
+  end
+
+  defp remove(dir) do
+    case File.rm_rf(dir) do
       {:ok, _} -> :ok
       {:error, reason, _} -> {:error, reason}
     end

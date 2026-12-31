@@ -265,7 +265,7 @@ defmodule Homelab.Backups.InstanceTest do
     test "because its manifest was refused takes the archive away again" do
       s3 = FakeS3.start!()
       FakeS3.configure!(s3)
-      FakeS3.refuse(s3, fn _method, key -> String.ends_with?(key, ".manifest") end)
+      FakeS3.refuse(s3, &(&1 != "DELETE" and String.ends_with?(&2, ".manifest")))
 
       assert %{status: :failed, archive_key: nil} = run!()
       assert FakeS3.keys(s3) == []

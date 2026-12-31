@@ -58,6 +58,7 @@ defmodule Homelab.Services.BackupSchedulerRunOwnershipTest do
     end)
 
     HeldRequests.hold(held, "POST", "/b/#{slug}/:stamp", &Plug.Conn.resp(&1, 403, "released"))
+    Bypass.stub(held.bypass, "GET", "/b", &Plug.Conn.resp(&1, 403, "no uploads to list"))
     Bypass.pass(held.bypass)
   end
 

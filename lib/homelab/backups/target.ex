@@ -28,6 +28,9 @@ defmodule Homelab.Backups.Target do
 
   The map carries at least `:bytes`, and a `:checksum` where the target computed one
   of its own — that is the independent check that what arrived is what was sent.
+
+  The object is where `list/2` finds it only from here on, and is on storage that
+  survives a power cut.
   """
   @callback close(handle()) :: {:ok, map()} | {:error, term()}
 
@@ -45,6 +48,12 @@ defmodule Homelab.Backups.Target do
   @callback list(config(), prefix :: String.t()) :: {:ok, [map()]} | {:error, term()}
 
   @callback delete(config(), key :: String.t()) :: :ok | {:error, term()}
+
+  @doc """
+  Removes whatever a run that is gone left of the object at `key`: the parts of one that
+  was never closed, or all of it. `:ok` when there is nothing.
+  """
+  @callback discard(config(), key :: String.t()) :: :ok | {:error, term()}
 
   @doc "A short stable id for this target kind, as stored on a `backup_targets` row."
   @callback kind() :: String.t()

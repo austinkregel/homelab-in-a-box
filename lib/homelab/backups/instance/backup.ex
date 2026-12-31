@@ -30,6 +30,9 @@ defmodule Homelab.Backups.Instance.Backup do
 
     field :helper_id, :string
 
+    # `Homelab.Backups.Unfinished`.
+    field :unfinished, :map
+
     timestamps()
   end
 end

@@ -383,6 +383,7 @@ defmodule Homelab.Backups.Instance.Restore do
     UPDATE instance_backup_schedules SET next_run_at = NULL;
     UPDATE backup_jobs SET status = 'failed', completed_at = now(), error_message = #{interrupted}
       WHERE status IN ('pending', 'running');
+    UPDATE backup_jobs SET unfinished = NULL;
     UPDATE backup_restores SET status = 'failed', completed_at = now(), error_message = #{interrupted}
       WHERE status IN ('pending', 'running');
     UPDATE backup_holds SET released_at = now() WHERE released_at IS NULL;

@@ -16,9 +16,12 @@ defmodule Homelab.FakeS3 do
 
   @doc """
   Starts one and returns the target's configuration for it, with the store under `:store`.
+
+    * `:prefix` - the prefix in the configuration
+    * `:bypass` - the server to answer on, of a test that answers some requests itself
   """
   def start!(opts \\ []) do
-    bypass = Bypass.open()
+    bypass = opts[:bypass] || Bypass.open()
 
     store =
       start_supervised!(
@@ -54,6 +57,12 @@ defmodule Homelab.FakeS3 do
   @doc "The stored objects' keys, with the configured prefix, in order."
   def keys(%{store: store}), do: Agent.get(store, &(&1.objects |> Map.keys() |> Enum.sort()))
 
+  @doc "The keys of the multipart uploads that were neither completed nor ended, in order."
+  def uploads(%{store: store}),
+    do: Agent.get(store, fn %{uploads: uploads} -> uploads |> Map.values() |> keys_of() end)
+
+  defp keys_of(uploads), do: uploads |> Enum.map(& &1.key) |> Enum.sort()
+
   @doc "Answers 403 to every request `refuse` is true for, given its method and key."
   def refuse(%{store: store}, refuse), do: Agent.update(store, &%{&1 | refuse: refuse})
 
@@ -68,14 +77,28 @@ defmodule Homelab.FakeS3 do
       else: answer(conn.method, conn, key, query, body, store)
   end
 
-  defp answer("POST", conn, _key, %{"uploads" => _}, _body, store) do
+  defp answer("POST", conn, key, %{"uploads" => _}, _body, store) do
     id = "upload-#{System.unique_integer([:positive])}"
-    Agent.update(store, &put_in(&1.uploads[id], %{}))
+    Agent.update(store, &put_in(&1.uploads[id], %{key: key, parts: %{}}))
     Plug.Conn.resp(conn, 200, "<UploadId>#{id}</UploadId>")
   end
 
+  defp answer("GET", conn, _bucket, %{"uploads" => _, "prefix" => prefix}, _body, store) do
+    listing =
+      for {id, %{key: key}} <- Agent.get(store, & &1.uploads),
+          String.starts_with?(key, prefix),
+          into: "",
+          do: "<Upload><Key>#{key}</Key><UploadId>#{id}</UploadId></Upload>"
+
+    Plug.Conn.resp(
+      conn,
+      200,
+      "<ListMultipartUploadsResult>#{listing}</ListMultipartUploadsResult>"
+    )
+  end
+
   defp answer("PUT", conn, _key, %{"uploadId" => id, "partNumber" => number}, body, store) do
-    Agent.update(store, &put_in(&1.uploads[id][String.to_integer(number)], body))
+    Agent.update(store, &put_in(&1.uploads[id].parts[String.to_integer(number)], body))
 
     conn
     |> Plug.Conn.put_resp_header("etag", ~s("part-#{number}"))
@@ -89,7 +112,7 @@ defmodule Homelab.FakeS3 do
 
   defp answer("POST", conn, key, %{"uploadId" => id}, _body, store) do
     Agent.update(store, fn state ->
-      {parts, state} = pop_in(state.uploads[id])
+      {%{parts: parts}, state} = pop_in(state.uploads[id])
       object = parts |> Enum.sort() |> Enum.map_join("", &elem(&1, 1))
       put_in(state.objects[key], object)
     end)

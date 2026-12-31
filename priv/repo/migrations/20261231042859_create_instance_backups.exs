@@ -18,6 +18,7 @@ defmodule Homelab.Repo.Migrations.CreateInstanceBackups do
       add :archive_key, :string
       add :prune_blocked, :text
       add :helper_id, :string
+      add :unfinished, :map
 
       timestamps()
     end

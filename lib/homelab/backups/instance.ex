@@ -32,6 +32,7 @@ defmodule Homelab.Backups.Instance do
   alias Homelab.Backups.Keys
   alias Homelab.Backups.Retention
   alias Homelab.Backups.TargetConfig
+  alias Homelab.Backups.Unfinished
   alias Homelab.Docker.HelperContainer
   alias Homelab.Repo
   alias Homelab.Services.ActivityLog
@@ -51,8 +52,13 @@ defmodule Homelab.Backups.Instance do
   @doc "Whether the object `key` at a destination is part of a backup of HIAB itself."
   def object?(key), do: String.starts_with?(key, @prefix)
 
-  @doc "Whether the object `key` is the manifest stored beside an archive."
-  def manifest?(key), do: object?(key) and String.ends_with?(key, @manifest)
+  @doc "The archives among `objects` at a destination that have their manifest beside them."
+  def archives(objects) do
+    keys = MapSet.new(objects, & &1.key)
+    Enum.filter(objects, &MapSet.member?(keys, manifest_key(&1.key)))
+  end
+
+  defp manifest?(key), do: String.ends_with?(key, @manifest)
 
   @doc """
   The backups at a destination, newest first: each one's manifest, or
@@ -344,6 +350,7 @@ defmodule Homelab.Backups.Instance do
   @doc "Runs a backup `start_run/1` has just given the caller, and records how it ended."
   def run(%Backup{status: :running} = backup) do
     :ok = remove_left_helpers()
+    :ok = Unfinished.discard_left(Backup)
 
     case attempt(backup) do
       {:ok, manifest, where} ->
@@ -355,6 +362,7 @@ defmodule Homelab.Backups.Instance do
       {:error, reason} ->
         {:ok, failed} = finish(backup, status: :failed, error_message: Failure.to_message(reason))
         announce_failure(backup, reason)
+        :ok = Unfinished.discard(backup)
         {:ok, failed}
     end
   end
@@ -393,16 +401,16 @@ defmodule Homelab.Backups.Instance do
       compression: :gzip
     ]
 
+    # The manifest is what makes it a backup, so it is written last and removed first.
+    :ok = Unfinished.note(backup, target, config, [manifest_key(key), key])
+
     with {:ok, manifest} <- Archive.create(source, target, config, key, options) do
       manifest =
         manifest
         |> Map.new(fn {name, value} -> {to_string(name), value} end)
         |> Map.merge(Map.take(about, ["created_at", "hiab_version"]))
 
-      with {:error, reason} <- store_manifest(target, config, key, manifest) do
-        _ = target.delete(config, key)
-        {:error, reason}
-      end
+      store_manifest(target, config, key, manifest)
     end
   end
 
@@ -447,7 +455,8 @@ defmodule Homelab.Backups.Instance do
         status: :completed,
         size_bytes: manifest["plaintext_bytes"],
         archive_key: manifest["key"],
-        manifest: manifest
+        manifest: manifest,
+        unfinished: nil
       ] ++ where
     )
   end
@@ -540,6 +549,7 @@ defmodule Homelab.Backups.Instance do
         Task.Supervisor.start_child(Homelab.Backups.RunSupervisor, fn ->
           announce_failure(backup, reason)
           remove_helper(backup)
+          Unfinished.discard(backup)
         end)
     end
 

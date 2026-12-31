@@ -19,6 +19,7 @@ defmodule Homelab.Backups do
   alias Homelab.Backups.RestoreRun
   alias Homelab.Backups.Retention
   alias Homelab.Backups.TargetConfig
+  alias Homelab.Backups.Unfinished
   alias Homelab.Deployments.Deployment
   alias Homelab.Notifications
   alias Homelab.Repo
@@ -200,7 +201,8 @@ defmodule Homelab.Backups do
   deployment in the app can restore.
 
   A backup of HIAB itself (`Homelab.Backups.Instance`) belongs to no deployment and is
-  `:instance`. The manifest stored beside it is part of it, and is not listed.
+  `:instance`. The manifest stored beside it is part of it, and is not listed. An archive
+  that has none yet, or never got one, is no backup, and is not listed either.
   """
   def repo_snapshots do
     # Reading the destination touches storage that may be absent, unmounted, or
@@ -212,9 +214,8 @@ defmodule Homelab.Backups do
         {instance, others} = Enum.split_with(objects, &Instance.object?(&1.key))
 
         archives =
-          for object <- instance, not Instance.manifest?(object.key) do
-            Map.merge(object, %{id: object.key, state: :instance})
-          end
+          for object <- Instance.archives(instance),
+              do: Map.merge(object, %{id: object.key, state: :instance})
 
         {:ok, archives ++ mark_orphans(others)}
       end
@@ -593,24 +594,28 @@ defmodule Homelab.Backups do
     for job <- failed do
       emit_finished({:ok, job})
       announce_change({:ok, job})
-      announce_failure_in_task(job, reason)
+      settle_failure_in_task(job, reason)
     end
 
     failed
   end
 
+  # Announces the failure, and removes what the run had written.
+  #
   # `fail_running/2` runs inside `Homelab.Services.BackupScheduler` (its init and its
   # :DOWN handler). An announcement that raised there would take the scheduler down and,
   # through `Homelab.Services.BackupSupervisor`'s one_for_all, every run in flight with
   # it. So it runs as a task of its own, whose crash is reported as a crash and touches
   # nothing else.
-  defp announce_failure_in_task(job, reason) do
+  defp settle_failure_in_task(job, reason) do
     {:ok, _pid} =
       Task.Supervisor.start_child(Homelab.Backups.RunSupervisor, fn ->
         job
         |> Repo.preload(deployment: [:app_template])
         |> Map.fetch!(:deployment)
         |> announce_failure(reason)
+
+        Unfinished.discard(job)
       end)
   end
 
@@ -630,7 +635,7 @@ defmodule Homelab.Backups do
   jobs are deleted with it), so the report names the app from `job` as dispatched.
 
   Called from `Homelab.Services.BackupScheduler`'s :DOWN handler, so, like
-  `announce_failure_in_task/2`, it reports from a task of its own: a crash there is
+  `settle_failure_in_task/2`, it reports from a task of its own: a crash there is
   reported as a crash and leaves the scheduler and every run in flight alone.
   """
   def report_run_crash(%BackupJob{} = job, stage, reason)
@@ -757,10 +762,9 @@ defmodule Homelab.Backups do
   """
   def run_backup(%BackupJob{status: :running} = running_job) do
     deployment = Repo.preload(running_job, deployment: [:tenant, :app_template]).deployment
-    # One archive per run, under the service it belongs to.
-    key = Archive.new_key(deployment.app_template.slug, running_job.id)
+    :ok = Unfinished.discard_left(BackupJob)
 
-    case attempt_backup(deployment, key) do
+    case attempt_backup(running_job, deployment) do
       # The outcome is recorded before it is announced, so a notification is only
       # ever raised about a row that has already settled — and an announcement that
       # fails cannot cost the result.
@@ -786,6 +790,7 @@ defmodule Homelab.Backups do
   defp record_failure(job, deployment, reason) do
     result = fail_backup(job, Failure.to_message(reason))
     announce_failure(deployment, reason)
+    :ok = Unfinished.discard(job)
     result
   end
 
@@ -874,15 +879,11 @@ defmodule Homelab.Backups do
   #
   # Reasons travel as terms rather than strings so `Failure` can recognise them; an
   # `inspect` at this boundary would leave it matching on prose.
-  defp attempt_backup(deployment, key) do
+  defp attempt_backup(job, deployment) do
     with {:ok, target, config} <- TargetConfig.resolve_for_writing(),
          {:ok, recovery_key} <- Keys.for_backup(),
-         options = [
-           master_key: Keys.backup_master_key(recovery_key),
-           compression: TargetConfig.compression()
-         ],
-         {:ok, manifest} <-
-           held(deployment, :backup, &archive(&1, deployment, target, config, key, options)) do
+         store = &store(&1, job, deployment, target, config, recovery_key),
+         {:ok, manifest} <- held(deployment, :backup, &archive(&1, deployment, store)) do
       {:ok, manifest, target.kind()}
     end
   rescue
@@ -891,15 +892,26 @@ defmodule Homelab.Backups do
     :exit, reason -> {:error, {:exited, reason}}
   end
 
+  # One archive per run, under the service it belongs to.
+  defp store(source, job, deployment, target, config, recovery_key) do
+    key = Archive.new_key(deployment.app_template.slug, job.id)
+    :ok = Unfinished.note(job, target, config, [key])
+
+    Archive.create(source, target, config, key,
+      master_key: Keys.backup_master_key(recovery_key),
+      compression: TargetConfig.compression()
+    )
+  end
+
   # What can fail without the app having to be down is done before it is stopped.
-  defp archive(hold, deployment, target, config, key, options) do
+  defp archive(hold, deployment, store) do
     track = &Hold.track_helper(hold, &1)
 
     with :ok <- Hold.check_pausable(hold),
          {:ok, plan} <- Contents.plan(deployment, track),
          {:ok, _hold} <- Hold.pause(hold),
          {:ok, %{source: source, entries: entries}} <- Contents.open(plan, track),
-         {:ok, manifest} <- Archive.create(source, target, config, key, options) do
+         {:ok, manifest} <- store.(source) do
       {:ok, manifest |> Map.new(&stringify/1) |> Map.merge(Contents.to_manifest(plan, entries))}
     end
   end

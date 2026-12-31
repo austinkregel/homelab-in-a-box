@@ -92,6 +92,8 @@ A backup is one encrypted archive of everything an app keeps in its volumes and 
 
 A local folder has to be mounted into HIAB's container at the same path. The compose file does that for `/srv/homelab/backups`. HIAB refuses any folder that would disappear with its container.
 
+An S3 key has to be allowed to list, read, write and delete objects in the bucket, and to list and abort multipart uploads. What a backup that fails or is cut off had written is removed. When that does not work, HIAB tries again before the next backup. In a folder, a backup that is not finished has a name ending in `.partial`.
+
 HIAB stops the app while it reads the files, so a database is never copied half-written, and starts it again afterwards along with anything that shares its network.
 
 ### What is in a backup

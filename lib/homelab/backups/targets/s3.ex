@@ -210,6 +210,42 @@ defmodule Homelab.Backups.Targets.S3 do
     end
   end
 
+  # The upload's id went with the run, so the store is asked which it has for this key.
+  @impl true
+  def discard(config, key) do
+    with {:ok, uploads} <- unfinished_uploads(config, key),
+         :ok <- end_uploads(config, key, uploads),
+         do: delete(config, key)
+  end
+
+  defp unfinished_uploads(config, key) do
+    full = config |> prefix_of() |> Path.join(key) |> String.trim_leading("/")
+    url = "#{base_url(config)}?uploads=&prefix=#{URI.encode_www_form(full)}"
+
+    case request(config, :get, url, "") do
+      {:ok, %{status: 200, body: body}} -> {:ok, parse_uploads(to_string(body), key)}
+      {:ok, %{status: status, body: body}} -> {:error, {:list_uploads_failed, status, body}}
+      {:error, reason} -> {:error, {:unreachable, reason}}
+    end
+  end
+
+  defp end_uploads(_config, _key, []), do: :ok
+
+  defp end_uploads(config, key, [id | rest]) do
+    query = "uploadId=" <> URI.encode_www_form(id)
+
+    case request(config, :delete, object_url(config, key, query), "") do
+      {:ok, %{status: status}} when status in 200..299 or status == 404 ->
+        end_uploads(config, key, rest)
+
+      {:ok, %{status: status, body: body}} ->
+        {:error, {:abort_failed, status, body}}
+
+      {:error, reason} ->
+        {:error, {:unreachable, reason}}
+    end
+  end
+
   # -- requests --
 
   defp get_range(config, key, offset, span) do
@@ -311,6 +347,13 @@ defmodule Homelab.Backups.Targets.S3 do
     |> Enum.map(fn [_, key, size] ->
       %{key: strip_prefix(key, prefix), bytes: String.to_integer(size)}
     end)
+  end
+
+  # The key asked for can also be the start of another's.
+  defp parse_uploads(body, key) do
+    for [upload] <- Regex.scan(~r/<Upload>.*?<\/Upload>/s, body),
+        String.ends_with?("/#{extract(upload, "Key")}", "/" <> key),
+        do: extract(upload, "UploadId")
   end
 
   defp strip_prefix(key, ""), do: key

@@ -59,6 +59,7 @@ defmodule Homelab.Backups.RunLifecycleTest do
     end)
 
     HeldRequests.hold(held, "POST", "/b/#{slug}/:stamp", &Plug.Conn.resp(&1, 500, "released"))
+    Bypass.stub(held.bypass, "GET", "/b", &Plug.Conn.resp(&1, 403, "no uploads to list"))
 
     # The run holding this request open is killed, which closes its connection, and
     # the server shuts the handler down with it. Bypass reports a handler that exited as
