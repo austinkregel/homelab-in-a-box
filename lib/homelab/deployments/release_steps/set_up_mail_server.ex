@@ -15,7 +15,9 @@ defmodule Homelab.Deployments.ReleaseSteps.SetUpMailServer do
   def run(_step, ctx) do
     deployment = Deployments.get_deployment!(ctx.deployment.id)
 
-    with :ok <- Stalwart.Setup.run(deployment, Stalwart.server!(deployment.id)),
-         do: {:ok, %{"deployment_id" => deployment.id}}
+    case Stalwart.Setup.run(deployment, Stalwart.server!(deployment.id)) do
+      :ok -> {:ok, %{"deployment_id" => deployment.id}}
+      {:error, reason} -> {:error, Stalwart.describe(reason)}
+    end
   end
 end

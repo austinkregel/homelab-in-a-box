@@ -164,6 +164,7 @@ defmodule HomelabWeb.DeploymentLive.Components do
   def humanize_step(:publish_dns), do: "DNS records published"
   def humanize_step(:publish_ingress), do: "Attached to the reverse proxy"
   def humanize_step(:set_up_mail_server), do: "Mail server set up"
+  def humanize_step(:copy_mail_certificate), do: "Mail certificate copied"
   def humanize_step(:remove_replaced_app), do: "Replaced app deleted"
   def humanize_step(:verify_public_url), do: "Answering at its URL"
   def humanize_step(:verify_route), do: "Answering through the reverse proxy"

@@ -35,4 +35,35 @@ defmodule Homelab.Stalwart do
   @spec install(install_opts()) ::
           {:ok, %{space: Tenant.t(), release: Release.t()}} | {:error, term()}
   def install(opts), do: CuratedStack.install(Roles, opts)
+
+  @doc "What went wrong with the mail server, as a sentence."
+  @spec describe(term()) :: String.t()
+  def describe({:no_certificate_only_for, host}),
+    do: "Traefik has no certificate whose only name is #{host}."
+
+  def describe({:certificate_not_ordered, host, state}),
+    do: "Traefik did not get a certificate for #{host}. It says: #{state}"
+
+  def describe(:acme_store_unparseable),
+    do: "The file Traefik keeps its certificates in could not be read."
+
+  def describe({:certificate_not_reloaded, reason}),
+    do: "The certificate was copied, but Stalwart could not be told: #{inspect(reason)}."
+
+  def describe({:web_admin_not_downloaded, url, reason}),
+    do: "Stalwart's web admin could not be downloaded from #{url}: #{reason}."
+
+  def describe({:web_admin_changed, url, _sha256}),
+    do: "The web admin at #{url} is not the one this version of HIAB knows, so it was not used."
+
+  def describe({:stalwart_cli_failed, output}),
+    do: "Stalwart refused its settings: #{String.trim(output)}"
+
+  def describe({:stalwart_not_healthy, state}),
+    do: "Stalwart did not start: its container is #{inspect(state)}."
+
+  def describe({:mail_password_unreadable, account}),
+    do: "The password of #{account} cannot be read with the key HIAB has now."
+
+  def describe(reason), do: "It stopped with #{inspect(reason)}."
 end

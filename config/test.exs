@@ -134,6 +134,9 @@ config :homelab,
   # path, and must not spend the production 90s doing it.
   verify_url_timeout_ms: 50,
   verify_url_interval_ms: 10,
+  # The same for the mail server's certificate, which never comes in some tests.
+  mail_certificate_timeout_ms: 50,
+  mail_certificate_poll_ms: 10,
   # How long a container without a healthcheck must run before it counts as up
   # (`AwaitHealth.stable_ms/0`). At 0 one running counts at once, as most tests'
   # daemons report no start time; tests of the window set it.

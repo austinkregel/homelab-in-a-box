@@ -22,7 +22,15 @@ defmodule Homelab.MailDaemon do
       start_supervised!(
         {Agent,
          fn ->
-           %{containers: %{}, calls: [], certificates: [], cli: fn _, _ -> {0, ""} end}
+           %{
+             containers: %{},
+             calls: [],
+             certificates: [],
+             copied: nil,
+             traefik: {"running", ""},
+             refuses_signals?: false,
+             cli: fn _, _ -> {0, ""} end
+           }
          end}
       )
 
@@ -58,6 +66,17 @@ defmodule Homelab.MailDaemon do
   def traefik_holds(daemon, certificates),
     do: Agent.update(daemon, &%{&1 | certificates: certificates})
 
+  @doc "Has Traefik's container be in the state `status`, with `log`."
+  def traefik_is(daemon, status, log \\ ""),
+    do: Agent.update(daemon, &%{&1 | traefik: {status, log}})
+
+  @doc "Whether sending a signal to a container fails."
+  def refuse_signals(daemon, refuses?),
+    do: Agent.update(daemon, &%{&1 | refuses_signals?: refuses?})
+
+  @doc "The certificate and key in the mail server's volume, or nil."
+  def copied(daemon), do: Agent.get(daemon, & &1.copied)
+
   @doc "Every container that was created, oldest first: its body, its files, and more."
   def containers(daemon),
     do: daemon |> Agent.get(&Map.values(&1.containers)) |> Enum.sort_by(& &1.number)
@@ -86,8 +105,15 @@ defmodule Homelab.MailDaemon do
     end
   end
 
-  defp container(_daemon, ["containers", _id, "json" | _]),
-    do: {:ok, %{"State" => %{"Status" => "running", "Health" => %{"Status" => "healthy"}}}}
+  defp container(daemon, ["containers", "homelab-traefik", what | _]) do
+    {status, log} = Agent.get(daemon, & &1.traefik)
+    if what == "json", do: {:ok, %{"State" => %{"Status" => status}}}, else: {:ok, log}
+  end
+
+  defp container(_daemon, ["containers", _id, "json" | _]) do
+    state = %{"Status" => "running", "Running" => true, "Health" => %{"Status" => "healthy"}}
+    {:ok, %{"State" => state}}
+  end
 
   defp container(daemon, ["containers", id, "logs" | _]),
     do: {:ok, Agent.get(daemon, & &1.containers[id].log)}
@@ -117,8 +143,16 @@ defmodule Homelab.MailDaemon do
     note(daemon, {:post, path})
 
     case String.split(rest, ["/", "?"]) do
-      [id, "wait"] -> {:ok, %{"StatusCode" => run(daemon, id)}}
-      _ -> {:ok, ""}
+      [id, "wait"] ->
+        {:ok, %{"StatusCode" => run(daemon, id)}}
+
+      [_id, "kill" | _] ->
+        if Agent.get(daemon, & &1.refuses_signals?),
+          do: {:error, {:http_error, 500, "no"}},
+          else: {:ok, ""}
+
+      _ ->
+        {:ok, ""}
     end
   end
 
@@ -134,9 +168,21 @@ defmodule Homelab.MailDaemon do
         status
 
       _helper ->
+        copy_certificate(daemon, id, container.files)
         0
     end
   end
+
+  # What the script of `Homelab.Stalwart.Certificate` does.
+  defp copy_certificate(daemon, id, %{"new/cert.pem" => certificate, "new/key.pem" => key}) do
+    if copied(daemon) && copied(daemon).certificate == certificate do
+      update(daemon, id, &Map.put(&1, :log, "same\r\n"))
+    else
+      Agent.update(daemon, &%{&1 | copied: %{certificate: certificate, key: key}})
+    end
+  end
+
+  defp copy_certificate(_daemon, _id, _files), do: :ok
 
   defp note(daemon, call), do: Agent.update(daemon, &%{&1 | calls: [call | &1.calls]})
 

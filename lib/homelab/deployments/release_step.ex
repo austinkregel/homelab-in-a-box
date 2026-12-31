@@ -81,6 +81,9 @@ defmodule Homelab.Deployments.ReleaseStep do
     # A mail server's first release only (`Homelab.Stalwart`): its settings are written into
     # its volumes before its container exists.
     :set_up_mail_server,
+    # ...and once its web admin has a route, and so a certificate, that certificate is copied
+    # to it.
+    :copy_mail_certificate,
     # Deletes an app this release deployed another in place of, with its volumes. After
     # everything that can roll the release back, so a release that fails has deleted
     # nothing. See `ReleaseSteps.RemoveReplacedApp`.
