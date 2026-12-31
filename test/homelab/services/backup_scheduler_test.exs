@@ -10,6 +10,7 @@ defmodule Homelab.Services.BackupSchedulerTest do
   alias Homelab.Mocks.Orchestrator
   alias Homelab.Services.BackupScheduler
   alias Homelab.Services.BackupSupervisor
+  alias Homelab.Settings
 
   @moduletag :capture_log
 
@@ -156,6 +157,20 @@ defmodule Homelab.Services.BackupSchedulerTest do
       :sys.replace_state(BackupScheduler, &%{&1 | looked_at: hour_ago})
       assert %{looked_at: later} = tick() |> looked()
       assert DateTime.after?(later, hour_ago)
+    end
+
+    test "asks administrators for a confirmation of the recovery key that HIAB waits for" do
+      admin = insert(:user, role: :admin)
+      {:ok, _} = Settings.set("backup_recovery_key_escrowed", "true")
+
+      on_exit(fn ->
+        for key <- ~w(backup_recovery_key_escrowed backup_recovery_key_asked_again),
+            do: Settings.evict(key)
+      end)
+
+      tick() |> looked()
+      assert [%{user_id: id}] = Repo.all(Homelab.Notifications.Notification)
+      assert id == admin.id
     end
 
     test "is not done by the checks that backups and the page ask for" do

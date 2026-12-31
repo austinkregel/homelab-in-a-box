@@ -16,7 +16,8 @@ defmodule Homelab.Services.BackupScheduler do
   stayed disabled with it.
 
   Soon after it starts, and every hour, it has `Homelab.Backups.Inventory` compare what is
-  recorded with what is at the destination.
+  recorded with what is at the destination. Before that it has HIAB ask for a confirmation of
+  the recovery key that its own backups wait for (`Instance.ask_to_confirm_again/0`).
 
   Restores (`Homelab.Backups.request_restore/1`) are run and watched the same way, ahead
   of backups. So are backups of HIAB itself (`Homelab.Backups.Instance`): one that was asked
@@ -277,7 +278,12 @@ defmodule Homelab.Services.BackupScheduler do
     if at && DateTime.diff(now, at) < @look_seconds do
       state
     else
-      task = Task.Supervisor.async_nolink(Homelab.Backups.RunSupervisor, &Inventory.look/0)
+      task =
+        Task.Supervisor.async_nolink(Homelab.Backups.RunSupervisor, fn ->
+          :ok = Instance.ask_to_confirm_again()
+          Inventory.look()
+        end)
+
       %{state | look: task.ref, looked_at: now}
     end
   end

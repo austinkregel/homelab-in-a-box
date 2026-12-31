@@ -21,7 +21,11 @@ defmodule Homelab.Backups.RecoveryKeyLostTest do
   setup do
     target = BackupTarget.configure_local()
     start_supervised!({Task.Supervisor, name: Homelab.Backups.RunSupervisor})
-    on_exit(fn -> Settings.evict("backup_recovery_key_escrowed") end)
+
+    on_exit(fn ->
+      for key <- ~w(backup_recovery_key_escrowed backup_recovery_key_asked_again),
+          do: Settings.evict(key)
+    end)
 
     template = insert(:app_template, slug: "photos", name: "Photos")
     deployment = insert(:deployment, app_template: template)
@@ -159,6 +163,46 @@ defmodule Homelab.Backups.RecoveryKeyLostTest do
       :ok = Keys.mark_escrowed()
       assert Instance.take_due_slot(now) == nil
       assert %Backup{trigger: :scheduled} = Instance.take_due_slot(DateTime.add(now, 1, :day))
+    end
+
+    test "is asked for by one notification to each administrator, once" do
+      admins = for _ <- 1..2, do: insert(:user, role: :admin).id
+      insert(:user, role: :member)
+
+      for _ <- 1..2, do: :ok = Instance.ask_to_confirm_again()
+
+      sent = Repo.all(Notification)
+      assert Enum.sort(Enum.map(sent, & &1.user_id)) == Enum.sort(admins)
+
+      for notification <- sent do
+        assert notification.title == "HIAB is not backing itself up"
+        assert notification.body =~ "confirm the recovery key once more"
+        assert notification.link == "/settings?section=backups"
+      end
+
+      # Read and deleted, it does not come back.
+      Repo.delete_all(Notification)
+      :ok = Instance.ask_to_confirm_again()
+      assert Repo.all(Notification) == []
+    end
+
+    test "is not asked for while nothing waits for it" do
+      insert(:user, role: :admin)
+
+      {:ok, _} = Instance.put_schedule(%{enabled: false})
+      :ok = Instance.ask_to_confirm_again()
+      {:ok, _} = Instance.put_schedule(%{enabled: true})
+
+      :ok = Keys.mark_escrowed()
+      :ok = Instance.ask_to_confirm_again()
+      assert Repo.all(Notification) == []
+    end
+
+    test "is asked for once there is somebody to ask" do
+      :ok = Instance.ask_to_confirm_again()
+      insert(:user, role: :admin)
+      :ok = Instance.ask_to_confirm_again()
+      assert [_notification] = Repo.all(Notification)
     end
 
     test "still says that there was a key, so a missing one is not replaced", ctx do

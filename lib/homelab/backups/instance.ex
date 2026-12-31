@@ -24,6 +24,7 @@ defmodule Homelab.Backups.Instance do
 
   import Ecto.Query
 
+  alias Homelab.Accounts
   alias Homelab.Backups
   alias Homelab.Backups.Archive
   alias Homelab.Backups.BackupJob
@@ -39,6 +40,7 @@ defmodule Homelab.Backups.Instance do
   alias Homelab.Docker.HelperContainer
   alias Homelab.Repo
   alias Homelab.Services.ActivityLog
+  alias Homelab.Settings
 
   # Archives are named `<service>/<timestamp>`, and no service's name starts with `_`.
   @prefix "_homelab/"
@@ -108,6 +110,31 @@ defmodule Homelab.Backups.Instance do
   # schedule without a word.
   defp in_effect?(%Schedule{enabled: enabled?}),
     do: enabled? and destination_chosen() == :ok and Keys.ever_confirmed?()
+
+  @asked_again "backup_recovery_key_asked_again"
+
+  @doc """
+  Notifies the administrators, once, when HIAB backs up nothing of its own because the
+  confirmation of the recovery key has to be given again (`Keys.confirmed/0`). Such a
+  schedule is not in effect, so no failed run says it.
+  """
+  @spec ask_to_confirm_again() :: :ok
+  def ask_to_confirm_again do
+    if schedule().enabled and ready() == {:error, :recovery_key_confirm_again} and
+         Settings.get(@asked_again) == nil and Accounts.list_admins() != [] do
+      :ok =
+        Backups.notify_admins_at(
+          @settings_path,
+          "HIAB is not backing itself up",
+          "It starts when you confirm the recovery key once more. Compare it with the one you " <>
+            "stored, then confirm it, under Settings → Backups."
+        )
+
+      {:ok, _setting} = Settings.set(@asked_again, "true", category: "backups")
+    end
+
+    :ok
+  end
 
   @doc "The daily schedule."
   @spec schedule() :: Schedule.t()
