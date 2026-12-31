@@ -15,6 +15,7 @@ defmodule Homelab.Deployments do
   alias Homelab.Deployments.Deployment
   alias Homelab.Deployments.Environment
   alias Homelab.Deployments.Netns
+  alias Homelab.Deployments.OperatorAction
   alias Homelab.Deployments.RouteNetwork
   alias Homelab.Deployments.SpecBuilder
   alias Homelab.Deployments.ReleaseSteps.SetAsideStack
@@ -23,6 +24,8 @@ defmodule Homelab.Deployments do
   alias Homelab.Networking.Hostname
   alias Homelab.Observability.Stacks
   alias Homelab.Services.ActivityLog
+
+  @route_move_kind "route_move"
 
   @doc """
   Executes an adoption/import plan — adopts existing containers in place as
@@ -850,16 +853,44 @@ defmodule Homelab.Deployments do
   (`start_deployment/1`). A child whose container cannot be removed fails the stop with
   `{:netns_child_not_stopped, child_id, child_name, reason}` before the donor is touched;
   children stopped before it stay stopped.
+
+  Refused with `{:error, {:moving_to_own_network, id}}` while a move has the deployment, or
+  anything it shares a namespace with, in hand (`plan_route_move/1`): the move would bring
+  the app back up, or the stop would remove the only container it has left. So are
+  `restart_deployment/1` and `destroy_deployment/1`.
   """
   @spec stop_deployment(Deployment.t()) :: {:ok, Deployment.t()} | {:error, term()}
   def stop_deployment(%Deployment{} = deployment) do
     deployment = Repo.preload(deployment, [:tenant, :app_template])
 
-    with :ok <- not_held(deployment),
-         :ok <- none_held(Netns.children(deployment)),
-         :ok <- stop_netns_children(deployment) do
-      stop_for(deployment, :operator)
+    unless_moving(deployment, fn ->
+      with :ok <- not_held(deployment),
+           :ok <- none_held(Netns.children(deployment)),
+           :ok <- stop_netns_children(deployment) do
+        stop_for(deployment, :operator)
+      end
+    end)
+  end
+
+  defp unless_moving(%Deployment{} = deployment, action) do
+    ids = [deployment.id | Enum.map(Netns.children(deployment), & &1.id)]
+    OperatorAction.run(ids, fn -> refuse_while_moving(deployment) end, action)
+  end
+
+  # A move goes round with the whole namespace, so a member that is not in the release
+  # itself, a child the operator stopped, is refused with the others.
+  defp refuse_while_moving(%Deployment{} = deployment) do
+    donor_id = deployment.network_parent_id || deployment.id
+
+    case Enum.find([deployment.id, donor_id], &moving?/1) do
+      nil -> :ok
+      _member -> {:error, {:moving_to_own_network, deployment.id}}
     end
+  end
+
+  defp moving?(deployment_id) do
+    release = Releases.active_release_driving(deployment_id)
+    release != nil and kind(release) == @route_move_kind
   end
 
   # A backup or a restore has the container stopped and its files open, and starts it again
@@ -917,7 +948,8 @@ defmodule Homelab.Deployments do
   stopped stays stopped.
 
   A spec that cannot be built is refused here, before anything is planned, with the
-  build's reason.
+  build's reason. So is every release for a deployment that is being moved onto its route
+  network (`plan_route_move/1`), with `{:moving_to_own_network, id}`.
   """
   @spec start_deployment(Deployment.t()) :: {:ok, Release.t()} | {:error, term()}
   def start_deployment(%Deployment{} = deployment) do
@@ -1016,10 +1048,12 @@ defmodule Homelab.Deployments do
   def restart_deployment(%Deployment{external_id: nil}), do: {:error, :not_deployed}
 
   def restart_deployment(%Deployment{} = deployment) do
-    with :ok <- not_held(deployment),
-         :ok <- Homelab.Config.orchestrator().restart(deployment.external_id) do
-      update_status(deployment, :deploying)
-    end
+    unless_moving(deployment, fn ->
+      with :ok <- not_held(deployment),
+           :ok <- Homelab.Config.orchestrator().restart(deployment.external_id) do
+        update_status(deployment, :deploying)
+      end
+    end)
   end
 
   @doc """
@@ -1043,13 +1077,17 @@ defmodule Homelab.Deployments do
 
     case Netns.children(deployment) do
       [] ->
-        with :ok <- not_held(deployment),
-             :ok <- Homelab.Networking.cleanup_deployment_dns_records(deployment.id),
-             do: do_destroy(deployment)
+        unless_moving(deployment, fn -> destroy_unless_held(deployment) end)
 
       children ->
         {:error, {:netns_donor_in_use, Enum.map(children, & &1.id)}}
     end
+  end
+
+  defp destroy_unless_held(deployment) do
+    with :ok <- not_held(deployment),
+         :ok <- Homelab.Networking.cleanup_deployment_dns_records(deployment.id),
+         do: do_destroy(deployment)
   end
 
   defp do_destroy(deployment) do
@@ -1355,8 +1393,11 @@ defmodule Homelab.Deployments do
   # exactly this shape, since before the saga had a second entry point.
   defp ensure_none_in_flight(deployments) do
     Enum.reduce_while(deployments, :ok, fn deployment, :ok ->
-      case Releases.active_release_driving(deployment.id) do
-        nil -> {:cont, :ok}
+      with :ok <- refuse_while_moving(deployment),
+           nil <- Releases.active_release_driving(deployment.id) do
+        {:cont, :ok}
+      else
+        {:error, _moving} = refused -> {:halt, refused}
         _release -> {:halt, {:error, {:release_in_flight, deployment.id}}}
       end
     end)
@@ -1720,8 +1761,6 @@ defmodule Homelab.Deployments do
       verify_steps() ++ child_verify_steps
   end
 
-  @route_move_kind "route_move"
-
   @doc "What `plan.kind` says on a release that moves a running app onto its route network."
   def route_move_kind, do: @route_move_kind
 
@@ -1736,20 +1775,90 @@ defmodule Homelab.Deployments do
   ones (`ReleaseSteps.VerifyRoute`) and come back when it does not.
 
   The name, its DNS records and its certificate are not touched: nothing about them
-  changes. Refuses while anything it would replace is in another release.
+  changes. Refuses while anything it would replace is in another release, or being stopped,
+  restarted or removed (`{:operator_action, id}`), and once the operator has stopped it.
+
+  No other release takes over from it: every other plan for the deployment, or for anything
+  in its namespace, is refused with `{:moving_to_own_network, id}` until it has ended.
+  Nothing but this release knows how to give back the container it set aside.
   """
   @spec plan_route_move(Deployment.t()) :: {:ok, Release.t()} | {:error, term()}
   def plan_route_move(%Deployment{} = deployment) do
     deployment = stack_donor(deployment)
-    steps = route_move_steps(deployment)
 
-    with :ok <- ensure_none_in_flight([deployment | Netns.children(deployment)]),
-         :ok <- refuse_stranded(deployment, steps),
-         {:ok, release} <-
-           Releases.plan_release(deployment, steps, plan: %{"kind" => @route_move_kind}) do
+    with :ok <- refuse_stranded(deployment, route_move_steps(deployment)),
+         {:ok, release} <- Hold.locked(fn -> plan_route_move_of(deployment.id) end) do
       ReleaseRunner.enqueue_or_log(release)
       {:ok, release}
     end
+  end
+
+  # Read again under the lock: a Stop may have ended since the caller read the deployment.
+  defp plan_route_move_of(deployment_id) do
+    deployment = deployment_id |> get_deployment!() |> stack_donor()
+    members = [deployment | Netns.children(deployment)]
+
+    with :ok <- refuse_operator_action(deployment, members),
+         :ok <- ensure_none_in_flight(members) do
+      Releases.plan_release(deployment, route_move_steps(deployment),
+        plan: %{"kind" => @route_move_kind}
+      )
+    end
+  end
+
+  defp refuse_operator_action(%Deployment{} = deployment, members) do
+    acting = Enum.find(members, &OperatorAction.running?(&1.id))
+
+    cond do
+      acting -> {:error, {:operator_action, acting.id}}
+      Deployment.operator_stopped?(deployment) -> {:error, {:stopped_by_operator, deployment.id}}
+      true -> :ok
+    end
+  end
+
+  @doc """
+  Ends a release that got stuck: `Releases.abandon_release/2`, which touches nothing on the
+  host, for every kind but a move onto a route network.
+
+  A move may have set the app's container aside, and no later release can bring that back,
+  so an abandoned move is rolled back instead. It starts at the end of the step its runner
+  is in, or, when no runner has it, with the job enqueued here. What it goes by was read
+  from Docker by the release itself, minutes before.
+
+  Returns `{:ok, release}`, or `{:noop, release}` when it had ended already or, for a move,
+  is being rolled back.
+  """
+  @spec abandon_release(Release.t(), keyword()) :: {:ok, Release.t()} | {:noop, Release.t()}
+  def abandon_release(%Release{} = release, opts \\ []) do
+    if route_move?(release),
+      do: undo_route_move(release, opts[:by]),
+      else: Releases.abandon_release(release, opts)
+  end
+
+  defp undo_route_move(release, by) do
+    note = "The move was abandoned#{if by, do: " by #{by}"}."
+
+    with {:ok, abandoned} <-
+           Releases.transition_release(release, :rolling_back, [:planning, :provisioning],
+             error: note
+           ) do
+      ReleaseRunner.enqueue_or_log(abandoned)
+      {:ok, abandoned}
+    end
+  end
+
+  @doc "Whether `release` moves a running app onto its route network (`plan_route_move/1`)."
+  @spec route_move?(Release.t()) :: boolean()
+  def route_move?(%Release{} = release), do: kind(release) == @route_move_kind
+
+  @doc """
+  Why something asked of an app was refused with `{:moving_to_own_network, id}`, as a
+  sentence.
+  """
+  @spec moving_message() :: String.t()
+  def moving_message do
+    "HIAB is moving it onto a network of its own and restarts it for that. " <>
+      "Try again once Settings › Infrastructure no longer shows it as moving."
   end
 
   @doc """
@@ -1841,11 +1950,17 @@ defmodule Homelab.Deployments do
     release = Releases.driving_release(deployment.id)
 
     cond do
-      release && not Release.terminal?(release) -> {:error, :release_active}
+      release && not Release.terminal?(release) -> active_refusal(release, deployment)
       netns_member?(deployment) -> redeploy_netns_stack(deployment)
       is_nil(release) or replaced_by?(release, deployment) -> deploy_standalone(deployment)
       true -> replay(release)
     end
+  end
+
+  defp active_refusal(release, deployment) do
+    if route_move?(release),
+      do: {:error, {:moving_to_own_network, deployment.id}},
+      else: {:error, :release_active}
   end
 
   # Whether `release` was to put another app in this one's place. Replaying it would delete
@@ -1969,7 +2084,7 @@ defmodule Homelab.Deployments do
   # afterwards either: the row and the running container simply disagreed until someone
   # pressed the button again.
   #
-  # Four cases still refuse, and none is a config save racing itself:
+  # Five cases still refuse, and none is a config save racing itself:
   #
   #   * A release anchored on a DIFFERENT deployment that names this one as a companion
   #     — the "app + its datastore" shape. Superseding it would abandon the app's deploy
@@ -1990,21 +2105,21 @@ defmodule Homelab.Deployments do
   #   * A REPLACE (`deploy_release/3` with `:replacing`). Its last steps delete the apps it
   #     replaced, and a release that took over would leave them running beside the new ones.
   #
+  #   * A MOVE onto a route network (`plan_route_move/1`), refused with a reason of its own
+  #     because nobody asked for that release. It may have set the app's only container
+  #     aside, and one interrupted there has no runner until it is resumed.
+  #
   # A release that is `:rolling_back` refuses too: it has to be left alone to finish
   # undoing itself, and `supersede_release/1` does not move it (`Releases.supersedable?/1`).
   #
   # The stranded check (`refuse_stranded/2`) runs after those refusals and before the
   # hand-over, so a plan it refuses supersedes nothing.
   defp supersede_or_refuse(%Deployment{id: anchor_id} = anchor, steps) do
-    case Releases.active_release_driving(anchor_id) do
-      nil ->
-        refuse_stranded(anchor, steps)
-
-      release ->
-        with :ok <- handover_refusal(release, anchor_id),
-             :ok <- refuse_stranded(anchor, steps),
-             do: hand_over(release, anchor_id)
-    end
+    with :ok <- refuse_while_moving(anchor),
+         release = Releases.active_release_driving(anchor_id),
+         :ok <- handover_refusal(release, anchor_id),
+         :ok <- refuse_stranded(anchor, steps),
+         do: hand_over(release, anchor_id)
   end
 
   # Refuses a plan that would deploy a deployment stranded on Swarm (`Reclaim.stranded_among/1`):
@@ -2050,6 +2165,8 @@ defmodule Homelab.Deployments do
 
   # Same anchor: refused for the kinds that are never handed over, and for a release that
   # can no longer be superseded.
+  defp handover_refusal(nil, _anchor_id), do: :ok
+
   defp handover_refusal(%{deployment_id: anchor_id} = release, anchor_id) do
     if kind(release) in @kinds_never_handed_over or not Releases.supersedable?(release),
       do: {:error, {:release_in_flight, anchor_id}},
@@ -2060,6 +2177,8 @@ defmodule Homelab.Deployments do
   defp handover_refusal(_other, anchor_id), do: {:error, {:release_in_flight, anchor_id}}
 
   # This plan replaces that one, so hand the deployment over.
+  defp hand_over(nil, _anchor_id), do: :ok
+
   defp hand_over(release, anchor_id) do
     case Releases.supersede_release(release) do
       {:ok, _superseded} ->

@@ -63,6 +63,8 @@ HIAB deletes an app's route network when it deletes the app or the app no longer
 
 Before route networks, every app with a domain was on `homelab-iab-internal`, together with the apps of other spaces and HIAB's databases. After an update HIAB moves those apps by itself, one at a time. **Each one restarts once.** An app and the VPN container it runs behind move together. An app that is stopped stays stopped, and moves when you deploy it again.
 
+While an app moves, HIAB refuses to deploy, stop, restart or delete it, and the same goes for every app that moves with it. A setting you save is kept: deploy the app when the move is done. If HIAB itself stops during a move, it finishes the move when it is back.
+
 HIAB counts an app as moved once it answers through Traefik on its new network. If it does not, HIAB puts the previous container back on the network it was on, and sends a notification with the reason. It does not try that app again by itself.
 
 **Settings → Infrastructure → App networks** lists the apps that wait, the ones that failed and why, and the ones that moved in the last seven days. When you have solved the cause, press **Move again**, or deploy the app. The list is gone when there is nothing left to move.

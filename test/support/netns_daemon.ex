@@ -72,6 +72,7 @@ defmodule Homelab.Test.NetnsDaemon do
     stub(Homelab.Mocks.DockerClient, :delete, fn
       "/containers/" <> rest, _opts ->
         [ref | _] = String.split(rest, "?")
+        run_hook(daemon, {:delete, ref})
         delete(daemon, ref)
 
       "/volumes/" <> name, _opts ->
@@ -116,9 +117,17 @@ defmodule Homelab.Test.NetnsDaemon do
   defp post(daemon, ["containers", "create", "name=" <> name], body),
     do: run_hook_then_create(daemon, name, body)
 
-  defp post(daemon, ["containers", ref, "stop"], _body), do: stop(daemon, ref)
+  defp post(daemon, ["containers", ref, "stop"], _body) do
+    run_stop_hook(daemon, ref)
+    stop(daemon, ref)
+  end
+
   defp post(daemon, ["containers", ref, "start"], _body), do: start(daemon, ref)
-  defp post(daemon, ["containers", ref, "restart"], _body), do: restart(daemon, ref)
+
+  defp post(daemon, ["containers", ref, "restart"], _body) do
+    run_stop_hook(daemon, ref)
+    restart(daemon, ref)
+  end
 
   defp post(daemon, ["containers", ref, "rename", "name=" <> name], _body),
     do: rename(daemon, ref, name)
@@ -144,13 +153,36 @@ defmodule Homelab.Test.NetnsDaemon do
   Runs `fun` in the calling process the next time a container is created for
   `deployment_id`, before the create. For acting while a release is inside that step.
   """
-  def on_create(daemon, deployment_id, fun) do
+  def on_create(daemon, deployment_id, fun),
+    do: put_hook(daemon, to_string(deployment_id), fun)
+
+  defp put_hook(daemon, key, fun) do
     Agent.update(
       daemon,
-      &Map.update(&1, :hooks, %{to_string(deployment_id) => fun}, fn hooks ->
-        Map.put(hooks, to_string(deployment_id), fun)
-      end)
+      &Map.update(&1, :hooks, %{key => fun}, fn hooks -> Map.put(hooks, key, fun) end)
     )
+  end
+
+  @doc "`on_create/3` for the next stop or restart of a container of `deployment_id`."
+  def on_stop(daemon, deployment_id, fun),
+    do: put_hook(daemon, {:stop, to_string(deployment_id)}, fun)
+
+  @doc "`on_create/3` for the next remove of container `id`."
+  def on_delete(daemon, id, fun), do: put_hook(daemon, {:delete, id}, fun)
+
+  defp run_stop_hook(daemon, ref) do
+    with %{labels: labels} <- Agent.get(daemon, &find(&1, ref)),
+         do: run_hook(daemon, {:stop, labels["homelab.deployment_id"]})
+  end
+
+  defp run_hook(daemon, key) do
+    hook =
+      Agent.get_and_update(daemon, fn s ->
+        hooks = Map.get(s, :hooks, %{})
+        {Map.get(hooks, key), Map.put(s, :hooks, Map.delete(hooks, key))}
+      end)
+
+    if hook, do: hook.()
   end
 
   @doc "Makes every remove of container `id` fail with `error`."
@@ -462,15 +494,7 @@ defmodule Homelab.Test.NetnsDaemon do
   defp put_health(state, _c), do: Map.put(state, "Health", %{"Status" => "starting", "Log" => []})
 
   defp run_hook_then_create(daemon, name, body) do
-    key = get_in(body, ["Labels", "homelab.deployment_id"])
-
-    hook =
-      Agent.get_and_update(daemon, fn s ->
-        hooks = Map.get(s, :hooks, %{})
-        {Map.get(hooks, key), Map.put(s, :hooks, Map.delete(hooks, key))}
-      end)
-
-    if hook, do: hook.()
+    run_hook(daemon, get_in(body, ["Labels", "homelab.deployment_id"]))
     create(daemon, name, body)
   end
 

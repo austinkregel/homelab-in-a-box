@@ -16,7 +16,16 @@ defmodule Homelab.Deployments.RouteMoveTest do
   import Homelab.Factory
 
   alias Homelab.Deployments
-  alias Homelab.Deployments.{ReleaseRunner, Releases, RouteMove, RouteNetwork}
+
+  alias Homelab.Deployments.{
+    Deployment,
+    OperatorAction,
+    ReleaseRunner,
+    Releases,
+    RouteMove,
+    RouteNetwork
+  }
+
   alias Homelab.Deployments.ReleaseSteps.SetAsideStack
   alias Homelab.Docker.Network
   alias Homelab.Infrastructure
@@ -59,6 +68,7 @@ defmodule Homelab.Deployments.RouteMoveTest do
     stub(Homelab.Mocks.DnsProvider, :list_records, fn _zone -> {:ok, []} end)
     stub(Homelab.Mocks.DnsProvider, :create_record, fn _zone, _record -> {:ok, %{id: "1"}} end)
     stub(Homelab.Mocks.DnsProvider, :update_record, fn _zone, _id, _record -> {:ok, %{}} end)
+    stub(Homelab.Mocks.DnsProvider, :delete_record, fn _zone, _id -> :ok end)
     stage(daemon)
 
     %{daemon: daemon, tenant: insert(:tenant, slug: "media")}
@@ -322,18 +332,7 @@ defmodule Homelab.Deployments.RouteMoveTest do
     test "HIAB killed in the middle of a move finishes it when it is back", ctx do
       app = app(ctx.tenant, "gitea")
       deployed_before(ctx.daemon, app)
-      advance()
-      release = planned(app)
-
-      NetnsDaemon.on_create(ctx.daemon, app.id, fn -> Process.exit(self(), :kill) end)
-      {pid, ref} = spawn_monitor(fn -> ReleaseRunner.run(release.id, owner: "dead") end)
-      assert_receive {:DOWN, ^ref, :process, ^pid, _killed}, 5_000
-
-      # The previous container is stopped and set aside. The lease the dead runner held runs
-      # out before anything resumes the release.
-      Repo.update_all(Homelab.Deployments.Release,
-        set: [lease_expires_at: ~U[2020-01-01 00:00:00Z]]
-      )
+      release = killed_at_create(ctx, app)
 
       assert Deployments.held_by_release?(app.id)
       assert [%{id: id}] = Releases.list_resumable_releases()
@@ -344,6 +343,120 @@ defmodule Homelab.Deployments.RouteMoveTest do
       assert RouteNetwork.name(app) in networks
       refute Deployments.held_by_release?(app.id)
     end
+  end
+
+  describe "while a move has an app in hand" do
+    # Asks for something else from inside the move, with the previous container set aside
+    # and the new one not made yet, and returns what it was told.
+    defp asked_during_move(ctx, app, ask) do
+      test_pid = self()
+      advance()
+      release = planned(app)
+      NetnsDaemon.on_create(ctx.daemon, app.id, fn -> send(test_pid, {:told, ask.()}) end)
+      release = run(release)
+      assert_received {:told, told}
+      {release, told}
+    end
+
+    for ask <- [
+          :start_deployment,
+          :reconverge_release,
+          :redeploy,
+          :deploy_release,
+          :stop_deployment,
+          :restart_deployment,
+          :destroy_deployment
+        ] do
+      test "#{ask} is refused, and the move finishes", ctx do
+        app = app(ctx.tenant, "gitea")
+        deployed_before(ctx.daemon, app)
+        ask = fn -> apply(Deployments, unquote(ask), [reload(app)]) end
+
+        {release, told} = asked_during_move(ctx, app, ask)
+
+        assert told == {:error, {:moving_to_own_network, app.id}}
+        assert release.status == :running
+        assert [%{state: "running"}] = NetnsDaemon.containers(ctx.daemon)
+        assert NetnsDaemon.overlap(ctx.daemon) == []
+      end
+    end
+
+    test "HIAB killed in the middle leaves it in hand until the move is resumed", ctx do
+      app = app(ctx.tenant, "gitea")
+      deployed_before(ctx.daemon, app)
+      release = killed_at_create(ctx, app)
+
+      for ask <- [:start_deployment, :reconverge_release, :stop_deployment],
+          do:
+            assert(
+              apply(Deployments, ask, [reload(app)]) ==
+                {:error, {:moving_to_own_network, app.id}}
+            )
+
+      assert run(release).status == :running
+      assert {:ok, start} = Deployments.start_deployment(reload(app))
+      assert run(start).status == :running
+      assert [%{state: "running"}] = NetnsDaemon.containers(ctx.daemon)
+    end
+
+    test "abandoning it puts the previous container back", ctx do
+      app = app(ctx.tenant, "gitea")
+      old = deployed_before(ctx.daemon, app)
+      release = killed_at_create(ctx, app)
+
+      assert {:ok, %{status: :rolling_back}} = Deployments.abandon_release(release, by: "Ada")
+      assert {:noop, _} = Deployments.abandon_release(release)
+      release = run(release)
+
+      assert release.status == :rolled_back
+      assert release.error_message == "The move was abandoned by Ada."
+      assert [%{id: ^old, state: "running"}] = NetnsDaemon.containers(ctx.daemon)
+      assert %{external_id: ^old, status: :running} = reload(app)
+      assert listed(:failed) == [app.id]
+    end
+
+    test "abandoning it during a step undoes it once that step is over", ctx do
+      app = app(ctx.tenant, "gitea")
+      old = deployed_before(ctx.daemon, app)
+
+      {release, told} =
+        asked_during_move(ctx, app, fn -> Deployments.abandon_release(planned(app)) end)
+
+      assert {:ok, %{status: :rolling_back}} = told
+      assert release.status == :rolled_back
+      assert [%{id: ^old, state: "running"}] = NetnsDaemon.containers(ctx.daemon)
+      assert reload(app).external_id == old
+    end
+
+    # Nothing is left to put back, so the app stays where the move put it.
+    test "abandoning it once the previous container is gone keeps the new one, running", ctx do
+      app = app(ctx.tenant, "gitea")
+      old = deployed_before(ctx.daemon, app)
+      advance()
+      release = planned(app)
+      NetnsDaemon.on_delete(ctx.daemon, old, fn -> Deployments.abandon_release(release) end)
+
+      assert run(release).status == :rolled_back
+      assert [%{id: new, state: "running"}] = NetnsDaemon.containers(ctx.daemon)
+      assert %{external_id: ^new, status: :running} = reload(app)
+      refute new == old
+    end
+  end
+
+  # A move whose runner died with the previous container set aside and no other created.
+  # The lease it held runs out before anything resumes the release.
+  defp killed_at_create(ctx, app) do
+    advance()
+    release = planned(app)
+    NetnsDaemon.on_create(ctx.daemon, app.id, fn -> Process.exit(self(), :kill) end)
+    {pid, ref} = spawn_monitor(fn -> ReleaseRunner.run(release.id, owner: "dead") end)
+    assert_receive {:DOWN, ^ref, :process, ^pid, _killed}, 5_000
+
+    Repo.update_all(Homelab.Deployments.Release,
+      set: [lease_expires_at: ~U[2020-01-01 00:00:00Z]]
+    )
+
+    release
   end
 
   describe "a VPN container and the apps behind it" do
@@ -376,6 +489,20 @@ defmodule Homelab.Deployments.RouteMoveTest do
       assert child.netns_parent_external_id == donor.external_id
     end
 
+    test "are refused together while they move", ctx do
+      sibling = app(ctx.tenant, "radarr", network_parent_id: ctx.donor.id, status: :stopped)
+      sibling |> Deployment.stop_changeset(:operator) |> Repo.update!()
+      advance()
+      members = [ctx.donor, ctx.child, sibling]
+
+      for member <- members, ask <- [:start_deployment, :stop_deployment, :reconverge_release] do
+        assert {:error, {:moving_to_own_network, _id}} =
+                 apply(Deployments, ask, [reload(member)])
+      end
+
+      assert run(planned(ctx.donor)).status == :running
+    end
+
     test "both come back when the child's route does not answer", ctx do
       stage(ctx.daemon, ["sonarr.example.com"])
       old_child = reload(ctx.child).external_id
@@ -400,25 +527,43 @@ defmodule Homelab.Deployments.RouteMoveTest do
       for group <- [:waiting, :failed, :moving], do: assert(listed(group) == [])
     end
 
-    test "one the operator stops after its move was planned", ctx do
+    # The reconciler reads the apps and then plans the move.
+    test "one the operator stops just before its move is planned", ctx do
       app = app(ctx.tenant, "gitea")
       deployed_before(ctx.daemon, app)
-      advance()
-      release = planned(app)
-      {:ok, _} = Deployments.stop_deployment(reload(app))
+      read_before = reload(app)
+      {:ok, _} = Deployments.stop_deployment(read_before)
 
-      assert run(release).status == :rolled_back
-      assert NetnsDaemon.containers(ctx.daemon) == []
-      assert %{status: :stopped, stop_reason: :operator} = reload(app)
+      assert Deployments.plan_route_move(read_before) ==
+               {:error, {:stopped_by_operator, app.id}}
+
+      assert planned(app) == nil
     end
 
-    # The step before this one found the container, and stopping the app removed it since.
-    test "one the operator stops just before its container is set aside", ctx do
+    for ask <- [:stop_deployment, :restart_deployment, :destroy_deployment] do
+      test "one in the middle of a #{ask}", ctx do
+        app = app(ctx.tenant, "gitea")
+        deployed_before(ctx.daemon, app)
+        test_pid = self()
+
+        # Docker is stopping the container when the reconciler makes its pass.
+        NetnsDaemon.on_stop(ctx.daemon, app.id, fn ->
+          advance()
+          send(test_pid, {:planned, planned(app)})
+        end)
+
+        assert {:ok, _} = apply(Deployments, unquote(ask), [reload(app)])
+        assert_received {:planned, nil}
+        refute OperatorAction.running?(app.id)
+      end
+    end
+
+    test "one marked as stopped by the operator when its container is to be set aside", ctx do
       app = app(ctx.tenant, "gitea")
       deployed_before(ctx.daemon, app)
       advance()
       step = Enum.find(planned(app).steps, &(&1.type == :set_aside_stack))
-      {:ok, _} = Deployments.stop_deployment(reload(app))
+      app |> reload() |> Deployment.stop_changeset(:operator) |> Repo.update!()
 
       assert SetAsideStack.run(step, %{}) == {:error, {:stopped_by_operator, app.id}}
     end

@@ -632,6 +632,9 @@ defmodule Homelab.Storage do
          "Mount saved, but not applied yet: a release that cannot be handed over is " <>
            "driving this deployment. Re-run the deploy once it finishes."}
 
+      {:error, {:moving_to_own_network, _id}} ->
+        {:error, "Mount saved, but not applied yet: " <> Deployments.moving_message()}
+
       {:error, {:stranded_on_swarm, _id, _service_id} = reason} ->
         {:error, "Mount saved, but not applied: " <> Reclaim.refusal_message(reason)}
 

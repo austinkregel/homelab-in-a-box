@@ -309,6 +309,11 @@ defmodule Homelab.Deployments.ReleaseRunner do
       Release.terminal?(release) ->
         stand_down(release, owner)
 
+      # An operator abandoned a move while its runner was inside a step
+      # (`Deployments.abandon_release/2`).
+      release.status == :rolling_back ->
+        compensate_and_settle(release_id, owner, release.error_message)
+
       true ->
         continue(release, release_id, owner)
     end
@@ -424,7 +429,7 @@ defmodule Homelab.Deployments.ReleaseRunner do
   defp finalize(release, owner) do
     case Releases.renew_lease(release.id, owner, lease_ttl_seconds()) do
       :ok ->
-        release |> proven_ids() |> Enum.each(&mark_proven_running/1)
+        mark_proven_running(release)
         settle_running(release, owner)
 
       :lost ->
@@ -432,21 +437,33 @@ defmodule Homelab.Deployments.ReleaseRunner do
     end
   end
 
-  # Every deployment a health step of the release saw up.
-  defp proven_ids(release) do
-    for %{type: :await_health, status: :completed, resource_handle: %{"deployment_id" => id}} <-
+  # Every deployment a health step of the release saw up, in the container the release gave
+  # it. A rollback keeps a container whose predecessor is gone, so that one is marked too;
+  # a deployment that got its previous container back has its previous status with it.
+  defp mark_proven_running(release) do
+    created =
+      for %{type: type, resource_handle: %{"deployment_id" => id, "external_id" => container}} <-
+            release.steps,
+          type in @workload_steps,
+          into: %{},
+          do: {to_string(id), container}
+
+    for %{type: :await_health, status: status, resource_handle: %{"deployment_id" => id}} <-
           release.steps,
-        uniq: true,
-        do: id
+        status in [:completed, :compensated],
+        do: mark_running(id, created[to_string(id)])
+
+    :ok
   end
 
   # A row can say stopped or failed for a container that is up: replacing a Swarm task or
   # an Engine container stops the previous one, and the event listener records that stop.
   # So the orchestrator is asked. One that has gone down since its health step keeps the
   # status it has, which the reconciler takes further.
-  defp mark_proven_running(id) do
-    with {:ok, %{external_id: container} = deployment} when is_binary(container) <-
-           Deployments.get_deployment(id),
+  defp mark_running(_id, nil), do: :ok
+
+  defp mark_running(id, container) do
+    with {:ok, %{external_id: ^container} = deployment} <- Deployments.get_deployment(id),
          [_ | _] = from_states <- running_from(deployment),
          {:ok, _running} <-
            Deployments.transition_status(deployment, :running, from_states,
@@ -1023,9 +1040,17 @@ defmodule Homelab.Deployments.ReleaseRunner do
   defp rollback(release_id, owner, reason) do
     release = Releases.get_release(release_id)
 
-    if Release.terminal?(release),
-      do: stand_down(release, owner),
-      else: roll_back(release, owner, reason)
+    cond do
+      Release.terminal?(release) ->
+        stand_down(release, owner)
+
+      # Abandoned while the step that failed was running: that is why it is undone.
+      release.status == :rolling_back ->
+        compensate_and_settle(release_id, owner, release.error_message)
+
+      true ->
+        roll_back(release, owner, reason)
+    end
   end
 
   # The lease is taken before anything is written. A step can return after another
@@ -1118,6 +1143,8 @@ defmodule Homelab.Deployments.ReleaseRunner do
   end
 
   defp settle_rolled_back(release, owner, ctx, reason) do
+    mark_proven_running(release)
+
     case Releases.transition_release(release, :rolled_back, [:rolling_back], lease: owner) do
       {:ok, _} ->
         activity(

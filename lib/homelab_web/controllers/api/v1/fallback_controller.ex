@@ -56,6 +56,17 @@ defmodule HomelabWeb.Api.V1.FallbackController do
     )
   end
 
+  def call(conn, {:error, {:moving_to_own_network, _id}}) do
+    conn
+    |> put_status(:conflict)
+    |> put_view(json: HomelabWeb.Api.V1.ErrorJSON)
+    |> render(:error,
+      status: 409,
+      message:
+        "This deployment is being moved onto a network of its own; try again when it is done"
+    )
+  end
+
   def call(conn, {:error, :restore_in_flight = reason}) do
     conn
     |> put_status(:conflict)

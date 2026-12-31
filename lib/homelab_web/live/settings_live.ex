@@ -500,14 +500,15 @@ defmodule HomelabWeb.SettingsLive do
   # The only exit from a release that got stuck (interrupted mid-compensation, before the
   # recent fix). It marks the release terminal and touches NOTHING else — see
   # `Releases.abandon_release/2` for why driving a distrusted release through compensation
-  # is deliberately not offered anywhere in this UI.
+  # is deliberately not offered anywhere in this UI. A move onto a route network is the
+  # exception, and puts the app's previous container back (`Deployments.abandon_release/2`).
   def handle_event("abandon_release", %{"id" => id}, socket) do
     case Homelab.Deployments.Releases.get_release(String.to_integer(id)) do
       nil ->
         {:noreply, put_flash(socket, :error, "That release no longer exists.")}
 
       release ->
-        case Homelab.Deployments.Releases.abandon_release(release, by: current_user_label(socket)) do
+        case Homelab.Deployments.abandon_release(release, by: current_user_label(socket)) do
           {:ok, abandoned} ->
             {:noreply,
              socket
@@ -520,7 +521,7 @@ defmodule HomelabWeb.SettingsLive do
              put_flash(
                socket,
                :error,
-               "Release ##{release.id} had already finished; nothing to abandon."
+               already_over(release)
              )}
         end
     end
@@ -2511,6 +2512,18 @@ defmodule HomelabWeb.SettingsLive do
       %{email: email} when is_binary(email) -> email
       _ -> nil
     end
+  end
+
+  defp already_over(%{status: :rolling_back} = release),
+    do: "Release ##{release.id} is already being undone."
+
+  defp already_over(release),
+    do: "Release ##{release.id} had already finished; nothing to abandon."
+
+  # A move, which is undone rather than left where it stopped.
+  defp abandoned_flash(%{status: :rolling_back} = abandoned) do
+    "Release ##{abandoned.id} abandoned. The app's previous container is put back, and the " <>
+      "release is finished once it is."
   end
 
   # `abandon_release/2` leaves a live lease with the runner that holds it, so a release

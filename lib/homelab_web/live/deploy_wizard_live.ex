@@ -4572,6 +4572,11 @@ defmodule HomelabWeb.DeployWizardLive do
       "another deployment in this stack is already being provisioned. Wait for that " <>
         "release to finish and deploy again."
 
+  defp deploy_error_message({:moving_to_own_network, _deployment_id}),
+    do:
+      "an app it is deployed with is being moved onto a network of its own. Deploy again " <>
+        "once Settings › Infrastructure no longer shows it as moving."
+
   defp deploy_error_message({:netns_donor_not_running, _donor_id}),
     do:
       "the container this one routes through has no running container yet, so there is " <>

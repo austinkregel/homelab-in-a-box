@@ -52,8 +52,8 @@ defmodule Homelab.Backups.Hold do
 
   @type t :: %__MODULE__{}
 
-  # Every transaction that decides between a hold and a release takes this lock, so
-  # neither can miss the other being made.
+  # Every transaction that decides who has an app takes this lock, so none can miss
+  # another being made.
   @lock 4_829_110_307
 
   # How long a finished hold is kept to tell late container events from new ones.
@@ -106,14 +106,20 @@ defmodule Homelab.Backups.Hold do
     locked(fn -> if Enum.any?(deployment_ids, &held?/1), do: :held, else: fun.() end)
   end
 
-  defp locked(fun) do
-    {:ok, result} =
-      Repo.transaction(fn ->
-        Repo.query!("SELECT pg_advisory_xact_lock($1)", [@lock])
-        fun.()
-      end)
-
-    result
+  @doc """
+  Runs `fun` while nothing else decides who has an app: a hold, a release's lease, a move
+  (`Deployments.plan_route_move/1`) or an operator's action (`Deployments.OperatorAction`).
+  """
+  @spec locked((-> result)) :: result | {:error, :rollback} when result: term()
+  def locked(fun) do
+    Repo.transaction(fn ->
+      Repo.query!("SELECT pg_advisory_xact_lock($1)", [@lock])
+      fun.()
+    end)
+    |> case do
+      {:ok, result} -> result
+      {:error, :rollback} = rolled_back -> rolled_back
+    end
   end
 
   # -- asking --
