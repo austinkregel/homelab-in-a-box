@@ -118,31 +118,30 @@ defmodule Homelab.Backups.Condition do
         backups |> Enum.max_by(&{DateTime.to_unix(&1.completed_at), &1.id}) |> id()
       end)
 
+    {right_size, wrong_size} =
+      Enum.split_with(
+        backups,
+        &(there[&1.key].manifest_bytes == StoredManifest.size(&1.manifest))
+      )
+
+    {to_read, unread} = Enum.split_with(right_size, &(id(&1) in newest))
+
+    # A task gets a copy of everything its function has, so that is not the whole listing.
     states =
-      backups
-      |> Task.async_stream(
-        fn backup ->
-          archive = there[backup.key]
-          read = fn -> StoredManifest.read(target, config, archive, key) end
-          manifest_state(backup, archive, id(backup) in newest and read)
-        end,
+      to_read
+      |> Enum.map(&there[&1.key])
+      |> Task.async_stream(&StoredManifest.read(target, config, &1, key),
         max_concurrency: 8,
         timeout: :infinity
       )
-      |> Enum.map(fn {:ok, state} -> state end)
+      |> Enum.map(fn {:ok, read} -> read_state(read) end)
 
-    {wrong, rest} =
-      backups |> Enum.zip(states) |> Enum.split_with(fn {_backup, state} -> state == :wrong end)
+    {wrong, read} =
+      to_read |> Enum.zip(states) |> Enum.split_with(fn {_backup, state} -> state == :wrong end)
 
-    rest ++ (wrong |> Enum.map(&elem(&1, 0)) |> write_again(target, config, key))
-  end
-
-  defp manifest_state(backup, archive, read) do
-    cond do
-      archive.manifest_bytes != StoredManifest.size(backup.manifest) -> :wrong
-      read == false -> :present
-      true -> read_state(read.())
-    end
+    read ++
+      Enum.map(unread, &{&1, :present}) ++
+      write_again(wrong_size ++ Enum.map(wrong, &elem(&1, 0)), target, config, key)
   end
 
   defp read_state({:ok, _manifest}), do: :present
