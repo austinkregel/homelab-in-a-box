@@ -367,7 +367,13 @@ defmodule Homelab.Infrastructure.AcmeEmailTest do
            "State" => %{"Running" => true},
            "HostConfig" => %{"RestartPolicy" => %{"Name" => "unless-stopped"}},
            "Config" => %{"Cmd" => cmd, "Env" => env},
-           "NetworkSettings" => %{"Networks" => %{"homelab-iab-internal" => %{}}}
+           "NetworkSettings" => %{
+             "Networks" => %{"homelab-iab-internal" => %{}},
+             "Ports" => %{
+               "80/tcp" => [%{"HostIp" => "0.0.0.0", "HostPort" => "80"}],
+               "443/tcp" => [%{"HostIp" => "0.0.0.0", "HostPort" => "443"}]
+             }
+           }
          }}
 
       "/containers/traefik-id/json", _opts ->

@@ -1175,18 +1175,31 @@ defmodule Homelab.Infrastructure do
   end
 
   # Like provision_template/2, but force-recreates Traefik when its running
-  # command/env drifts from the desired ACME config — otherwise the idempotent
-  # "already running" short-circuit would never apply a challenge-type change.
+  # command/env drifts from the desired ACME config, or when it does not publish every
+  # port the template binds — otherwise the idempotent "already running" short-circuit
+  # would never apply a challenge-type change, or leave a proxy without 443 as it is.
   defp ensure_traefik_current(template) do
     container = "homelab-traefik"
 
     case Client.get("/containers/#{container}/json") do
-      {:ok, %{"State" => %{"Running" => true}, "Config" => config}} ->
-        if traefik_config_drifted?(config, template) do
-          Logger.info("Infrastructure: Traefik ACME config drift detected, recreating")
-          put_system_container(container, template)
-        else
-          {:ok, :already_running}
+      {:ok, %{"State" => %{"Running" => true}, "Config" => config} = inspected} ->
+        unpublished = unpublished_ports(inspected, template)
+
+        cond do
+          unpublished != [] ->
+            Logger.info(
+              "Infrastructure: Traefik does not publish #{Enum.join(unpublished, ", ")}, " <>
+                "recreating"
+            )
+
+            put_system_container(container, template)
+
+          traefik_config_drifted?(config, template) ->
+            Logger.info("Infrastructure: Traefik ACME config drift detected, recreating")
+            put_system_container(container, template)
+
+          true ->
+            {:ok, :already_running}
         end
 
       {:ok, _} ->
@@ -1198,6 +1211,16 @@ defmodule Homelab.Infrastructure do
       {:error, reason} ->
         {:error, reason}
     end
+  end
+
+  # The template's ports a running container has no host binding for. `HostConfig` lists a
+  # binding the daemon dropped all the same; `NetworkSettings.Ports` is what it published.
+  defp unpublished_ports(inspected, template) do
+    published = get_in(inspected, ["NetworkSettings", "Ports"]) || %{}
+
+    template.ports
+    |> Enum.map(&port_key/1)
+    |> Enum.filter(&(Map.get(published, &1) in [nil, []]))
   end
 
   # `desired ⊄ actual`, plus the one flag set that is recreated even though it is a
@@ -1303,16 +1326,14 @@ defmodule Homelab.Infrastructure do
     fn -> ContainerReplace.create_named(name, body) end
   end
 
+  defp port_key(port), do: "#{port["container"]}/#{port["protocol"] || "tcp"}"
+
   defp container_body(template) do
     # Keyed by port AND protocol, so a service needing both transports on one port
     # (Pi-hole's 53) contributes two distinct bindings instead of one silently
     # overwriting the other.
     port_bindings =
-      template.ports
-      |> Enum.reduce(%{}, fn p, acc ->
-        key = "#{p["container"]}/#{p["protocol"] || "tcp"}"
-        Map.put(acc, key, [%{"HostPort" => to_string(p["host"])}])
-      end)
+      Map.new(template.ports, &{port_key(&1), [%{"HostPort" => to_string(&1["host"])}]})
 
     mounts =
       Enum.map(template.volumes, fn v ->
@@ -1324,6 +1345,9 @@ defmodule Homelab.Infrastructure do
       "Env" => Map.get(template, :env, []),
       "Labels" => template.labels,
       "Cmd" => template.command,
+      # Docker before 29 publishes a bound port only when the container exposes it, and
+      # drops the binding without an error otherwise. Traefik's image exposes 80, not 443.
+      "ExposedPorts" => Map.new(port_bindings, fn {port, _} -> {port, %{}} end),
       "HostConfig" => %{
         "NetworkMode" => @network,
         "PortBindings" => port_bindings,
