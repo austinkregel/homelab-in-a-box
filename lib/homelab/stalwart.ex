@@ -8,6 +8,7 @@ defmodule Homelab.Stalwart do
 
   alias Homelab.CuratedStack
   alias Homelab.Deployments.Release
+  alias Homelab.Docker.Client
   alias Homelab.Repo
   alias Homelab.Stalwart.{Preflight, Records, Roles, Server}
   alias Homelab.Tenants.Tenant
@@ -30,6 +31,29 @@ defmodule Homelab.Stalwart do
   @doc "The mail server that is the deployment `deployment_id`."
   @spec server!(integer()) :: Server.t()
   def server!(deployment_id), do: Repo.get_by!(Server, deployment_id: deployment_id)
+
+  @doc """
+  The state of its container: Docker's health check when it is running, and the state Docker
+  names otherwise.
+  """
+  @spec state(Server.t()) :: {:ok, String.t()} | {:error, term()}
+  def state(%Server{deployment: %{external_id: nil}}), do: {:ok, "not created"}
+
+  def state(%Server{deployment: %{external_id: id}}) do
+    case Client.get("/containers/#{id}/json") do
+      {:ok, %{"State" => %{"Status" => "running", "Health" => %{"Status" => health}}}} ->
+        {:ok, health}
+
+      {:ok, %{"State" => %{"Status" => status}}} ->
+        {:ok, status}
+
+      {:error, {:not_found, _}} ->
+        {:ok, "gone"}
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
 
   @doc """
   Installs it. Refused as `Homelab.CuratedStack.install/2` and `Homelab.Stalwart.Preflight`
@@ -66,6 +90,12 @@ defmodule Homelab.Stalwart do
 
   def describe({:stalwart_not_healthy, state}),
     do: "Stalwart did not start: its container is #{inspect(state)}."
+
+  def describe({:undeploy_failed, _reason}),
+    do: "Docker did not remove the container. Try again when Docker answers."
+
+  def describe(:held_for_backup),
+    do: "A backup or restore of it is running. Try again when that is done."
 
   def describe({:mail_password_unreadable, account}),
     do: "The password of #{account} cannot be read with the key HIAB has now."

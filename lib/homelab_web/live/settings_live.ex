@@ -8,6 +8,7 @@ defmodule HomelabWeb.SettingsLive do
   alias Homelab.Docker.Client, as: DockerClient
   alias Homelab.Infrastructure.DaemonFacts
   alias Homelab.Networking.Hostname
+  alias Homelab.Deployments
   alias Homelab.Deployments.{Adoption, AdoptionPolicy, PermanentHome, Reclaim}
   alias Homelab.Deployments.{NetworkRange, Releases, RouteMove}
   alias Homelab.Infrastructure.SwarmSettings
@@ -17,6 +18,7 @@ defmodule HomelabWeb.SettingsLive do
   alias Homelab.SelfRestart
   alias Homelab.Services.BackupScheduler
   alias Homelab.Services.Reconciler
+  alias Homelab.Stalwart
   alias Homelab.Backups
   alias Homelab.Backups.Destination
   alias Homelab.Backups.Failure
@@ -25,6 +27,8 @@ defmodule HomelabWeb.SettingsLive do
   alias Homelab.Backups.Keys, as: BackupKeys
   alias Homelab.Backups.Retention
   alias Homelab.Backups.TargetConfig
+
+  alias HomelabWeb.SecretReveal
 
   alias HomelabWeb.SettingsLive.{
     AuthenticationSection,
@@ -36,6 +40,7 @@ defmodule HomelabWeb.SettingsLive do
     ImportSection,
     InfrastructureSection,
     LinkStack,
+    MailSection,
     ObservabilitySection,
     PendingChanges,
     RegistriesSection,
@@ -49,7 +54,8 @@ defmodule HomelabWeb.SettingsLive do
        {"general", "General"},
        {"authentication", "Authentication"},
        {"infrastructure", "Infrastructure"},
-       {"dns", "DNS & Domains"}
+       {"dns", "DNS & Domains"},
+       {"mail", "Mail"}
      ]},
     {"Images", [{"registry", "Registry"}, {"registries", "Registries"}, {"catalog", "Catalog"}]},
     {"Data", [{"backups", "Backups"}, {"import", "Import"}, {"observability", "Observability"}]},
@@ -63,6 +69,11 @@ defmodule HomelabWeb.SettingsLive do
 
   # How often at most the Infrastructure section reads again where the moves stand.
   @route_move_refresh_ms 2_000
+
+  # How often the Mail section says again how old its last check is, and how old that gets
+  # before Docker and the DNS provider are asked again.
+  @mail_tick_ms 10_000
+  @mail_check_s 60
 
   @impl true
   def mount(_params, _session, socket) do
@@ -241,6 +252,47 @@ defmodule HomelabWeb.SettingsLive do
       do: {:noreply, link_stack(socket, link)}
 
   def handle_event("replace_stack_apps", _params, socket), do: {:noreply, socket}
+
+  def handle_event("toggle_mail_password", %{"account" => account}, socket),
+    do: {:noreply, update(socket, :mail_revealed, &SecretReveal.toggle(&1, account))}
+
+  def handle_event("publish_mail_records", _params, %{assigns: %{mail_publishing?: true}} = s),
+    do: {:noreply, s}
+
+  def handle_event("publish_mail_records", _params, socket) do
+    server = socket.assigns.mail.server
+
+    {:noreply,
+     socket
+     |> assign(:mail_publishing?, true)
+     |> start_async(:publish_mail_records, fn -> Stalwart.Records.publish(server) end)}
+  end
+
+  def handle_event("ask_remove_mail", _params, %{assigns: %{mail_removing: nil}} = socket),
+    do: {:noreply, assign(socket, :mail_removing, :asking)}
+
+  def handle_event("ask_remove_mail", _params, socket), do: {:noreply, socket}
+
+  def handle_event("cancel_remove_mail", _params, %{assigns: %{mail_removing: :asking}} = socket),
+    do: {:noreply, assign(socket, :mail_removing, nil)}
+
+  def handle_event("cancel_remove_mail", _params, socket), do: {:noreply, socket}
+
+  # It outlives the page: stopped halfway, it would leave the app without its records.
+  def handle_event("remove_mail", _params, %{assigns: %{mail_removing: :asking}} = socket) do
+    %{deployment: deployment} = socket.assigns.mail.server
+
+    {:noreply,
+     socket
+     |> assign(:mail_removing, :removing)
+     |> start_async(:remove_mail, fn ->
+       Homelab.Workers.TaskSupervisor
+       |> Task.Supervisor.async_nolink(fn -> Deployments.destroy_deployment(deployment) end)
+       |> Task.await(:infinity)
+     end)}
+  end
+
+  def handle_event("remove_mail", _params, socket), do: {:noreply, socket}
 
   # The kind is a hidden field the form submits, so choosing one is an unsaved change like
   # any other.
@@ -900,6 +952,57 @@ defmodule HomelabWeb.SettingsLive do
      )}
   end
 
+  def handle_async(:mail_checked, {:ok, checked}, socket) do
+    {:noreply,
+     socket
+     |> assign(mail_checked: checked, mail_now: DateTime.utc_now())
+     |> schedule_mail_tick()}
+  end
+
+  def handle_async(:mail_checked, {:exit, reason}, socket) do
+    {:noreply,
+     socket
+     |> put_flash(:error, "The mail server could not be checked: #{inspect(reason)}")
+     |> schedule_mail_tick()}
+  end
+
+  def handle_async(:mail_accounts, {:ok, accounts}, socket),
+    do: {:noreply, assign(socket, :mail_accounts, accounts)}
+
+  def handle_async(:mail_accounts, {:exit, reason}, socket),
+    do: {:noreply, assign(socket, :mail_accounts, {:error, reason})}
+
+  def handle_async(:publish_mail_records, result, socket) do
+    socket = assign(socket, :mail_publishing?, false)
+
+    {:noreply,
+     case result do
+       {:ok, :ok} ->
+         socket |> put_flash(:info, "The DNS records are published.") |> check_mail()
+
+       {:ok, {:error, reason}} ->
+         socket |> put_flash(:error, Stalwart.describe(reason)) |> check_mail()
+
+       {:exit, reason} ->
+         put_flash(socket, :error, Stalwart.describe(reason))
+     end}
+  end
+
+  def handle_async(:remove_mail, {:ok, {:ok, _deployment}}, socket) do
+    {:noreply,
+     socket
+     |> put_flash(:info, "Stalwart is removed. Its mail is still in Storage.")
+     |> assign(:mail_removing, nil)
+     |> reset_settings_form()
+     |> load_section_data("mail")}
+  end
+
+  def handle_async(:remove_mail, {:ok, {:error, reason}}, socket),
+    do: {:noreply, mail_not_removed(socket, reason)}
+
+  def handle_async(:remove_mail, {:exit, reason}, socket),
+    do: {:noreply, mail_not_removed(socket, reason)}
+
   # A restart ends this process with the rest of HIAB, so an answer is a refusal, or the
   # daemon answering before it stops the container.
   def handle_async(:restart_hiab, {:ok, :ok}, socket), do: {:noreply, socket}
@@ -960,6 +1063,23 @@ defmodule HomelabWeb.SettingsLive do
 
   def handle_info(:route_move_refreshed, socket),
     do: {:noreply, assign(socket, :route_move_refresh, nil)}
+
+  def handle_info(:mail_tick, %{assigns: %{active_section: "mail"}} = socket) do
+    now = DateTime.utc_now()
+
+    {:noreply,
+     case socket.assigns do
+       %{mail_checked: %{at: at}} ->
+         if DateTime.diff(now, at) < @mail_check_s,
+           do: socket |> assign(:mail_now, now) |> schedule_mail_tick(),
+           else: socket |> assign(:mail, MailSection.load()) |> check_mail()
+
+       _not_installed_yet ->
+         load_section_data(socket, "mail")
+     end}
+  end
+
+  def handle_info(:mail_tick, socket), do: {:noreply, socket}
 
   defp refresh_route_move(socket) do
     Process.send_after(self(), :route_move_refreshed, @route_move_refresh_ms)
@@ -1171,6 +1291,14 @@ defmodule HomelabWeb.SettingsLive do
     ]
   end
 
+  defp groups("mail", %{mail_accounts: {:ok, _} = accounts}) do
+    [
+      PendingChanges.group(:mail, "mail", [
+        PendingChanges.required("catch_all", "Catch-all inbox", MailSection.catch_all(accounts))
+      ])
+    ]
+  end
+
   defp groups(_section, _assigns), do: []
 
   # One clause per group: the save its own form used to submit to. Each returns
@@ -1335,6 +1463,24 @@ defmodule HomelabWeb.SettingsLive do
 
       {:error, message} ->
         {:error, put_flash(socket, :error, message)}
+    end
+  end
+
+  defp save_group(%{id: :mail}, %{"catch_all" => address}, socket) do
+    %{mail: %{server: server}, mail_accounts: {:ok, accounts}} = socket.assigns
+
+    with {:known, true} <- {:known, address in accounts.addresses},
+         :ok <- Stalwart.Accounts.put_catch_all(server, address) do
+      {:ok,
+       socket
+       |> assign(:mail_accounts, {:ok, %{accounts | catch_all: address}})
+       |> put_flash(:info, "#{address} gets the mail that no other account does.")}
+    else
+      {:known, false} ->
+        {:error, put_flash(socket, :error, "Stalwart has no account #{address}.")}
+
+      {:error, reason} ->
+        {:error, put_flash(socket, :error, "Nothing was changed. " <> Stalwart.describe(reason))}
     end
   end
 
@@ -1963,7 +2109,53 @@ defmodule HomelabWeb.SettingsLive do
     |> collect_observability()
   end
 
+  defp load_section(socket, "mail") do
+    socket
+    |> assign(:mail, MailSection.load())
+    |> assign(mail_checked: nil, mail_accounts: nil, mail_now: DateTime.utc_now())
+    |> assign(:mail_revealed, MapSet.new())
+    |> assign_new(:mail_publishing?, fn -> false end)
+    |> assign_new(:mail_removing, fn -> nil end)
+    |> check_mail()
+    |> read_mail_accounts()
+  end
+
   defp load_section(socket, _), do: socket
+
+  # -- the mail server --
+
+  # Docker and the DNS provider are asked in a task, and again while the section is open.
+  defp check_mail(socket) do
+    case installed_mail(socket) do
+      nil -> schedule_mail_tick(socket)
+      server -> start_async(socket, :mail_checked, fn -> MailSection.checked(server) end)
+    end
+  end
+
+  # Asking Stalwart takes a container of its CLI, so it is done once.
+  defp read_mail_accounts(socket) do
+    case installed_mail(socket) do
+      nil -> socket
+      server -> start_async(socket, :mail_accounts, fn -> Stalwart.Accounts.read(server) end)
+    end
+  end
+
+  # The server, once its install has given it a certificate.
+  defp installed_mail(%{assigns: %{mail: %{server: server}}}),
+    do: if(server && server.certificate_expires_at, do: server)
+
+  defp schedule_mail_tick(socket) do
+    if timer = socket.assigns[:mail_timer], do: Process.cancel_timer(timer)
+    timer = if connected?(socket), do: Process.send_after(self(), :mail_tick, @mail_tick_ms)
+    assign(socket, :mail_timer, timer)
+  end
+
+  defp mail_not_removed(socket, reason) do
+    socket
+    |> put_flash(:error, "Stalwart was not removed. " <> Stalwart.describe(reason))
+    |> assign(:mail_removing, nil)
+    |> load_section_data("mail")
+  end
 
   # -- the observability stack --
 
@@ -2471,6 +2663,21 @@ defmodule HomelabWeb.SettingsLive do
       restarting?={@restarting?}
       confirm_unlink?={@confirm_unlink?}
       link={@stack_link}
+    />
+    """
+  end
+
+  defp section_content(%{active_section: "mail"} = assigns) do
+    ~H"""
+    <MailSection.section
+      state={@mail}
+      checked={@mail_checked}
+      accounts={@mail_accounts}
+      catch_all={shown(@settings_params, "mail", "catch_all", MailSection.catch_all(@mail_accounts))}
+      now={@mail_now}
+      revealed={@mail_revealed}
+      publishing?={@mail_publishing?}
+      removing={@mail_removing}
     />
     """
   end

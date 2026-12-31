@@ -872,25 +872,42 @@ defmodule HomelabWeb.DesignComponents do
   attr :value, :string, required: true
 
   def copy_row(assigns) do
-    assigns = assign(assigns, :id, "copy-#{:erlang.phash2(assigns.value)}")
-
     ~H"""
     <div class="hl-kv-row">
       <span class="hl-kv-key">{@label}</span>
       <span class="hl-kv-value"><span class="hl-mono select-all">{@value}</span></span>
-      <button
-        type="button"
-        id={@id}
-        phx-hook=".CopyButton"
-        phx-update="ignore"
-        data-copy-text={@value}
-        class="hl-btn hl-btn-icon"
-        aria-label={@copy_label}
-        title="Copy to clipboard"
-      >
-        <.icon name="hero-clipboard-document" class="hl-icon size-4" />
-      </button>
+      <.copy_button label={@copy_label} value={@value} />
     </div>
+    """
+  end
+
+  @doc """
+  An icon button that copies `value`, beside where it is shown.
+
+  ## Examples
+
+      <span class="hl-mono select-all">{@address}</span>
+      <.copy_button label="Copy the IMAP address" value={@address} />
+  """
+  attr :label, :string, required: true, doc: "the button's accessible name"
+  attr :value, :string, required: true
+
+  def copy_button(assigns) do
+    assigns = assign(assigns, :id, "copy-#{:erlang.phash2(assigns.value)}")
+
+    ~H"""
+    <button
+      type="button"
+      id={@id}
+      phx-hook=".CopyButton"
+      phx-update="ignore"
+      data-copy-text={@value}
+      class="hl-btn hl-btn-icon"
+      aria-label={@label}
+      title="Copy to clipboard"
+    >
+      <.icon name="hero-clipboard-document" class="hl-icon size-4" />
+    </button>
     <script :type={Phoenix.LiveView.ColocatedHook} name=".CopyButton">
       // The button is phx-update="ignore", so its contents are this hook's alone: a
       // LiveView patch cannot put the clipboard icon back mid-confirmation. The icon is
