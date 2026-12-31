@@ -2406,6 +2406,8 @@ defmodule HomelabWeb.DeploymentLiveTest do
   end
 
   describe "production-readiness checklist" do
+    setup do: Homelab.BackupTarget.confirm_recovery_key()
+
     test "overview shows the checklist with a Fix link for each gap", %{
       conn: conn,
       deployment: dep

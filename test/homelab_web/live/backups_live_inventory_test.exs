@@ -27,6 +27,7 @@ defmodule HomelabWeb.BackupsLiveInventoryTest do
     |> stub(:display_name, fn -> "Traefik" end)
 
     target = BackupTarget.configure_local()
+    BackupTarget.confirm_recovery_key()
     template = insert(:app_template, name: "Notes", slug: "notes")
     space = insert(:tenant, name: "Orchard")
     app = insert(:deployment, tenant: space, app_template: template, external_id: nil)

@@ -49,7 +49,10 @@ defmodule Homelab.Backups.ProtectionTest do
   defp file(root, key), do: Path.join([root, key, "frames", "00000000"])
   defp manifest_file(root, key), do: file(root, StoredManifest.key(key))
 
+  # The key in use is confirmed only here: from then on, a look that finds an app's first
+  # backup also has HIAB back itself up.
   defp coverage do
+    BackupTarget.confirm_recovery_key()
     [%{state: state}] = Backups.coverage()
     state
   end

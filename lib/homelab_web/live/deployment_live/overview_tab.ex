@@ -10,6 +10,7 @@ defmodule HomelabWeb.DeploymentLive.OverviewTab do
 
   alias Homelab.Deployments.Access
   alias HomelabWeb.DeploymentLifecycle
+  alias Phoenix.LiveView.JS
 
   attr :admin?, :boolean,
     required: true,
@@ -220,12 +221,21 @@ defmodule HomelabWeb.DeploymentLive.OverviewTab do
                 label={"Actions for #{check.title}"}
               >
                 <:item
+                  :if={is_nil(check.fix_path)}
                   id={"readiness-fix-#{check.key}"}
                   icon="hero-adjustments-horizontal-mini"
                   on_click="switch_tab"
                   phx-value-tab={check.fix_tab}
                 >
                   Fix in {String.capitalize(check.fix_tab)}
+                </:item>
+                <:item
+                  :if={check.fix_path}
+                  id={"readiness-fix-#{check.key}"}
+                  icon="hero-cog-6-tooth-mini"
+                  on_click={JS.navigate(check.fix_path)}
+                >
+                  Fix in Settings
                 </:item>
               </.overflow_menu>
             </:actions>

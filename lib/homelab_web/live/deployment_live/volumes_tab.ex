@@ -6,6 +6,8 @@ defmodule HomelabWeb.DeploymentLive.VolumesTab do
   """
   use HomelabWeb, :html
 
+  import HomelabWeb.BackupComponents, only: [recovery_key_notice: 1]
+
   alias Homelab.Backups.{Failure, Mount}
   alias Homelab.Deployments.Access
   alias Homelab.Deployments.SpecBuilder
@@ -20,6 +22,10 @@ defmodule HomelabWeb.DeploymentLive.VolumesTab do
   attr :backup_mounts, :list,
     required: true,
     doc: "what the app's backups do with each mount (`Homelab.Backups.mount_coverage/1`)"
+
+  attr :key_problem, :any,
+    required: true,
+    doc: "why no app is protected (`Homelab.Backups.Keys.unconfirmed/0`), or nil"
 
   attr :volumes_edit_mode, :boolean, required: true
   attr :volumes_rows, :list, required: true
@@ -105,6 +111,13 @@ defmodule HomelabWeb.DeploymentLive.VolumesTab do
         id="volumes-table"
         class="flex flex-col gap-6"
       >
+        <.recovery_key_notice
+          :if={@key_problem && Enum.any?(@backup_mounts, &(&1.state != :not_backed_up))}
+          id="volumes-recovery-key"
+          reason={@key_problem}
+          admin?={@admin?}
+        />
+
         <.question
           :for={{mount, i} <- Enum.with_index(@questions)}
           id={"volumes-question-#{i}"}
@@ -115,7 +128,7 @@ defmodule HomelabWeb.DeploymentLive.VolumesTab do
         <section :if={@named != []} id="volumes-named">
           <.section_heading title="Volumes">
             <:actions>
-              <span id="volumes-named-count" class="hl-subtle">{backed_up_count(@named)}</span>
+              <span id="volumes-named-count" class="hl-subtle">{protected_count(@named)}</span>
             </:actions>
           </.section_heading>
           <.item_list id="volumes-named-list">
@@ -135,7 +148,7 @@ defmodule HomelabWeb.DeploymentLive.VolumesTab do
           <.section_heading title="Host folders">
             <:actions>
               <span id="volumes-folders-count" class="hl-subtle">
-                {backed_up_count(@folders)}
+                {protected_count(@folders)}
               </span>
             </:actions>
           </.section_heading>
@@ -343,9 +356,9 @@ defmodule HomelabWeb.DeploymentLive.VolumesTab do
   defp state_words(:unprotected), do: {"error", "Unprotected"}
   defp state_words(:unchecked), do: {"warning", "Could not be checked"}
 
-  defp backed_up_count(rows) do
+  defp protected_count(rows) do
     protected = Enum.count(rows, &match?({_vol, _idx, %{state: :protected}}, &1))
-    "#{protected} of #{length(rows)} backed up"
+    "#{protected} of #{length(rows)} protected"
   end
 
   # The state that most needs attention, of the files that are to be backed up.

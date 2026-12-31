@@ -1,11 +1,12 @@
 defmodule HomelabWeb.BackupComponents do
   @moduledoc """
-  What a backup run's row says under its result, on the Backups page and on a
-  deployment's Backups tab.
+  What the Backups page and the tabs of a deployment both say about backups: under a run's
+  result, and when no app is protected.
   """
   use Phoenix.Component
 
   import HomelabWeb.CoreComponents, only: [icon: 1]
+  import HomelabWeb.DesignComponents, only: [notice: 1]
   import HomelabWeb.LocalTime
 
   alias Homelab.Backups.Failure
@@ -31,6 +32,37 @@ defmodule HomelabWeb.BackupComponents do
     </div>
     """
   end
+
+  @doc "Why no app is protected while the recovery key is not confirmed, and what to do."
+  attr :id, :string, required: true
+
+  attr :reason, :any,
+    required: true,
+    doc: "what `Homelab.Backups.Keys.unconfirmed/0` returned, and not nil"
+
+  attr :admin?, :boolean, required: true, doc: "whether the viewer can open Settings"
+
+  def recovery_key_notice(assigns) do
+    assigns = assign(assigns, :failure, Failure.describe(assigns.reason))
+
+    ~H"""
+    <.notice id={@id} tone="warning" title={"Not protected: #{key_step(@reason)}"}>
+      {@failure.summary} {@failure.fix}
+      <.link
+        :if={@admin?}
+        navigate="/settings?section=backups"
+        class="font-medium text-[color:var(--primary-text)] hover:underline"
+      >
+        Open Settings
+      </.link>
+    </.notice>
+    """
+  end
+
+  defp key_step(:recovery_key_not_stored), do: "store the recovery key"
+  defp key_step(:recovery_key_confirm_again), do: "confirm the recovery key"
+  defp key_step(:recovery_key_missing), do: "the recovery key is missing"
+  defp key_step({:recovery_key_unreadable, _reason}), do: "the recovery key is unreadable"
 
   @doc "What stands in the way of restoring a completed backup, or nothing."
   attr :id, :string, required: true

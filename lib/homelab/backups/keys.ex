@@ -253,20 +253,31 @@ defmodule Homelab.Backups.Keys do
   @spec escrowed?() :: boolean()
   def escrowed?, do: match?({:ok, _}, confirmed())
 
+  @doc "Why `confirmed/0` has no key, or nil when it has one."
+  @spec unconfirmed() :: atom() | {:recovery_key_unreadable, atom()} | nil
+  def unconfirmed do
+    case confirmed() do
+      {:ok, _key} -> nil
+      {:error, reason} -> reason
+    end
+  end
+
   @doc "Whether a key HIAB knows was ever confirmed, this one or another."
   @spec ever_confirmed?() :: boolean()
   def ever_confirmed?, do: Settings.get(@escrow_setting) not in [nil, @some_key_confirmed]
 
   @doc """
-  Records the operator's confirmation that the key in use is stored off this machine.
-  `{:error, changeset}` when the write is refused.
+  Records the operator's confirmation that the key in use is stored off this machine, and
+  announces it as a change to HIAB's own backups (`Instance.topic/0`): it decides whether
+  they are made, and whether an app is protected. `{:error, changeset}` when the write is
+  refused.
   """
   @spec mark_escrowed() :: :ok | {:error, Ecto.Changeset.t() | problem()}
   def mark_escrowed do
     with {:ok, key} <- current(),
          {:ok, _setting} <-
            Settings.set(@escrow_setting, fingerprint_of(key), category: "backups"),
-         do: :ok
+         do: Instance.announce_change()
   end
 
   @doc "Where the key is persisted. Honours HOMELAB_SECRETS_DIR like `runtime.exs`."

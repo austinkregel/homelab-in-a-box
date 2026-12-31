@@ -23,6 +23,7 @@ defmodule Homelab.Backups.InventoryTest do
 
   setup do
     target = BackupTarget.configure_local()
+    BackupTarget.confirm_recovery_key()
     start_supervised!({Task.Supervisor, name: Homelab.Backups.RunSupervisor})
     space = insert(:tenant, name: "Orchard")
     app = deploy(space, "Notes")

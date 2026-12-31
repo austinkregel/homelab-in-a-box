@@ -1,9 +1,12 @@
 defmodule Homelab.Deployments.ReadinessTest do
-  use Homelab.DataCase, async: true
+  use Homelab.DataCase, async: false
 
   import Homelab.Factory
 
+  alias Homelab.BackupTarget
   alias Homelab.Deployments.{Environment, EnvVar, Netns, Readiness}
+
+  setup do: BackupTarget.confirm_recovery_key()
 
   defp check(deployment, key), do: Enum.find(Readiness.checks(deployment), &(&1.key == key))
 

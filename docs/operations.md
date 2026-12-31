@@ -44,7 +44,7 @@ docker run --rm -v homelab-iab-secrets:/secrets:ro -v "$PWD":/out alpine \
 - The values of a compose file you imported move from its template to the apps made from it. A template that no app uses loses them, and `docker logs homelab` names their variables.
 - Dumps of the database that you made before the upgrade still hold the values as readable text. Keep them as you would keep a password, or delete them. Postgres's write-ahead log holds them too, until Postgres writes over it.
 - [The API](using.md#environment-variables) takes `env` in place of `env_overrides`.
-- **If you had confirmed the recovery key, confirm it once more** under **Settings → Backups**. These versions made a new key when the old one was missing, so the one on the machine can be another than you stored. Reveal it there and compare the two. The backups of your apps go on meanwhile. HIAB's own start when you have confirmed. Administrators get one notification about this.
+- **If you had confirmed the recovery key, confirm it once more** under **Settings → Backups**. These versions made a new key when the old one was missing, so the one on the machine can be another than you stored. Reveal it there and compare the two. The backups of your apps go on meanwhile, but every app shows as **Unprotected** until you have confirmed. HIAB's own start when you have confirmed. Administrators get one notification about this.
 - **If your backups are in a folder, have its disk mounted at the first start.** HIAB marks the folder as the right one when the newest two backups of each app are in it. When one of them is not, HIAB says that the disk may not be mounted and backs nothing up. If it is the right folder, press **Use this folder** under **Settings → Backups**.
 
 ## Locked out

@@ -20,6 +20,9 @@ defmodule Homelab.Backups.Coverage do
     * `:unprotected` - no backup that could be restored after losing this machine holds it
     * `:unchecked` - one held it, and the destination could not be asked whether it is there
 
+  `held?` is whether it would be `:protected` if the recovery key were confirmed: this
+  machine can restore it either way.
+
   `inside` is the path of the app's folder it is mounted in, for a filesystem that is not
   one of the app's own mounts.
   """
@@ -36,6 +39,7 @@ defmodule Homelab.Backups.Coverage do
             | :never_succeeded
             | :unprotected
             | :unchecked,
+          held?: boolean(),
           reason: :left_out | :borrowed | :network | :memory | :not_files | nil,
           question: %Mount{} | nil
         }
@@ -43,9 +47,12 @@ defmodule Homelab.Backups.Coverage do
   @doc """
   The app's mounts, in the order its settings have them, each folder followed by what is
   mounted inside it. `known` are the app's `Mount` rows and `jobs` its backups.
+
+  Without `key_confirmed?` (`Homelab.Backups.Keys.confirmed/0`) no backup protects anything:
+  the key that reads them may be nowhere but on this machine.
   """
-  @spec mounts(Deployment.t(), [BackupJob.t()], [Mount.t()]) :: [mount()]
-  def mounts(%Deployment{} = deployment, jobs, known) do
+  @spec mounts(Deployment.t(), [BackupJob.t()], [Mount.t()], boolean()) :: [mount()]
+  def mounts(%Deployment{} = deployment, jobs, known, key_confirmed?) do
     configured =
       for volume <- SpecBuilder.volumes(deployment) do
         %{
@@ -70,7 +77,8 @@ defmodule Homelab.Backups.Coverage do
 
       Map.merge(mount, %{
         kind: row && row.kind,
-        state: state,
+        state: if(key_confirmed?, do: state, else: without_key(state)),
+        held?: state == :protected,
         reason: reason,
         question: if(state == :action_needed, do: row)
       })
@@ -78,7 +86,7 @@ defmodule Homelab.Backups.Coverage do
   end
 
   @doc """
-  Whether the app's backups protect it, from `mounts/3`. `:nothing` is an app that keeps
+  Whether the app's backups protect it, from `mounts/4`. `:nothing` is an app that keeps
   nothing a backup would hold, `:partial` one with a mount that no backup holds yet, and
   `:unchecked` one whose backups hold everything if they are still at the destination.
   """
@@ -162,6 +170,9 @@ defmodule Homelab.Backups.Coverage do
   end
 
   defp nested(_volume, _configured, _known), do: []
+
+  defp without_key(state) when state in [:protected, :unchecked], do: :unprotected
+  defp without_key(state), do: state
 
   defp state(mount, row, borrowed, held, unheld) do
     case reason_left_out(mount, row, borrowed) do

@@ -7,6 +7,8 @@ defmodule Homelab.BackupsCoverageTest do
   alias Homelab.BackupTarget
 
   describe "coverage/0" do
+    setup do: BackupTarget.confirm_recovery_key()
+
     test "reports an app with no backup job as unprotected" do
       insert(:deployment)
 

@@ -23,15 +23,9 @@ defmodule Homelab.BackupTarget do
   can inspect what was written. `daemon: false` leaves the app's Docker client as it is.
   """
   def configure_local(opts \\ []) do
-    base = Path.join(System.tmp_dir!(), "hiab-bt-#{System.unique_integer([:positive])}")
-    secrets = Path.join(base, "secrets")
+    %{base: base, secrets: secrets} = use_secrets_dir()
     root = Path.join(base, "backups")
-
-    File.mkdir_p!(secrets)
     File.mkdir_p!(root)
-
-    previous_secrets = System.get_env("HOMELAB_SECRETS_DIR")
-    System.put_env("HOMELAB_SECRETS_DIR", secrets)
 
     keys = TargetConfig.settings_keys()
     Settings.set(keys.kind, "local_disk", category: "backups")
@@ -43,19 +37,43 @@ defmodule Homelab.BackupTarget do
     Keys.ensure!()
 
     on_exit(fn ->
-      if previous_secrets,
-        do: System.put_env("HOMELAB_SECRETS_DIR", previous_secrets),
-        else: System.delete_env("HOMELAB_SECRETS_DIR")
-
       for key <- [keys.kind, keys.root, keys.compression, "backup_destinations_marked"],
           do: Settings.evict(key)
-
-      File.rm_rf(base)
     end)
 
     if Keyword.get(opts, :daemon, true), do: use_daemon(base)
 
     %{base: base, secrets: secrets, backup_root: root}
+  end
+
+  @doc """
+  Confirms the recovery key in use as stored off this machine, without which no app counts
+  as protected. A test with no destination gets a key of its own first.
+  """
+  def confirm_recovery_key do
+    if System.get_env("HOMELAB_SECRETS_DIR") == nil, do: use_secrets_dir()
+    Keys.ensure!()
+    :ok = Keys.mark_escrowed()
+    on_exit(fn -> Settings.evict("backup_recovery_key_escrowed") end)
+  end
+
+  defp use_secrets_dir do
+    base = Path.join(System.tmp_dir!(), "hiab-bt-#{System.unique_integer([:positive])}")
+    secrets = Path.join(base, "secrets")
+    File.mkdir_p!(secrets)
+
+    previous = System.get_env("HOMELAB_SECRETS_DIR")
+    System.put_env("HOMELAB_SECRETS_DIR", secrets)
+
+    on_exit(fn ->
+      if previous,
+        do: System.put_env("HOMELAB_SECRETS_DIR", previous),
+        else: System.delete_env("HOMELAB_SECRETS_DIR")
+
+      File.rm_rf(base)
+    end)
+
+    %{base: base, secrets: secrets}
   end
 
   defp use_daemon(base) do

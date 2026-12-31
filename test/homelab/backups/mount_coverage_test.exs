@@ -3,13 +3,16 @@ defmodule Homelab.Backups.MountCoverageTest do
   What the app says about each mount's backups, from what is already recorded, and what the
   operator can change about it.
   """
-  use Homelab.DataCase, async: true
+  use Homelab.DataCase, async: false
 
   import Homelab.Factory
 
   alias Homelab.Backups
   alias Homelab.Backups.{Coverage, Mount}
+  alias Homelab.BackupTarget
   alias Homelab.Services.ActivityLog
+
+  setup do: BackupTarget.confirm_recovery_key()
 
   defp app(volumes),
     do: insert(:deployment, app_template: build(:app_template, name: "Plex", volumes: volumes))

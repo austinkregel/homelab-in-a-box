@@ -9,6 +9,7 @@ defmodule HomelabWeb.BackupsLive do
   alias Homelab.Backups
   alias Homelab.Backups.Coverage
   alias Homelab.Backups.Failure
+  alias Homelab.Backups.Keys
   alias Homelab.Services.BackupScheduler
 
   @impl true
@@ -37,7 +38,7 @@ defmodule HomelabWeb.BackupsLive do
       |> assign(:backups, backups)
       # One row per deployment, re-read with the jobs; the Back up now menu lists the
       # same deployments.
-      |> assign(:coverage, Backups.coverage())
+      |> assign_coverage()
       |> assign(:snapshots, :loading)
       # Whether the repository is being read: `:no`, `:yes`, or `:again` when something
       # changed since and it has to be read once more.
@@ -73,12 +74,13 @@ defmodule HomelabWeb.BackupsLive do
 
   def handle_info({changed, _deployment_id}, socket)
       when changed in [:backup_schedule_changed, :backup_mounts_changed] do
-    {:noreply, assign(socket, :coverage, Backups.coverage())}
+    {:noreply, assign_coverage(socket)}
   end
 
+  # The second also announces a recovery key that was confirmed.
   def handle_info(changed, socket)
       when changed in [:destination_changed, :instance_backup_changed] do
-    {:noreply, reload_snapshots(socket)}
+    {:noreply, socket |> assign_coverage() |> reload_snapshots()}
   end
 
   # The destination can take minutes to answer, or not to.
@@ -98,8 +100,12 @@ defmodule HomelabWeb.BackupsLive do
   defp reload_jobs(socket) do
     socket
     |> assign(:backups, Backups.list_backup_jobs())
-    |> assign(:coverage, Backups.coverage())
+    |> assign_coverage()
   end
+
+  # `key_problem` is why none of the apps is protected, or nil.
+  defp assign_coverage(socket),
+    do: assign(socket, coverage: Backups.coverage(), key_problem: Keys.unconfirmed())
 
   # Every event on this page backs up, restores or deletes, or opens the control that
   # does, so a member sends none of them. The API draws the same line: creating a backup
@@ -295,6 +301,14 @@ defmodule HomelabWeb.BackupsLive do
             </span>
           </:actions>
         </.section_heading>
+
+        <div :if={@key_problem && Enum.any?(@coverage, &(&1.state != :nothing))} class="mb-4">
+          <.recovery_key_notice
+            id="coverage-recovery-key"
+            reason={@key_problem}
+            admin?={@admin?}
+          />
+        </div>
 
         <.table_well
           :if={@coverage != []}

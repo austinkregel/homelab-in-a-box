@@ -5,7 +5,8 @@ defmodule Homelab.Deployments.Readiness do
 
   Each gate is computed purely from the deployment, its template, its backup jobs and
   the deployments sharing its network namespace, and reports `:pass` or `:gap` with a
-  human detail and the deployment tab where it's addressed. The checklist is advisory:
+  human detail and the deployment tab where it's addressed, or `fix_path`, a page of
+  Settings, when it is not the app's own to settle. The checklist is advisory:
   it surfaces the gap between a fast-iteration deploy (internal/host, no auth, no
   backups) and a production one (reverse-proxy + TLS, auth, verified backups, health
   + limits).
@@ -16,7 +17,7 @@ defmodule Homelab.Deployments.Readiness do
 
   alias Homelab.Deployments.{Access, Deployment, Environment, Netns, SpecBuilder}
   alias Homelab.Backups
-  alias Homelab.Backups.Coverage
+  alias Homelab.Backups.{Coverage, Failure, Keys}
 
   @type status :: :pass | :gap
   @type check :: %{
@@ -24,7 +25,8 @@ defmodule Homelab.Deployments.Readiness do
           title: String.t(),
           status: status(),
           detail: String.t(),
-          fix_tab: String.t()
+          fix_tab: String.t(),
+          fix_path: String.t() | nil
         }
 
   @doc "The full ordered checklist for a deployment."
@@ -78,7 +80,19 @@ defmodule Homelab.Deployments.Readiness do
 
     # Which mounts are the problem is on the Volumes tab.
     tab = if state in [:partial, :action_needed], do: "volumes", else: "backups"
-    check(:backups, "Backups", state in [:protected, :nothing], backups_detail(state), tab)
+
+    check =
+      check(:backups, "Backups", state in [:protected, :nothing], backups_detail(state), tab)
+
+    # No backup protects an app before this is settled, so it comes before making one.
+    case {state, Keys.unconfirmed()} do
+      {:unprotected, reason} when reason != nil ->
+        %{summary: summary, fix: fix} = Failure.describe(reason)
+        %{check | detail: "#{summary} #{fix}", fix_path: "/settings?section=backups"}
+
+      _otherwise ->
+        check
+    end
   end
 
   defp backups_detail(:protected), do: "A backup holds everything this app keeps."
@@ -476,7 +490,8 @@ defmodule Homelab.Deployments.Readiness do
       title: title,
       status: if(pass?, do: :pass, else: :gap),
       detail: detail,
-      fix_tab: fix_tab
+      fix_tab: fix_tab,
+      fix_path: nil
     }
   end
 

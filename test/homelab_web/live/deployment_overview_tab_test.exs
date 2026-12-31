@@ -13,6 +13,7 @@ defmodule HomelabWeb.DeploymentOverviewTabTest do
   import Homelab.Factory
   import Mox
 
+  alias Homelab.BackupTarget
   alias Homelab.Deployments
   alias Homelab.Deployments.Readiness
   alias Homelab.Deployments.Release
@@ -307,6 +308,8 @@ defmodule HomelabWeb.DeploymentOverviewTabTest do
   end
 
   describe "production readiness" do
+    setup do: BackupTarget.confirm_recovery_key()
+
     test "lists only the checks that are not ready, with the count in the heading", %{
       conn: conn,
       deployment: dep

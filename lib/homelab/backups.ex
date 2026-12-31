@@ -47,6 +47,7 @@ defmodule Homelab.Backups do
     jobs_by_deployment = BackupJob |> Repo.all() |> Enum.group_by(& &1.deployment_id)
     mounts_by_deployment = Mount |> Repo.all() |> Enum.group_by(& &1.deployment_id)
     schedules = BackupSchedule |> Repo.all() |> Map.new(&{&1.deployment_id, &1})
+    key_confirmed? = Keys.escrowed?()
 
     Homelab.Deployments.list_deployments()
     |> Enum.map(fn deployment ->
@@ -58,7 +59,7 @@ defmodule Homelab.Backups do
         jobs: jobs,
         schedule: Map.get(schedules, deployment.id),
         last_completed_at: last_restorable_at(jobs),
-        state: deployment |> Coverage.mounts(jobs, known) |> Coverage.state()
+        state: deployment |> Coverage.mounts(jobs, known, key_confirmed?) |> Coverage.state()
       }
     end)
   end
@@ -77,7 +78,8 @@ defmodule Homelab.Backups do
     |> Repo.preload([:tenant, :app_template])
     |> Coverage.mounts(
       Repo.all(where(BackupJob, deployment_id: ^id)),
-      Repo.all(where(Mount, deployment_id: ^id))
+      Repo.all(where(Mount, deployment_id: ^id)),
+      Keys.escrowed?()
     )
   end
 
