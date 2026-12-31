@@ -125,6 +125,7 @@ defmodule Homelab.Factory do
       snapshot_id: nil,
       size_bytes: nil,
       error_message: nil,
+      archive_state: :present,
       deployment: build(:deployment)
     }
   end

@@ -35,7 +35,7 @@ defmodule HomelabWeb.BackupsPageRedesignTest do
   # Renders the page once the repository listing has been read.
   defp open(conn) do
     {:ok, view, _html} = live(conn, ~p"/backups")
-    html = render(view)
+    html = render_async(view)
     assert DaisyClasses.find(html) == []
     {view, html}
   end

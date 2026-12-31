@@ -32,6 +32,28 @@ defmodule HomelabWeb.BackupComponents do
     """
   end
 
+  @doc "What stands in the way of restoring a completed backup, or nothing."
+  attr :id, :string, required: true
+  attr :backup, :map, required: true, doc: "the `BackupJob`"
+
+  def archive_state(%{backup: %{status: :completed, archive_state: :missing}} = assigns) do
+    ~H"""
+    <p id={@id} class="mt-1 max-w-md text-xs leading-4 hl-ink-error">
+      Not at the backup destination, so it cannot be restored.
+    </p>
+    """
+  end
+
+  def archive_state(%{backup: %{status: :completed, archive_state: :unchecked}} = assigns) do
+    ~H"""
+    <p id={@id} class="mt-1 max-w-md text-xs leading-4 hl-subtle">
+      Not checked whether it is still at the backup destination.
+    </p>
+    """
+  end
+
+  def archive_state(assigns), do: ~H""
+
   @doc "How the backup's latest restore went, or nothing when it was never restored."
   attr :id, :string, required: true
   attr :restores, :list, required: true, doc: "the backup's `RestoreRun`s, newest first"

@@ -195,6 +195,8 @@ defmodule Homelab.Backups.Instance do
     * `:last_run_failed`, or `:never_completed`;
     * `{:elsewhere, place}` - the newest backup is not at the destination that is
       configured now, but at `place`;
+    * `:archive_missing` - it is not at the destination any more;
+    * `:unchecked` - the destination could not be asked whether it is;
     * `:under_another_key` - it was made under another recovery key than the confirmed one;
     * `:too_old` - the schedule is on, and it is more than 48 hours old;
     * `:schedule_off`.
@@ -204,7 +206,7 @@ defmodule Homelab.Backups.Instance do
   @doc """
   Whether losing this machine now would be all right: there is a recent backup where the
   operator would look for it, the key they stored opens it, and another one is coming.
-  This goes by what the runs recorded. It does not ask the destination.
+  Whether it is still there is from when `Homelab.Backups.Inventory` last looked.
   """
   @spec protection(DateTime.t()) :: :protected | {:unprotected, unprotected()}
   def protection(%DateTime{} = now) do
@@ -212,6 +214,7 @@ defmodule Homelab.Backups.Instance do
          {:ok, config} <- destination(),
          {:ok, backup} <- newest_good(),
          :ok <- stored_at(backup, TargetConfig.place(config)),
+         :ok <- still_there(backup),
          :ok <- under_confirmed_key(backup),
          :ok <- recent(backup, schedule(), now) do
       :protected
@@ -237,6 +240,10 @@ defmodule Homelab.Backups.Instance do
 
   defp stored_at(%Backup{destination: place}, place), do: :ok
   defp stored_at(%Backup{destination: other}, _place), do: {:error, {:elsewhere, other}}
+
+  defp still_there(%Backup{archive_state: :present}), do: :ok
+  defp still_there(%Backup{archive_state: :missing}), do: {:error, :archive_missing}
+  defp still_there(%Backup{archive_state: :unchecked}), do: {:error, :unchecked}
 
   defp under_confirmed_key(%Backup{manifest: %{"key_fingerprint" => sealed_under}}) do
     with {:ok, key} <- Keys.confirmed() do
@@ -309,7 +316,8 @@ defmodule Homelab.Backups.Instance do
   """
   def topic, do: "backups:instance"
 
-  defp announce_change,
+  @doc "Announces it. For `Homelab.Backups.Inventory`, which writes these records too."
+  def announce_change,
     do: Phoenix.PubSub.broadcast(Homelab.PubSub, topic(), :instance_backup_changed)
 
   @doc "Moves a `:pending` backup to `:running` for one caller, as `Backups.start_backup/1` does."
@@ -414,6 +422,7 @@ defmodule Homelab.Backups.Instance do
         size_bytes: manifest["plaintext_bytes"],
         archive_key: manifest["key"],
         manifest: manifest,
+        archive_state: :present,
         unfinished: nil
       ] ++ where
     )

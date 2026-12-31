@@ -35,12 +35,13 @@ defmodule HomelabWeb.BackupsLiveInstanceTest do
 
   test "shows up on the open page, once, as HIAB's own", %{conn: conn} do
     {:ok, view, _html} = live(conn, ~p"/backups")
+    render_async(view)
     refute has_element?(view, "#snapshot-0")
 
     {:ok, backup} = Instance.request_backup()
     {:ok, running} = Instance.start_run(backup)
     {:ok, backup} = Instance.run(running)
-    _ = :sys.get_state(view.pid)
+    render_async(view)
 
     assert has_element?(view, "#repository-count", "1 snapshot")
     assert has_element?(view, "#snapshot-0", backup.archive_key)

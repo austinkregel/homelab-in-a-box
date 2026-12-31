@@ -86,7 +86,10 @@ defmodule Homelab.Deployments.Readiness do
   defp backups_detail(:partial), do: "Some of what this app keeps is in no backup yet."
   defp backups_detail(:action_needed), do: "HIAB cannot decide what to back up without you."
   defp backups_detail(:never_succeeded), do: "Backups have run, and none has worked yet."
-  defp backups_detail(:unprotected), do: "This app has not been backed up."
+  defp backups_detail(:unprotected), do: "There is no backup of this app at the destination."
+
+  defp backups_detail(:unchecked),
+    do: "HIAB could not check whether this app's backups are still at the destination."
 
   defp resilience_check(deployment) do
     health? = SpecBuilder.declares_healthcheck?(Access.effective_health_check(deployment))

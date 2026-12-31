@@ -31,6 +31,12 @@ defmodule Homelab.Backups.BackupJob do
     # `Homelab.Backups.Unfinished`.
     field :unfinished, :map
 
+    # Whether the archive of a completed run was at the destination when it was last looked
+    # at (`Homelab.Backups.Inventory`).
+    field :archive_state, Ecto.Enum,
+      values: [:present, :missing, :unchecked],
+      default: :unchecked
+
     belongs_to :deployment, Homelab.Deployments.Deployment
     has_many :restores, Homelab.Backups.RestoreRun, preload_order: [desc: :id]
 
@@ -94,6 +100,7 @@ defmodule Homelab.Backups.BackupJob do
     )
     # The struct can be from before the run noted it.
     |> force_change(:unfinished, nil)
+    |> force_change(:archive_state, :present)
   end
 
   # Stored as JSON, so it comes back with string keys whatever it went in as. Writing it

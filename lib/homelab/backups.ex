@@ -12,10 +12,12 @@ defmodule Homelab.Backups do
   alias Homelab.Backups.Coverage
   alias Homelab.Backups.Destination
   alias Homelab.Backups.Failure
+  alias Homelab.Backups.ForgottenArchive
   alias Homelab.Backups.Hold
-  alias Homelab.Backups.Instance
+  alias Homelab.Backups.Inventory
   alias Homelab.Backups.Keys
   alias Homelab.Backups.Mount
+  alias Homelab.Backups.Origin
   alias Homelab.Backups.Restore
   alias Homelab.Backups.RestoreRun
   alias Homelab.Backups.Retention
@@ -192,70 +194,54 @@ defmodule Homelab.Backups do
   What is actually in the backup repository, each snapshot marked with whether a
   deployment it belongs to still exists.
 
-  A snapshot belongs to the deployment of a backup job that recorded it, and to the
-  deployments of the service whose directory it archived, which its key names: a
-  backup writes its archive to `<template slug>/<timestamp>`. Deleting a job leaves its
-  snapshot with that service's deployments.
+  A snapshot belongs to the deployment of a backup job that recorded it, and
+  `Homelab.Backups.Inventory`, which this has look, records the ones whose manifest names a
+  deployment there is. One that names none is `:orphaned`, and so is one without a manifest
+  of a service that nothing deploys, which its key names: `<template slug>/<timestamp>`.
 
   A snapshot outlives the deployment that wrote it: `destroy_deployment/1` deletes
   the `backup_jobs` rows by cascade and never touches the repository. `:orphaned`
   snapshots are what that leaves behind — real data, still costing real space, that no
   deployment in the app can restore.
 
-  A backup of HIAB itself (`Homelab.Backups.Instance`) belongs to no deployment and is
-  `:instance`. The manifest stored beside it is part of it, and is not listed. An archive
-  that has none yet, or never got one, is no backup, and is not listed either.
+  Deleting a job leaves its snapshot, `:tracked` as before while its service is deployed.
+  `:unrecorded` is one without a job and without a manifest, which nothing can open,
+  `:unreadable` one with a damaged manifest, and `:other_key` one from under another
+  recovery key. A backup of HIAB itself (`Homelab.Backups.Instance`) is `:instance`.
+
+  `:names` has the app and the space, where only the manifest says them.
   """
   def repo_snapshots do
-    # Reading the destination touches storage that may be absent, unmounted, or
-    # unreachable over the network. This is a read for a page that already renders an
-    # error state; it must not take the page down with it.
-    try do
-      with {:ok, target, config} <- Destination.current(),
-           {:ok, objects} <- target.list(config, "") do
-        {instance, others} = Enum.split_with(objects, &Instance.object?(&1.key))
+    with {:ok, archives} <- Inventory.look() do
+      deployed = deployed_services()
 
-        archives =
-          for %{manifest?: true} = object <- StoredManifest.archives(instance),
-              do: Map.merge(object, %{id: object.key, state: :instance})
+      {:ok,
+       for archive <- archives do
+         [service | _] = Path.split(archive.key)
 
-        {:ok, archives ++ mark_orphans(StoredManifest.archives(others))}
-      end
-    rescue
-      error -> {:error, Exception.message(error)}
-    catch
-      :exit, reason -> {:error, reason}
+         Map.merge(archive, %{
+           id: archive.key,
+           state: snapshot_state(archive.state, service in deployed)
+         })
+       end}
     end
   end
 
-  defp mark_orphans(objects) do
-    # A job's deployment exists while the job does: jobs are deleted with it by cascade.
-    recorded =
-      BackupJob
-      |> where([b], not is_nil(b.archive_key))
-      |> select([b], b.archive_key)
-      |> Repo.all()
-      |> MapSet.new()
+  defp snapshot_state(:recorded, _deployed?), do: :tracked
+  defp snapshot_state(:forgotten, true), do: :tracked
+  defp snapshot_state(:no_manifest, true), do: :unrecorded
 
-    deployed_services =
-      Deployment
-      |> join(:inner, [d], t in assoc(d, :app_template))
-      |> select([_d, t], t.slug)
-      |> distinct(true)
-      |> Repo.all()
-      |> MapSet.new()
+  defp snapshot_state(state, _) when state in [:forgotten, :no_manifest, :unmatched],
+    do: :orphaned
 
-    Enum.map(objects, fn object ->
-      key = Map.get(object, :key) || Map.get(object, "key")
-      [service | _] = Path.split(key)
+  defp snapshot_state(state, _deployed?), do: state
 
-      belongs? =
-        MapSet.member?(recorded, key) or MapSet.member?(deployed_services, service)
-
-      object
-      |> Map.put(:id, key)
-      |> Map.put(:state, if(belongs?, do: :tracked, else: :orphaned))
-    end)
+  defp deployed_services do
+    Deployment
+    |> join(:inner, [d], t in assoc(d, :app_template))
+    |> select([_d, t], t.slug)
+    |> distinct(true)
+    |> Repo.all()
   end
 
   def list_backup_jobs do
@@ -720,6 +706,20 @@ defmodule Homelab.Backups do
   defp announce_change({:error, _changeset} = result), do: result
 
   @doc """
+  Announces that `Homelab.Backups.Inventory` changed what is recorded about the backups of
+  these deployments: to each one's topic as any other change of its jobs, and on `topic/0`
+  once, as `:archives_checked`, because the page there is one that has it look.
+  """
+  def announce_checked([]), do: :ok
+
+  def announce_checked(deployment_ids) do
+    for id <- Enum.uniq(deployment_ids),
+        do: Phoenix.PubSub.broadcast(Homelab.PubSub, topic(id), {:backup_job_changed, id})
+
+    Phoenix.PubSub.broadcast(Homelab.PubSub, topic(), :archives_checked)
+  end
+
+  @doc """
   Announces on the deployment's topic and on `topic/0` that one of its jobs was written.
   Call it once the write is committed.
   """
@@ -887,7 +887,7 @@ defmodule Homelab.Backups do
          {:ok, recovery_key} <- Keys.for_backup(),
          store = &store(&1, job, deployment, target, config, recovery_key),
          {:ok, manifest} <- held(deployment, :backup, &archive(&1, deployment, store)),
-         manifest = Map.merge(manifest, about(job, deployment, DateTime.utc_now())),
+         manifest = Map.merge(manifest, Origin.about(job, deployment, DateTime.utc_now())),
          :ok <- StoredManifest.write(target, config, manifest) do
       {:ok, manifest, target.kind()}
     end
@@ -906,24 +906,6 @@ defmodule Homelab.Backups do
       master_key: Keys.backup_master_key(recovery_key),
       compression: TargetConfig.compression()
     )
-  end
-
-  # Which app a backup is of, for a HIAB whose database says nothing about it. The names
-  # are for a person. A number is given out again by a database that was restored from an
-  # older backup, and the time the app was made is not, so the two together are the app.
-  defp about(job, %Deployment{tenant: space, app_template: template} = deployment, made_at) do
-    made_at
-    |> StoredManifest.about()
-    |> Map.merge(%{
-      "trigger" => to_string(job.trigger),
-      "app" => %{
-        "name" => template.name,
-        "slug" => template.slug,
-        "space" => space.name,
-        "id" => deployment.id,
-        "created_at" => NaiveDateTime.to_iso8601(deployment.inserted_at)
-      }
-    })
   end
 
   # What can fail without the app having to be down is done before it is stopped.
@@ -1051,7 +1033,19 @@ defmodule Homelab.Backups do
     |> announce_change()
   end
 
+  @doc """
+  Deletes a backup's record for the operator. Its archive stays at the destination, and is
+  not recorded again.
+  """
   def delete_backup_job(%BackupJob{} = job) do
+    if job.archive_key,
+      do: Repo.insert!(%ForgottenArchive{archive_key: job.archive_key}, on_conflict: :nothing)
+
+    delete_record(job)
+  end
+
+  @doc "Deletes the record of a backup whose archive is deleted."
+  def delete_record(%BackupJob{} = job) do
     job
     |> Repo.delete()
     |> announce_change()
@@ -1077,8 +1071,14 @@ defmodule Homelab.Backups do
   def check_restorable(%BackupJob{} = job) do
     with {:ok, manifest} <- archive_manifest(job),
          :ok <- lists_mounts(manifest),
+         :ok <- still_there(job),
          do: no_restore_in_flight(job.deployment_id)
   end
+
+  # One that could not be looked for is tried: a restore reads the whole archive before it
+  # stops the app.
+  defp still_there(%BackupJob{archive_state: :missing}), do: {:error, :archive_missing}
+  defp still_there(%BackupJob{}), do: :ok
 
   @doc "Whether a restore of this backup is waiting or running."
   def being_restored?(%BackupJob{id: id}),

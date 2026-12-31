@@ -122,6 +122,15 @@ defmodule Homelab.Backups.Failure do
     }
   end
 
+  defp classify(:archive_missing) do
+    %{
+      summary: "This backup is not at the backup destination any more.",
+      fix:
+        "If it is at another one, choose that under Settings → Backups. Otherwise restore " <>
+          "another backup."
+    }
+  end
+
   defp classify({:written_elsewhere, destination}) do
     %{
       summary: "This backup was written to #{destination}, which is not the destination now.",

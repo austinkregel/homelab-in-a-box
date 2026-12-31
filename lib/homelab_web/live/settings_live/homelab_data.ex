@@ -34,7 +34,8 @@ defmodule HomelabWeb.SettingsLive.HomelabData do
       failed: Instance.last_failure(),
       in_flight: Instance.in_flight(),
       ready: Instance.ready(),
-      destination: destination()
+      destination: destination(),
+      folder?: match?({:ok, LocalDisk, _config}, TargetConfig.resolve())
     }
   end
 
@@ -126,6 +127,12 @@ defmodule HomelabWeb.SettingsLive.HomelabData do
         <:note :if={@shortcoming}>
           <span id="homelab-data-shortcoming">{@shortcoming}</span>
         </:note>
+        <:note :if={@data.folder?}>
+          <span id="homelab-data-folder">
+            The destination is a folder. If its disk is in this machine, the backups are lost
+            with the machine.
+          </span>
+        </:note>
         <:note :if={@data.failed}>
           Failed
           <.local_time id="homelab-data-failed-at" at={@data.failed.completed_at} format="short" />
@@ -175,6 +182,8 @@ defmodule HomelabWeb.SettingsLive.HomelabData do
     last_run_failed: {"error", "Last backup failed"},
     never_completed: {"warning", "Not backed up yet"},
     elsewhere: {"warning", "Backup is elsewhere"},
+    archive_missing: {"error", "Backup is gone"},
+    unchecked: {"warning", "Could not be checked"},
     under_another_key: {"warning", "Needs another key"},
     too_old: {"error", "Backup is too old"},
     schedule_off: {"warning", "Schedule off"}
@@ -188,6 +197,12 @@ defmodule HomelabWeb.SettingsLive.HomelabData do
   # What is wrong with the last backup, where the pill alone does not say.
   defp shortcoming({:unprotected, {:elsewhere, place}}),
     do: "It is at #{place}, which is not the destination now."
+
+  defp shortcoming({:unprotected, :archive_missing}),
+    do: "It is not at the destination any more."
+
+  defp shortcoming({:unprotected, :unchecked}),
+    do: "HIAB could not look at the destination to see whether it is still there."
 
   defp shortcoming({:unprotected, :under_another_key}),
     do: "It was made under another recovery key than the one you confirmed."

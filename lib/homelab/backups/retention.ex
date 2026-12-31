@@ -146,7 +146,7 @@ defmodule Homelab.Backups.Retention do
   defp delete(%BackupJob{} = job) do
     case delete_archive(job) do
       :ok ->
-        case Backups.delete_backup_job(job) do
+        case Backups.delete_record(job) do
           {:ok, deleted} -> {:deleted, deleted}
           {:error, changeset} -> fail(job, {:record_not_deleted, changeset.errors})
         end

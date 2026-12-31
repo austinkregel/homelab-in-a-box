@@ -234,6 +234,39 @@ defmodule HomelabWeb.SettingsHomelabDataTest do
       assert_state(open(conn), "warning", "Backup is elsewhere")
     end
 
+    test "looks whether the last backup is still there when the page opens", ctx do
+      backup = run!()
+      File.rm_rf!(Path.join(ctx.backup_root, backup.archive_key))
+      view = open(ctx.conn)
+      render_async(view)
+
+      assert_state(view, "error", "Backup is gone")
+      assert has_element?(view, "#homelab-data-shortcoming", "not at the destination any more")
+    end
+
+    test "says when it could not look", ctx do
+      run!()
+      File.rename!(ctx.backup_root, ctx.backup_root <> ".disk")
+      view = open(ctx.conn)
+      render_async(view)
+
+      assert_state(view, "warning", "Could not be checked")
+      assert has_element?(view, "#homelab-data-shortcoming", "could not look")
+
+      # A disk that is back is looked at when the folder is taken again.
+      File.rename!(ctx.backup_root <> ".disk", ctx.backup_root)
+      view |> element("#use-backup-folder") |> render_click()
+      render_async(view)
+      assert_state(view, "success", "Protected")
+    end
+
+    test "says that a folder can be lost with the machine", %{conn: conn} do
+      assert conn |> open() |> has_element?("#homelab-data-folder", "lost with the machine")
+
+      FakeS3.start!() |> FakeS3.configure!()
+      refute conn |> open() |> has_element?("#homelab-data-folder")
+    end
+
     test "says when the last backup is under another key than the confirmed one", ctx do
       run!()
       File.rm!(Keys.key_path())

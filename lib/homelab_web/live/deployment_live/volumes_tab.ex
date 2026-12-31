@@ -341,6 +341,7 @@ defmodule HomelabWeb.DeploymentLive.VolumesTab do
   defp state_words(:not_backed_up), do: {"subtle", "Not backed up"}
   defp state_words(:never_succeeded), do: {"error", "Never succeeded"}
   defp state_words(:unprotected), do: {"error", "Unprotected"}
+  defp state_words(:unchecked), do: {"warning", "Could not be checked"}
 
   defp backed_up_count(rows) do
     protected = Enum.count(rows, &match?({_vol, _idx, %{state: :protected}}, &1))
@@ -352,7 +353,7 @@ defmodule HomelabWeb.DeploymentLive.VolumesTab do
     states = for {_vol, _idx, %{state: state}} <- files, do: state
 
     Enum.find(
-      [:action_needed, :never_succeeded, :unprotected, :protected],
+      [:action_needed, :never_succeeded, :unprotected, :unchecked, :protected],
       :not_backed_up,
       &(&1 in states)
     )

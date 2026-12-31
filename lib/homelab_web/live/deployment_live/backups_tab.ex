@@ -141,7 +141,7 @@ defmodule HomelabWeb.DeploymentLive.BackupsTab do
         </.section_heading>
         <.table_well id="backups-table" rows={@jobs} row_id={&"backup-job-#{&1.id}"}>
           <:col :let={job} label="Started">
-            <.local_time id={"backup-job-#{job.id}-started"} at={job.started_at} format="short" />
+            <.local_time id={"backup-job-#{job.id}-started"} at={started_at(job)} format="short" />
           </:col>
           <:col :let={job} label="Result">
             <% {tone, word} = result(job.status) %>
@@ -159,6 +159,7 @@ defmodule HomelabWeb.DeploymentLive.BackupsTab do
               id={"backup-job-#{job.id}-failure"}
               message={job.error_message}
             />
+            <.archive_state id={"backup-job-#{job.id}-archive"} backup={job} />
             <.restore_state id={"backup-job-#{job.id}-restore"} restores={job.restores} />
             <p :if={job.prune_blocked} id={"backup-job-#{job.id}-kept"} class="hl-subtle mt-1">
               Retention can't delete this backup: {job.prune_blocked}
@@ -216,6 +217,10 @@ defmodule HomelabWeb.DeploymentLive.BackupsTab do
 
   defp weeks(1), do: "week"
   defp weeks(_count), do: "weeks"
+
+  # HIAB does not know when a backup it only found at the destination was started.
+  defp started_at(%{status: :completed, started_at: nil} = job), do: job.completed_at
+  defp started_at(job), do: job.started_at
 
   # How long a finished run took, from when it started to when it settled.
   defp took(%{started_at: %DateTime{} = started, completed_at: %DateTime{} = completed}),

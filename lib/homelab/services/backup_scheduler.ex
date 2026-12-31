@@ -15,6 +15,9 @@ defmodule Homelab.Services.BackupScheduler do
   again. Without both failures, the job stayed `:running` forever and "Back up now"
   stayed disabled with it.
 
+  Soon after it starts, and every hour, it has `Homelab.Backups.Inventory` compare what is
+  recorded with what is at the destination.
+
   Restores (`Homelab.Backups.request_restore/1`) are run and watched the same way, ahead
   of backups. So are backups of HIAB itself (`Homelab.Backups.Instance`), between the two.
 
@@ -28,8 +31,12 @@ defmodule Homelab.Services.BackupScheduler do
 
   alias Homelab.Backups
   alias Homelab.Backups.Instance
+  alias Homelab.Backups.Inventory
 
   @default_interval :timer.minutes(5)
+
+  # How often the destination is looked at while no page asks for it.
+  @look_seconds 60 * 60
 
   # How soon to look again at a run that found its app busy, or an app that could not be
   # given back.
@@ -82,7 +89,9 @@ defmodule Homelab.Services.BackupScheduler do
        last_check_at: nil,
        jobs_dispatched: 0,
        runs: %{},
-       recovery: nil
+       recovery: nil,
+       look: nil,
+       looked_at: nil
      }, {:continue, :recover}}
   end
 
@@ -91,7 +100,7 @@ defmodule Homelab.Services.BackupScheduler do
 
   @impl true
   def handle_call(:status, _from, state) do
-    {:reply, Map.drop(state, [:runs, :recovery]), state}
+    {:reply, Map.drop(state, [:runs, :recovery, :look, :looked_at]), state}
   end
 
   @impl true
@@ -105,7 +114,7 @@ defmodule Homelab.Services.BackupScheduler do
   @impl true
   def handle_info(:tick, state) do
     Process.send_after(self(), :tick, state.interval)
-    handle_info(:check_schedules, state)
+    handle_info(:check_schedules, look(state))
   end
 
   def handle_info(:check_schedules, state) do
@@ -171,6 +180,16 @@ defmodule Homelab.Services.BackupScheduler do
     {:noreply, %{state | recovery: nil}}
   end
 
+  def handle_info({ref, _found}, %{look: ref} = state) do
+    Process.demonitor(ref, [:flush])
+    {:noreply, %{state | look: nil}}
+  end
+
+  def handle_info({:DOWN, ref, :process, _pid, reason}, %{look: ref} = state) do
+    Logger.error("Looking at the backup destination crashed: #{inspect(reason)}")
+    {:noreply, %{state | look: nil}}
+  end
+
   def handle_info({:DOWN, ref, :process, _pid, reason}, %{recovery: ref} = state) do
     Logger.error("Giving back an app stopped for a backup crashed: #{inspect(reason)}")
     Process.send_after(self(), :check_schedules, @retry_interval)
@@ -232,6 +251,20 @@ defmodule Homelab.Services.BackupScheduler do
 
   defp report_dead(%{job: job}, reason),
     do: :ok = Backups.report_run_crash(job, :before_start, reason)
+
+  # The destination can take minutes to answer, so this is a task.
+  defp look(%{look: nil, looked_at: at} = state) do
+    now = DateTime.utc_now()
+
+    if at && DateTime.diff(now, at) < @look_seconds do
+      state
+    else
+      task = Task.Supervisor.async_nolink(Homelab.Backups.RunSupervisor, &Inventory.look/0)
+      %{state | look: task.ref, looked_at: now}
+    end
+  end
+
+  defp look(state), do: state
 
   # Which holds have no run is decided here, in the one process that starts runs: a hold
   # taken after this reads them belongs to a run that is alive. Giving an app back waits

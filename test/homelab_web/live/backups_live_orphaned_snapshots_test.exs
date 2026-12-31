@@ -41,11 +41,11 @@ defmodule HomelabWeb.BackupsLiveOrphanedSnapshotsTest do
     {:ok, job} = Backups.execute_backup(insert(:backup_job, deployment: deployment))
 
     {:ok, view, _html} = live(conn, ~p"/backups")
-    _ = render(view)
+    render_async(view)
     assert has_element?(view, "#snapshot-0", "Tracked")
 
     view |> element("#delete-backup-#{job.id}") |> render_click()
-    _ = :sys.get_state(view.pid)
+    render_async(view)
 
     refute has_element?(view, "#backup-#{job.id}")
     assert has_element?(view, "#repository-count", "1 snapshot")

@@ -17,7 +17,8 @@ defmodule Homelab.Backups.Coverage do
     * `:action_needed` - HIAB cannot decide whether to back it up (`question`)
     * `:not_backed_up` - it is left out, for `reason`
     * `:never_succeeded` - the app has been backed up, and no run has worked
-    * `:unprotected` - no backup holds it yet
+    * `:unprotected` - no backup that is still at the destination holds it
+    * `:unchecked` - one held it, and the destination could not be asked whether it is there
 
   `inside` is the path of the app's folder it is mounted in, for a filesystem that is not
   one of the app's own mounts.
@@ -28,7 +29,13 @@ defmodule Homelab.Backups.Coverage do
           type: String.t(),
           kind: :dir | :file | :other | nil,
           inside: String.t() | nil,
-          state: :protected | :action_needed | :not_backed_up | :never_succeeded | :unprotected,
+          state:
+            :protected
+            | :action_needed
+            | :not_backed_up
+            | :never_succeeded
+            | :unprotected
+            | :unchecked,
           reason: :left_out | :borrowed | :network | :memory | :not_files | nil,
           question: %Mount{} | nil
         }
@@ -52,7 +59,8 @@ defmodule Homelab.Backups.Coverage do
     borrowed = borrowed_paths(deployment)
     held = held(jobs)
     ended? = Enum.any?(jobs, &(&1.status in [:completed, :failed]))
-    unheld = if held == MapSet.new() and ended?, do: :never_succeeded, else: :unprotected
+    gone? = Enum.any?(jobs, &(&1.archive_state == :missing))
+    unheld = if held == %{} and ended? and not gone?, do: :never_succeeded, else: :unprotected
 
     configured
     |> Enum.flat_map(&[&1 | nested(&1, configured, known)])
@@ -71,10 +79,17 @@ defmodule Homelab.Backups.Coverage do
 
   @doc """
   Whether the app's backups protect it, from `mounts/3`. `:nothing` is an app that keeps
-  nothing a backup would hold, and `:partial` one with a mount that no backup holds yet.
+  nothing a backup would hold, `:partial` one with a mount that no backup holds yet, and
+  `:unchecked` one whose backups hold everything if they are still at the destination.
   """
   @spec state([mount()]) ::
-          :protected | :partial | :action_needed | :never_succeeded | :unprotected | :nothing
+          :protected
+          | :partial
+          | :action_needed
+          | :never_succeeded
+          | :unprotected
+          | :unchecked
+          | :nothing
   def state(mounts) do
     states = mounts |> Enum.map(& &1.state) |> Enum.reject(&(&1 == :not_backed_up)) |> Enum.uniq()
 
@@ -82,12 +97,17 @@ defmodule Homelab.Backups.Coverage do
       :action_needed in states -> :action_needed
       states == [] -> :nothing
       states == [:protected] -> :protected
-      :protected in states -> :partial
+      states -- [:protected, :unchecked] == [] -> :unchecked
+      :protected in states or :unchecked in states -> :partial
       true -> hd(states)
     end
   end
 
-  @doc "Whether a backup can be put back: it completed, and says which mounts it holds."
+  @doc """
+  Whether a backup can be put back: it completed, says which mounts it holds, and is not
+  known to be gone from the destination.
+  """
+  def restorable?(%BackupJob{archive_state: :missing}), do: false
   def restorable?(%BackupJob{status: :completed, manifest: %{"mounts" => [_ | _]}}), do: true
   def restorable?(%BackupJob{}), do: false
 
@@ -100,12 +120,16 @@ defmodule Homelab.Backups.Coverage do
     |> MapSet.new(& &1["container_path"])
   end
 
+  # What the backups hold, each with whether one that holds it is there.
   defp held(jobs) do
     for %{manifest: %{"mounts" => mounts}} = job <- jobs,
         restorable?(job),
         %{"path" => path, "source" => source} <- mounts,
-        into: MapSet.new(),
-        do: {path, source}
+        reduce: %{} do
+      held ->
+        state = if job.archive_state == :present, do: :protected, else: :unchecked
+        Map.update(held, {path, source}, state, &if(&1 == :protected, do: &1, else: state))
+    end
   end
 
   defp row(known, %{path: path, source: source}),
@@ -134,11 +158,9 @@ defmodule Homelab.Backups.Coverage do
   defp state(mount, row, borrowed, held, unheld) do
     case reason_left_out(mount, row, borrowed) do
       nil ->
-        cond do
-          row && row.question -> {:action_needed, nil}
-          MapSet.member?(held, {mount.path, mount.source}) -> {:protected, nil}
-          true -> {unheld, nil}
-        end
+        if row && row.question,
+          do: {:action_needed, nil},
+          else: {Map.get(held, {mount.path, mount.source}, unheld), nil}
 
       reason ->
         {:not_backed_up, reason}

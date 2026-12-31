@@ -16,10 +16,6 @@ defmodule HomelabWeb.BackupsLive do
     backups = Backups.list_backup_jobs()
 
     if connected?(socket) do
-      # Listing the repository shells out to the backup provider, so it must not block
-      # the first render.
-      send(self(), :load_snapshots)
-
       # Runs are written by the scheduler's tasks, so the page learns that one was
       # queued, started, finished or failed only by being told: of any deployment,
       # including one created after the page opened. Deployments created or deleted
@@ -46,13 +42,19 @@ defmodule HomelabWeb.BackupsLive do
       # The backup a restore is waiting on confirmation for, with the paths it replaces.
       |> assign(:confirm_restore, nil)
 
-    {:ok, socket}
+    {:ok, if(connected?(socket), do: reload_snapshots(socket), else: socket)}
   end
 
   @impl true
-  def handle_info(:load_snapshots, socket) do
-    {:noreply, reload_snapshots(socket)}
-  end
+  def handle_async(:snapshots, {:ok, snapshots}, socket),
+    do: {:noreply, assign(socket, :snapshots, snapshots)}
+
+  def handle_async(:snapshots, {:exit, reason}, socket),
+    do: {:noreply, assign(socket, :snapshots, {:error, reason})}
+
+  # Written by looking at the repository, which this page may be doing.
+  @impl true
+  def handle_info(:archives_checked, socket), do: {:noreply, reload_jobs(socket)}
 
   # The repository's snapshots change with the jobs and deployments: a run that
   # completes writes one, and a deployment deleted, with its jobs, leaves its snapshots
@@ -75,9 +77,9 @@ defmodule HomelabWeb.BackupsLive do
     {:noreply, reload_snapshots(socket)}
   end
 
-  defp reload_snapshots(socket) do
-    assign(socket, :snapshots, Backups.repo_snapshots())
-  end
+  # The destination can take minutes to answer, or not to.
+  defp reload_snapshots(socket),
+    do: start_async(socket, :snapshots, fn -> Backups.repo_snapshots() end)
 
   defp reload_jobs(socket) do
     socket
@@ -384,6 +386,12 @@ defmodule HomelabWeb.BackupsLive do
             <.pill :if={snapshot.state == :orphaned} tone="warning">No deployment</.pill>
             <.pill :if={snapshot.state == :tracked} tone="neutral">Tracked</.pill>
             <.pill :if={snapshot.state == :instance} tone="neutral">HIAB</.pill>
+            <.pill :if={snapshot.state == :unrecorded} tone="warning">No record</.pill>
+            <.pill :if={snapshot.state == :other_key} tone="warning">Needs another key</.pill>
+            <.pill :if={snapshot.state == :unreadable} tone="error">Damaged</.pill>
+            <span :if={snapshot.names} class="hl-subtle ml-2">
+              {snapshot.names.app} in {snapshot.names.space}
+            </span>
           </:col>
         </.table_well>
 
@@ -421,6 +429,7 @@ defmodule HomelabWeb.BackupsLive do
               id={"backup-error-#{backup.id}"}
               message={backup.error_message}
             />
+            <.archive_state id={"backup-archive-#{backup.id}"} backup={backup} />
             <.restore_state id={"backup-restore-#{backup.id}"} restores={backup.restores} />
             <p
               :if={backup.prune_blocked}
@@ -444,7 +453,10 @@ defmodule HomelabWeb.BackupsLive do
           </:col>
           <:action :let={backup} :if={@admin?}>
             <button
-              :if={backup.status == :completed && backup.snapshot_id}
+              :if={
+                backup.status == :completed && backup.snapshot_id &&
+                  backup.archive_state != :missing
+              }
               id={"restore-#{backup.id}"}
               type="button"
               class="hl-btn hl-btn-sm hl-btn-secondary"
@@ -568,16 +580,22 @@ defmodule HomelabWeb.BackupsLive do
   defp coverage_label(:action_needed), do: "Action needed"
   defp coverage_label(:never_succeeded), do: "Never succeeded"
   defp coverage_label(:unprotected), do: "Unprotected"
+  defp coverage_label(:unchecked), do: "Could not be checked"
   defp coverage_label(:nothing), do: "Nothing to back up"
 
   # A deployment whose every run failed is no more protected than one never backed up.
   defp coverage_tone(:protected), do: "success"
-  defp coverage_tone(state) when state in [:partial, :action_needed], do: "warning"
+  defp coverage_tone(state) when state in [:partial, :action_needed, :unchecked], do: "warning"
   defp coverage_tone(state) when state in [:never_succeeded, :unprotected], do: "error"
   defp coverage_tone(:nothing), do: "neutral"
 
   defp last_backup_label(%{jobs: []}), do: "Never run"
-  defp last_backup_label(_row), do: "No successful run"
+
+  defp last_backup_label(%{jobs: jobs}) do
+    if Enum.any?(jobs, &(&1.archive_state == :missing)),
+      do: "None at the destination",
+      else: "No successful run"
+  end
 
   defp scheduled?(%{schedule: %{enabled: true}}), do: true
   defp scheduled?(_row), do: false

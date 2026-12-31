@@ -33,6 +33,11 @@ defmodule Homelab.Backups.Instance.Backup do
     # `Homelab.Backups.Unfinished`.
     field :unfinished, :map
 
+    # As a `Homelab.Backups.BackupJob`'s.
+    field :archive_state, Ecto.Enum,
+      values: [:present, :missing, :unchecked],
+      default: :unchecked
+
     timestamps()
   end
 end

@@ -20,6 +20,7 @@ defmodule HomelabWeb.SettingsLive do
   alias Homelab.Backups.Destination
   alias Homelab.Backups.Failure
   alias Homelab.Backups.Instance
+  alias Homelab.Backups.Inventory
   alias Homelab.Backups.Keys, as: BackupKeys
   alias Homelab.Backups.Retention
   alias Homelab.Backups.TargetConfig
@@ -258,7 +259,12 @@ defmodule HomelabWeb.SettingsLive do
       end
 
     :ok = Backups.announce_destination_change()
-    {:noreply, socket |> assign_backup_target() |> assign(:homelab_data, HomelabData.load())}
+
+    {:noreply,
+     socket
+     |> assign_backup_target()
+     |> assign(:homelab_data, HomelabData.load())
+     |> look_at_archives()}
   end
 
   def handle_event("generate_recovery_key", _params, socket) do
@@ -854,6 +860,17 @@ defmodule HomelabWeb.SettingsLive do
 
   def handle_async(:link_stack, {:exit, reason}, socket),
     do: {:noreply, stack_not_linked(socket, reason)}
+
+  def handle_async(:look_at_archives, {:ok, _archives}, socket), do: {:noreply, socket}
+
+  def handle_async(:look_at_archives, {:exit, reason}, socket) do
+    {:noreply,
+     put_flash(
+       socket,
+       :error,
+       "The backup destination could not be looked at: #{inspect(reason)}"
+     )}
+  end
 
   # A restart ends this process with the rest of HIAB, so an answer is a refusal, or the
   # daemon answering before it stops the container.
@@ -1453,7 +1470,12 @@ defmodule HomelabWeb.SettingsLive do
   defp backup_target_saved(socket) do
     result = Destination.accept_new()
     :ok = Backups.announce_destination_change()
-    socket = socket |> assign_backup_target() |> assign(:homelab_data, HomelabData.load())
+
+    socket =
+      socket
+      |> assign_backup_target()
+      |> assign(:homelab_data, HomelabData.load())
+      |> look_at_archives()
 
     case result do
       {:ok, module, _config} ->
@@ -1847,6 +1869,7 @@ defmodule HomelabWeb.SettingsLive do
     |> assign(:backup_keep, Retention.keep_counts())
     |> assign(:homelab_data, HomelabData.load())
     |> assign_backup_target()
+    |> look_at_archives()
   end
 
   defp load_section(socket, "observability") do
@@ -1985,6 +2008,10 @@ defmodule HomelabWeb.SettingsLive do
   defp driver_id(module) do
     if module && function_exported?(module, :driver_id, 0), do: module.driver_id(), else: nil
   end
+
+  # The destination can take minutes to answer. What the look changes is announced, as
+  # `:instance_backup_changed`.
+  defp look_at_archives(socket), do: start_async(socket, :look_at_archives, &Inventory.look/0)
 
   defp assign_backup_target(socket) do
     keys = TargetConfig.settings_keys()
