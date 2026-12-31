@@ -33,6 +33,7 @@ defmodule Homelab.Observability do
 
   require Logger
 
+  alias Homelab.CrashReports
   alias Homelab.Observability.Exporter
   alias Homelab.Observability.LogMetadata
 
@@ -261,7 +262,19 @@ defmodule Homelab.Observability do
     # Oban's plugins (stager, pruner, cron) fire every second; a trace each would bury
     # the jobs' own traces.
     :ok = OpentelemetryOban.setup(plugin: :disabled)
-    :ok
+
+    # A trace carries the exception that ended it.
+    :ok =
+      CrashReports.cover_telemetry(
+        {OpentelemetryBandit, :otel_bandit},
+        [:bandit, :request, :exception]
+      )
+
+    :ok =
+      CrashReports.cover_telemetry(
+        {OpentelemetryPhoenix, :live_view},
+        [:phoenix, :live_view, :handle_event, :exception]
+      )
   end
 
   @doc "HIAB's own version, as reported in `service.version`."

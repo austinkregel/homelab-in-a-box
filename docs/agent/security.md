@@ -7,13 +7,15 @@
 | Unauthenticated REST API | `/api/v1/*` | Add auth plug before exposing publicly |
 | Vault stub | `Homelab.Storage.Secrets` | Falls back to Settings; `:vault_unavailable` until wired |
 | Docker socket | Container mount | High privilege; consider socket-proxy pattern from homelab repo |
-| Encryption at rest | `Homelab.Crypto` | Keyed off `SECRET_KEY_BASE`, which `Homelab.Crypto.KeyCheck` checks on every boot before anything is encrypted |
+| Encryption at rest | `Homelab.Crypto` | Keyed off `SECRET_KEY_BASE`, which `Homelab.Crypto.KeyCheck` checks on every boot before anything is encrypted. Covers the credentials in Settings and every value in `deployment_env`. A template's `default_env` is not encrypted, so nothing an operator typed goes there. A running container's environment is readable with `docker inspect` |
 
 ## Secrets handling
 
 - Never commit `.env`, tokens, or OIDC client secrets
 - Use `.env.example` as the only template in git
 - `build_from_scratch.sh` loads `.env` — do not hardcode credentials in scripts
+- Read and write a deployment's environment through `Homelab.Deployments.Environment` only, and never put a value in a log line, an error tuple or an exception message
+- `Homelab.CrashReports` hides strings in crash logs, traces and release step errors, and `config :phoenix, :filter_parameters` hides form and API parameters by name. Give a form field that carries a value a name that filter matches
 - Gitleaks runs via pre-commit (see `.pre-commit-config.yaml`)
 
 ## Elixir security scanning

@@ -5,6 +5,7 @@ defmodule Homelab.Application do
 
   @impl true
   def start(_type, _args) do
+    :ok = Homelab.CrashReports.install()
     :ok = Homelab.Observability.start(Homelab.Observability.config_from_env())
 
     case Homelab.Bootstrap.ensure_infrastructure() do
