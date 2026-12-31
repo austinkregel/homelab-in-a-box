@@ -17,6 +17,7 @@ defmodule HomelabWeb.DeploymentLive do
   alias Homelab.Networking
   alias Homelab.Orchestrators.DockerSwarm
   alias Homelab.Backups
+  alias Homelab.Backups.Keys
   alias Homelab.Backups.Retention
   alias Homelab.Services.BackupScheduler
   alias Homelab.Services.MetricsCollector
@@ -100,6 +101,7 @@ defmodule HomelabWeb.DeploymentLive do
       |> assign(:known_volumes_error, nil)
       |> assign(:backup_jobs, [])
       |> assign(:backup_mounts, [])
+      |> assign(:key_problem, nil)
       |> assign(:gpu_advertised_kinds, unread_gpu_kinds())
       |> assign(:netns_candidates, [])
       |> assign(:netns_donor, nil)
@@ -223,8 +225,12 @@ defmodule HomelabWeb.DeploymentLive do
   end
 
   # What the Volumes tab says about each mount's backups.
-  defp assign_backup_mounts(socket),
-    do: assign(socket, :backup_mounts, Backups.mount_coverage(socket.assigns.deployment))
+  defp assign_backup_mounts(socket) do
+    assign(socket,
+      backup_mounts: Backups.mount_coverage(socket.assigns.deployment),
+      key_problem: Keys.unconfirmed()
+    )
+  end
 
   # The schedule as saved, and the form showing it. The form's time is the schedule's
   # UTC time of day; the page shows and edits it in the viewer's own zone.
@@ -1342,6 +1348,7 @@ defmodule HomelabWeb.DeploymentLive do
           admin?={@admin?}
           deployment={@deployment}
           backup_mounts={@backup_mounts}
+          key_problem={@key_problem}
           volumes_edit_mode={@volumes_edit_mode}
           volumes_rows={@volumes_rows}
           known_volumes={@known_volumes}

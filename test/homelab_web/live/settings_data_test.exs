@@ -49,7 +49,7 @@ defmodule HomelabWeb.SettingsDataTest do
         else: Application.put_env(:homelab, :containerized, prev_containerized)
 
       File.rm_rf(dir)
-      Settings.delete("backup_recovery_key_escrowed")
+      Settings.evict("backup_recovery_key_escrowed")
       Enum.each(backup_keys(), &Settings.evict/1)
       Enum.each(~w(adoption_root managed_root), &Settings.evict/1)
       Application.delete_env(:homelab, :adoption_root)

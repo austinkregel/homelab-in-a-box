@@ -11,6 +11,7 @@ defmodule HomelabWeb.DeploymentVolumesTabTest do
   import Mox
 
   alias Homelab.Backups.Mount
+  alias Homelab.BackupTarget
   alias Homelab.Deployments.SpecBuilder
   alias Homelab.Repo
 
@@ -143,6 +144,8 @@ defmodule HomelabWeb.DeploymentVolumesTabTest do
   end
 
   describe "what backups do with each mount" do
+    setup do: BackupTarget.confirm_recovery_key()
+
     defp seen(deployment, path, source, attrs) do
       Repo.insert!(
         struct!(
@@ -174,7 +177,7 @@ defmodule HomelabWeb.DeploymentVolumesTabTest do
       assert has_element?(view, "#volume-mount-0-state", "Unprotected")
       assert has_element?(view, "#volume-mount-1-state", "Not backed up")
       assert has_element?(view, "#volume-mount-2-state", "Unprotected")
-      assert has_element?(view, "#volumes-named-count", "0 of 2 backed up")
+      assert has_element?(view, "#volumes-named-count", "0 of 2 protected")
 
       insert(:backup_job,
         deployment: dep,
@@ -185,8 +188,8 @@ defmodule HomelabWeb.DeploymentVolumesTabTest do
       view = open(conn, dep)
       assert has_element?(view, "#volume-mount-0-state", "Protected")
       assert has_element?(view, "#volume-mount-2-state", "Unprotected")
-      assert has_element?(view, "#volumes-named-count", "1 of 2 backed up")
-      assert has_element?(view, "#volumes-folders-count", "0 of 1 backed up")
+      assert has_element?(view, "#volumes-named-count", "1 of 2 protected")
+      assert has_element?(view, "#volumes-folders-count", "0 of 1 protected")
     end
 
     test "is Never succeeded when every run failed", %{conn: conn, deployment: dep} do

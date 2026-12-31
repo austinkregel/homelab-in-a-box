@@ -1,8 +1,9 @@
 defmodule Homelab.BackupsOrphanedSnapshotsTest do
   @moduledoc """
   A snapshot in the backup repository has no deployment only when no deployment it
-  belongs to exists: neither the deployment of a backup job that recorded it, nor a
-  deployment of the service whose directory it archived.
+  belongs to exists: neither the deployment of a backup job that recorded it, nor the one
+  its manifest names, nor, without a manifest, one of the service whose directory it
+  archived.
   """
   use Homelab.DataCase, async: false
 
@@ -42,14 +43,12 @@ defmodule Homelab.BackupsOrphanedSnapshotsTest do
     assert state_of(job.archive_key) == :tracked
   end
 
-  test "a snapshot no job recorded, of a service that is deployed, has its deployment", %{
-    backup_root: root,
-    template: template
-  } do
+  test "a snapshot of a service that is deployed, with no job and no manifest, has no record",
+       %{backup_root: root, template: template} do
     key = "#{template.slug}/19990101T000000Z"
     write_archive!(root, key)
 
-    assert state_of(key) == :tracked
+    assert state_of(key) == :unrecorded
   end
 
   test "a snapshot of a deployment that was deleted has no deployment", %{

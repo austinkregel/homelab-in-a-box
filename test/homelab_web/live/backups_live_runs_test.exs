@@ -31,6 +31,7 @@ defmodule HomelabWeb.BackupsLiveRunsTest do
     |> stub(:display_name, fn -> "Traefik" end)
 
     BackupTarget.configure_local()
+    BackupTarget.confirm_recovery_key()
     template = insert(:app_template, slug: "followed")
     deployment = insert(:deployment, app_template: template)
 

@@ -8,6 +8,7 @@ defmodule Homelab.Backups.RetentionTest do
   configured destination does not hold is marked, reported once, and left alone.
   """
   use Homelab.DataCase, async: false
+  use ExUnitProperties
 
   import Homelab.Factory
 
@@ -70,6 +71,63 @@ defmodule Homelab.Backups.RetentionTest do
       {keep, _prune} = Retention.partition(jobs, %{daily: 7, weekly: 0})
 
       assert ids(keep) == Enum.to_list(4..10)
+    end
+
+    # One a day, of which the newest three are from after the disk was swapped.
+    test "backups that cannot be restored take no place of ones that can" do
+      jobs = fn state ->
+        for day <- 1..13 do
+          job = job(day, DateTime.new!(Date.new!(2026, 1, 13 - day + 1), ~T[04:00:00]))
+          %{job | archive_state: if(day in 4..8, do: state, else: :present)}
+        end
+      end
+
+      counts = %{daily: 5, weekly: 0}
+
+      for state <- [:missing, :damaged, :other_key] do
+        {keep, prune} = Retention.partition(jobs.(state), counts)
+        assert ids(keep) == [1, 2, 3, 4, 5, 9, 10], inspect(state)
+        assert ids(prune) == [6, 7, 8, 11, 12, 13], inspect(state)
+      end
+
+      for state <- [:present, :unchecked, :no_manifest] do
+        {keep, _prune} = Retention.partition(jobs.(state), counts)
+        assert ids(keep) == [1, 2, 3, 4, 5], inspect(state)
+      end
+    end
+
+    test "one that is damaged does not hide another of its day or week" do
+      jobs = [
+        %{job(1, ~U[2026-12-18 12:00:00Z]) | archive_state: :damaged},
+        job(2, ~U[2026-12-18 04:00:00Z]),
+        %{job(3, ~U[2026-12-11 12:00:00Z]) | archive_state: :damaged},
+        job(4, ~U[2026-12-10 12:00:00Z])
+      ]
+
+      {keep, _prune} = Retention.partition(jobs, %{daily: 1, weekly: 2})
+      assert ids(keep) == [1, 2, 3, 4]
+    end
+
+    # What was kept when a state made no difference, and could be restored.
+    property "keeps every backup it would have kept with all of them whole" do
+      check all(
+              days <- list_of(tuple({integer(0..60), member_of([:present, :damaged, :missing])})),
+              daily <- integer(1..8),
+              weekly <- integer(0..5)
+            ) do
+        jobs =
+          for {{day, state}, id} <- Enum.with_index(days, 1) do
+            %{job(id, DateTime.add(~U[2026-12-31 04:00:00Z], -day, :day)) | archive_state: state}
+          end
+
+        counts = %{daily: daily, weekly: weekly}
+        {kept, _} = Retention.partition(jobs, counts)
+
+        {before, _} =
+          jobs |> Enum.map(&%{&1 | archive_state: :present}) |> Retention.partition(counts)
+
+        assert ids(before) -- ids(kept) == []
+      end
     end
   end
 

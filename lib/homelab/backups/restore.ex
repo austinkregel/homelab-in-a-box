@@ -57,22 +57,27 @@ defmodule Homelab.Backups.Restore do
 
   defp pair(%{"path" => path, "kind" => kind} = from, part, _skipped) do
     if to_string(part.kind) == kind,
-      do: {:ok, paired(part, from)},
+      do: paired(part, from),
       else: {:error, {:restore_kind_changed, path, kind, to_string(part.kind)}}
   end
 
-  # From here on a mount goes by its index in the archive, which is where the tar has it.
-  defp paired(part, %{"index" => index, "entries" => entries}) do
-    %{
-      "index" => index,
-      "path" => part.path,
-      "kind" => to_string(part.kind),
-      "type" => part.type,
-      "source" => part.source,
-      "inside" => part.inside,
-      "entries" => entries
-    }
+  # From here on a mount goes by its index in the archive, which is where the tar has it, and
+  # which the scripts below are made with.
+  defp paired(part, %{"index" => index, "entries" => entries})
+       when is_integer(index) and index >= 0 do
+    {:ok,
+     %{
+       "index" => index,
+       "path" => part.path,
+       "kind" => to_string(part.kind),
+       "type" => part.type,
+       "source" => part.source,
+       "inside" => part.inside,
+       "entries" => entries
+     }}
   end
+
+  defp paired(_part, _from), do: {:error, {:manifest_damaged, "mounts"}}
 
   @doc """
   Refuses when a running container that is not held can write to one of the folders:

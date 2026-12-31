@@ -7,7 +7,9 @@ defmodule HomelabWeb.BackupsLive do
   alias Homelab.Accounts
   alias Homelab.Tenants
   alias Homelab.Backups
+  alias Homelab.Backups.Coverage
   alias Homelab.Backups.Failure
+  alias Homelab.Backups.Keys
   alias Homelab.Services.BackupScheduler
 
   @impl true
@@ -16,15 +18,14 @@ defmodule HomelabWeb.BackupsLive do
     backups = Backups.list_backup_jobs()
 
     if connected?(socket) do
-      # Listing the repository shells out to the backup provider, so it must not block
-      # the first render.
-      send(self(), :load_snapshots)
-
       # Runs are written by the scheduler's tasks, so the page learns that one was
       # queued, started, finished or failed only by being told: of any deployment,
       # including one created after the page opened. Deployments created or deleted
       # since, and a destination changed in Settings, are announced on the same topic.
       Phoenix.PubSub.subscribe(Homelab.PubSub, Backups.topic())
+
+      # HIAB's own backups are in the repository beside the apps'.
+      Phoenix.PubSub.subscribe(Homelab.PubSub, Backups.Instance.topic())
     end
 
     socket =
@@ -37,19 +38,28 @@ defmodule HomelabWeb.BackupsLive do
       |> assign(:backups, backups)
       # One row per deployment, re-read with the jobs; the Back up now menu lists the
       # same deployments.
-      |> assign(:coverage, Backups.coverage())
+      |> assign_coverage()
       |> assign(:snapshots, :loading)
+      # Whether the repository is being read: `:no`, `:yes`, or `:again` when something
+      # changed since and it has to be read once more.
+      |> assign(:reading, :no)
       |> assign(:show_backup_dropdown, false)
       # The backup a restore is waiting on confirmation for, with the paths it replaces.
       |> assign(:confirm_restore, nil)
 
-    {:ok, socket}
+    {:ok, if(connected?(socket), do: reload_snapshots(socket), else: socket)}
   end
 
   @impl true
-  def handle_info(:load_snapshots, socket) do
-    {:noreply, reload_snapshots(socket)}
-  end
+  def handle_async(:snapshots, {:ok, snapshots}, socket),
+    do: {:noreply, snapshots_read(socket, snapshots)}
+
+  def handle_async(:snapshots, {:exit, reason}, socket),
+    do: {:noreply, snapshots_read(socket, {:error, reason})}
+
+  # Written by looking at the repository, which this page may be doing.
+  @impl true
+  def handle_info(:archives_checked, socket), do: {:noreply, reload_jobs(socket)}
 
   # The repository's snapshots change with the jobs and deployments: a run that
   # completes writes one, and a deployment deleted, with its jobs, leaves its snapshots
@@ -64,22 +74,38 @@ defmodule HomelabWeb.BackupsLive do
 
   def handle_info({changed, _deployment_id}, socket)
       when changed in [:backup_schedule_changed, :backup_mounts_changed] do
-    {:noreply, assign(socket, :coverage, Backups.coverage())}
+    {:noreply, assign_coverage(socket)}
   end
 
-  def handle_info(:destination_changed, socket) do
-    {:noreply, reload_snapshots(socket)}
+  # The second also announces a recovery key that was confirmed.
+  def handle_info(changed, socket)
+      when changed in [:destination_changed, :instance_backup_changed] do
+    {:noreply, socket |> assign_coverage() |> reload_snapshots()}
   end
 
-  defp reload_snapshots(socket) do
-    assign(socket, :snapshots, Backups.repo_snapshots())
+  # The destination can take minutes to answer, or not to.
+  defp reload_snapshots(%{assigns: %{reading: :no}} = socket) do
+    socket
+    |> assign(:reading, :yes)
+    |> start_async(:snapshots, fn -> Backups.repo_snapshots() end)
+  end
+
+  defp reload_snapshots(socket), do: assign(socket, :reading, :again)
+
+  defp snapshots_read(%{assigns: %{reading: reading}} = socket, snapshots) do
+    socket = assign(socket, snapshots: snapshots, reading: :no)
+    if reading == :again, do: reload_snapshots(socket), else: socket
   end
 
   defp reload_jobs(socket) do
     socket
     |> assign(:backups, Backups.list_backup_jobs())
-    |> assign(:coverage, Backups.coverage())
+    |> assign_coverage()
   end
+
+  # `key_problem` is why none of the apps is protected, or nil.
+  defp assign_coverage(socket),
+    do: assign(socket, coverage: Backups.coverage(), key_problem: Keys.unconfirmed())
 
   # Every event on this page backs up, restores or deletes, or opens the control that
   # does, so a member sends none of them. The API draws the same line: creating a backup
@@ -276,6 +302,14 @@ defmodule HomelabWeb.BackupsLive do
           </:actions>
         </.section_heading>
 
+        <div :if={@key_problem && Enum.any?(@coverage, &(&1.state != :nothing))} class="mb-4">
+          <.recovery_key_notice
+            id="coverage-recovery-key"
+            reason={@key_problem}
+            admin?={@admin?}
+          />
+        </div>
+
         <.table_well
           :if={@coverage != []}
           id="coverage-table"
@@ -378,7 +412,15 @@ defmodule HomelabWeb.BackupsLive do
           </:col>
           <:col :let={snapshot} label="Status">
             <.pill :if={snapshot.state == :orphaned} tone="warning">No deployment</.pill>
-            <.pill :if={snapshot.state != :orphaned} tone="neutral">Tracked</.pill>
+            <.pill :if={snapshot.state == :tracked} tone="neutral">Tracked</.pill>
+            <.pill :if={snapshot.state == :instance} tone="neutral">HIAB</.pill>
+            <.pill :if={snapshot.state == :unrecorded} tone="warning">No record</.pill>
+            <.pill :if={snapshot.state == :other_key} tone="warning">Needs another key</.pill>
+            <.pill :if={snapshot.state == :unreadable} tone="error">Damaged</.pill>
+            <.pill :if={snapshot.state == :not_recorded} tone="error">Could not be recorded</.pill>
+            <span :if={snapshot.names} class="hl-subtle ml-2">
+              {snapshot.names.app} in {snapshot.names.space}
+            </span>
           </:col>
         </.table_well>
 
@@ -416,6 +458,7 @@ defmodule HomelabWeb.BackupsLive do
               id={"backup-error-#{backup.id}"}
               message={backup.error_message}
             />
+            <.archive_state id={"backup-archive-#{backup.id}"} backup={backup} />
             <.restore_state id={"backup-restore-#{backup.id}"} restores={backup.restores} />
             <p
               :if={backup.prune_blocked}
@@ -439,7 +482,7 @@ defmodule HomelabWeb.BackupsLive do
           </:col>
           <:action :let={backup} :if={@admin?}>
             <button
-              :if={backup.status == :completed && backup.snapshot_id}
+              :if={backup.status == :completed && backup.snapshot_id && not Coverage.lost?(backup)}
               id={"restore-#{backup.id}"}
               type="button"
               class="hl-btn hl-btn-sm hl-btn-secondary"
@@ -563,16 +606,24 @@ defmodule HomelabWeb.BackupsLive do
   defp coverage_label(:action_needed), do: "Action needed"
   defp coverage_label(:never_succeeded), do: "Never succeeded"
   defp coverage_label(:unprotected), do: "Unprotected"
+  defp coverage_label(:unchecked), do: "Could not be checked"
   defp coverage_label(:nothing), do: "Nothing to back up"
 
   # A deployment whose every run failed is no more protected than one never backed up.
   defp coverage_tone(:protected), do: "success"
-  defp coverage_tone(state) when state in [:partial, :action_needed], do: "warning"
+  defp coverage_tone(state) when state in [:partial, :action_needed, :unchecked], do: "warning"
   defp coverage_tone(state) when state in [:never_succeeded, :unprotected], do: "error"
   defp coverage_tone(:nothing), do: "neutral"
 
   defp last_backup_label(%{jobs: []}), do: "Never run"
-  defp last_backup_label(_row), do: "No successful run"
+
+  defp last_backup_label(%{jobs: jobs}) do
+    cond do
+      not Enum.any?(jobs, &Coverage.lost?/1) -> "No successful run"
+      Enum.any?(jobs, &(&1.archive_state in [:damaged, :other_key])) -> "None can be restored"
+      true -> "None at the destination"
+    end
+  end
 
   defp scheduled?(%{schedule: %{enabled: true}}), do: true
   defp scheduled?(_row), do: false

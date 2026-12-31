@@ -49,8 +49,12 @@ defmodule Homelab.MigrationRunnerTest do
       Process.put(:docker_client, Homelab.Mocks.DockerClient)
       Config.reset_inferred_orchestrator()
 
-      stub(Homelab.Mocks.DockerClient, :get, fn "/info", _opts ->
-        {:ok, %{"Swarm" => %{"LocalNodeState" => "active", "ControlAvailable" => true}}}
+      stub(Homelab.Mocks.DockerClient, :get, fn
+        "/info", _opts ->
+          {:ok, %{"Swarm" => %{"LocalNodeState" => "active", "ControlAvailable" => true}}}
+
+        "/containers/json?" <> _query, _opts ->
+          {:ok, []}
       end)
 
       on_exit(fn ->

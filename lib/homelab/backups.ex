@@ -10,13 +10,21 @@ defmodule Homelab.Backups do
   alias Homelab.Backups.BackupSchedule
   alias Homelab.Backups.Contents
   alias Homelab.Backups.Coverage
+  alias Homelab.Backups.Destination
   alias Homelab.Backups.Failure
+  alias Homelab.Backups.ForgottenArchive
   alias Homelab.Backups.Hold
+  alias Homelab.Backups.Instance
+  alias Homelab.Backups.Inventory
+  alias Homelab.Backups.Keys
   alias Homelab.Backups.Mount
+  alias Homelab.Backups.Origin
   alias Homelab.Backups.Restore
   alias Homelab.Backups.RestoreRun
   alias Homelab.Backups.Retention
+  alias Homelab.Backups.StoredManifest
   alias Homelab.Backups.TargetConfig
+  alias Homelab.Backups.Unfinished
   alias Homelab.Deployments.Deployment
   alias Homelab.Notifications
   alias Homelab.Repo
@@ -39,6 +47,7 @@ defmodule Homelab.Backups do
     jobs_by_deployment = BackupJob |> Repo.all() |> Enum.group_by(& &1.deployment_id)
     mounts_by_deployment = Mount |> Repo.all() |> Enum.group_by(& &1.deployment_id)
     schedules = BackupSchedule |> Repo.all() |> Map.new(&{&1.deployment_id, &1})
+    key_confirmed? = Keys.escrowed?()
 
     Homelab.Deployments.list_deployments()
     |> Enum.map(fn deployment ->
@@ -50,7 +59,7 @@ defmodule Homelab.Backups do
         jobs: jobs,
         schedule: Map.get(schedules, deployment.id),
         last_completed_at: last_restorable_at(jobs),
-        state: deployment |> Coverage.mounts(jobs, known) |> Coverage.state()
+        state: deployment |> Coverage.mounts(jobs, known, key_confirmed?) |> Coverage.state()
       }
     end)
   end
@@ -69,7 +78,8 @@ defmodule Homelab.Backups do
     |> Repo.preload([:tenant, :app_template])
     |> Coverage.mounts(
       Repo.all(where(BackupJob, deployment_id: ^id)),
-      Repo.all(where(Mount, deployment_id: ^id))
+      Repo.all(where(Mount, deployment_id: ^id)),
+      Keys.escrowed?()
     )
   end
 
@@ -187,60 +197,55 @@ defmodule Homelab.Backups do
   What is actually in the backup repository, each snapshot marked with whether a
   deployment it belongs to still exists.
 
-  A snapshot belongs to the deployment of a backup job that recorded it, and to the
-  deployments of the service whose directory it archived, which its key names: a
-  backup writes its archive to `<template slug>/<timestamp>`. Deleting a job leaves its
-  snapshot with that service's deployments.
+  A snapshot belongs to the deployment of a backup job that recorded it, and
+  `Homelab.Backups.Inventory`, which this has look, records the ones whose manifest names a
+  deployment there is. One that names none is `:orphaned`, and so is one without a manifest
+  of a service that nothing deploys, which its key names: `<template slug>/<timestamp>`.
 
   A snapshot outlives the deployment that wrote it: `destroy_deployment/1` deletes
   the `backup_jobs` rows by cascade and never touches the repository. `:orphaned`
   snapshots are what that leaves behind — real data, still costing real space, that no
   deployment in the app can restore.
+
+  Deleting a job leaves its snapshot, `:tracked` as before while its service is deployed.
+  `:unrecorded` is one without a job and without a manifest, which nothing can open,
+  `:unreadable` one with a damaged manifest, `:other_key` one from under another recovery key
+  and `:not_recorded` one that the database did not take. A backup of HIAB itself
+  (`Homelab.Backups.Instance`) is `:instance`.
+
+  `:names` has the app and the space, where only the manifest says them.
   """
   def repo_snapshots do
-    # Reading the destination touches storage that may be absent, unmounted, or
-    # unreachable over the network. This is a read for a page that already renders an
-    # error state; it must not take the page down with it.
-    try do
-      with {:ok, target, config} <- TargetConfig.resolve(),
-           {:ok, objects} <- target.list(config, "") do
-        {:ok, mark_orphans(objects)}
-      end
-    rescue
-      error -> {:error, Exception.message(error)}
-    catch
-      :exit, reason -> {:error, reason}
+    with {:ok, archives} <- Inventory.look() do
+      deployed = deployed_services()
+
+      {:ok,
+       for archive <- archives do
+         [service | _] = Path.split(archive.key)
+
+         Map.merge(archive, %{
+           id: archive.key,
+           state: snapshot_state(archive.state, service in deployed)
+         })
+       end}
     end
   end
 
-  defp mark_orphans(objects) do
-    # A job's deployment exists while the job does: jobs are deleted with it by cascade.
-    recorded =
-      BackupJob
-      |> where([b], not is_nil(b.archive_key))
-      |> select([b], b.archive_key)
-      |> Repo.all()
-      |> MapSet.new()
+  defp snapshot_state(:recorded, _deployed?), do: :tracked
+  defp snapshot_state(:forgotten, true), do: :tracked
+  defp snapshot_state(:no_manifest, true), do: :unrecorded
 
-    deployed_services =
-      Deployment
-      |> join(:inner, [d], t in assoc(d, :app_template))
-      |> select([_d, t], t.slug)
-      |> distinct(true)
-      |> Repo.all()
-      |> MapSet.new()
+  defp snapshot_state(state, _) when state in [:forgotten, :no_manifest, :unmatched],
+    do: :orphaned
 
-    Enum.map(objects, fn object ->
-      key = Map.get(object, :key) || Map.get(object, "key")
-      [service | _] = Path.split(key)
+  defp snapshot_state(state, _deployed?), do: state
 
-      belongs? =
-        MapSet.member?(recorded, key) or MapSet.member?(deployed_services, service)
-
-      object
-      |> Map.put(:id, key)
-      |> Map.put(:state, if(belongs?, do: :tracked, else: :orphaned))
-    end)
+  defp deployed_services do
+    Deployment
+    |> join(:inner, [d], t in assoc(d, :app_template))
+    |> select([_d, t], t.slug)
+    |> distinct(true)
+    |> Repo.all()
   end
 
   def list_backup_jobs do
@@ -581,24 +586,28 @@ defmodule Homelab.Backups do
     for job <- failed do
       emit_finished({:ok, job})
       announce_change({:ok, job})
-      announce_failure_in_task(job, reason)
+      settle_failure_in_task(job, reason)
     end
 
     failed
   end
 
+  # Announces the failure, and removes what the run had written.
+  #
   # `fail_running/2` runs inside `Homelab.Services.BackupScheduler` (its init and its
   # :DOWN handler). An announcement that raised there would take the scheduler down and,
   # through `Homelab.Services.BackupSupervisor`'s one_for_all, every run in flight with
   # it. So it runs as a task of its own, whose crash is reported as a crash and touches
   # nothing else.
-  defp announce_failure_in_task(job, reason) do
+  defp settle_failure_in_task(job, reason) do
     {:ok, _pid} =
       Task.Supervisor.start_child(Homelab.Backups.RunSupervisor, fn ->
         job
         |> Repo.preload(deployment: [:app_template])
         |> Map.fetch!(:deployment)
         |> announce_failure(reason)
+
+        Unfinished.discard(job)
       end)
   end
 
@@ -618,7 +627,7 @@ defmodule Homelab.Backups do
   jobs are deleted with it), so the report names the app from `job` as dispatched.
 
   Called from `Homelab.Services.BackupScheduler`'s :DOWN handler, so, like
-  `announce_failure_in_task/2`, it reports from a task of its own: a crash there is
+  `settle_failure_in_task/2`, it reports from a task of its own: a crash there is
   reported as a crash and leaves the scheduler and every run in flight alone.
   """
   def report_run_crash(%BackupJob{} = job, stage, reason)
@@ -651,10 +660,11 @@ defmodule Homelab.Backups do
     do:
       "A run of the backup of #{label} stopped before it started, and its backup job no longer exists"
 
-  defp exit_message({exception, stacktrace}) when is_exception(exception) and is_list(stacktrace),
+  @doc "How a run exited, in a line."
+  def exit_message({exception, stacktrace}) when is_exception(exception) and is_list(stacktrace),
     do: Exception.message(exception)
 
-  defp exit_message(reason), do: inspect(reason)
+  def exit_message(reason), do: inspect(reason)
 
   defp naive_now, do: NaiveDateTime.utc_now() |> NaiveDateTime.truncate(:second)
 
@@ -700,6 +710,20 @@ defmodule Homelab.Backups do
   defp announce_change({:error, _changeset} = result), do: result
 
   @doc """
+  Announces that `Homelab.Backups.Inventory` changed what is recorded about the backups of
+  these deployments: to each one's topic as any other change of its jobs, and on `topic/0`
+  once, as `:archives_checked`, because the page there is one that has it look.
+  """
+  def announce_checked([]), do: :ok
+
+  def announce_checked(deployment_ids) do
+    for id <- Enum.uniq(deployment_ids),
+        do: Phoenix.PubSub.broadcast(Homelab.PubSub, topic(id), {:backup_job_changed, id})
+
+    Phoenix.PubSub.broadcast(Homelab.PubSub, topic(), :archives_checked)
+  end
+
+  @doc """
   Announces on the deployment's topic and on `topic/0` that one of its jobs was written.
   Call it once the write is committed.
   """
@@ -721,7 +745,8 @@ defmodule Homelab.Backups do
   (`Homelab.Backups.Archive`), written to whichever destination the operator chose
   (`Homelab.Backups.TargetConfig`). The archive's manifest is stored on the row, because a
   restore needs the plaintext digest, the wrapped data key, the frame layout and the list
-  of mounts — none of which a snapshot id carries.
+  of mounts — none of which a snapshot id carries. It is also stored beside the archive
+  (`Homelab.Backups.StoredManifest`), for when the row is lost.
 
   `size_bytes` is the real size of what was read, so the Size column distinguishes a
   small backup from an empty one.
@@ -744,8 +769,9 @@ defmodule Homelab.Backups do
   """
   def run_backup(%BackupJob{status: :running} = running_job) do
     deployment = Repo.preload(running_job, deployment: [:tenant, :app_template]).deployment
+    :ok = Unfinished.discard_left(BackupJob)
 
-    case attempt_backup(deployment, archive_key(running_job, deployment)) do
+    case attempt_backup(running_job, deployment) do
       # The outcome is recorded before it is announced, so a notification is only
       # ever raised about a row that has already settled — and an announcement that
       # fails cannot cost the result.
@@ -756,6 +782,7 @@ defmodule Homelab.Backups do
         if running_job.trigger == :scheduled and match?({:ok, _}, result),
           do: prune_in_task(deployment.id)
 
+        :ok = Instance.queue_for_new_apps()
         result
 
       {:error, {:busy, _by} = reason} ->
@@ -771,6 +798,7 @@ defmodule Homelab.Backups do
   defp record_failure(job, deployment, reason) do
     result = fail_backup(job, Failure.to_message(reason))
     announce_failure(deployment, reason)
+    :ok = Unfinished.discard(job)
     result
   end
 
@@ -809,7 +837,11 @@ defmodule Homelab.Backups do
   Raises an error notification for every administrator, linking to the deployment's
   Backups tab. Raises when one can't be stored.
   """
-  def notify_admins(%{id: deployment_id}, title, body) do
+  def notify_admins(%{id: deployment_id}, title, body),
+    do: notify_admins_at("/deployments/#{deployment_id}?tab=backups", title, body)
+
+  @doc "`notify_admins/3` with the path to link to."
+  def notify_admins_at("/" <> _ = link, title, body) do
     for user <- Accounts.list_admins() do
       {:ok, _notification} =
         Notifications.create(%{
@@ -817,7 +849,7 @@ defmodule Homelab.Backups do
           title: title,
           body: body,
           severity: "error",
-          link: "/deployments/#{deployment_id}?tab=backups"
+          link: link
         })
     end
 
@@ -855,10 +887,13 @@ defmodule Homelab.Backups do
   #
   # Reasons travel as terms rather than strings so `Failure` can recognise them; an
   # `inspect` at this boundary would leave it matching on prose.
-  defp attempt_backup(deployment, key) do
-    with {:ok, target, config} <- TargetConfig.resolve_for_writing(),
-         {:ok, manifest} <-
-           held(deployment, :backup, &archive(&1, deployment, target, config, key)) do
+  defp attempt_backup(job, deployment) do
+    with {:ok, target, config} <- Destination.claim(),
+         {:ok, recovery_key} <- Keys.for_backup(),
+         store = &store(&1, job, deployment, target, config, recovery_key),
+         {:ok, manifest} <- held(deployment, :backup, &archive(&1, deployment, store)),
+         manifest = Map.merge(manifest, Origin.about(job, deployment, DateTime.utc_now())),
+         :ok <- StoredManifest.write(target, config, manifest, recovery_key) do
       {:ok, manifest, target.kind()}
     end
   rescue
@@ -867,17 +902,27 @@ defmodule Homelab.Backups do
     :exit, reason -> {:error, {:exited, reason}}
   end
 
+  # One archive per run, under the service it belongs to.
+  defp store(source, job, deployment, target, config, recovery_key) do
+    key = Archive.new_key(deployment.app_template.slug, job.id)
+    :ok = Unfinished.note(job, target, config, [StoredManifest.key(key), key])
+
+    Archive.create(source, target, config, key,
+      master_key: Keys.backup_master_key(recovery_key),
+      compression: TargetConfig.compression()
+    )
+  end
+
   # What can fail without the app having to be down is done before it is stopped.
-  defp archive(hold, deployment, target, config, key) do
+  defp archive(hold, deployment, store) do
     track = &Hold.track_helper(hold, &1)
 
     with :ok <- Hold.check_pausable(hold),
          {:ok, plan} <- Contents.plan(deployment, track),
          {:ok, _hold} <- Hold.pause(hold),
          {:ok, %{source: source, entries: entries}} <- Contents.open(plan, track),
-         {:ok, manifest} <-
-           Archive.create(source, target, config, key, compression: TargetConfig.compression()) do
-      {:ok, manifest |> Map.new(&stringify/1) |> Map.merge(Contents.to_manifest(plan, entries))}
+         {:ok, archive} <- store.(source) do
+      {:ok, StoredManifest.new(archive, Contents.to_manifest(plan, entries))}
     end
   end
 
@@ -985,18 +1030,6 @@ defmodule Homelab.Backups do
     end
   end
 
-  # One archive per run, under the service it belongs to, named so that listing the
-  # destination is chronological without consulting the database. The job's id keeps two apps
-  # deployed from one template, backed up in the same second, out of each other's archive.
-  defp archive_key(job, deployment) do
-    stamp =
-      DateTime.utc_now() |> DateTime.truncate(:second) |> Calendar.strftime("%Y%m%dT%H%M%SZ")
-
-    Path.join(deployment.app_template.slug, "#{stamp}-#{job.id}")
-  end
-
-  defp stringify({key, value}), do: {to_string(key), value}
-
   defp record_archive(job, manifest, target_kind) do
     job
     |> BackupJob.archive_changeset(manifest, target_kind)
@@ -1005,7 +1038,19 @@ defmodule Homelab.Backups do
     |> announce_change()
   end
 
+  @doc """
+  Deletes a backup's record for the operator. Its archive stays at the destination, and is
+  not recorded again.
+  """
   def delete_backup_job(%BackupJob{} = job) do
+    if job.archive_key,
+      do: Repo.insert!(%ForgottenArchive{archive_key: job.archive_key}, on_conflict: :nothing)
+
+    delete_record(job)
+  end
+
+  @doc "Deletes the record of a backup whose archive is deleted."
+  def delete_record(%BackupJob{} = job) do
     job
     |> Repo.delete()
     |> announce_change()
@@ -1031,8 +1076,16 @@ defmodule Homelab.Backups do
   def check_restorable(%BackupJob{} = job) do
     with {:ok, manifest} <- archive_manifest(job),
          :ok <- lists_mounts(manifest),
+         :ok <- still_there(job),
          do: no_restore_in_flight(job.deployment_id)
   end
+
+  # One that could not be looked for is tried: a restore reads the whole archive before it
+  # stops the app.
+  defp still_there(%BackupJob{archive_state: :missing}), do: {:error, :archive_missing}
+  defp still_there(%BackupJob{archive_state: :damaged}), do: {:error, :archive_damaged}
+  defp still_there(%BackupJob{archive_state: :other_key}), do: {:error, :key_mismatch}
+  defp still_there(%BackupJob{}), do: :ok
 
   @doc "Whether a restore of this backup is waiting or running."
   def being_restored?(%BackupJob{id: id}),
@@ -1175,7 +1228,7 @@ defmodule Homelab.Backups do
   # An archive is read back from the kind of destination it was written to.
   defp destination_of(%BackupJob{target_kind: kind}) do
     with {:ok, target} <- TargetConfig.module_for(kind),
-         {:ok, configured, config} <- TargetConfig.resolve() do
+         {:ok, configured, config} <- Destination.current() do
       if configured == target,
         do: {:ok, target, config},
         else: {:error, {:written_elsewhere, target.display_name()}}

@@ -55,7 +55,7 @@ defmodule Homelab.Observability.ReplacedApps do
 
   defp app(deployment, own, sizes) do
     coverage = Backups.mount_coverage(deployment)
-    held = for %{state: :protected, source: source} <- coverage, do: source
+    held = for %{held?: true, source: source} <- coverage, do: source
 
     made =
       deployment.id |> Backups.list_backup_jobs_for_deployment() |> Backups.last_restorable_at()

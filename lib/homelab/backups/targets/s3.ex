@@ -7,17 +7,17 @@ defmodule Homelab.Backups.Targets.S3 do
   nothing here re-chunks, and an interrupted upload resumes at the last completed part
   rather than at byte zero.
 
-  Every part carries `x-amz-checksum-sha256` and the completion repeats the per-part
-  checksums, so the store verifies what arrived independently of anything this app
-  computed. That is the difference between "we wrote 500 GB" and "500 GB arrived
-  intact".
+  The upload names SHA-256 as its checksum, every part carries `x-amz-checksum-sha256` and
+  the completion repeats the per-part checksums, so the store verifies what arrived
+  independently of anything this app computed. That is the difference between "we wrote
+  500 GB" and "500 GB arrived intact".
 
   A local target protects a volume; this protects against losing the machine.
   """
 
   @behaviour Homelab.Backups.Target
 
-  alias Homelab.Backups.Archive
+  alias Homelab.Backups.{Archive, ReadError}
 
   require Logger
 
@@ -33,8 +33,12 @@ defmodule Homelab.Backups.Targets.S3 do
   def display_name, do: "S3-compatible storage"
 
   @impl true
-  def open(config, key, _opts \\ []) do
-    case request(config, :post, object_url(config, key, "uploads="), "") do
+  def open(config, key, opts \\ []) do
+    # The storage class rides on the object's creation, which for a multipart upload is
+    # this call, not the parts and not the completion.
+    headers = [{"x-amz-checksum-algorithm", "SHA256"} | storage_class(config, opts)]
+
+    case request(config, :post, object_url(config, key, "uploads="), "", headers) do
       {:ok, %{status: status, body: body}} when status in 200..299 ->
         case extract(body, "UploadId") do
           nil -> {:error, {:no_upload_id, body}}
@@ -49,6 +53,16 @@ defmodule Homelab.Backups.Targets.S3 do
     end
   end
 
+  # An object in GLACIER or DEEP_ARCHIVE has to be thawed for hours before it can be read.
+  # One that is needed at once goes in the bucket's own class, whatever was chosen.
+  defp storage_class(config, opts) do
+    class = get(config, :storage_class, nil)
+
+    if class in [nil, ""] or Keyword.get(opts, :read_at_once, false),
+      do: [],
+      else: [{"x-amz-storage-class", class}]
+  end
+
   @impl true
   def write(%{part: part}, _frame) when part > @max_parts do
     {:error, {:too_many_parts, @max_parts}}
@@ -59,7 +73,7 @@ defmodule Homelab.Backups.Targets.S3 do
     data = IO.iodata_to_binary(frame)
     checksum = data |> then(&:crypto.hash(:sha256, &1)) |> Base.encode64()
 
-    query = "partNumber=#{part}&uploadId=#{upload_id}"
+    query = "partNumber=#{part}&uploadId=#{encode(upload_id)}"
     headers = [{"x-amz-checksum-sha256", checksum}]
 
     case request(config, :put, object_url(config, key, query), data, headers) do
@@ -102,7 +116,7 @@ defmodule Homelab.Backups.Targets.S3 do
     case request(
            config,
            :post,
-           object_url(config, key, "uploadId=#{upload_id}"),
+           object_url(config, key, "uploadId=#{encode(upload_id)}"),
            completion_xml(ordered)
          ) do
       {:ok, %{status: status, body: body}} when status in 200..299 ->
@@ -124,7 +138,7 @@ defmodule Homelab.Backups.Targets.S3 do
 
   @impl true
   def abort(%{config: config, key: key, upload_id: upload_id}) do
-    request(config, :delete, object_url(config, key, "uploadId=#{upload_id}"), "")
+    request(config, :delete, object_url(config, key, "uploadId=#{encode(upload_id)}"), "")
     :ok
   rescue
     _ -> :ok
@@ -155,7 +169,7 @@ defmodule Homelab.Backups.Targets.S3 do
                {:ok, <<>>} -> nil
                {:ok, data} when byte_size(data) < span -> {data, :done}
                {:ok, data} -> {data, offset + byte_size(data)}
-               {:error, reason} -> raise "reading #{key} at #{offset}: #{inspect(reason)}"
+               {:error, reason} -> raise ReadError, reason: {:read_failed, reason}
              end
          end)}
     end
@@ -184,18 +198,38 @@ defmodule Homelab.Backups.Targets.S3 do
 
   @impl true
   def list(config, prefix) do
-    full = Path.join(prefix_of(config), prefix)
-    url = "#{base_url(config)}?list-type=2&prefix=#{URI.encode_www_form(full)}"
+    root = prefix_of(config)
+    # With its slash, or another prefix that starts the same would be listed too.
+    root = if root == "", do: "", else: root <> "/"
+    query = "list-type=2&prefix=#{encode(root <> prefix)}"
 
+    list_pages("#{base_url(config)}?#{query}", config, root, "", [])
+  end
+
+  # A page has at most a thousand keys, and the token that asks for the next one.
+  defp list_pages(url, config, root, continued, pages) do
+    with {:ok, body} <- list_page(url <> continued, config) do
+      pages = [parse_listing(body, root) | pages]
+
+      case {extract(body, "IsTruncated"), extract(body, "NextContinuationToken")} do
+        {"true", nil} ->
+          {:error, {:list_failed, 200, "The listing goes on, and does not say where."}}
+
+        {"true", token} ->
+          next = "&continuation-token=" <> encode(token)
+          list_pages(url, config, root, next, pages)
+
+        _whole ->
+          {:ok, pages |> Enum.reverse() |> Enum.concat()}
+      end
+    end
+  end
+
+  defp list_page(url, config) do
     case request(config, :get, url, "") do
-      {:ok, %{status: 200, body: body}} ->
-        {:ok, parse_listing(to_string(body), prefix_of(config))}
-
-      {:ok, %{status: status, body: body}} ->
-        {:error, {:list_failed, status, body}}
-
-      {:error, reason} ->
-        {:error, {:unreachable, reason}}
+      {:ok, %{status: 200, body: body}} -> {:ok, to_string(body)}
+      {:ok, %{status: status, body: body}} -> {:error, {:list_failed, status, body}}
+      {:error, reason} -> {:error, {:unreachable, reason}}
     end
   end
 
@@ -205,6 +239,42 @@ defmodule Homelab.Backups.Targets.S3 do
       {:ok, %{status: status}} when status in 200..299 or status == 404 -> :ok
       {:ok, %{status: status, body: body}} -> {:error, {:delete_failed, status, body}}
       {:error, reason} -> {:error, {:unreachable, reason}}
+    end
+  end
+
+  # The upload's id went with the run, so the store is asked which it has for this key.
+  @impl true
+  def discard(config, key) do
+    with {:ok, uploads} <- unfinished_uploads(config, key),
+         :ok <- end_uploads(config, key, uploads),
+         do: delete(config, key)
+  end
+
+  defp unfinished_uploads(config, key) do
+    prefix = config |> object_key(key) |> encode()
+    url = "#{base_url(config)}?uploads=&prefix=#{prefix}"
+
+    case request(config, :get, url, "") do
+      {:ok, %{status: 200, body: body}} -> {:ok, parse_uploads(to_string(body), key)}
+      {:ok, %{status: status, body: body}} -> {:error, {:list_uploads_failed, status, body}}
+      {:error, reason} -> {:error, {:unreachable, reason}}
+    end
+  end
+
+  defp end_uploads(_config, _key, []), do: :ok
+
+  defp end_uploads(config, key, [id | rest]) do
+    query = "uploadId=" <> encode(id)
+
+    case request(config, :delete, object_url(config, key, query), "") do
+      {:ok, %{status: status}} when status in 200..299 or status == 404 ->
+        end_uploads(config, key, rest)
+
+      {:ok, %{status: status, body: body}} ->
+        {:error, {:abort_failed, status, body}}
+
+      {:error, reason} ->
+        {:error, {:unreachable, reason}}
     end
   end
 
@@ -223,8 +293,6 @@ defmodule Homelab.Backups.Targets.S3 do
   end
 
   defp request(config, method, url, body, headers \\ []) do
-    headers = headers ++ storage_class_header(config, method)
-
     options =
       [
         method: method,
@@ -247,18 +315,6 @@ defmodule Homelab.Backups.Targets.S3 do
     Req.request(Req.new(options))
   end
 
-  # The storage class rides on the object's creation, which for a multipart upload is
-  # the initiate call, not the parts and not the completion.
-  defp storage_class_header(config, :post) do
-    case get(config, :storage_class, nil) do
-      nil -> []
-      "" -> []
-      class -> [{"x-amz-storage-class", class}]
-    end
-  end
-
-  defp storage_class_header(_config, _method), do: []
-
   # -- urls --
 
   defp base_url(config) do
@@ -268,17 +324,25 @@ defmodule Homelab.Backups.Targets.S3 do
 
   defp object_url(config, key, query \\ nil) do
     path =
-      prefix_of(config)
-      |> Path.join(key)
+      config
+      |> object_key(key)
       |> String.split("/")
-      |> Enum.reject(&(&1 == ""))
-      |> Enum.map_join("/", fn segment -> URI.encode(segment, &URI.char_unreserved?/1) end)
+      |> Enum.map_join("/", &encode/1)
 
     url = "#{base_url(config)}/#{path}"
     if query, do: url <> "?" <> query, else: url
   end
 
-  defp prefix_of(config), do: get(config, :prefix, "") || ""
+  # As the signature has it: a space is `%20`, and sent as `+` it would not match.
+  defp encode(part), do: URI.encode(part, &URI.char_unreserved?/1)
+
+  defp object_key(config, key), do: without_empty_parts("#{prefix_of(config)}/#{key}")
+
+  # Slashes at an end or side by side are not in any object's key, so what is listed and
+  # looked for is without them too.
+  defp prefix_of(config), do: without_empty_parts(get(config, :prefix, "") || "")
+
+  defp without_empty_parts(path), do: path |> String.split("/", trim: true) |> Enum.join("/")
 
   # -- xml --
 
@@ -286,9 +350,19 @@ defmodule Homelab.Backups.Targets.S3 do
   # responses this module itself asked for, not arbitrary documents.
   defp extract(body, tag) do
     case Regex.run(~r/<#{tag}>([^<]*)<\/#{tag}>/, to_string(body)) do
-      [_, value] -> value
+      [_, value] -> unescape(value)
       _ -> nil
     end
+  end
+
+  @entities %{"amp" => "&", "lt" => "<", "gt" => ">", "quot" => "\"", "apos" => "'"}
+
+  defp unescape(text) do
+    Regex.replace(~r/&(?:#x([0-9a-fA-F]+)|#([0-9]+)|(amp|lt|gt|quot|apos));/, text, fn
+      _, hex, "", "" -> <<String.to_integer(hex, 16)::utf8>>
+      _, "", decimal, "" -> <<String.to_integer(decimal)::utf8>>
+      _, "", "", name -> @entities[name]
+    end)
   end
 
   defp completion_xml(parts) do
@@ -303,23 +377,20 @@ defmodule Homelab.Backups.Targets.S3 do
       body <> "</CompleteMultipartUpload>"
   end
 
-  defp parse_listing(body, prefix) do
+  defp parse_listing(body, root) do
     ~r/<Contents>.*?<Key>([^<]*)<\/Key>.*?<Size>(\d+)<\/Size>.*?<\/Contents>/s
     |> Regex.scan(body)
     |> Enum.map(fn [_, key, size] ->
-      %{key: strip_prefix(key, prefix), bytes: String.to_integer(size)}
+      key = key |> unescape() |> String.replace_prefix(root, "")
+      %{key: key, bytes: String.to_integer(size)}
     end)
   end
 
-  defp strip_prefix(key, ""), do: key
-
-  defp strip_prefix(key, prefix) do
-    trimmed = String.trim_trailing(prefix, "/") <> "/"
-
-    case String.starts_with?(key, trimmed) do
-      true -> String.replace_prefix(key, trimmed, "")
-      false -> key
-    end
+  # The key asked for can also be the start of another's.
+  defp parse_uploads(body, key) do
+    for [upload] <- Regex.scan(~r/<Upload>.*?<\/Upload>/s, body),
+        String.ends_with?("/#{extract(upload, "Key")}", "/" <> key),
+        do: extract(upload, "UploadId")
   end
 
   # -- headers --

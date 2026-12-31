@@ -133,7 +133,7 @@ If no certificate arrives, see [Certificates](networking.md#certificates).
 
 ![Catalog settings, with OS bases and Curated turned on](images/settings-catalog.png)
 
-**Set up backups.** Choose a destination in **Settings → Backups**, and store the recovery key somewhere else. HIAB does not back up its own database: see [HIAB's own backup](operations.md#hiabs-own-backup).
+**Set up backups.** Choose a destination in **Settings → Backups**, store the recovery key somewhere else and confirm that you did. From then on HIAB backs itself up every day: see [HIAB's own backup](operations.md#hiabs-own-backup). The backups of each app are off until you turn them on.
 
 **Forward ports 80 and 443** if you want to reach it from the internet.
 

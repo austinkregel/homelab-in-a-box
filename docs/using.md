@@ -88,9 +88,13 @@ A backup is one encrypted archive of everything an app keeps in its volumes and 
 
 ![The Backups page, with three of four apps protected](images/backups.png)
 
-**Store the recovery key somewhere else.** It is in Settings → Backups. Without it, no backup can be read.
+**Store the recovery key somewhere else.** It is in Settings → Backups. Without it, no backup can be read. If it goes missing from this machine, backups fail until you [put it back](operations.md#hiabs-own-backup).
 
 A local folder has to be mounted into HIAB's container at the same path. The compose file does that for `/srv/homelab/backups`. HIAB refuses any folder that would disappear with its container.
+
+HIAB puts a file `HOMELAB-BACKUPS.txt` in the folder, and writes backups only where that file is. When it is missing, the disk may not be mounted, and backups fail instead of filling the empty folder. Mount the disk and restart HIAB. If it is the right folder, for example on a new disk, press **Use this folder** under **Settings → Backups**.
+
+An S3 key has to be allowed to list, read, write and delete objects in the bucket, and to list and abort multipart uploads. What a backup that fails or is cut off had written is removed. When that does not work, HIAB tries again before the next backup. In a folder, a backup that is not finished has a name ending in `.partial`.
 
 HIAB stops the app while it reads the files, so a database is never copied half-written, and starts it again afterwards along with anything that shares its network.
 
@@ -111,11 +115,17 @@ HIAB stops the app while it reads the files, so a database is never copied half-
 
 An app is **Protected** when everything that should be backed up is in a backup that can be restored, and **Partly protected** when only some of it is.
 
+No app is protected until you have confirmed in **Settings → Backups** that the recovery key is stored somewhere else, because its backups could not be read if this machine were lost. Until then every app with something to back up is **Unprotected** or says what else is wrong, and the pages say what to do about the key. Backups of your apps run all the same, and can be restored on this machine.
+
+HIAB looks every hour whether the backups are still at the destination, and when you open the **Backups** page. One that is not there cannot be restored, and neither can one that is not the size it was written with, or that needs another recovery key than the one in use. Each says so. **Could not be checked** means that the destination did not answer. A backup that was gone or damaged before that still says so, until HIAB finds it whole.
+
+HIAB also lists the backups it finds there and has no record of, under the app they are of. It never deletes those.
+
 If another app writes to the same folder during a backup, and files come or go, the backup fails and names it. On Swarm, an app is backed up only when it runs on the node HIAB talks to.
 
 ### How long they are kept
 
-With the daily schedule on, HIAB keeps the newest backup of each of the last 7 days and 4 weeks. You can change both numbers. Backups you make by hand are kept until you delete them.
+With its daily schedule on, HIAB keeps the newest backup of each of the last 7 days and 4 weeks. You can change both numbers. A backup that HIAB knows it cannot restore takes no place of one it can: then it keeps as many days and weeks of the others too. Backups you make by hand are kept until you delete them.
 
 ### Restoring
 
@@ -123,7 +133,7 @@ HIAB reads and checks the whole archive first. It then stops the app, moves the 
 
 A restore puts back everything the archive holds, also a mount that you leave out now. It refuses while another running container can write to one of the folders.
 
-HIAB's own database is not in any of these. See [HIAB's own backup](operations.md#hiabs-own-backup).
+HIAB's spaces, settings and passwords are in none of these. HIAB backs those up itself, and restoring them is a command: see [HIAB's own backup](operations.md#hiabs-own-backup).
 
 ## Importing what you already run
 

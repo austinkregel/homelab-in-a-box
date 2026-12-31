@@ -40,7 +40,7 @@ defmodule HomelabWeb.BackupsLiveDestinationChangeTest do
   # Opens the Backups page and waits for the repository listing that mount asks for.
   defp open_backups(conn) do
     {:ok, view, _html} = live(conn, ~p"/backups")
-    _ = render(view)
+    render_async(view)
     view
   end
 
@@ -64,7 +64,7 @@ defmodule HomelabWeb.BackupsLiveDestinationChangeTest do
     new_root = Path.join(base, "elsewhere")
     File.mkdir_p!(new_root)
     save_destination(conn, %{"root" => new_root})
-    _ = :sys.get_state(backups.pid)
+    render_async(backups)
 
     assert has_element?(backups, "#repository-empty")
     assert has_element?(backups, "#repository-count", "0 snapshots")
@@ -76,9 +76,27 @@ defmodule HomelabWeb.BackupsLiveDestinationChangeTest do
     assert has_element?(backups, "#repository-count", "1 snapshot")
 
     save_destination(conn, %{"root" => "relative/not/absolute"})
-    _ = :sys.get_state(backups.pid)
+    render_async(backups)
 
     assert has_element?(backups, "#repository-error", "Could not read the repository")
     refute has_element?(backups, "#repository-table")
+  end
+
+  test "an S3 endpoint without https:// is refused in words", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/settings?section=backups")
+    view |> element("#backup-kind-s3") |> render_click()
+
+    view
+    |> form("#settings-form", %{
+      "target" => %{
+        "s3_endpoint" => "s3.example.com",
+        "s3_bucket" => "backups",
+        "s3_access_key_id" => "AKIAEXAMPLE",
+        "s3_secret_access_key" => "secret"
+      }
+    })
+    |> render_submit()
+
+    assert has_element?(view, "#flash-error", "s3.example.com does not start with https://")
   end
 end

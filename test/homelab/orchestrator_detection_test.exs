@@ -45,13 +45,16 @@ defmodule Homelab.OrchestratorDetectionTest do
     do: daemon_info(%{"LocalNodeState" => "inactive", "ControlAvailable" => false})
 
   defp daemon(:unreachable) do
-    stub(Homelab.Mocks.DockerClient, :get, fn "/info", _opts ->
+    stub(Homelab.Mocks.DockerClient, :get, fn _path, _opts ->
       {:error, {:connection_error, :econnrefused}}
     end)
   end
 
   defp daemon_info(swarm) do
-    stub(Homelab.Mocks.DockerClient, :get, fn "/info", _opts -> {:ok, %{"Swarm" => swarm}} end)
+    stub(Homelab.Mocks.DockerClient, :get, fn
+      "/info", _opts -> {:ok, %{"Swarm" => swarm}}
+      "/containers/json?" <> _query, _opts -> {:ok, []}
+    end)
   end
 
   describe "Network.swarm_manager/0" do

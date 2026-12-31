@@ -104,6 +104,7 @@ defmodule HomelabWeb.DeploymentTabsTest do
     end
 
     test "a check's Fix button opens the tab that addresses it", %{conn: conn, deployment: dep} do
+      Homelab.BackupTarget.confirm_recovery_key()
       gap = Enum.find(Readiness.checks(dep), &(&1.status == :gap))
       assert gap, "the factory deployment is expected to have at least one readiness gap"
 

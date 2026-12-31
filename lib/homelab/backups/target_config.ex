@@ -13,39 +13,35 @@ defmodule Homelab.Backups.TargetConfig do
   """
 
   alias Homelab.Backups.Targets.{LocalDisk, S3}
-  alias Homelab.Infrastructure
+
   alias Homelab.Settings
 
   @kind_setting "backup_target_kind"
   @compression_setting "backup_compression"
 
-  @doc "The configured target, or why there isn't one."
-  @spec resolve() :: {:ok, module(), map()} | {:error, term()}
-  def resolve do
-    case Settings.get(@kind_setting) do
-      "local_disk" -> local_disk()
-      "s3" -> s3()
+  @doc """
+  The configured target, or why there isn't one. `get` gives the value of a setting's key:
+  a restore of HIAB itself has no Settings to read, and passes what the operator typed.
+  """
+  @spec resolve((String.t() -> String.t() | nil)) :: {:ok, module(), map()} | {:error, term()}
+  def resolve(get \\ &Settings.get/1) do
+    case get.(@kind_setting) do
+      "local_disk" -> local_disk(get)
+      "s3" -> s3(get)
       nil -> {:error, :no_target_configured}
       other -> {:error, {:unknown_target_kind, other}}
     end
   end
 
   @doc """
-  The configured target, if what is written to it now is still there after HIAB's container
-  is replaced. `resolve/0` is for reading what it already holds.
+  Which place a resolved configuration writes to, without the credentials for it. Two that
+  give the same place find each other's archives.
   """
-  @spec resolve_for_writing() :: {:ok, module(), map()} | {:error, term()}
-  def resolve_for_writing do
-    case resolve() do
-      {:ok, LocalDisk, %{root: root}} = resolved ->
-        if Infrastructure.containerized?() and not LocalDisk.kept?(root),
-          do: {:error, {:backup_root_not_mounted, root}},
-          else: resolved
+  @spec place(map()) :: String.t()
+  def place(%{root: root}), do: Path.expand(root)
 
-      other ->
-        other
-    end
-  end
+  def place(%{endpoint: endpoint, bucket: bucket, prefix: prefix}),
+    do: Enum.map_join([endpoint, bucket, prefix], "/", &String.trim(&1, "/"))
 
   @doc "True once a destination is configured well enough to attempt a backup."
   @spec configured?() :: boolean()
@@ -85,8 +81,8 @@ defmodule Homelab.Backups.TargetConfig do
 
   # -- kinds --
 
-  defp local_disk do
-    case present(Settings.get("backup_root")) do
+  defp local_disk(get) do
+    case present(get.("backup_root")) do
       nil ->
         {:error, {:missing_settings, ["backup_root"]}}
 
@@ -99,22 +95,37 @@ defmodule Homelab.Backups.TargetConfig do
     end
   end
 
-  defp s3 do
+  defp s3(get) do
     keys = settings_keys().s3
 
     required = [:endpoint, :bucket, :access_key_id, :secret_access_key]
-    values = Map.new(required, fn key -> {key, present(Settings.get(keys[key]))} end)
+    values = Map.new(required, fn key -> {key, present(get.(keys[key]))} end)
 
-    case Enum.filter(required, &is_nil(values[&1])) do
-      [] ->
+    missing = Enum.filter(required, &is_nil(values[&1]))
+
+    cond do
+      missing != [] ->
+        {:error, {:missing_settings, Enum.map(missing, &keys[&1])}}
+
+      not web_address?(values.endpoint) ->
+        {:error, {:endpoint_not_an_address, values.endpoint}}
+
+      true ->
         {:ok, S3,
          values
-         |> Map.put(:region, Settings.get(keys.region) || "us-east-1")
-         |> Map.put(:prefix, Settings.get(keys.prefix) || "")
-         |> Map.put(:storage_class, present(Settings.get(keys.storage_class)))}
+         |> Map.put(:region, get.(keys.region) || "us-east-1")
+         |> Map.put(:prefix, get.(keys.prefix) || "")
+         |> Map.put(:storage_class, present(get.(keys.storage_class)))}
+    end
+  end
 
-      missing ->
-        {:error, {:missing_settings, Enum.map(missing, &keys[&1])}}
+  defp web_address?(endpoint) do
+    case URI.new(endpoint) do
+      {:ok, %URI{scheme: scheme, host: host}} ->
+        scheme in ["https", "http"] and host not in [nil, ""]
+
+      {:error, _part} ->
+        false
     end
   end
 

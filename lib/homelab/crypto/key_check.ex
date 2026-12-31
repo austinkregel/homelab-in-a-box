@@ -29,14 +29,16 @@ defmodule Homelab.Crypto.KeyCheck do
   @spec verify!() :: :ok
   def verify! do
     Crypto.require_key!()
+    if fits?(&Crypto.read/1), do: :ok, else: raise(wrong_key_message())
+  end
 
+  @doc "Whether `verify!/0` would pass with `secret_key_base` as the key."
+  @spec passes?(String.t()) :: boolean()
+  def passes?(secret_key_base), do: fits?(&Crypto.read(&1, secret_key_base))
+
+  defp fits?(read) do
     stored = StoredValues.all()
-
-    if stored == [] or Enum.any?(evidence(stored), &opens?/1) do
-      :ok
-    else
-      raise wrong_key_message()
-    end
+    stored == [] or Enum.any?(evidence(stored), &match?({:ok, _}, read.(&1.value)))
   end
 
   @doc """
@@ -65,8 +67,6 @@ defmodule Homelab.Crypto.KeyCheck do
       [canary] -> [canary]
     end
   end
-
-  defp opens?(%{value: value}), do: match?({:ok, _}, Crypto.read(value))
 
   defp wrong_key_message do
     """

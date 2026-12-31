@@ -29,13 +29,15 @@ defmodule HomelabWeb.BackupsPageRedesignTest do
     |> stub(:driver_id, fn -> "traefik" end)
     |> stub(:display_name, fn -> "Traefik" end)
 
-    {:ok, paths: BackupTarget.configure_local()}
+    paths = BackupTarget.configure_local()
+    BackupTarget.confirm_recovery_key()
+    {:ok, paths: paths}
   end
 
   # Renders the page once the repository listing has been read.
   defp open(conn) do
     {:ok, view, _html} = live(conn, ~p"/backups")
-    html = render(view)
+    html = render_async(view)
     assert DaisyClasses.find(html) == []
     {view, html}
   end

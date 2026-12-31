@@ -10,6 +10,7 @@ defmodule Homelab.Services.BackupSchedulerTest do
   alias Homelab.Mocks.Orchestrator
   alias Homelab.Services.BackupScheduler
   alias Homelab.Services.BackupSupervisor
+  alias Homelab.Settings
 
   @moduletag :capture_log
 
@@ -109,12 +110,73 @@ defmodule Homelab.Services.BackupSchedulerTest do
     end
 
     test "the timer checks, and arms itself again" do
-      pid = start_supervised!({BackupScheduler, enabled: false, interval: 1})
+      start_supervised!({BackupSupervisor, enabled: false, interval: 1})
+      pid = Process.whereis(BackupScheduler)
       :erlang.trace(pid, true, [:receive])
       send(pid, :tick)
 
       for _ <- 1..3, do: assert_receive({:trace, ^pid, :receive, :tick}, 1_000)
       assert BackupScheduler.status().last_check_at
+    end
+  end
+
+  describe "looking at the destination" do
+    setup do
+      deployment = insert(:deployment)
+      BackupTarget.seed_service!(deployment.app_template.slug, %{"a" => "data"})
+      {:ok, job} = Backups.execute_backup(insert(:backup_job, deployment: deployment))
+      Repo.delete!(job)
+      Phoenix.PubSub.subscribe(Homelab.PubSub, Backups.topic())
+      start_supervised!({BackupSupervisor, enabled: false, interval: :timer.hours(1)})
+      %{job: job}
+    end
+
+    defp tick do
+      send(BackupScheduler, :tick)
+      :sys.get_state(BackupScheduler)
+    end
+
+    defp looked(%{look: ref}) when is_reference(ref) do
+      for pid <- Task.Supervisor.children(Homelab.Backups.RunSupervisor) do
+        down = Process.monitor(pid)
+        assert_receive {:DOWN, ^down, :process, ^pid, _reason}, 5_000
+      end
+
+      :sys.get_state(BackupScheduler)
+    end
+
+    test "is done by the first check, and then once an hour", %{job: job} do
+      state = tick() |> looked()
+      assert %{look: nil, looked_at: %DateTime{} = looked_at} = state
+      assert [%{archive_key: key}] = Repo.all(Homelab.Backups.BackupJob)
+      assert key == job.archive_key
+
+      assert %{look: nil, looked_at: ^looked_at} = tick()
+
+      hour_ago = DateTime.add(looked_at, -3600)
+      :sys.replace_state(BackupScheduler, &%{&1 | looked_at: hour_ago})
+      assert %{looked_at: later} = tick() |> looked()
+      assert DateTime.after?(later, hour_ago)
+    end
+
+    test "asks administrators for a confirmation of the recovery key that HIAB waits for" do
+      admin = insert(:user, role: :admin)
+      {:ok, _} = Settings.set("backup_recovery_key_escrowed", "true")
+
+      on_exit(fn ->
+        for key <- ~w(backup_recovery_key_escrowed backup_recovery_key_asked_again),
+            do: Settings.evict(key)
+      end)
+
+      tick() |> looked()
+      assert [%{user_id: id}] = Repo.all(Homelab.Notifications.Notification)
+      assert id == admin.id
+    end
+
+    test "is not done by the checks that backups and the page ask for" do
+      BackupScheduler.check_now()
+      _ = :sys.get_state(BackupScheduler)
+      assert %{look: nil, looked_at: nil} = :sys.get_state(BackupScheduler)
     end
   end
 

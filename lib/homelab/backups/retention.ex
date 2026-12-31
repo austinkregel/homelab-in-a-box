@@ -16,6 +16,11 @@ defmodule Homelab.Backups.Retention do
   days back from today, means a schedule that stopped running for a while never deletes
   every backup it made.
 
+  A run that is known not to be restorable (`Homelab.Backups.Coverage.lost?/1`) takes no
+  other's place: the days and weeks are counted once with all runs, and once without those.
+  What either keeps is kept, so a backup that turns out to be damaged is deleted no sooner
+  than a whole one, and one that could not be looked for counts as whole.
+
   A deletion that fails keeps the record and is reported on the activity feed and to
   every administrator; the next pass tries again. A run whose archive the configured
   destination does not hold (the destination changed kind since it was written, or the
@@ -28,7 +33,10 @@ defmodule Homelab.Backups.Retention do
   alias Homelab.Backups
   alias Homelab.Backups.BackupJob
   alias Homelab.Backups.BackupSchedule
+  alias Homelab.Backups.Coverage
+  alias Homelab.Backups.Destination
   alias Homelab.Backups.RestoreRun
+  alias Homelab.Backups.StoredManifest
   alias Homelab.Backups.TargetConfig
   alias Homelab.Repo
   alias Homelab.Services.ActivityLog
@@ -92,11 +100,18 @@ defmodule Homelab.Backups.Retention do
 
     kept =
       MapSet.union(
-        newest_per(newest_first, daily, &DateTime.to_date(&1.completed_at)),
-        newest_per(newest_first, weekly, &(&1.completed_at |> DateTime.to_date() |> iso_week()))
+        kept(newest_first, daily, weekly),
+        newest_first |> Enum.reject(&Coverage.lost?/1) |> kept(daily, weekly)
       )
 
     Enum.split_with(newest_first, &MapSet.member?(kept, &1.id))
+  end
+
+  defp kept(newest_first, daily, weekly) do
+    MapSet.union(
+      newest_per(newest_first, daily, &DateTime.to_date(&1.completed_at)),
+      newest_per(newest_first, weekly, &(&1.completed_at |> DateTime.to_date() |> iso_week()))
+    )
   end
 
   defp iso_week(date), do: :calendar.iso_week_number(Date.to_erl(date))
@@ -144,7 +159,7 @@ defmodule Homelab.Backups.Retention do
   defp delete(%BackupJob{} = job) do
     case delete_archive(job) do
       :ok ->
-        case Backups.delete_backup_job(job) do
+        case Backups.delete_record(job) do
           {:ok, deleted} -> {:deleted, deleted}
           {:error, changeset} -> fail(job, {:record_not_deleted, changeset.errors})
         end
@@ -157,13 +172,20 @@ defmodule Homelab.Backups.Retention do
     end
   end
 
-  defp delete_archive(%BackupJob{archive_key: nil}),
+  @doc """
+  Deletes a backup's archive from the configured destination, and its manifest there before
+  it. `{:blocked, message}` when the destination does not hold the archive.
+  """
+  @spec delete_archive(%{archive_key: String.t() | nil, target_kind: String.t() | nil}) ::
+          :ok | {:blocked, String.t()} | {:error, term()}
+  def delete_archive(%{archive_key: nil}),
     do: {:blocked, "This backup recorded no archive, so there is nothing to delete."}
 
-  defp delete_archive(%BackupJob{archive_key: key, target_kind: kind}) do
-    with {:ok, target, config} <- TargetConfig.resolve(),
+  def delete_archive(%{archive_key: key, target_kind: kind}) do
+    with {:ok, target, config} <- Destination.current(),
          :ok <- same_kind(target.kind(), kind, target),
-         :ok <- present(target, config, key) do
+         :ok <- present(target, config, key),
+         :ok <- target.delete(config, StoredManifest.key(key)) do
       target.delete(config, key)
     end
   rescue

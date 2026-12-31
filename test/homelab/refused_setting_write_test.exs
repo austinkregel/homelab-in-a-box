@@ -10,6 +10,7 @@ defmodule Homelab.RefusedSettingWriteTest do
   import Mox
 
   alias Homelab.Backups.Keys
+  alias Homelab.BackupTarget
   alias Homelab.RefusedSettingWrites
   alias Homelab.Services.{ActivityLog, CertManager}
   alias Homelab.Settings
@@ -60,6 +61,7 @@ defmodule Homelab.RefusedSettingWriteTest do
 
   describe "Backups.Keys.mark_escrowed/0" do
     test "returns the refusal and records nothing" do
+      BackupTarget.configure_local(daemon: false)
       RefusedSettingWrites.refuse!(["backup_recovery_key_escrowed"])
 
       assert {:error, changeset} = Keys.mark_escrowed()

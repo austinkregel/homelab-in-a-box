@@ -1636,7 +1636,7 @@ defmodule HomelabWeb.SettingsLiveTest do
           do: System.put_env("HOMELAB_SECRETS_DIR", prev),
           else: System.delete_env("HOMELAB_SECRETS_DIR")
 
-        Homelab.Settings.delete("backup_recovery_key_escrowed")
+        Homelab.Settings.evict("backup_recovery_key_escrowed")
         File.rm_rf(dir)
       end)
 

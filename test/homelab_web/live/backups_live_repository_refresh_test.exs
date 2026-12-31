@@ -42,7 +42,7 @@ defmodule HomelabWeb.BackupsLiveRepositoryRefreshTest do
   # Opens the page and waits for the repository listing that mount asks for.
   defp open(conn) do
     {:ok, view, _html} = live(conn, ~p"/backups")
-    _ = render(view)
+    render_async(view)
     view
   end
 
@@ -54,7 +54,7 @@ defmodule HomelabWeb.BackupsLiveRepositoryRefreshTest do
     assert has_element?(view, "#repository-empty")
 
     {:ok, job} = Backups.execute_backup(insert(:backup_job, deployment: deployment))
-    _ = :sys.get_state(view.pid)
+    render_async(view)
 
     assert has_element?(view, "#repository-count", "1 snapshot")
     assert has_element?(view, "#snapshot-0", job.archive_key)
@@ -73,7 +73,7 @@ defmodule HomelabWeb.BackupsLiveRepositoryRefreshTest do
     assert has_element?(view, "#snapshot-0", "Tracked")
 
     {:ok, _} = Deployments.delete_deployment(deployment)
-    _ = :sys.get_state(view.pid)
+    render_async(view)
 
     assert has_element?(view, "#repository-count", "1 snapshot · 1 with no deployment")
     assert has_element?(view, "#snapshot-0", job.archive_key)

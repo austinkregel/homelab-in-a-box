@@ -5,23 +5,36 @@ defmodule HomelabWeb.SettingsLive.BackupsSection do
   """
   use HomelabWeb, :html
 
+  alias HomelabWeb.SettingsLive.HomelabData
+
   attr :backup_target_status, :any, required: true
   attr :backup_target_form, :map, required: true
   attr :backup_target_kind, :string, required: true
   attr :recovery_key_fingerprint, :string, required: true
-  attr :recovery_key_escrowed?, :boolean, required: true
+  attr :recovery_key_problem, :string, required: true, doc: "why a key there was is no use now"
+
+  attr :recovery_key_confirmation, :atom,
+    required: true,
+    values: [:confirmed, :again, :none],
+    doc: "whether the key is confirmed as stored; `:again` is a confirmation of some key"
+
   attr :revealed_recovery_key, :string, required: true
   attr :keep_daily, :string, required: true, doc: "the daily count as the form shows it"
   attr :keep_weekly, :string, required: true, doc: "the weekly count as the form shows it"
 
+  attr :homelab_data, :map, required: true, doc: "what `HomelabData.load/0` returned"
+  attr :instance_backup_enabled?, :boolean, required: true, doc: "as the form shows it"
+  attr :instance_backup_time, :string, required: true, doc: "as the form shows it, in UTC"
+
   def section(assigns) do
     ~H"""
-    <div class="hl-settings">
+    <div>
       <.form
         for={@backup_target_form}
         id="settings-form"
         phx-change="settings_change"
         phx-submit="save_settings"
+        class="hl-settings"
       >
         <.settings_group id="backups-destination" title="Destination">
           <.setting_row
@@ -55,6 +68,19 @@ defmodule HomelabWeb.SettingsLive.BackupsSection do
                   <.state id="backup-target-status" tone="error">
                     Not mounted into HIAB's container
                   </.state>
+                <% {:error, {:backup_disk_missing, _root}} -> %>
+                  <.state id="backup-target-status" tone="error">
+                    HIAB's backups are not in this folder. Its disk may not be mounted.
+                  </.state>
+                  <button
+                    type="button"
+                    id="use-backup-folder"
+                    phx-click="use_backup_folder"
+                    data-confirm="Write backups to this folder from now on? The ones made before are not in it."
+                    class="hl-btn hl-btn-sm hl-btn-secondary mt-2"
+                  >
+                    Use this folder
+                  </button>
                 <% {:error, _} -> %>
                   <.state id="backup-target-status" tone="warning">Not configured</.state>
               <% end %>
@@ -120,7 +146,7 @@ defmodule HomelabWeb.SettingsLive.BackupsSection do
             <.setting_row
               id="backup-s3-storage-class-row"
               label="Storage class"
-              help="GLACIER_IR or DEEP_ARCHIVE cost less to keep and take hours to read back."
+              help="For the backups of apps. One in GLACIER or DEEP_ARCHIVE costs less to keep, and has to be thawed at the provider before it can be restored. HIAB's own backup never goes in these."
             >
               <.target_input
                 field={@backup_target_form[:s3_storage_class]}
@@ -152,7 +178,7 @@ defmodule HomelabWeb.SettingsLive.BackupsSection do
         <.settings_group
           id="backups-retention"
           title="Retention"
-          description="After each scheduled backup, an app with its schedule on keeps these and deletes its older scheduled backups. Backups made with Back up now are kept until deleted."
+          description="After each scheduled backup, HIAB and every app with its schedule on keep these and delete their older scheduled backups. Backups made with Back up now are kept until deleted."
         >
           <.setting_row
             id="backup-keep-daily-row"
@@ -187,108 +213,131 @@ defmodule HomelabWeb.SettingsLive.BackupsSection do
             />
           </.setting_row>
         </.settings_group>
-      </.form>
 
-      <.settings_group id="backups-recovery-key" title="Recovery key">
-        <.setting_row
-          id="recovery-key-row"
-          label="Recovery key"
-          help="Every backup is encrypted under this key. It exists only on this machine: store it in a password manager so backups can still be read on new hardware."
-        >
-          <.pill
-            :if={@recovery_key_fingerprint && @recovery_key_escrowed?}
-            id="recovery-key-escrow"
-            tone="success"
-          >
-            Stored off this machine
-          </.pill>
-          <.pill
-            :if={@recovery_key_fingerprint && !@recovery_key_escrowed?}
-            id="recovery-key-escrow"
-            tone="warning"
-          >
-            Not yet stored
-          </.pill>
-          <button
-            :if={is_nil(@recovery_key_fingerprint)}
-            type="button"
-            id="generate-recovery-key"
-            phx-click="generate_recovery_key"
-            class="hl-btn hl-btn-sm hl-btn-primary"
-          >
-            Generate recovery key
-          </button>
-          <:note :if={is_nil(@recovery_key_fingerprint)}>
-            None yet. Generating one does not touch existing data.
-          </:note>
-        </.setting_row>
-
-        <.setting_row
-          :if={@recovery_key_fingerprint}
-          id="recovery-key-fingerprint-row"
-          label="Fingerprint"
-        >
-          <span id="recovery-key-fingerprint" class="hl-mono">{@recovery_key_fingerprint}</span>
-        </.setting_row>
-
-        <.setting_row
-          :if={@recovery_key_fingerprint && is_nil(@revealed_recovery_key)}
-          id="recovery-key-reveal-row"
-          label="Reveal recovery key"
-          help="It is hidden again each time you leave the page."
-        >
-          <button
-            type="button"
-            id="reveal-recovery-key"
-            phx-click="reveal_recovery_key"
-            class="hl-btn hl-btn-sm hl-btn-secondary"
-          >
-            Reveal recovery key
-          </button>
-        </.setting_row>
-
-        <%= if @revealed_recovery_key do %>
+        <.settings_group id="backups-recovery-key" title="Recovery key">
           <.setting_row
-            id="recovery-key-revealed-row"
-            label="Your recovery key"
-            help={
-              if @recovery_key_escrowed?,
-                do: "It is hidden again each time you leave the page.",
-                else: "Store it in a password manager, then confirm."
-            }
+            id="recovery-key-row"
+            label="Recovery key"
+            help="Every backup is encrypted under this key. It exists only on this machine: store it in a password manager so backups can still be read on new hardware."
           >
-            <div class="hl-row justify-end">
-              <button
-                :if={!@recovery_key_escrowed?}
-                type="button"
-                id="confirm-recovery-key-escrow"
-                phx-click="confirm_recovery_key_escrow"
-                class="hl-btn hl-btn-sm hl-btn-primary"
-              >
-                I've stored it safely
-              </button>
-              <button
-                type="button"
-                id="hide-recovery-key"
-                phx-click="hide_recovery_key"
-                class="hl-btn hl-btn-sm hl-btn-secondary"
-              >
-                Hide
-              </button>
-            </div>
-          </.setting_row>
-          <div class="px-6 pb-4">
-            <code
-              id="recovery-key-value"
-              class="hl-mono block rounded-md bg-base-300 px-4 py-3 text-ink break-all select-all"
+            <.pill
+              :if={@recovery_key_fingerprint && @recovery_key_confirmation == :confirmed}
+              id="recovery-key-escrow"
+              tone="success"
             >
-              {@revealed_recovery_key}
-            </code>
+              Stored off this machine
+            </.pill>
+            <.pill
+              :if={@recovery_key_fingerprint && @recovery_key_confirmation != :confirmed}
+              id="recovery-key-escrow"
+              tone="warning"
+            >
+              {if @recovery_key_confirmation == :again, do: "Confirm again", else: "Not yet stored"}
+            </.pill>
+            <button
+              :if={is_nil(@recovery_key_fingerprint)}
+              type="button"
+              id="generate-recovery-key"
+              phx-click="generate_recovery_key"
+              class="hl-btn hl-btn-sm hl-btn-primary"
+            >
+              {if @recovery_key_problem, do: "Generate a new key", else: "Generate recovery key"}
+            </button>
+            <:note :if={is_nil(@recovery_key_fingerprint) && is_nil(@recovery_key_problem)}>
+              None yet. Generating one does not touch existing data.
+            </:note>
+            <:note :if={@recovery_key_fingerprint && @recovery_key_confirmation == :again}>
+              <span id="recovery-key-confirm-again">
+                You confirmed a key before, but earlier versions of HIAB could replace a missing key
+                with a new one, so this may not be the key you stored. Reveal it and compare the two.
+              </span>
+            </:note>
+          </.setting_row>
+          <div :if={@recovery_key_problem} class="px-6 pb-4">
+            <.notice id="recovery-key-problem" tone="error" title={@recovery_key_problem}>
+              Nothing is backed up until there is a key. Put it back as the file recovery_key in
+              HIAB's secrets directory, or generate a new one and store that. Backups made with
+              the old key still need the old key.
+            </.notice>
           </div>
-        <% end %>
-      </.settings_group>
+
+          <.setting_row
+            :if={@recovery_key_fingerprint}
+            id="recovery-key-fingerprint-row"
+            label="Fingerprint"
+          >
+            <span id="recovery-key-fingerprint" class="hl-mono">{@recovery_key_fingerprint}</span>
+          </.setting_row>
+
+          <.setting_row
+            :if={@recovery_key_fingerprint && is_nil(@revealed_recovery_key)}
+            id="recovery-key-reveal-row"
+            label="Reveal recovery key"
+            help="It is hidden again each time you leave the page."
+          >
+            <button
+              type="button"
+              id="reveal-recovery-key"
+              phx-click="reveal_recovery_key"
+              class="hl-btn hl-btn-sm hl-btn-secondary"
+            >
+              Reveal recovery key
+            </button>
+          </.setting_row>
+
+          <%= if @revealed_recovery_key do %>
+            <.setting_row
+              id="recovery-key-revealed-row"
+              label="Your recovery key"
+              help={revealed_help(@recovery_key_confirmation)}
+            >
+              <div class="hl-row justify-end">
+                <button
+                  :if={@recovery_key_confirmation != :confirmed}
+                  type="button"
+                  id="confirm-recovery-key-escrow"
+                  phx-click="confirm_recovery_key_escrow"
+                  class="hl-btn hl-btn-sm hl-btn-primary"
+                >
+                  I've stored it safely
+                </button>
+                <button
+                  type="button"
+                  id="hide-recovery-key"
+                  phx-click="hide_recovery_key"
+                  class="hl-btn hl-btn-sm hl-btn-secondary"
+                >
+                  Hide
+                </button>
+              </div>
+            </.setting_row>
+            <div class="px-6 pb-4">
+              <code
+                id="recovery-key-value"
+                class="hl-mono block rounded-md bg-base-300 px-4 py-3 text-ink break-all select-all"
+              >
+                {@revealed_recovery_key}
+              </code>
+            </div>
+          <% end %>
+        </.settings_group>
+
+        <HomelabData.group
+          data={@homelab_data}
+          enabled?={@instance_backup_enabled?}
+          time_of_day={@instance_backup_time}
+        />
+      </.form>
     </div>
     """
+  end
+
+  defp revealed_help(:confirmed), do: "It is hidden again each time you leave the page."
+  defp revealed_help(:none), do: "Store it in a password manager, then confirm."
+
+  defp revealed_help(:again) do
+    "The same as the one you stored? Then confirm. If it is another, store this one too, then " <>
+      "confirm, and keep the old one: backups made with it cannot be read without it."
   end
 
   attr :field, Phoenix.HTML.FormField, required: true

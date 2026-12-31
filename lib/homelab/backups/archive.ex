@@ -76,6 +76,20 @@ defmodule Homelab.Backups.Archive do
         }
 
   @doc """
+  A key for a new archive in `folder`, for the run `id`. Its time comes first, so listing a
+  destination is chronological without the database.
+
+  The random end is for another HIAB that writes to the same destination: one restored from
+  the other's backup counts its runs on from the same number.
+  """
+  @spec new_key(String.t(), pos_integer()) :: String.t()
+  def new_key(folder, id) do
+    random = 4 |> :crypto.strong_rand_bytes() |> Base.encode16(case: :lower)
+    stamp = Calendar.strftime(DateTime.utc_now(), "%Y%m%dT%H%M%SZ")
+    Path.join(folder, "#{stamp}-#{id}-#{random}")
+  end
+
+  @doc """
   Archives everything `source` gives to `key` on `target`, returning the manifest. A
   source that fails leaves nothing on the target.
 
@@ -83,12 +97,13 @@ defmodule Homelab.Backups.Archive do
   key, so rotating the master key rewrites a few hundred bytes per artifact rather
   than re-encrypting the data.
 
-  Options: `:frame_size`, `:compression` (`:gzip` | `:none`), `:master_key`.
+  Options: `:master_key`, which is required, `:frame_size`, `:compression` (`:gzip` |
+  `:none`), and those of `c:Homelab.Backups.Target.open/3`.
   """
   @spec create(source(), module(), Target.config(), String.t(), keyword()) ::
           {:ok, manifest()} | {:error, term()}
-  def create(source, target, config, key, opts \\ []) when is_function(source, 2) do
-    master_key = Keyword.get_lazy(opts, :master_key, &Keys.backup_master_key/0)
+  def create(source, target, config, key, opts) when is_function(source, 2) do
+    master_key = Keyword.fetch!(opts, :master_key)
 
     archive = %__MODULE__{
       id: generate_id(),
@@ -283,6 +298,39 @@ defmodule Homelab.Backups.Archive do
     }
   end
 
+  @doc """
+  Whether a manifest that was stored as JSON has all that reading its archive takes.
+  `{:manifest_damaged, field}` names what is missing or is no value of that field, and a
+  manifest of a later form than this module writes is `{:manifest_newer, version}`.
+  """
+  @spec check_manifest(map()) :: :ok | {:error, term()}
+  def check_manifest(%{"version" => version}) when is_integer(version) and version > @version,
+    do: {:error, {:manifest_newer, version}}
+
+  def check_manifest(%{} = manifest) do
+    count? = &(is_integer(&1) and &1 >= 0)
+
+    checks = [
+      {"id", &is_binary/1},
+      {"key", &is_binary/1},
+      {"version", &(&1 == @version)},
+      {"compression", &(&1 in ["gzip", "none"])},
+      {"frame_size", &(is_integer(&1) and &1 > 0)},
+      {"frames", count?},
+      {"plaintext_bytes", count?},
+      {"stored_bytes", count?},
+      {"plaintext_sha256", &is_binary/1},
+      {"archive_sha256", &is_binary/1},
+      {"wrapped_data_key", &is_binary/1},
+      {"key_fingerprint", &is_binary/1}
+    ]
+
+    case Enum.find(checks, fn {field, valid?} -> not valid?.(manifest[field]) end) do
+      nil -> :ok
+      {field, _valid?} -> {:error, {:manifest_damaged, field}}
+    end
+  end
+
   defp finish_hash(state), do: state |> :crypto.hash_final() |> Base.encode16(case: :lower)
 
   # The data key is wrapped under the master key with the archive id as additional
@@ -342,16 +390,28 @@ defmodule Homelab.Backups.Archive do
   @spec read(manifest(), module(), Target.config(), keyword()) ::
           {:ok, Enumerable.t()} | {:error, term()}
   def read(manifest, target, config, opts \\ []) do
-    master_key = Keyword.get_lazy(opts, :master_key, &Keys.backup_master_key/0)
     id = fetch(manifest, :id)
 
-    with {:ok, data_key} <- unwrap_data_key(fetch(manifest, :wrapped_data_key), id, master_key),
+    with {:ok, master_key} <- master_key(opts),
+         {:ok, data_key} <- unwrap_data_key(fetch(manifest, :wrapped_data_key), id, master_key),
          {:ok, frames} <- open_read(target, config, manifest, opts) do
       {:ok,
        frames
        |> decrypted(id, data_key, fetch(manifest, :frames))
        |> decompressed(manifest |> fetch(:compression) |> normalize_compression())
        |> digested(fetch(manifest, :plaintext_sha256))}
+    end
+  end
+
+  # The backups of apps, unless the caller has the key of something else.
+  defp master_key(opts) do
+    with :error <- Keyword.fetch(opts, :master_key),
+         {:ok, key} <- Keys.current() do
+      {:ok, Keys.backup_master_key(key)}
+    else
+      {:ok, master_key} -> {:ok, master_key}
+      {:error, :absent} -> {:error, :recovery_key_missing}
+      {:error, reason} -> {:error, reason}
     end
   end
 

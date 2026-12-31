@@ -645,6 +645,7 @@ defmodule HomelabWeb.DesignComponents do
   """
   attr :id, :string, default: nil
   attr :label, :string, required: true
+  attr :mono, :boolean, default: false, doc: "the label is an identifier, such as a volume's name"
   attr :help, :string, default: nil
   attr :rest, :global
   slot :inner_block, required: true, doc: "the control"
@@ -654,7 +655,9 @@ defmodule HomelabWeb.DesignComponents do
     ~H"""
     <div id={@id} class="hl-setting" {@rest}>
       <div>
-        <div class="hl-setting-label">{@label}</div>
+        <div class="hl-setting-label">
+          <span :if={@mono} class="hl-mono">{@label}</span>{if(!@mono, do: @label)}
+        </div>
         <div :if={@help} class="hl-setting-help">{@help}</div>
       </div>
       <div class="hl-setting-control">

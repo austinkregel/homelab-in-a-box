@@ -1,11 +1,12 @@
 defmodule HomelabWeb.BackupComponents do
   @moduledoc """
-  What a backup run's row says under its result, on the Backups page and on a
-  deployment's Backups tab.
+  What the Backups page and the tabs of a deployment both say about backups: under a run's
+  result, and when no app is protected.
   """
   use Phoenix.Component
 
   import HomelabWeb.CoreComponents, only: [icon: 1]
+  import HomelabWeb.DesignComponents, only: [notice: 1]
   import HomelabWeb.LocalTime
 
   alias Homelab.Backups.Failure
@@ -31,6 +32,84 @@ defmodule HomelabWeb.BackupComponents do
     </div>
     """
   end
+
+  @doc "Why no app is protected while the recovery key is not confirmed, and what to do."
+  attr :id, :string, required: true
+
+  attr :reason, :any,
+    required: true,
+    doc: "what `Homelab.Backups.Keys.unconfirmed/0` returned, and not nil"
+
+  attr :admin?, :boolean, required: true, doc: "whether the viewer can open Settings"
+
+  def recovery_key_notice(assigns) do
+    assigns = assign(assigns, :failure, Failure.describe(assigns.reason))
+
+    ~H"""
+    <.notice id={@id} tone="warning" title={"Not protected: #{key_step(@reason)}"}>
+      {@failure.summary} {@failure.fix}
+      <.link
+        :if={@admin?}
+        navigate="/settings?section=backups"
+        class="font-medium text-[color:var(--primary-text)] hover:underline"
+      >
+        Open Settings
+      </.link>
+    </.notice>
+    """
+  end
+
+  defp key_step(:recovery_key_not_stored), do: "store the recovery key"
+  defp key_step(:recovery_key_confirm_again), do: "confirm the recovery key"
+  defp key_step(:recovery_key_missing), do: "the recovery key is missing"
+  defp key_step({:recovery_key_unreadable, _reason}), do: "the recovery key is unreadable"
+
+  @doc "What stands in the way of restoring a completed backup, or nothing."
+  attr :id, :string, required: true
+  attr :backup, :map, required: true, doc: "the `BackupJob`"
+
+  def archive_state(%{backup: %{status: :completed, archive_state: :missing}} = assigns) do
+    ~H"""
+    <p id={@id} class="mt-1 max-w-md text-xs leading-4 hl-ink-error">
+      Not at the backup destination, so it cannot be restored.
+    </p>
+    """
+  end
+
+  def archive_state(%{backup: %{status: :completed, archive_state: :damaged}} = assigns) do
+    ~H"""
+    <p id={@id} class="mt-1 max-w-md text-xs leading-4 hl-ink-error">
+      Not the size it was written with, so a part of it is gone and it cannot be restored.
+    </p>
+    """
+  end
+
+  def archive_state(%{backup: %{status: :completed, archive_state: :other_key}} = assigns) do
+    ~H"""
+    <p id={@id} class="mt-1 max-w-md text-xs leading-4 hl-ink-error">
+      Needs another key. It was made under a recovery key that HIAB does not have now.
+    </p>
+    """
+  end
+
+  def archive_state(%{backup: %{status: :completed, archive_state: :no_manifest}} = assigns) do
+    ~H"""
+    <p id={@id} class="mt-1 max-w-md text-xs leading-4 hl-ink-error">
+      Cannot be restored without this HIAB: the file that opens it is gone from the
+      destination, and could not be written again.
+    </p>
+    """
+  end
+
+  def archive_state(%{backup: %{status: :completed, archive_state: :unchecked}} = assigns) do
+    ~H"""
+    <p id={@id} class="mt-1 max-w-md text-xs leading-4 hl-subtle">
+      Not checked whether it is still at the backup destination.
+    </p>
+    """
+  end
+
+  def archive_state(assigns), do: ~H""
 
   @doc "How the backup's latest restore went, or nothing when it was never restored."
   attr :id, :string, required: true
