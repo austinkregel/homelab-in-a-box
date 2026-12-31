@@ -24,7 +24,6 @@ defmodule Homelab.Infrastructure.AcmeCertificates do
     case Infrastructure.acme_store() do
       {:ok, %{"letsencrypt" => %{"Certificates" => [_ | _] = entries}}} -> decode_all(entries)
       {:ok, _none} -> {:ok, []}
-      # The reason can hold the file, and so the keys in it.
       {:error, {:acme_account_unparseable, _reason}} -> {:error, :acme_store_unparseable}
       {:error, reason} -> {:error, reason}
     end

@@ -231,11 +231,34 @@ defmodule Homelab.Infrastructure.AcmeEmailTest do
       stub_running_traefik(running_cmd, @env, {:ok, acme_tar("{not json")})
       stub_no_recreate()
 
-      assert {:error, {:acme_account_unparseable, %Jason.DecodeError{}}} =
+      assert {:error, {:acme_account_unparseable, {:not_json, 1}}} =
                Infrastructure.ensure_traefik()
 
       assert Infrastructure.acme_email() == nil
       refute_received {:create, _}
+    end
+
+    test "no error has any of what is in acme.json, which holds private keys", %{
+      running_cmd: running_cmd
+    } do
+      stub_no_recreate()
+
+      certificates = %{"Certificates" => [%{"key" => "PRIVATE"}]}
+
+      for answer <- [
+            acme_tar(~s({"letsencrypt": {"Certificates": [{"key": "PRIVATE"}]}, )),
+            acme_tar(Jason.encode!(["PRIVATE"])),
+            acme_tar(Jason.encode!(%{"letsencrypt" => Map.put(certificates, "Account", "x")})),
+            acme_tar(Jason.encode!(%{"letsencrypt" => ["PRIVATE"]})),
+            %{"key" => "PRIVATE"}
+          ] do
+        stub_running_traefik(running_cmd, @env, {:ok, answer})
+
+        {result, log} = with_log(&Infrastructure.ensure_traefik/0)
+        assert {:error, {:acme_account_unparseable, _reason}} = result
+        refute inspect(result, limit: :infinity, printable_limit: :infinity) =~ "PRIVATE"
+        refute log =~ "PRIVATE"
+      end
     end
 
     test "an archive that is not a tar fails the ensure with a named error", %{

@@ -994,13 +994,16 @@ defmodule Homelab.Infrastructure do
   @spec registered_acme_email() :: {:ok, String.t() | nil} | {:error, term()}
   def registered_acme_email do
     with {:ok, store} <- acme_store() do
-      store |> Map.get("letsencrypt") |> stored_email() |> checked_email(store)
+      store |> Map.get("letsencrypt") |> stored_email() |> checked_email()
     end
   end
 
   @doc """
   What Traefik keeps in `#{@acme_storage}`: a map keyed by resolver name, empty when there is
-  no Traefik container or no file. It holds private keys, and so may an error's reason.
+  no Traefik container or no file.
+
+  It holds private keys, and errors are logged. So an error says what is wrong with the file
+  and has nothing of what is in it.
   """
   @spec acme_store() :: {:ok, map()} | {:error, term()}
   def acme_store do
@@ -1010,8 +1013,8 @@ defmodule Homelab.Infrastructure do
       {:ok, tar} when is_binary(tar) ->
         with {:ok, json} <- untar_one(tar), do: decode_store(json)
 
-      {:ok, other} ->
-        {:error, {:acme_account_unparseable, {:not_a_tar, other}}}
+      {:ok, _other} ->
+        {:error, {:acme_account_unparseable, :not_a_tar}}
 
       {:error, {:not_found, _body}} ->
         {:ok, %{}}
@@ -1021,16 +1024,15 @@ defmodule Homelab.Infrastructure do
     end
   end
 
-  defp checked_email({:ok, nil}, _store), do: {:ok, nil}
+  defp checked_email({:ok, nil}), do: {:ok, nil}
 
-  defp checked_email({:ok, email}, _store) do
+  defp checked_email({:ok, email}) do
     if valid_acme_email?(email),
       do: {:ok, email},
       else: {:error, {:acme_account_email_invalid, email}}
   end
 
-  defp checked_email(:error, store),
-    do: {:error, {:acme_account_unparseable, {:unexpected_shape, store}}}
+  defp checked_email(:error), do: {:error, {:acme_account_unparseable, :unexpected_shape}}
 
   defp untar_one(tar) do
     case :erl_tar.extract({:binary, tar}, [:memory]) do
@@ -1047,8 +1049,8 @@ defmodule Homelab.Infrastructure do
     else
       case Jason.decode(json) do
         {:ok, store} when is_map(store) -> {:ok, store}
-        {:ok, other} -> {:error, {:acme_account_unparseable, {:unexpected_shape, other}}}
-        {:error, error} -> {:error, {:acme_account_unparseable, error}}
+        {:ok, _other} -> {:error, {:acme_account_unparseable, :unexpected_shape}}
+        {:error, %{position: at}} -> {:error, {:acme_account_unparseable, {:not_json, at}}}
       end
     end
   end
