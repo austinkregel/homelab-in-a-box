@@ -26,7 +26,7 @@ defmodule Homelab.Backups.InstanceRestoreDaemonTest do
     TargetConfig
   }
 
-  alias Homelab.Backups.Instance.{Backup, Database, Restore}
+  alias Homelab.Backups.Instance.{Backup, Database, PostgresTools, Restore}
   alias Homelab.Backups.Targets.LocalDisk
   alias Homelab.BackupTarget
   alias Homelab.Crypto
@@ -441,27 +441,88 @@ defmodule Homelab.Backups.InstanceRestoreDaemonTest do
     lost = DaemonPostgres.start!("postgres:17-alpine")
     lost |> DaemonPostgres.use!() |> DaemonPostgres.migrate!()
     fill!()
-    backup = back_up!()
+
+    # The last thing a dump does is fill its materialized views, and this one can only be
+    # filled here.
+    DaemonPostgres.query!(lost, """
+    CREATE MATERIALIZED VIEW late AS
+      SELECT 1 / (CASE WHEN current_database() = 'hiab' THEN 1 ELSE 0 END) AS one
+    """)
+
+    broken = back_up!()
+    DaemonPostgres.query!(lost, "DROP MATERIALIZED VIEW late")
+    whole = back_up!()
 
     DaemonPostgres.query!(lost, "CREATE DATABASE new")
     new_machine!(Keyword.put(lost, :database, "new"), ctx.base)
 
-    # A view of the same name as one of the last tables stops the dump's SQL at that table.
-    DaemonPostgres.query!(
-      Keyword.put(lost, :database, "new"),
-      "CREATE VIEW users AS SELECT 1 AS id"
-    )
-
     assert {:error, {:database_not_restored, {:helper_failed, _, output}}} =
-             restore(backup.manifest, LocalDisk, ctx.config, key)
+             restore(broken.manifest, LocalDisk, ctx.config, key)
 
-    assert output =~ ~s(relation "users" already exists)
+    assert output =~ "division by zero"
     assert Database.tables() == []
     assert helpers!() == []
 
-    DaemonPostgres.query!(Keyword.put(lost, :database, "new"), "DROP VIEW users")
-
     assert {:ok, %{spaces: 1}} =
-             restore(backup.manifest, LocalDisk, ctx.config, key)
+             restore(whole.manifest, LocalDisk, ctx.config, key)
+  end
+
+  describe "a table of somebody else's in another schema, that uses TimescaleDB," do
+    setup ctx do
+      {:ok, key} = Keys.read()
+      server = DaemonPostgres.start!(DaemonPostgres.timescaledb())
+      server |> DaemonPostgres.use!() |> DaemonPostgres.migrate!()
+      :ok = Keys.mark_escrowed()
+      backup = back_up!()
+
+      DaemonPostgres.query!(server, "CREATE DATABASE shared")
+      shared = Keyword.put(server, :database, "shared")
+      DaemonPostgres.first_start!(shared)
+      new_machine!(shared, ctx.base)
+      %{key: key, backup: backup, shared: shared}
+    end
+
+    defp add_readings!(shared) do
+      DaemonPostgres.query!(shared, [
+        "CREATE SCHEMA garden",
+        "CREATE TABLE garden.readings (at timestamptz NOT NULL, value int)",
+        "SELECT create_hypertable('garden.readings', 'at')",
+        "INSERT INTO garden.readings SELECT now() - n * interval '1 day', n FROM generate_series(1, 1000) n"
+      ])
+    end
+
+    defp readings do
+      %{rows: [[count]]} = Repo.query!("SELECT count(*) FROM garden.readings")
+      count
+    end
+
+    test "is named, and keeps its rows", ctx do
+      add_readings!(ctx.shared)
+
+      assert restore(ctx.backup.manifest, LocalDisk, ctx.config, ctx.key) ==
+               {:error, {:database_not_hiabs, ["garden.readings"]}}
+
+      assert readings() == 1000
+    end
+
+    # Reading the backup takes as long as it is large, and this is after that.
+    test "keeps them when it comes after the database was looked at", ctx do
+      {:ok, server} = Restore.check()
+
+      {:ok, plan} =
+        Restore.prepare(ctx.backup.manifest, LocalDisk, ctx.config, ctx.key, server)
+
+      own = Database.tables()
+      add_readings!(ctx.shared)
+
+      # The look that comes in the same transaction as the drop, without the one before it.
+      assert PostgresTools.clear(plan.helper, own, "2.17.2") ==
+               {:error, {:database_not_hiabs, ["garden.readings"]}}
+
+      assert Restore.finish(plan) == {:error, {:database_not_hiabs, ["garden.readings"]}}
+      assert readings() == 1000
+      assert Database.tables() == own
+      assert helpers!() == []
+    end
   end
 end

@@ -192,10 +192,17 @@ defmodule Homelab.Backups.Instance.PostgresTools do
   @doc """
   Empties the database of `tables`. With `timescaledb`, the version the dump needs, the
   extension is made anew too: its catalog has rows about the tables that were here.
+
+  Dropping the extension drops the rows of every table that uses it, in any schema. So the
+  same transaction first looks whether the database has anything else in it, and changes
+  nothing when it has: `{:database_not_hiabs, others}`.
   """
   @spec clear(String.t(), [String.t()], String.t() | nil) :: :ok | {:error, term()}
   def clear(id, tables, timescaledb) do
-    drop = for table <- tables, do: "DROP TABLE public.#{quoted(table)} CASCADE;\n"
+    drop = [
+      only(tables),
+      for(table <- tables, do: "DROP TABLE public.#{quoted(table)} CASCADE;\n")
+    ]
 
     # A session that has had one version of the extension cannot create another.
     steps =
@@ -209,10 +216,35 @@ defmodule Homelab.Backups.Instance.PostgresTools do
     Enum.reduce_while(steps, :ok, fn step, :ok ->
       case psql(id, [{"clear.sql", step}], ["clear.sql"]) do
         {:ok, _output} -> {:cont, :ok}
-        error -> {:halt, error}
+        error -> {:halt, others_found(error)}
       end
     end)
   end
+
+  @others "others="
+
+  defp only(tables) do
+    """
+    DO $others$
+    DECLARE others jsonb;
+    BEGIN
+      SELECT jsonb_agg(o.name) INTO others FROM (
+        #{Database.others_query(tables)} LIMIT 10
+      ) o;
+      IF others IS NOT NULL THEN RAISE EXCEPTION '#{@others}%', others; END IF;
+    END
+    $others$;
+    """
+  end
+
+  defp others_found({:error, {:database_not_restored, {:helper_failed, _, output}}} = error) do
+    case Regex.run(~r/#{@others}(\[.*\])/, output) do
+      [_, others] -> {:error, {:database_not_hiabs, Jason.decode!(others)}}
+      nil -> error
+    end
+  end
+
+  defp others_found(error), do: error
 
   defp quoted(name), do: ~s("#{String.replace(name, ~s("), ~s(""))}")
 

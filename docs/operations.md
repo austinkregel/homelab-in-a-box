@@ -151,6 +151,7 @@ The command says why, and has changed nothing.
 | It says | |
 |---|---|
 | This HIAB is in use | It only restores into an empty database. See below. |
+| There is more in the database than HIAB's own tables | Something else uses it too, in any schema. Give HIAB a database of its own. |
 | Something else is connected to HIAB's database | Stop HIAB: `docker compose -f docker-compose.prod.yml stop` |
 | `SECRET_KEY_BASE` is set, and is not the key this backup's passwords need | Take it out of `.env`, or set it to the one you had. |
 | The backup was made by a newer HIAB | Set `HOMELAB_IMAGE_TAG` to the release that made it, or a newer one. |

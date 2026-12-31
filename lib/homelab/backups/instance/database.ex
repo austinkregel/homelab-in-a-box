@@ -72,6 +72,48 @@ defmodule Homelab.Backups.Instance.Database do
   def tables,
     do: names("SELECT tablename::text FROM pg_tables WHERE schemaname = 'public' ORDER BY 1")
 
+  @doc """
+  What is in the database besides `tables` of its `public` schema: tables, views,
+  sequences, functions and types in every schema, as `schema.name`. What Postgres or an
+  extension made is not among them, and neither is what belongs to a table that is.
+  """
+  @spec others([String.t()]) :: [String.t()]
+  def others(tables), do: tables |> others_query() |> names()
+
+  @doc "The query `others/1` asks, for a script to ask it too."
+  @spec others_query([String.t()]) :: String.t()
+  def others_query(tables) do
+    own = Enum.map_join(tables, ", ", &literal/1)
+
+    """
+    WITH objects AS (
+      SELECT 'pg_class'::regclass AS catalog, oid, relnamespace AS namespace,
+             relname::text AS name, relname::text AS relation
+        FROM pg_class WHERE relkind IN ('r', 'p', 'v', 'm', 'f', 'S')
+      UNION ALL
+      SELECT 'pg_proc'::regclass, oid, pronamespace, proname || '()', NULL FROM pg_proc
+      UNION ALL
+      SELECT 'pg_type'::regclass, t.oid, typnamespace, typname::text, NULL FROM pg_type t
+        LEFT JOIN pg_class c ON c.oid = t.typrelid
+        WHERE typtype IN ('d', 'e', 'r') OR (typtype = 'c' AND c.relkind = 'c')
+    )
+    SELECT DISTINCT n.nspname || '.' || o.name AS name
+      FROM objects o JOIN pg_namespace n ON n.oid = o.namespace
+      WHERE n.nspname <> 'information_schema' AND n.nspname !~ '^pg_'
+        AND NOT (n.nspname = 'public' AND coalesce(o.relation = ANY (ARRAY[#{own}]::text[]), false))
+        AND NOT EXISTS (
+          SELECT 1 FROM pg_depend d WHERE
+            (d.classid = o.catalog AND d.objid = o.oid AND d.deptype IN ('e', 'a', 'i'))
+            OR (d.classid = 'pg_namespace'::regclass AND d.objid = n.oid AND d.deptype = 'e')
+        )
+      ORDER BY 1
+    """
+  end
+
+  @doc "`text` as a literal in SQL."
+  @spec literal(String.t()) :: String.t()
+  def literal(text), do: "'" <> String.replace(text, "'", "''") <> "'"
+
   defp names(query) do
     %{rows: rows} = Repo.query!(query)
     List.flatten(rows)

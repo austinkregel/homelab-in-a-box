@@ -8,6 +8,7 @@ defmodule Homelab.Backups.InstanceRestoreTest do
   import ExUnit.CaptureIO
   import Homelab.Factory
 
+  alias Homelab.Backups.Failure
   alias Homelab.Backups.Instance
   alias Homelab.Backups.Instance.{Database, Restore}
   alias Homelab.Backups.Keys
@@ -55,9 +56,40 @@ defmodule Homelab.Backups.InstanceRestoreTest do
       assert count > 0
     end
 
-    test "is not one with somebody else's tables" do
-      Repo.query!("CREATE TABLE recipes (id int)")
-      assert Restore.check() == {:error, {:database_not_hiabs, ["recipes"]}}
+    test "is not one with something of somebody else's, in any schema" do
+      for {sql, name} <- [
+            {"CREATE TABLE recipes (id serial PRIMARY KEY)", "public.recipes"},
+            {"CREATE VIEW public.apps AS SELECT 1 AS id", "public.apps"},
+            {"CREATE SCHEMA shop", nil},
+            {"CREATE TABLE shop.orders (id serial PRIMARY KEY)", "shop.orders"},
+            # The name of one of HIAB's own, elsewhere.
+            {"CREATE TABLE shop.tenants (id int)", "shop.tenants"},
+            {"CREATE MATERIALIZED VIEW shop.sums AS SELECT 1 AS id", "shop.sums"},
+            {"CREATE SEQUENCE shop.numbers", "shop.numbers"},
+            {"CREATE TYPE shop.mood AS ENUM ('good')", "shop.mood"},
+            {"CREATE FUNCTION shop.one() RETURNS int LANGUAGE sql AS 'SELECT 1'", "shop.one()"}
+          ] do
+        {:error, {:restored, found}} =
+          Repo.transaction(fn ->
+            if String.contains?(sql, "shop."), do: Repo.query!("CREATE SCHEMA shop")
+            Repo.query!(sql)
+            Repo.rollback({:restored, Restore.check()})
+          end)
+
+        if name,
+          do: assert(found == {:error, {:database_not_hiabs, [name]}}),
+          else: assert({:error, {:database_in_use, _}} = found)
+      end
+    end
+
+    test "says what it found, up to ten of them" do
+      Repo.query!("CREATE SCHEMA shop")
+      for n <- 10..21, do: Repo.query!("CREATE TABLE shop.t#{n} (id int)")
+
+      assert {:error, {:database_not_hiabs, found} = reason} = Restore.check()
+      assert length(found) == 12
+      assert Failure.describe(reason).summary =~ "shop.t10, shop.t11, "
+      assert Failure.describe(reason).summary =~ "shop.t19 and 2 more."
     end
 
     test "can be one that was last started before a table got its present name" do

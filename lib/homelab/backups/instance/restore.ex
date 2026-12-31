@@ -97,15 +97,12 @@ defmodule Homelab.Backups.Instance.Restore do
 
   # HIAB migrates its database at every start, and a seeded one has a space and a finished
   # setup before anyone has seen it. So an empty database is one with no records an
-  # operator made, and no tables that are not HIAB's.
+  # operator made, and nothing in any schema that is not HIAB's.
   defp empty do
-    tables = Database.tables()
-    others = tables -- hiab_tables()
-
-    cond do
-      others != [] -> {:error, {:database_not_hiabs, others}}
-      tables == [] -> :ok
-      true -> no_records()
+    case {Database.others(hiab_tables()), Database.tables()} do
+      {[_ | _] = others, _tables} -> {:error, {:database_not_hiabs, others}}
+      {[], []} -> :ok
+      {[], _tables} -> no_records()
     end
   end
 
@@ -249,7 +246,8 @@ defmodule Homelab.Backups.Instance.Restore do
 
     with :ok <- empty(),
          :ok <- not_in_use(),
-         :ok <- PostgresTools.clear(plan.helper, Database.tables(), timescaledb),
+         own = Enum.filter(Database.tables(), &(&1 in hiab_tables())),
+         :ok <- PostgresTools.clear(plan.helper, own, timescaledb),
          {:ok, set_aside} <- install_keys(plan),
          {:ok, output} <-
            PostgresTools.restore(plan.helper, timescaledb, report() <> settle()),
@@ -397,5 +395,5 @@ defmodule Homelab.Backups.Instance.Restore do
     """
   end
 
-  defp literal(text), do: "'" <> String.replace(text, "'", "''") <> "'"
+  defp literal(text), do: Database.literal(text)
 end

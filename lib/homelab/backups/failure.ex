@@ -365,10 +365,14 @@ defmodule Homelab.Backups.Failure do
     }
   end
 
-  defp classify({:database_not_hiabs, tables}) do
+  defp classify({:database_not_hiabs, others}) do
+    {named, rest} = Enum.split(others, 10)
+    more = if rest == [], do: "", else: " and #{length(rest)} more"
+
     %{
-      summary: "The database has tables that are not HIAB's: #{Enum.join(tables, ", ")}.",
-      fix: "Give HIAB a database of its own, with nothing in it."
+      summary:
+        "There is more in the database than HIAB's own tables: #{Enum.join(named, ", ")}#{more}.",
+      fix: "Nothing was changed. Give HIAB a database of its own, with nothing in it."
     }
   end
 
