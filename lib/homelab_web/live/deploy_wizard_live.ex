@@ -1,6 +1,7 @@
 defmodule HomelabWeb.DeployWizardLive do
   use HomelabWeb, :live_view
 
+  alias Homelab.Auth.OidcDiscovery
   alias Homelab.Catalog
   alias Homelab.Deployments.Access
   alias Homelab.Deployments.RuntimeSpec
@@ -116,8 +117,23 @@ defmodule HomelabWeb.DeployWizardLive do
       |> assign(:access, "proxy")
       |> assign(:auth, "public")
       |> assign(:tenant_id, nil)
+      |> load_oidc_discovery()
 
     {:ok, socket}
+  end
+
+  # The OIDC suggestion fills authorize-URL variables from the issuer's discovery
+  # document, so it is read once per wizard, in a task.
+  defp load_oidc_discovery(socket) do
+    issuer = Homelab.Settings.get("oidc_issuer") || ""
+
+    if connected?(socket) and issuer != "" do
+      socket
+      |> assign(:oidc_discovery, :loading)
+      |> start_async(:oidc_discovery, fn -> OidcDiscovery.discover(issuer) end)
+    else
+      assign(socket, :oidc_discovery, nil)
+    end
   end
 
   @impl true
@@ -1495,6 +1511,15 @@ defmodule HomelabWeb.DeployWizardLive do
 
   def handle_async(:load_curated, {:exit, reason}, socket) do
     {:noreply, assign(socket, :curated_status, {:failed, reason})}
+  end
+
+  def handle_async(:oidc_discovery, {:ok, result}, socket) do
+    {:noreply, socket |> assign(:oidc_discovery, result) |> recompute_suggestions()}
+  end
+
+  def handle_async(:oidc_discovery, {:exit, reason}, socket) do
+    {:noreply,
+     socket |> assign(:oidc_discovery, {:error, {:exit, reason}}) |> recompute_suggestions()}
   end
 
   def handle_async(:search, {:ok, results}, socket) do
@@ -4028,7 +4053,13 @@ defmodule HomelabWeb.DeployWizardLive do
 
     socket
     |> assign(:db_suggestions, db_suggestions)
-    |> assign(:infra_suggestions, InfraDetector.detect(env_vars, domain: domain))
+    |> assign(
+      :infra_suggestions,
+      InfraDetector.detect(env_vars,
+        domain: domain,
+        oidc_discovery: socket.assigns.oidc_discovery
+      )
+    )
   end
 
   defp non_blank(""), do: nil
