@@ -96,8 +96,8 @@ jobs:
         run: mix test
 
   # The `:integration` tests that `test/test_helper.exs` excludes from `mix test`. Most
-  # drive a real Docker daemon, which is a throwaway docker:27-dind made a Swarm manager
-  # (see Homelab.SwarmTestDaemon); DnsReadinessTest and TlsProbeTest reach the internet.
+  # drive a real Docker daemon: a throwaway docker:27-dind made a Swarm manager, or a second
+  # one outside a swarm, whose networks work differently (see Homelab.SwarmTestDaemon); DnsReadinessTest and TlsProbeTest reach the internet.
   integration:
     name: Integration (Docker)
     runs-on: ubuntu-latest
@@ -108,6 +108,7 @@ jobs:
       DB_PORT: "5432"
       DB_OBAN_PORT: "5432"
       HOMELAB_TEST_DOCKER_URL: http://127.0.0.1:2375
+      HOMELAB_TEST_PLAIN_DOCKER_URL: http://127.0.0.1:2376
 
     services:
       postgres:
@@ -157,9 +158,16 @@ jobs:
           docker -H tcp://127.0.0.1:2375 swarm init
           docker -H tcp://127.0.0.1:2375 version
 
+      - name: Start a throwaway Docker daemon outside a swarm
+        run: |
+          docker run -d --privileged --name hiab-test-dind-plain -p 127.0.0.1:2376:2375 -e DOCKER_TLS_CERTDIR= docker:27-dind
+          timeout 60 sh -c 'until docker -H tcp://127.0.0.1:2376 info > /dev/null 2>&1; do sleep 1; done'
+
       - name: Run integration tests
         run: mix test --only integration
 
-      - name: Docker daemon log
+      - name: Docker daemon logs
         if: failure()
-        run: docker logs hiab-test-dind
+        run: |
+          docker logs hiab-test-dind
+          docker logs hiab-test-dind-plain

@@ -1,11 +1,16 @@
 defmodule Homelab.SwarmTestDaemon do
   @moduledoc """
-  Points the Docker client at a real Swarm manager for an `:integration` test.
+  Points the Docker client at a real Swarm manager for an `:integration` test, or at a
+  real daemon outside a swarm (`use_plain!/1`).
 
   The manager is the one at `HOMELAB_TEST_DOCKER_URL`: a throwaway `docker:27-dind`
   started with `--host=tcp://0.0.0.0:2375`, `docker swarm init` run in it, and its port
   published on 127.0.0.1. Never point it at a daemon that runs anything else: the tests
   create and remove services and networks on it.
+
+  The daemon outside a swarm is at `HOMELAB_TEST_PLAIN_DOCKER_URL`: another throwaway
+  `docker:27-dind`, left as it starts. Its networks are bridges, which keep containers
+  apart in another way than a swarm's overlays do.
 
   The base URL is the client's app config, so it is set for the test and removed after
   it, along with the API version the client negotiated with that daemon.
@@ -24,7 +29,24 @@ defmodule Homelab.SwarmTestDaemon do
   process (the reconciler); the previous client is put back after the test.
   """
   def use!(opts \\ []) do
-    Application.put_env(:homelab, ReqClient, base_url: url!())
+    use_daemon!(url!("HOMELAB_TEST_DOCKER_URL", "a throwaway Swarm manager"), opts)
+
+    assert {:ok, %{"Swarm" => %{"LocalNodeState" => "active", "ControlAvailable" => true}}} =
+             Client.get("/info")
+
+    :ok
+  end
+
+  @doc "Routes the test's Docker client to the daemon outside a swarm. Options as `use!/1`."
+  def use_plain!(opts \\ []) do
+    url = url!("HOMELAB_TEST_PLAIN_DOCKER_URL", "a throwaway daemon outside a swarm")
+    use_daemon!(url, opts)
+    assert {:ok, %{"Swarm" => %{"LocalNodeState" => "inactive"}}} = Client.get("/info")
+    :ok
+  end
+
+  defp use_daemon!(url, opts) do
+    Application.put_env(:homelab, ReqClient, base_url: url)
     Process.put(:docker_client, ReqClient)
 
     previous = Application.get_env(:homelab, :docker_client)
@@ -38,11 +60,6 @@ defmodule Homelab.SwarmTestDaemon do
       Application.delete_env(:homelab, ReqClient)
       ReqClient.reset_api_version_cache()
     end)
-
-    assert {:ok, %{"Swarm" => %{"LocalNodeState" => "active", "ControlAvailable" => true}}} =
-             Client.get("/info")
-
-    :ok
   end
 
   @doc """
@@ -65,7 +82,7 @@ defmodule Homelab.SwarmTestDaemon do
   config, which `use!/1` puts back when its own `on_exit` runs.
   """
   def create_container!(name, body) do
-    url = url!()
+    url = ReqClient.base_url()
 
     assert {:ok, %{"Id" => id}} = Client.post("/containers/create?name=#{name}", body)
 
@@ -79,9 +96,9 @@ defmodule Homelab.SwarmTestDaemon do
     id
   end
 
-  defp url! do
-    System.get_env("HOMELAB_TEST_DOCKER_URL") ||
-      raise "the :integration tests need HOMELAB_TEST_DOCKER_URL, the TCP URL of a " <>
-              "throwaway Swarm manager (see Homelab.SwarmTestDaemon)"
+  defp url!(variable, daemon) do
+    System.get_env(variable) ||
+      raise "the :integration tests need #{variable}, the TCP URL of #{daemon} " <>
+              "(see Homelab.SwarmTestDaemon)"
   end
 end

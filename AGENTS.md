@@ -102,7 +102,7 @@ custom classes must fully style the input
       assert_receive {:DOWN, ^ref, :process, ^pid, :normal}
 
    - Instead of sleeping to synchronize before the next call, **always** use `_ = :sys.get_state/1` to ensure the process has handled prior messages
-- `mix test` excludes tests tagged `:integration`. Run them with `mix test --only integration` against a throwaway `docker:27-dind` Swarm manager named by `HOMELAB_TEST_DOCKER_URL`, as the "Tests" section of `docs/development.md` shows, never against the host's `/var/run/docker.sock`. CI runs them in the "Integration (Docker)" job
+- `mix test` excludes tests tagged `:integration`. Run them with `mix test --only integration` against a throwaway `docker:27-dind` Swarm manager named by `HOMELAB_TEST_DOCKER_URL` and a second one outside a swarm named by `HOMELAB_TEST_PLAIN_DOCKER_URL`, as the "Tests" section of `docs/development.md` shows, never against the host's `/var/run/docker.sock`. CI runs them in the "Integration (Docker)" job
 <!-- phoenix:elixir-end -->
 
 <!-- phoenix:phoenix-start -->

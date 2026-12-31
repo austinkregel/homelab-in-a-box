@@ -18,7 +18,7 @@ defmodule Homelab.ComputeAgent.InstallDaemonTest do
 
   alias Homelab.{Backups, BackupTarget, ComputeAgent, Deployments, StackDaemon, SwarmTestDaemon}
   alias Homelab.ComputeAgent.Roles
-  alias Homelab.Deployments.Environment
+  alias Homelab.Deployments.{Environment, RouteNetwork}
   alias Homelab.Docker.{Client, HelperContainer}
 
   @space "agenttest"
@@ -59,7 +59,7 @@ defmodule Homelab.ComputeAgent.InstallDaemonTest do
 
     assert health(app) == "healthy"
     assert published_ports(app) == []
-    assert Enum.sort(networks(app)) == Enum.sort([@network, ingress()])
+    assert Enum.sort(networks(app)) == Enum.sort([@network, RouteNetwork.name(app)])
     assert log(app) =~ ~s("config":"environment")
 
     assert eventually(fn -> location(idp, "/") end, &(&1 == "302 /auth/login"))

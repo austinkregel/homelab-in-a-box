@@ -8,7 +8,7 @@ defmodule Homelab.Orchestrators.DockerSwarmDaemonTest do
   return that, so a failure is reported, not hidden by the rollback.
 
   The reconciler publishes every routed running deployment on every pass. Against a
-  service already attached to the ingress network, that changes nothing: Swarm stores
+  service already attached to the network its route runs over, that changes nothing: Swarm stores
   the attachment by network ID, and the publish compares IDs.
   """
 
@@ -19,6 +19,8 @@ defmodule Homelab.Orchestrators.DockerSwarmDaemonTest do
 
   import Homelab.Factory
 
+  alias Homelab.Deployments
+  alias Homelab.Deployments.RouteNetwork
   alias Homelab.Docker.Client
   alias Homelab.Orchestrators.DockerSwarm
   alias Homelab.Services.Reconciler
@@ -283,10 +285,34 @@ defmodule Homelab.Orchestrators.DockerSwarmDaemonTest do
     most
   end
 
-  test "a reconciler pass leaves a routed, running service as it is", %{name: name} do
-    ingress = Homelab.Infrastructure.internal_network()
-    ingress_id = attachable_network!(ingress)
-    id = deploy_running!(spec(name, %{routing_networks: [ingress]}))
+  for {where, network} <- [
+        {"on its route network", :own},
+        {"still on the network it shares with HIAB", :shared}
+      ] do
+    test "a reconciler pass leaves a routed, running service #{where} as it is", ctx do
+      left_as_it_is!(ctx.name, unquote(network))
+    end
+  end
+
+  defp left_as_it_is!(name, where) do
+    deployment =
+      insert(:deployment,
+        tenant: insert(:tenant),
+        app_template: insert(:app_template),
+        domain: "#{name}.example.test",
+        status: :pending
+      )
+
+    network =
+      if where == :own,
+        do: RouteNetwork.name(deployment),
+        else: Homelab.Infrastructure.internal_network()
+
+    network_id = attachable_network!(network)
+    service = spec(name, %{routing_networks: [network]})
+    service = put_in(service.labels["traefik.swarm.network"], network)
+    id = deploy_running!(service)
+    {:ok, _} = Deployments.update_deployment(deployment, %{status: :running, external_id: id})
 
     # The reconciler treats a route on Swarm differently from one on Docker Engine, and
     # tells them apart by the configured driver.
@@ -299,14 +325,6 @@ defmodule Homelab.Orchestrators.DockerSwarmDaemonTest do
 
     insert(:user, role: :admin)
 
-    insert(:deployment,
-      tenant: insert(:tenant),
-      app_template: insert(:app_template),
-      domain: "#{name}.example.test",
-      status: :running,
-      external_id: id
-    )
-
     assert {:ok, before} = Client.get("/services/#{id}")
 
     start_supervised!({Reconciler, interval: :manual})
@@ -316,7 +334,7 @@ defmodule Homelab.Orchestrators.DockerSwarmDaemonTest do
     assert {:ok, now} = Client.get("/services/#{id}")
 
     attachments =
-      &Enum.count(&1["Spec"]["TaskTemplate"]["Networks"], fn n -> n["Target"] == ingress_id end)
+      &Enum.count(&1["Spec"]["TaskTemplate"]["Networks"], fn n -> n["Target"] == network_id end)
 
     assert {now["Version"], attachments.(now)} == {before["Version"], 1}
   end

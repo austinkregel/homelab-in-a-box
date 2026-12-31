@@ -36,16 +36,20 @@ mix test              # or: mix test --failed
 mix precommit         # warnings as errors, unused deps, format, tests
 ```
 
-`mix test` leaves out the tests tagged `:integration`. Most of those create and remove containers, networks and Swarm services on a real Docker daemon. Run them against a throwaway `docker:27-dind` that is a Swarm manager, never against the host's `/var/run/docker.sock`. `DnsReadinessTest` and `TlsProbeTest` reach the internet (example.com and github.com).
+`mix test` leaves out the tests tagged `:integration`. Most of those create and remove containers, networks and Swarm services on a real Docker daemon. Run them against two throwaway `docker:27-dind` daemons, one that is a Swarm manager and one that is not, never against the host's `/var/run/docker.sock`. `DnsReadinessTest` and `TlsProbeTest` reach the internet (example.com and github.com).
 
 ```bash
 docker run -d --privileged --name hiab-test-dind -p 127.0.0.1:2375:2375 -e DOCKER_TLS_CERTDIR= docker:27-dind
 timeout 60 sh -c 'until docker -H tcp://127.0.0.1:2375 info > /dev/null 2>&1; do sleep 1; done'
 docker -H tcp://127.0.0.1:2375 swarm init
 
-HOMELAB_TEST_DOCKER_URL=http://127.0.0.1:2375 mix test --only integration
+docker run -d --privileged --name hiab-test-dind-plain -p 127.0.0.1:2376:2375 -e DOCKER_TLS_CERTDIR= docker:27-dind
+timeout 60 sh -c 'until docker -H tcp://127.0.0.1:2376 info > /dev/null 2>&1; do sleep 1; done'
 
-docker rm -f hiab-test-dind
+HOMELAB_TEST_DOCKER_URL=http://127.0.0.1:2375 HOMELAB_TEST_PLAIN_DOCKER_URL=http://127.0.0.1:2376 \
+  mix test --only integration
+
+docker rm -f hiab-test-dind hiab-test-dind-plain
 ```
 
 CI runs them the same way, in the "Integration (Docker)" job of [ci.yml](../.github/workflows/ci.yml).
