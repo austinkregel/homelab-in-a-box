@@ -7,9 +7,9 @@ defmodule Homelab.Deployments.DeployFailure do
 
   require Logger
 
-  alias Homelab.Deployments
+  alias Homelab.{Deployments, Infrastructure, Networking}
   alias Homelab.Deployments.{CrossSpaceNames, RouteHold}
-  alias Homelab.Infrastructure
+  alias Homelab.System.DockerDisk
 
   @doc """
   The text for the `reason` of a failed release step. `nil` when it is not about a container
@@ -37,6 +37,49 @@ defmodule Homelab.Deployments.DeployFailure do
     do: describe(id, "its container was not up, or not healthy, when the time for it was over")
 
   def describe(_reason), do: nil
+
+  @doc """
+  `describe/1` for a step of an install, or for what could not be removed again, which is
+  always a sentence: the page that started the install shows it, and the apps it is about
+  are gone by then.
+  """
+  @spec describe_install(term()) :: String.t()
+  def describe_install(reason) when is_binary(reason), do: reason
+  def describe_install(reason), do: describe(reason) || of_install(reason)
+
+  defp of_install({:image_not_pulled, _id, {:pull_failed, image, reason}}),
+    do: "#{image} could not be pulled. #{docker(reason)}"
+
+  defp of_install({:image_not_pulled, _id, {:pull_failed, image, reason, {_check, registry}}}) do
+    "#{image} could not be pulled, and HIAB could not ask its registry for it: " <>
+      "#{inspect(registry)}. #{docker(reason)}"
+  end
+
+  defp of_install({:deploy_failed, id, reason}),
+    do: "#{name(id)} could not be started. #{docker(reason)}"
+
+  defp of_install({:publish_dns_failed, _id, reasons}) do
+    "Its address was not written to DNS: " <>
+      (reasons |> List.wrap() |> Enum.map_join("; ", &text/1))
+  end
+
+  defp of_install({:install_volumes_not_deleted, reasons}),
+    do: "Its volumes were not deleted: #{Enum.join(reasons, "; ")}"
+
+  defp of_install({:dns_deletion_failed, failures}),
+    do: "Its DNS records were not deleted: #{Networking.describe_deletion_failure(failures)}"
+
+  defp of_install(reason), do: "It stopped with #{inspect(reason)}."
+
+  defp name(id), do: Deployments.get_deployment!(id).app_template.name
+
+  # What Docker's client returned, or the orchestrator made of it.
+  defp docker({kind, _} = reason) when kind in [:connection_error, :not_found, :conflict],
+    do: DockerDisk.error_message(reason)
+
+  defp docker({:http_error, _status, _body} = reason), do: DockerDisk.error_message(reason)
+  defp docker({:pull_failed, message}), do: "Docker said: #{text(message)}"
+  defp docker(reason), do: "Docker said: #{text(reason)}"
 
   @doc "An error's `reason` as it is saved and shown: a text as it is, anything else inspected."
   @spec text(term()) :: String.t()

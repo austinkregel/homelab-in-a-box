@@ -626,12 +626,20 @@ defmodule Homelab.Deployments.ReleaseRunner do
         end
 
       {:error, reason} ->
-        reason = DeployFailure.describe(reason) || reason
+        reason = explain(reason, FailedInstall.install?(ctx.release))
         fail_step(step, ctx, reason, format_error(reason), owner)
 
       {:lease_lost, holder} ->
         {:lease_lost, holder, :step}
     end
+  end
+
+  defp explain(reason, false = _install?), do: DeployFailure.describe(reason) || reason
+
+  # The log has the term the sentence is made of.
+  defp explain(reason, true = _install?) do
+    Logger.error("[release] an install's step failed: #{format_error(reason)}")
+    DeployFailure.describe_install(reason)
   end
 
   # The lease has gone from this runner: another runner holds it and owns the release now
@@ -1251,8 +1259,13 @@ defmodule Homelab.Deployments.ReleaseRunner do
   defp stack_of(_release), do: %{}
 
   defp settle_rollback_failed(release, owner, ctx, comp_reason) do
+    said =
+      if FailedInstall.install?(release),
+        do: DeployFailure.describe_install(comp_reason),
+        else: format_error(comp_reason)
+
     case Releases.transition_release(release, :rollback_failed, [:rolling_back],
-           error: format_error(comp_reason),
+           error: said,
            lease: owner
          ) do
       {:lease_lost, holder} ->

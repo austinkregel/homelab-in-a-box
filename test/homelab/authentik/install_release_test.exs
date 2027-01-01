@@ -266,6 +266,26 @@ defmodule Homelab.Authentik.InstallReleaseTest do
       end
     end
 
+    test "an image can't be pulled, which is said in words", context do
+      {release, _apps} = install!(context.fake)
+      image = Roles.template(:server).image
+      message = "Get \"https://registry.example.com/v2/\": no such host"
+      error = {:http_error, 500, %{"message" => message}}
+      NetnsDaemon.fail_pull(context.daemon, image, error)
+
+      assert fails!(release, context) ==
+               "Authentik was not installed, and its apps and volumes were removed: " <>
+                 "#{image} could not be pulled. Docker answered HTTP 500: #{message}"
+    end
+
+    test "a container can't be started, which is said in words", context do
+      {release, apps} = install!(context.fake)
+      NetnsDaemon.plan(context.daemon, apps.db.id, %{start: @no_space})
+
+      assert fails!(release, context) =~
+               "removed: Authentik database could not be started. Docker answered HTTP 500: no space"
+    end
+
     test "its address never gets a certificate", context do
       StackDaemon.put_env(:set_up_authentik_address_ms, 1)
       StackDaemon.put_env(:verify_url_interval_ms, 1)
