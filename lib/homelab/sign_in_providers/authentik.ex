@@ -556,6 +556,37 @@ defmodule Homelab.SignInProviders.Authentik do
   # -- an Authentik HIAB installed --
 
   @doc """
+  The flows and the signing key a new Authentik comes with, as the `access` has them. Its
+  worker makes them, so one that is missing may still be on its way.
+  """
+  @spec defaults(map()) :: {:ok, map()} | {:error, Http.problem()}
+  def defaults(access) do
+    for {field, view} <- [
+          {"authorization_flow", :sign_in},
+          {"invalidation_flow", :sign_out},
+          {"signing_key", :keys}
+        ],
+        reduce: {:ok, %{}} do
+      {:ok, found} ->
+        {_view, path, _what} = List.keyfind(views(), view, 0)
+
+        with {:ok, answer} <- get(access, path) do
+          case choices({view, {:ok, answer}}) do
+            [{name, id} | _] when name in @defaults ->
+              {:ok, Map.put(found, field, id)}
+
+            _others ->
+              {:error,
+               {:unexpected, "it does not have its own #{String.replace(field, "_", " ")}"}}
+          end
+        end
+
+      problem ->
+        problem
+    end
+  end
+
+  @doc """
   Makes HIAB's own account with the first token, and returns an API token of that account.
   What is there from an earlier try is used.
   """

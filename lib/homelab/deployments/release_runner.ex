@@ -1233,7 +1233,7 @@ defmodule Homelab.Deployments.ReleaseRunner do
           "#{label} was not installed, and its apps and volumes were removed: " <>
             format_error(reason)
 
-        activity(:error, "deploy", text, release.deployment_id)
+        activity(:error, "deploy", text, release.deployment_id, stack_of(release))
         notify_admins_rollback(nil, "Install failed", text)
         FailedInstall.announce(ids, text)
         {:cancel, {:rolled_back, format_error(reason)}}
@@ -1245,6 +1245,10 @@ defmodule Homelab.Deployments.ReleaseRunner do
         lost_lease(release.id, owner, holder, :before_rolled_back)
     end
   end
+
+  # `CuratedStack.last_failure/1` finds the entry by it.
+  defp stack_of(%{plan: %{"stack" => source}}), do: %{stack: source}
+  defp stack_of(_release), do: %{}
 
   defp settle_rollback_failed(release, owner, ctx, comp_reason) do
     case Releases.transition_release(release, :rollback_failed, [:rolling_back],
@@ -1367,9 +1371,9 @@ defmodule Homelab.Deployments.ReleaseRunner do
 
   # Best-effort, always. An Activity write must never be the thing that fails a
   # release or a rollback.
-  defp activity(level, source, message, deployment_id) do
+  defp activity(level, source, message, deployment_id, more \\ %{}) do
     metadata = if deployment_id, do: %{deployment_id: deployment_id}, else: %{}
-    apply(ActivityLog, level, [source, message, metadata])
+    apply(ActivityLog, level, [source, message, Map.merge(metadata, more)])
     :ok
   rescue
     _ -> :ok

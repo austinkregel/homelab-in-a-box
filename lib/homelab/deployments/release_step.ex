@@ -9,9 +9,9 @@ defmodule Homelab.Deployments.ReleaseStep do
 
   `stage` is the lifecycle band the step belongs to, and every release is planned with
   every stage present, except `:removal`, which only a release that replaces apps has, and
-  a move onto route networks, which changes no name (`Homelab.Deployments.RouteMove`). A
-  step that does not apply is skipped at runtime, with its `reason_type` and
-  `reason_message`.
+  `:setup`, which only the install of a stack that HIAB sets up has. A move onto route
+  networks changes no name, and has no `:naming` (`Homelab.Deployments.RouteMove`). A step
+  that does not apply is skipped at runtime, with its `reason_type` and `reason_message`.
   """
   use Ecto.Schema
   import Ecto.Changeset
@@ -86,6 +86,9 @@ defmodule Homelab.Deployments.ReleaseStep do
     :copy_mail_certificate,
     # ...and once it can be connected to, the MX and SRV records of its domain are published.
     :publish_mail_records,
+    # Sets up the Authentik this release installs, through its API: an account for HIAB,
+    # its client and forward auth. One step per part. See `Homelab.Authentik.SetUp`.
+    :set_up_authentik,
     # Deletes an app this release deployed another in place of, with its volumes. After
     # everything that can roll the release back, so a release that fails has deleted
     # nothing. See `ReleaseSteps.RemoveReplacedApp`.
@@ -138,8 +141,8 @@ defmodule Homelab.Deployments.ReleaseStep do
 
   # The lifecycle backbone, in execution order. `:dependencies` and `:namespace` are as
   # wide as the deployment is, and so are `:prepare` (one `:pull_image` and one
-  # `:ensure_route_network` per container the release deploys) and `:removal` (one step
-  # per app it replaces); the rest are singletons.
+  # `:ensure_route_network` per container the release deploys), `:setup` (one step per
+  # part) and `:removal` (one step per app it replaces); the rest are singletons.
   @stages [
     :prepare,
     :dependencies,
@@ -147,6 +150,7 @@ defmodule Homelab.Deployments.ReleaseStep do
     :namespace,
     :naming,
     :reachability,
+    :setup,
     :removal,
     :verification
   ]

@@ -1,0 +1,334 @@
+defmodule Homelab.Authentik.InstallReleaseTest do
+  @moduledoc """
+  The release that installs Authentik and sets it up, run by the real `DockerEngine` against
+  `Homelab.Test.NetnsDaemon` and `Homelab.Test.FakeAuthentik`. However it fails, nothing is
+  left and HIAB has no provider.
+  """
+  use Homelab.DataCase, async: false
+
+  @moduletag :capture_log
+
+  import Homelab.Factory
+  import Mox
+
+  alias Homelab.{Authentik, Config, Deployments, Settings, SignInProvider, StackDaemon, Tenants}
+  alias Homelab.Authentik.{Roles, SetUp}
+  alias Homelab.Deployments.{Deployment, Environment, EnvVar, Release, ReleaseRunner, Releases}
+  alias Homelab.Networking.{DnsRecord, Domain}
+  alias Homelab.Settings.SystemSetting
+  alias Homelab.Test.{FakeAuthentik, NetnsDaemon}
+
+  @volumes [
+    "homelab-identity-authentik-data",
+    "homelab-identity-authentik-db-var-lib-postgresql-data",
+    "homelab-identity-authentik-media"
+  ]
+  @no_space {:error, {:http_error, 500, "no space"}}
+
+  setup :set_mox_global
+  setup :verify_on_exit!
+
+  setup do
+    StackDaemon.put_env(:orchestrator, Homelab.Orchestrators.DockerEngine)
+    StackDaemon.put_env(:docker_client, Homelab.Mocks.DockerClient)
+    StackDaemon.put_env(:ingress_proxy_ensurer, fn -> {:ok, :already_running} end)
+    StackDaemon.put_env(:await_health_interval_ms, 1)
+    StackDaemon.put_env(:failed_install_retry_ms, 1)
+    StackDaemon.put_env(:set_up_authentik_interval_ms, 1)
+    StackDaemon.put_env(:set_up_authentik_patience_ms, 0)
+
+    Settings.set("base_domain", "example.com")
+    Settings.set("tls_enforced", "true")
+
+    test = self()
+    stub(Homelab.Mocks.DnsProvider, :list_records, fn _zone -> {:ok, []} end)
+    stub(Homelab.Mocks.DnsProvider, :create_record, fn _zone, _rec -> {:ok, %{id: "rec"}} end)
+
+    stub(Homelab.Mocks.DnsProvider, :delete_record, fn _zone, id ->
+      send(test, {:dns_deleted, id})
+      :ok
+    end)
+
+    {:ok, daemon} = NetnsDaemon.start_link()
+    NetnsDaemon.stub!(daemon)
+    fake = FakeAuthentik.start()
+    %{daemon: daemon, fake: fake, settings: settings()}
+  end
+
+  @opts %{
+    space: %{name: "Identity", slug: "identity"},
+    domain: "id.example.com",
+    email: "casey@example.com"
+  }
+
+  # The release, and the ids of its apps by role.
+  defp install!(fake) do
+    assert {:ok, %{release: release}} = Authentik.install(@opts)
+    release = Releases.get_release(release.id)
+
+    apps =
+      for id <- Releases.deployed_ids(release),
+          app = Deployments.get_deployment!(id),
+          into: %{},
+          do: {String.to_existing_atom(app.app_template.source_id), app}
+
+    {:ok, env} = Environment.values(apps.worker.id)
+    FakeAuthentik.put_first_token(fake, env[Roles.first_variables().token])
+    {release, apps}
+  end
+
+  defp run(release), do: ReleaseRunner.run(release.id, owner: "t")
+
+  defp settings, do: Repo.all(SystemSetting) |> Enum.map(&{&1.key, &1.value}) |> Enum.sort()
+
+  # Runs the release, which has to fail, and returns what the operator is told.
+  defp fails!(release, context) do
+    Phoenix.PubSub.subscribe(Homelab.PubSub, Releases.topic(release.deployment_id))
+    assert {:cancel, {:rolled_back, _}} = run(release)
+    assert_received {:install_undone, reason}
+
+    assert NetnsDaemon.containers(context.daemon) == []
+    assert NetnsDaemon.removed_volumes(context.daemon) |> Enum.uniq() |> Enum.sort() == @volumes
+
+    for schema <- [Deployment, EnvVar, Release, Domain, DnsRecord],
+        do: assert(Repo.all(schema) == [])
+
+    assert Tenants.get_tenant_by_slug("identity") == {:error, :not_found}
+    assert settings() == context.settings
+    assert SignInProvider.current() == nil
+
+    reason
+  end
+
+  describe "an install that goes well" do
+    test "leaves HIAB with the provider, and its sign-in where it was", context do
+      Settings.set("oidc_issuer", "https://before.example.com")
+      {release, apps} = install!(context.fake)
+      run(release)
+
+      assert Releases.get_release(release.id).status == :running
+
+      assert for(c <- NetnsDaemon.containers(context.daemon), do: c.state) ==
+               ~w(running running running)
+
+      assert NetnsDaemon.removed_volumes(context.daemon) == []
+
+      provider = SignInProvider.current()
+      assert %{"kind" => "authentik", "version" => "2026.11.1", "sign_in" => "pending"} = provider
+      assert provider["deployment_id"] == apps.server.id
+      assert provider["access"]["address"] == "https://id.example.com"
+
+      assert [%{"identifier" => "hiab-api", "key" => token}] =
+               FakeAuthentik.all(context.fake, "core/tokens")
+
+      assert provider["access"]["token"] == token
+      assert provider["emails_verified"]
+      assert SignInProvider.redirect_registered?(provider)
+      assert is_binary(SignInProvider.admin_password(provider))
+
+      assert Settings.get("oidc_issuer") == "https://before.example.com"
+      assert Settings.get("auth_provider_install") == nil
+    end
+
+    test "has Traefik ask it inside Docker about every app under the base domain", context do
+      {release, _apps} = install!(context.fake)
+      run(release)
+
+      assert Config.forward_auth_address() ==
+               "http://homelab_identity_authentik:9000/outpost.goauthentik.io/auth/traefik"
+
+      assert [proxy] = FakeAuthentik.all(context.fake, "providers/proxy")
+      assert proxy["mode"] == "forward_domain"
+      assert proxy["cookie_domain"] == "example.com"
+      assert proxy["external_host"] == "https://id.example.com"
+      assert SignInProvider.sso_refusal(["app.example.com"]) == nil
+    end
+
+    test "deletes the first token after the worker runs without it", context do
+      {release, apps} = install!(context.fake)
+      first = Map.values(Roles.first_variables())
+
+      assert {:ok, before} = Environment.values(apps.worker.id)
+      assert Map.take(before, first) |> map_size() == 3
+      assert {:ok, server} = Environment.values(apps.server.id)
+      assert Map.take(server, first) == %{}
+
+      test = self()
+
+      NetnsDaemon.on_create(context.daemon, apps.worker.id, fn ->
+        NetnsDaemon.on_create(context.daemon, apps.worker.id, fn ->
+          {:ok, env} = Environment.values(apps.worker.id)
+          send(test, {:second_worker, Map.take(env, first), FakeAuthentik.requests(context.fake)})
+        end)
+      end)
+
+      run(release)
+
+      assert_received {:second_worker, env, requests}
+      assert env == %{}
+      deleted = {"DELETE", "/core/tokens/authentik-bootstrap-token/"}
+      refute deleted in requests
+      assert deleted in FakeAuthentik.requests(context.fake)
+
+      assert FakeAuthentik.all(context.fake, "core/tokens") |> Enum.map(& &1["identifier"]) ==
+               ["hiab-api"]
+    end
+
+    test "deploys the apps that were on SSO again, so that they ask it", context do
+      Settings.set("forward_auth_address", "http://authelia:9091/api/verify")
+
+      app =
+        insert(:deployment,
+          exposure_mode_override: "sso_protected",
+          status: :running,
+          external_id: "before"
+        )
+
+      {release, _apps} = install!(context.fake)
+      run(release)
+
+      assert %Release{} = Releases.active_release_driving(app.id)
+    end
+
+    test "waits while Authentik is slow to answer", context do
+      StackDaemon.put_env(:set_up_authentik_patience_ms, 60_000)
+
+      for {method, path, outcome} <- [
+            {"POST", "/rbac/roles/", 502},
+            {"POST", "/propertymappings/provider/scope/", 503},
+            {"GET", "/flows/instances/", :timeout},
+            {"DELETE", "/core/tokens/authentik-bootstrap-token/", :econnrefused},
+            {"POST", "/providers/oauth2/", 502},
+            {"PATCH", "/outposts/instances/outpost/", 504}
+          ],
+          do: FakeAuthentik.fail(context.fake, method, path, outcome, times: 2)
+
+      {release, _apps} = install!(context.fake)
+      run(release)
+
+      assert Releases.get_release(release.id).status == :running
+      assert [_] = FakeAuthentik.all(context.fake, "providers/oauth2")
+      assert [_] = FakeAuthentik.all(context.fake, "providers/proxy")
+    end
+  end
+
+  # A step whose runner died runs again.
+  test "a part that was done already is not done twice", context do
+    {release, apps} = install!(context.fake)
+    parts = for %{type: :set_up_authentik} = step <- release.steps, do: step
+    ctx = %{release: release, deployment: apps.server, lease_owner: nil}
+    twice = fn step -> for _ <- 1..2, do: assert({:ok, _} = SetUp.run(step, ctx)) end
+
+    # The worker's container is the release's to replace, so that part is left out.
+    for step <- parts, step.resource_handle["part"] != "worker", do: twice.(step)
+
+    assert [_] = FakeAuthentik.all(context.fake, "providers/oauth2")
+    assert [_] = FakeAuthentik.all(context.fake, "providers/proxy")
+    assert SignInProvider.current()["sign_in"] == "pending"
+  end
+
+  describe "nothing is left when" do
+    test "an image can't be pulled", context do
+      {release, _apps} = install!(context.fake)
+      image = Roles.template(:server).image
+      NetnsDaemon.fail_pull(context.daemon, image, {:error, {:not_found, image}})
+
+      Phoenix.PubSub.subscribe(Homelab.PubSub, Releases.topic(release.deployment_id))
+      assert {:cancel, {:rolled_back, _}} = run(release)
+      assert_received {:install_undone, _reason}
+      assert NetnsDaemon.containers(context.daemon) == []
+      assert Repo.all(Deployment) == []
+      assert settings() == context.settings
+    end
+
+    for role <- [:db, :worker, :server] do
+      test "the #{role} does not start", context do
+        {release, apps} = install!(context.fake)
+        NetnsDaemon.plan(context.daemon, apps[unquote(role)].id, %{start: @no_space})
+        assert fails!(release, context) =~ "no space"
+      end
+    end
+
+    test "its address never gets a certificate", context do
+      StackDaemon.put_env(:set_up_authentik_address_ms, 1)
+      StackDaemon.put_env(:verify_url_interval_ms, 1)
+      StackDaemon.put_env(:tls_probe_result, {:error, :econnrefused})
+      {release, _apps} = install!(context.fake)
+
+      assert fails!(release, context) =~
+               "id.example.com did not become reachable: nothing answers over HTTPS"
+
+      assert FakeAuthentik.requests(context.fake) == []
+      assert_received {:dns_deleted, "rec"}
+    end
+
+    test "the worker does not start the second time", context do
+      {release, apps} = install!(context.fake)
+      NetnsDaemon.plan(context.daemon, apps.worker.id, %{})
+      NetnsDaemon.plan(context.daemon, apps.worker.id, %{start: @no_space})
+      assert fails!(release, context) =~ "no space"
+    end
+
+    for {part, method, path} <- [
+          {"makes HIAB's role", "POST", "/rbac/roles/"},
+          {"makes HIAB's account", "POST", "/core/users/service_account/"},
+          {"makes HIAB's token", "POST", "/core/tokens/"},
+          {"makes the property mapping", "POST", "/propertymappings/provider/scope/"},
+          {"is asked for its flows", "GET", "/flows/instances/"},
+          {"is asked for its settings", "GET", "/admin/settings/"},
+          {"deletes the first token", "DELETE", "/core/tokens/authentik-bootstrap-token/"},
+          {"makes HIAB's client", "POST", "/providers/oauth2/"},
+          {"makes the client's application", "POST", "/core/applications/"},
+          {"makes the forward-auth provider", "POST", "/providers/proxy/"},
+          {"puts it on the outpost", "PATCH", "/outposts/instances/outpost/"}
+        ],
+        {how, outcome, said} <- [
+          {"is down", :econnrefused, "Authentik can't be reached"},
+          {"does not answer", :timeout, "it did not answer in time"},
+          {"refuses", 403, "Authentik answered HTTP 403"}
+        ] do
+      test "Authentik #{how} when it #{part}", context do
+        {release, _apps} = install!(context.fake)
+        FakeAuthentik.fail(context.fake, unquote(method), unquote(path), unquote(outcome))
+
+        reason = fails!(release, context)
+        assert reason =~ "Authentik was not installed"
+        assert reason =~ unquote(said)
+      end
+    end
+
+    test "somebody links a provider before it is done", context do
+      {release, apps} = install!(context.fake)
+      other = %{"kind" => "authentik", "deployment_id" => nil, "forward_auth" => %{}}
+
+      NetnsDaemon.on_create(context.daemon, apps.server.id, fn ->
+        :ok = SignInProvider.use_provider(other)
+      end)
+
+      assert {:cancel, {:rolled_back, reason}} = run(release)
+      assert reason =~ "HIAB has a sign-in provider already"
+      assert SignInProvider.current() == other
+      assert NetnsDaemon.containers(context.daemon) == []
+      assert Settings.get("auth_provider_install") == nil
+    end
+  end
+
+  test "says why the last one failed", context do
+    assert Authentik.last_failure() == nil
+    {release, _apps} = install!(context.fake)
+    FakeAuthentik.fail(context.fake, "POST", "/rbac/roles/", 403)
+    reason = fails!(release, context)
+    assert Authentik.last_failure() == reason
+  end
+
+  test "can be tried again after it failed", context do
+    {release, _apps} = install!(context.fake)
+    FakeAuthentik.fail(context.fake, "POST", "/providers/oauth2/", 403)
+    fails!(release, context)
+
+    # A new install is a new Authentik.
+    {release, _apps} = install!(FakeAuthentik.start())
+    run(release)
+    assert Releases.get_release(release.id).status == :running
+  end
+end

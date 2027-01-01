@@ -1416,6 +1416,10 @@ defmodule Homelab.Deployments do
 
   `opts[:plan]` is stored on the release: `Homelab.Deployments.FailedInstall.plan/2` for an
   install that is to leave nothing behind when it fails.
+
+  `opts[:set_up]` are steps that run once the app has its name and its route, and
+  `opts[:await_health_ms]` is how long each container may take to become ready, when that is
+  longer than usual.
   """
   def deploy_release(%Deployment{} = app, companions \\ [], opts \\ [])
       when is_list(companions) do
@@ -1480,22 +1484,34 @@ defmodule Homelab.Deployments do
     {preparing, reaching} = Stalwart.release_steps(app.id)
 
     steps =
-      prepare_steps() ++
-        member_steps(all_companions ++ [app]) ++
-        preparing ++
-        Enum.flat_map(all_companions, &dependency_steps(app, &1)) ++
-        workload_steps() ++
-        name_steps() ++
-        reachability_steps() ++
-        reaching ++
-        Enum.map(replaced, &remove_replaced_step/1) ++
-        verify_steps()
+      (prepare_steps() ++
+         member_steps(all_companions ++ [app]) ++
+         preparing ++
+         Enum.flat_map(all_companions, &dependency_steps(app, &1)) ++
+         workload_steps() ++
+         name_steps() ++
+         reachability_steps() ++
+         reaching ++
+         Keyword.get(opts, :set_up, []) ++
+         Enum.map(replaced, &remove_replaced_step/1) ++
+         verify_steps())
+      |> await_health_for(opts[:await_health_ms])
 
     plan = opts[:plan] || if(replaced == [], do: %{}, else: %{"kind" => "replace"})
 
     with :ok <- ensure_none_in_flight([app | all_companions] ++ replaced),
          :ok <- refuse_stranded(app, steps) do
       Releases.plan_release(app, steps, plan: plan)
+    end
+  end
+
+  defp await_health_for(steps, nil), do: steps
+
+  defp await_health_for(steps, timeout_ms) do
+    for step <- steps do
+      if step.type == :await_health,
+        do: put_in(step.resource_handle["timeout_ms"], timeout_ms),
+        else: step
     end
   end
 

@@ -105,6 +105,16 @@ defmodule Homelab.Test.FakeAuthentik do
   def permit(fake, token, permissions),
     do: Agent.update(fake, &put_in(&1.tokens[token], permissions))
 
+  @doc "Has its first token be `key`, as an Authentik has that was started with it."
+  def put_first_token(fake, key) do
+    token = %{"identifier" => "authentik-bootstrap-token", "key" => key}
+
+    Agent.update(fake, fn state ->
+      tokens = state.tokens |> Map.delete(@first_token) |> Map.put(key, :all)
+      put_in(%{state | tokens: tokens}.objects["core/tokens"][token["identifier"]], token)
+    end)
+  end
+
   @doc "Adds an object somebody else made."
   def add(fake, path, object),
     do: Agent.update(fake, &put_in(&1.objects[path][object[key(path)]], object))

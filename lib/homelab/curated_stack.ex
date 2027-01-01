@@ -10,6 +10,7 @@ defmodule Homelab.CuratedStack do
   import Ecto.Query
   import Homelab.Deployments.StackRows, only: [deployment!: 3, space!: 2, template!: 1]
 
+  alias Homelab.Audit.ActivityLog, as: ActivityEntry
   alias Homelab.{Backups, Deployments, Repo, Storage, Tenants}
   alias Homelab.Catalog.AppTemplate
   alias Homelab.Deployments.{Deployment, FailedInstall, Release, SpecBuilder, StackRows}
@@ -53,7 +54,38 @@ defmodule Homelab.CuratedStack do
   """
   @callback created!(%{atom() => Deployment.t()}, context()) :: :ok
 
-  @optional_callbacks created!: 2
+  @doc """
+  What its release needs besides the apps, from their deployments by role: the `:set_up`
+  steps and the `:await_health_ms` of `Homelab.Deployments.deploy_release/3`.
+  """
+  @callback release(%{atom() => Deployment.t()}) :: keyword()
+
+  @optional_callbacks created!: 2, release: 1
+
+  @doc "The release that installs the stack now, or nil."
+  @spec installing(module()) :: Release.t() | nil
+  def installing(stack) do
+    Repo.one(
+      from r in Release,
+        where: r.status in ^Release.active_statuses(),
+        where: fragment("?->>'stack' = ?", r.plan, ^stack.source()),
+        order_by: [desc: r.id],
+        limit: 1,
+        preload: [:steps, deployment: :tenant]
+    )
+  end
+
+  @doc "Why the last install of the stack that failed did, as a sentence, or nil."
+  @spec last_failure(module()) :: String.t() | nil
+  def last_failure(stack) do
+    Repo.one(
+      from a in ActivityEntry,
+        where: fragment("?->>'stack' = ?", a.metadata, ^stack.source()),
+        order_by: [desc: a.inserted_at],
+        limit: 1,
+        select: fragment("?->>'message'", a.metadata)
+    )
+  end
 
   @doc "The spaces that have the stack."
   @spec spaces(module()) :: [Tenant.t()]
@@ -78,7 +110,7 @@ defmodule Homelab.CuratedStack do
           {:ok, %{space: Tenant.t(), release: Release.t()}} | {:error, term()}
   def install(stack, opts) do
     with {:ok, made} <- create(stack, opts),
-         {:ok, release} <- deploy(made) do
+         {:ok, release} <- deploy(stack, made) do
       for %{id: id} <- made.deployments, do: Backups.announce_deployment_change(id)
       ActivityLog.info("deploy", "Installing #{stack.name()} in #{made.space.name}")
       {:ok, %{space: made.space, release: release}}
@@ -123,22 +155,29 @@ defmodule Homelab.CuratedStack do
     deployment
   end
 
-  defp deploy(%{space: space, deployments: deployments} = made) do
+  defp deploy(stack, %{space: space, deployments: deployments} = made) do
     volumes = volumes(deployments)
     {companions, [app]} = Enum.split(deployments, -1)
+    plan = volumes |> FailedInstall.plan(made.created_space) |> Map.put("stack", stack.source())
 
     with :ok <- none_exist(volumes),
          :ok <- Network.ensure_for_workload(SpecBuilder.tenant_network(space)),
          {:ok, release} <-
-           Deployments.deploy_release(app, companions,
-             plan: FailedInstall.plan(volumes, made.created_space)
-           ) do
+           Deployments.deploy_release(app, companions, [plan: plan] ++ extras(stack, deployments)) do
       {:ok, release}
     else
       {:error, reason} ->
         discard(made)
         {:error, reason}
     end
+  end
+
+  defp extras(stack, deployments) do
+    Code.ensure_loaded!(stack)
+
+    if function_exported?(stack, :release, 1),
+      do: stack.all() |> Enum.zip(deployments) |> Map.new() |> stack.release(),
+      else: []
   end
 
   defp volumes(deployments) do
