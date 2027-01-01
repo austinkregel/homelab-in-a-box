@@ -9,6 +9,8 @@ defmodule HomelabWeb.SetupRedesignTest do
   import Phoenix.LiveViewTest
   import Mox
 
+  alias Homelab.Docker.UnavailableClient
+  alias Homelab.StackDaemon
   alias HomelabWeb.DaisyClasses
 
   setup :set_mox_global
@@ -334,6 +336,7 @@ defmodule HomelabWeb.SetupRedesignTest do
     end
 
     test "an unreachable daemon is an error notice with the reason", %{conn: conn} do
+      StackDaemon.put_env(:docker_client, UnavailableClient)
       {:ok, view, html} = live(conn, ~p"/setup?step=3")
 
       assert_frame(view, html, 3, "Verify infrastructure connectivity")
@@ -465,6 +468,7 @@ defmodule HomelabWeb.SetupRedesignTest do
     end
 
     test "Next with no orchestrator recorded stays on the step", %{conn: conn} do
+      StackDaemon.put_env(:docker_client, UnavailableClient)
       Homelab.Settings.set("orchestrator", nil)
       {:ok, view, _html} = live(conn, ~p"/setup?step=3")
 

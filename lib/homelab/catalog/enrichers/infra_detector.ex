@@ -171,15 +171,18 @@ defmodule Homelab.Catalog.Enrichers.InfraDetector do
 
   # Where Traefik reaches an app from, for a key that takes several ranges and one that
   # takes one. Docker chooses the addresses of a swarm's networks when it makes them. While
-  # Docker does not say whether it is in a swarm, nothing is known to suggest.
+  # Docker does not say whether it is in a swarm, or the saved range is none, nothing is
+  # known to suggest.
   defp proxies({:error, _reason}), do: %{list: nil, one: nil}
 
   defp proxies({:ok, Homelab.Orchestrators.DockerSwarm}),
     do: %{list: "172.16.0.0/12,10.0.0.0/8,192.168.0.0/16", one: "172.16.0.0/12"}
 
   defp proxies({:ok, _engine}) do
-    {:ok, %{apps: %{range: range}}} = NetworkRange.halves(NetworkRange.get())
-    %{list: range, one: range}
+    case NetworkRange.halves(NetworkRange.get()) do
+      {:ok, %{apps: %{range: range}}} -> %{list: range, one: range}
+      {:error, _reason} -> %{list: nil, one: nil}
+    end
   end
 
   @doc false

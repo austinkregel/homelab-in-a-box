@@ -113,7 +113,10 @@ config :homelab,
   traefik_access: Homelab.Infrastructure.TraefikAccessStub,
   # Nor a helper container on the network of a host, for its routes.
   host_routes: Homelab.Docker.HostRoutesStub,
+  # Nothing is kept of them from one test to the next, and they are read by the one who asks.
   host_routes_ms: 0,
+  host_routes_again_ms: 0,
+  host_routes_in: :caller,
   route_move_timeout_ms: 50,
   route_record_within_ms: 20,
   verify_route_interval_ms: 5,

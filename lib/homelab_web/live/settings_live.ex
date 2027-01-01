@@ -684,7 +684,7 @@ defmodule HomelabWeb.SettingsLive do
           put_flash(
             socket,
             :info,
-            "The running apps whose move failed are moved again, one at a time."
+            "HIAB is looking again. The running apps that still have to move are moved one at a time."
           )
 
         {:error, changeset} ->

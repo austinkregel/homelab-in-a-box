@@ -38,7 +38,7 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
 
   alias Homelab.{Backups, BackupTarget}
   alias Homelab.Backups.Hold
-  alias Homelab.Docker.{Client, HelperContainer, HostRoutes, Network, ReqClient}
+  alias Homelab.Docker.{Client, HelperContainer, HostRoutes, KnownRoutes, Network, ReqClient}
   alias Homelab.{Infrastructure, LiveTraefik, StackDaemon, SwarmTestDaemon}
   alias Homelab.Networking.Cidr
   alias Homelab.Notifications.Notification
@@ -681,10 +681,10 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
 
     setup do
       StackDaemon.put_env(:host_routes, HostRoutes)
-      NetworkRange.forget_routes()
+      KnownRoutes.forget()
 
       on_exit(fn ->
-        NetworkRange.forget_routes()
+        KnownRoutes.forget()
         Settings.evict(NetworkRange.setting())
       end)
     end
@@ -777,7 +777,7 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
       run!(planned_release(moved))
       [old, other] = for app <- [tried, waiting], do: deployed_before!(app)
       host_route!("10.192.0.0/10 via #{beyond_bridge()}")
-      NetworkRange.forget_routes()
+      KnownRoutes.forget()
 
       release = planned_release(new)
       assert {:cancel, {:rolled_back, _}} = ReleaseRunner.run(release.id, owner: "t")
@@ -791,15 +791,11 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
       assert {:cancel, {:rolled_back, _}} =
                ReleaseRunner.run(planned_move(tried).id, owner: "t")
 
-      # The others are not tried while this lasts.
+      # None is tried while this lasts.
       everything_runs!()
       for _pass <- 1..2, do: :ok = Reconciler.sync_now(60_000)
-      assert Releases.get_active_release(waiting.id) == nil
-
-      assert {:ok, %{failed: [%{reason: reason}], waiting: [_], blocked: blocked}} =
-               RouteMove.status()
-
-      assert reason =~ "10.192.0.0/10 via"
+      for app <- [tried, waiting], do: assert(Releases.get_active_release(app.id) == nil)
+      assert {:ok, %{failed: [], waiting: [_, _], blocked: blocked}} = RouteMove.status()
       assert blocked =~ "10.192.0.0/10 via"
 
       for {app, container} <- [{tried, old}, {waiting, other}] do
@@ -874,7 +870,7 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
       for app <- apps, do: deployed_before!(app)
 
       # HIAB starts, and has not read the routes: the older version never did.
-      NetworkRange.forget_routes()
+      KnownRoutes.forget()
       events = everything_runs!()
       ids = Enum.sort(Enum.map(apps, & &1.id))
       assert eventually(fn -> Enum.sort(moved_ids()) end, &(&1 == ids), 300)

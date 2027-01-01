@@ -82,7 +82,7 @@ Before it stops anything, HIAB checks which of the app's addresses answer. It co
 
 A setting you saved and did not deploy can be what changes the answer: with a login switched on, a page that opened answers 401. HIAB cannot tell that from a fault, so that move fails too. Deploy the app to move it. When you deploy an app yourself, HIAB does not compare the answers.
 
-**Settings → Infrastructure → App networks** lists the apps that have not moved with what each one waits for, the ones that failed and why, and the ones that moved in the last seven days. An app that is down moves when you press **Start** on its page, and an unhealthy one once it is healthy. When you have solved the cause of a failed move, press **Move again**, or deploy the app. No app with a domain or a TCP route moves while Traefik has to be replaced and that fails, for example because another program has port 443. The list says so with Docker's reason. The list is gone when there is nothing left to move.
+**Settings → Infrastructure → App networks** lists the apps that have not moved with what each one waits for, the ones that failed and why, and the ones that moved in the last seven days. An app that is down moves when you press **Start** on its page, and an unhealthy one once it is healthy. When you have solved the cause of a failed move, press **Move again**, or deploy the app. No app with a domain or a TCP route moves while Traefik has to be replaced and that fails, for example because another program has port 443. The list says so with Docker's reason, and the moves go on by themselves afterwards. The list is gone when there is nothing left to move.
 
 #### Containers and networks that are not HIAB's
 
@@ -136,9 +136,9 @@ A new range is for networks made from then on:
 - **A space keeps its network** and the addresses it has. Only spaces that get their first app after the change are in the new range. The same goes for spaces from before HIAB had a range: they keep the addresses Docker chose.
 - **An app keeps its addresses**, also when you deploy it again. To give it addresses in the new range, **stop the app and start it again**. For an app behind a VPN container, stop and start the VPN container.
 
-When a half has no free addresses, or HIAB cannot read the routes, a deploy that needs a new network fails and says what is in the way. The app that was running keeps running. Another app in a space that has its network needs none for the space. A [move](#apps-from-an-earlier-version) that fails this way leaves the app on the network it was on, and the other moves wait. Choose another range, then press **Move again** or deploy the app.
+When a half has no free addresses, or HIAB cannot read the routes, a deploy that needs a new network fails and says what is in the way. The app that was running keeps running. Another app in a space that has its network needs none for the space. While this lasts, no app with a domain or a TCP route [moves](#apps-from-an-earlier-version): each stays on the network it was on. The moves go on by themselves once there are free addresses, for example because you chose another range. **Look again now** under **App networks** does not wait for that.
 
-HIAB reads the routes with a small container on the host's network, `alpine:3.20`, which it removes at once. It keeps what it read for five minutes.
+HIAB reads the routes with a small container on the host's network, `alpine:3.20`, which it removes at once. It keeps what it read for five minutes, and gives up after half a minute without an answer. After a read that failed it waits a minute before the next one, unless you deploy an app.
 
 On Docker Swarm these are overlay networks, which add no route to the host. Docker chooses their addresses, and the setting is not shown.
 

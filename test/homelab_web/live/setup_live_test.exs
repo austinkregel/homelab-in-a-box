@@ -344,6 +344,7 @@ defmodule HomelabWeb.SetupLiveTest do
     # that cannot be asked, step 3 renders with no orchestrator highlighted, and Next has to
     # say so rather than record a driver the operator never chose.
     test "save_step_3 with no orchestrator recorded shows the error flash", %{conn: conn} do
+      Homelab.StackDaemon.put_env(:docker_client, Homelab.Docker.UnavailableClient)
       Homelab.Settings.set("orchestrator", nil)
 
       {:ok, view, _html} = live(conn, ~p"/setup?step=3")

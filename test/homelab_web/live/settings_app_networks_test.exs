@@ -12,7 +12,7 @@ defmodule HomelabWeb.SettingsAppNetworksTest do
 
   alias Homelab.Deployments
   alias Homelab.Deployments.{Releases, RouteNetwork}
-  alias Homelab.Docker.{Network, PlainEngineClient}
+  alias Homelab.Docker.{HostRoutesStub, KnownRoutes, Network, PlainEngineClient}
   alias Homelab.Infrastructure.TraefikAccessStub
   alias Homelab.Mocks.{DockerClient, Orchestrator}
   alias Homelab.Repo
@@ -141,12 +141,41 @@ defmodule HomelabWeb.SettingsAppNetworksTest do
 
   test "names the page on address pools once Docker has none left", ctx do
     [first, second] = for slug <- ~w(blog gitea), do: app(ctx.tenant, slug)
-    moved(first, :rolled_back, "Docker has no addresses left. See #{Network.address_pools_doc()}")
+    message = "Docker has no addresses left. See #{Network.address_pools_doc()}"
+    move = moved(first, :rolled_back, message)
+
+    move.steps
+    |> Enum.find(&(&1.type == :ensure_route_network))
+    |> Ecto.Changeset.change(status: :failed, resource_handle: %{"failure" => "docker"})
+    |> Repo.update!()
+
     on_networks([{first, "homelab-iab-internal"}, {second, "homelab-iab-internal"}])
     view = open(ctx.conn)
 
     assert has_element?(view, "#app-networks-blocked", Network.address_pools_doc())
     assert has_element?(view, reason(first), Network.address_pools_doc())
+    assert has_element?(view, "#app-networks-failed #app-networks-retry", "Move again")
+  end
+
+  # No move has failed, and the routes of the host are read again when someone asks.
+  test "can look again for addresses while there are none", %{conn: conn, tenant: tenant} do
+    for key <- [:host_routes_ms, :host_routes_again_ms], do: StackDaemon.put_env(key, 60_000)
+    KnownRoutes.forget()
+    on_exit(&KnownRoutes.forget/0)
+    HostRoutesStub.stage("10.192.0.0/10 via 192.168.1.2 dev eth0")
+    app = app(tenant, "blog")
+    on_networks([{app, "homelab-iab-internal"}])
+    view = open(conn)
+
+    assert has_element?(view, "#app-networks-blocked", "10.192.0.0/10 via")
+    assert has_element?(view, state(app), "Waiting")
+    HostRoutesStub.stage("")
+
+    view |> element("#app-networks-stopped #app-networks-retry", "Look again") |> render_click()
+
+    assert has_element?(view, "#flash-info", "HIAB is looking again")
+    refute has_element?(view, "#app-networks-blocked")
+    refute has_element?(view, "#app-networks-retry")
   end
 
   test "asking again puts the failed apps back in line", %{conn: conn, tenant: tenant} do
@@ -246,7 +275,7 @@ defmodule HomelabWeb.SettingsAppNetworksTest do
 
     view |> element("#app-networks-retry") |> render_click()
 
-    assert has_element?(view, "#flash-info", "The running apps whose move failed")
+    assert has_element?(view, "#flash-info", "The running apps that still have to move")
     assert has_element?(view, state(app), "Down")
     assert has_element?(view, reason(app), "Press Start")
     assert has_element?(view, reason(app), "no answer from wiki.example.com (502)")

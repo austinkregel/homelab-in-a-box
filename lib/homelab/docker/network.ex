@@ -23,7 +23,7 @@ defmodule Homelab.Docker.Network do
   require Logger
 
   alias Homelab.Deployments.NetworkRange
-  alias Homelab.Docker.Client
+  alias Homelab.Docker.{Client, KnownRoutes}
 
   @bridge %{"Driver" => "bridge"}
   @overlay %{"Driver" => "overlay", "Attachable" => true}
@@ -66,7 +66,7 @@ defmodule Homelab.Docker.Network do
   def ensure(name) do
     case inspect_network(name) do
       {:ok, _network} -> :ok
-      :not_found -> create(name)
+      :not_found -> create(name, :wait)
       {:error, reason} -> {:error, reason}
     end
   end
@@ -88,15 +88,19 @@ defmodule Homelab.Docker.Network do
   saying "put me in that container's namespace". Treating it as one would have the
   daemon 404 on `/networks/container:abc`, read that as "does not exist", and try to
   CREATE a network by that name.
-  """
-  @spec ensure_for_workload(String.t()) :: :ok | {:error, term()}
-  def ensure_for_workload(name) when name in @predefined, do: :ok
-  def ensure_for_workload("container:" <> _id), do: :ok
 
-  def ensure_for_workload(name) do
+  A bridge gets its addresses from HIAB, which needs the host's routes for that. With
+  `:known` the caller does not wait for them to be read (`Homelab.Docker.KnownRoutes`).
+  """
+  @spec ensure_for_workload(String.t(), KnownRoutes.reading()) :: :ok | {:error, term()}
+  def ensure_for_workload(name, reading \\ :wait)
+  def ensure_for_workload(name, _reading) when name in @predefined, do: :ok
+  def ensure_for_workload("container:" <> _id, _reading), do: :ok
+
+  def ensure_for_workload(name, reading) do
     case inspect_network(name) do
       :not_found ->
-        create(name)
+        create(name, reading)
 
       # Recreating destroys a network, so only ever do it on a driver we positively
       # read back as wrong. A response without a `Driver` tells us nothing, and
@@ -106,7 +110,7 @@ defmodule Homelab.Docker.Network do
 
       {:ok, %{"Driver" => actual} = network} ->
         with {:ok, %{"Driver" => wanted}} <- attrs(),
-             do: keep_or_recreate(name, network, actual, wanted)
+             do: keep_or_recreate(name, network, {actual, wanted}, reading)
 
       {:ok, _network} ->
         :ok
@@ -161,17 +165,17 @@ defmodule Homelab.Docker.Network do
   # with a 500, so a refused create is settled by whether the network is there now.
   #
   # A bridge for a space or for an app's route gets its addresses from HIAB.
-  defp create(name) do
+  defp create(name, reading) do
     with {:ok, attrs} <- attrs() do
       kind = NetworkRange.kind(name)
 
       if kind && attrs == @bridge,
-        do: NetworkRange.create(name, kind),
-        else: create(name, attrs)
+        do: NetworkRange.create(name, kind, reading),
+        else: create_with(name, attrs)
     end
   end
 
-  defp create(name, attrs) do
+  defp create_with(name, attrs) do
     with {:error, reason} <- Client.post("/networks/create", Map.put(attrs, "Name", name)),
          :not_found <- inspect_network(name) do
       {:error, create_failure(name, reason)}
@@ -199,6 +203,25 @@ defmodule Homelab.Docker.Network do
   end
 
   defp create_failure(_name, reason), do: {:network_create_failed, reason}
+
+  @doc """
+  The ones of `names`, route networks, that there are no addresses for now, and why
+  (`NetworkRange.without_room/1`). `:none` too where Docker chooses the addresses: it only
+  says so when it is asked for a network.
+  """
+  @spec without_room([String.t()]) :: :none | {[String.t()], String.t()}
+  def without_room(names) do
+    case attrs() do
+      {:ok, @bridge} ->
+        NetworkRange.without_room(names)
+
+      {:ok, _overlay} ->
+        :none
+
+      {:error, reason} ->
+        {names, "Docker does not say whether it is part of a swarm: #{inspect(reason)}"}
+    end
+  end
 
   @doc "The page that says how to give Docker more addresses."
   @spec address_pools_doc() :: String.t()
@@ -466,12 +489,9 @@ defmodule Homelab.Docker.Network do
     end
   end
 
-  defp keep_or_recreate(_name, _network, driver, driver), do: :ok
+  defp keep_or_recreate(_name, _network, {driver, driver}, _reading), do: :ok
 
-  defp keep_or_recreate(name, network, actual, wanted),
-    do: recreate(name, network, actual, wanted)
-
-  defp recreate(name, network, actual, wanted) do
+  defp keep_or_recreate(name, network, {actual, wanted}, reading) do
     case attached_containers(network) do
       [] ->
         Logger.warning(
@@ -479,7 +499,7 @@ defmodule Homelab.Docker.Network do
             "nothing is attached to it, so recreating it."
         )
 
-        with :ok <- remove(name), do: create(name)
+        with :ok <- remove(name), do: create(name, reading)
 
       attached ->
         Logger.error(

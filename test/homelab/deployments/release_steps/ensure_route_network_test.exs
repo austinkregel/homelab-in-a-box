@@ -141,6 +141,26 @@ defmodule Homelab.Deployments.ReleaseSteps.EnsureRouteNetworkTest do
     assert {app.external_id, app.status} == {"old", :running}
   end
 
+  defp failure(release) do
+    step = Enum.find(release.steps, &(&1.type == :ensure_route_network))
+    assert step.status == :failed
+    step.resource_handle["failure"]
+  end
+
+  # `RouteMove` decides by it whether the other apps can be moved.
+  test "the step records whether it failed for want of addresses, and whose they are", ctx do
+    HostRoutesStub.stage("10.192.0.0/10 via 192.168.1.2 dev eth0")
+    daemon([])
+    assert failure(run(ctx.app)) == "range"
+
+    HostRoutesStub.stage(fn -> {:error, {:no_answer_within, 30_000}} end)
+    assert failure(run(ctx.app)) == "range"
+
+    HostRoutesStub.stage("")
+    daemon(connect: {:error, {:http_error, 500, %{"message" => "context deadline exceeded"}}})
+    assert failure(run(ctx.app)) == nil
+  end
+
   test "a Traefik that cannot join the network fails the release with that reason", ctx do
     daemon(connect: {:error, {:http_error, 500, %{"message" => "context deadline exceeded"}}})
     release = run(ctx.app)

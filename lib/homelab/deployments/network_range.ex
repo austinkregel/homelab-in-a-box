@@ -30,9 +30,10 @@ defmodule Homelab.Deployments.NetworkRange do
   the error says what is in the way and what to change: an address of Docker's choice would
   be the fault this is there to avoid.
 
-  One network is made at a time, so no two get the same block. The host's routes are kept
-  for five minutes, because reading them takes a container of its own and many apps can be
-  moved one after the other. They are read again before anything fails.
+  One network is made at a time, so no two get the same block. The host's routes are kept for
+  a while (`Homelab.Docker.KnownRoutes`), because reading them takes a container of its own.
+  A deploy has them read again before it fails. What cannot wait for that is given what is
+  known, and a read goes on in the background for the next time.
 
   ## Changing it
 
@@ -42,7 +43,7 @@ defmodule Homelab.Deployments.NetworkRange do
   """
 
   alias Homelab.Deployments.{RouteNetwork, SpecBuilder}
-  alias Homelab.Docker.{Client, HostRoutes, Network}
+  alias Homelab.Docker.{Client, KnownRoutes, Network}
   alias Homelab.Networking.Cidr
   alias Homelab.Settings
 
@@ -56,8 +57,6 @@ defmodule Homelab.Deployments.NetworkRange do
   @smallest_range 20
   @private ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
 
-  @routes_kept_for_ms 5 * 60 * 1000
-
   @doc_url "https://github.com/austinkregel/homelab-in-a-box/blob/main/docs/" <>
              "networking.md#network-addresses"
   @where "Settings → Infrastructure → Network addresses"
@@ -69,9 +68,13 @@ defmodule Homelab.Deployments.NetworkRange do
   @spec setting() :: String.t()
   def setting, do: @setting
 
-  @doc "The range in use."
+  @doc """
+  The range in use, as it is saved. What is in the database may be no range to use, so a
+  caller has to look at it with `halves/1` or `validate/1`.
+  """
   @spec get() :: String.t()
-  def get, do: Settings.get(@setting, @default)
+  # An empty text is saved as no value.
+  def get, do: Settings.get(@setting, @default) || ""
 
   @doc "The page that says how the range is used and changed."
   @spec doc_url() :: String.t()
@@ -147,7 +150,7 @@ defmodule Homelab.Deployments.NetworkRange do
       length > @smallest_range ->
         {:error, "#{text} is too small. Use a /#{@smallest_range} or larger."}
 
-      not Enum.any?(@private, &Cidr.covers?(parse!(&1), range)) ->
+      not private?(range) ->
         {:error,
          "#{text} is not for private networks. Choose a range inside #{Enum.join(@private, ", ")}."}
 
@@ -156,8 +159,16 @@ defmodule Homelab.Deployments.NetworkRange do
     end
   end
 
+  defp private?(range) do
+    Enum.any?(@private, fn text ->
+      {:ok, private} = Cidr.parse(text)
+      Cidr.covers?(private, range)
+    end)
+  end
+
   defp clear_of_others(range) do
-    with {:ok, networks} <- networks(), {:ok, routes} <- read_routes() do
+    with {:ok, networks} <- networks(),
+         {:ok, routes} <- KnownRoutes.read_since(KnownRoutes.now()) do
       case in_the_way(range, range, networks, routes) do
         [] ->
           :ok
@@ -177,24 +188,28 @@ defmodule Homelab.Deployments.NetworkRange do
   @doc """
   Makes the bridge `name`, a network of `kind`, with the first free block of its half.
   `:ok` too when it is there by now. `{:error, message}`, a text with what to do about it,
-  when there is no free block or that cannot be told.
+  when there is no free block or that cannot be told; anything else that fails is a reason
+  that is no text.
+
+  With `:known` it does not wait for the host's routes to be read.
   """
-  @spec create(String.t(), kind()) :: :ok | {:error, String.t() | term()}
-  def create(name, kind) do
-    alone(fn ->
+  @spec create(String.t(), kind(), KnownRoutes.reading()) :: :ok | {:error, String.t() | term()}
+  def create(name, kind, reading \\ :wait) do
+    with_routes(reading, fn range, routes ->
       case inspect_network(name) do
-        :not_found -> create_in_free_block(name, kind)
+        :not_found -> create_in_free_block(name, kind, {range, routes})
         {:ok, _network} -> :ok
         {:error, reason} -> {:error, reason}
       end
     end)
   end
 
-  defp create_in_free_block(name, kind) do
-    with {:ok, block} <- free_block(kind), do: create_with(name, kind, block)
+  defp create_in_free_block(name, kind, {range, routes} = known) do
+    with {:ok, block} <- free_block(kind, range, routes),
+         do: create_with(name, kind, block, known)
   end
 
-  defp create_with(name, kind, {first, _length} = block) do
+  defp create_with(name, kind, {first, _length} = block, known) do
     config = %{"Subnet" => Cidr.to_string(block), "Gateway" => Cidr.format_address(first + 1)}
     body = %{"Name" => name, "Driver" => "bridge", "IPAM" => %{"Config" => [config]}}
 
@@ -205,7 +220,7 @@ defmodule Homelab.Deployments.NetworkRange do
       {:error, {:http_error, _status, %{"message" => message}} = reason}
       when is_binary(message) ->
         if message =~ "overlaps",
-          do: after_overlap(name, kind, block, reason),
+          do: after_overlap(name, kind, block, known, reason),
           else: failed(reason)
 
       {:error, reason} ->
@@ -216,12 +231,10 @@ defmodule Homelab.Deployments.NetworkRange do
   # A network that came after the list was read has the block, and the next list has it. When
   # that leaves the same block free, Docker sees something that HIAB does not, and asking
   # again changes nothing.
-  defp after_overlap(name, kind, refused, reason) do
-    forget_routes()
-
-    case free_block(kind) do
+  defp after_overlap(name, kind, refused, {range, routes} = known, reason) do
+    case free_block(kind, range, routes) do
       {:ok, ^refused} -> failed(reason)
-      {:ok, block} -> create_with(name, kind, block)
+      {:ok, block} -> create_with(name, kind, block, known)
       {:error, reason} -> {:error, reason}
     end
   end
@@ -235,25 +248,30 @@ defmodule Homelab.Deployments.NetworkRange do
   """
   @spec renew(String.t()) :: :ok | {:error, term()}
   def renew(name) do
-    alone(fn ->
-      with {:ok, %{"Driver" => "bridge"} = network} <- inspect_network(name),
-           true <- outside?(network),
-           {:ok, []} <- apps_on(name),
-           {:ok, block} <- free_block(:apps),
-           :ok <- RouteNetwork.remove(name) do
-        create_with(name, :apps, block)
-      else
-        {:error, reason} -> {:error, reason}
-        _nothing_to_do -> :ok
-      end
-    end)
+    with :renew <- to_renew(name), do: with_routes(:wait, &renew_among(name, &1, &2))
   end
 
-  defp outside?(network) do
-    half = half(range(), :apps)
-    blocks = blocks_of(network)
-    blocks != [] and not Enum.all?(blocks, &Cidr.covers?(half, &1))
+  defp renew_among(name, range, routes) do
+    with :renew <- to_renew(name),
+         {:ok, block} <- free_block(:apps, range, routes),
+         :ok <- RouteNetwork.remove(name),
+         do: create_with(name, :apps, block, {range, routes})
   end
+
+  defp to_renew(name) do
+    with {:ok, %{"Driver" => "bridge"} = network} <- inspect_network(name),
+         [_ | _] = blocks <- blocks_of(network),
+         {:ok, range} <- usable_range(),
+         false <- in_half?(blocks, range),
+         {:ok, []} <- apps_on(name) do
+      :renew
+    else
+      {:error, reason} -> {:error, reason}
+      _nothing_to_do -> :ok
+    end
+  end
+
+  defp in_half?(blocks, range), do: Enum.all?(blocks, &Cidr.covers?(half(range, :apps), &1))
 
   defp apps_on(name) do
     with {:ok, names} <- Network.containers(name),
@@ -262,36 +280,84 @@ defmodule Homelab.Deployments.NetworkRange do
 
   # -- what is free --
 
-  defp free_block(kind) do
-    with {:error, _message} <- free_block(kind, kept_routes()) do
-      free_block(kind, read_routes())
+  @doc """
+  The ones of `names`, route networks, that cannot be made or renewed now, and why. Asks
+  Docker for its networks once, and does not wait for the host's routes to be read.
+  """
+  @spec without_room([String.t()]) :: :none | {[String.t()], String.t()}
+  def without_room(names) do
+    with {:ok, range} <- usable_range(), {:ok, networks} <- listed_networks() do
+      case names -- in_range(networks, range) do
+        [] -> :none
+        missing -> without_block(missing)
+      end
+    else
+      {:error, message} -> {names, message}
     end
   end
 
-  defp free_block(_kind, {:error, reason}), do: {:error, unreadable(reason)}
-
-  defp free_block(kind, {:ok, routes}) do
-    half = half(range(), kind)
-
-    case networks() do
-      {:ok, networks} ->
-        taken = Enum.map(networks, & &1.block) ++ Enum.map(routes, & &1.block)
-
-        case Cidr.first_free(half, @block_length[kind], taken) do
-          {:ok, block} -> {:ok, block}
-          :none -> {:error, none_free(kind, half, networks, routes)}
-        end
-
-      {:error, reason} ->
-        {:error, unreadable(reason)}
+  defp without_block(names) do
+    case with_routes(:known, &free_block(:apps, &1, &2)) do
+      {:ok, _block} -> :none
+      {:error, message} -> {names, message}
     end
   end
 
-  defp range, do: parse!(get())
+  defp in_range(networks, range) do
+    for {name, blocks} <- Enum.group_by(networks, & &1.name, & &1.block),
+        in_half?(blocks, range),
+        do: name
+  end
 
-  defp parse!(text) do
-    {:ok, block} = Cidr.parse(text)
-    block
+  # Runs `fun` with the range and the host's routes, one caller at a time. When it finds no
+  # free block, a caller that waits has it look again with what the host has now.
+  defp with_routes(reading, fun) do
+    asked = KnownRoutes.now()
+
+    with {:ok, range} <- usable_range(),
+         {:ok, routes} <- readable(KnownRoutes.get(reading)),
+         {:error, {:none_free, message}} <- alone(fn -> fun.(range, routes) end),
+         {:ok, routes} <- look_again(reading, asked, message),
+         {:error, {:none_free, message}} <- alone(fn -> fun.(range, routes) end),
+         do: {:error, message}
+  end
+
+  defp look_again(:wait, asked, _message), do: readable(KnownRoutes.read_since(asked))
+
+  defp look_again(:known, _asked, message) do
+    KnownRoutes.ask()
+    {:error, message}
+  end
+
+  defp readable({:error, :not_read_yet}) do
+    {:error,
+     "HIAB is reading the routes of this host, to choose addresses that nothing else has."}
+  end
+
+  defp readable({:error, reason}), do: {:error, unreadable(reason)}
+  defp readable(routes), do: routes
+
+  defp free_block(kind, range, routes) do
+    with {:ok, networks} <- listed_networks() do
+      taken = Enum.map(networks, & &1.block) ++ Enum.map(routes, & &1.block)
+
+      case range |> half(kind) |> Cidr.first_free(@block_length[kind], taken) do
+        {:ok, block} -> {:ok, block}
+        :none -> {:error, {:none_free, none_free(kind, range, networks, routes)}}
+      end
+    end
+  end
+
+  defp usable_range do
+    with {:error, message} <- validate(get()) do
+      {:error,
+       "The range that is saved for networks cannot be used. #{message} Choose another " <>
+         "under #{@where}. How: #{@doc_url}"}
+    end
+  end
+
+  defp listed_networks do
+    with {:error, reason} <- networks(), do: {:error, unreadable(reason)}
   end
 
   # The subnets of every network Docker has, HIAB's and others.
@@ -324,36 +390,6 @@ defmodule Homelab.Deployments.NetworkRange do
     end
   end
 
-  # -- the host's routes --
-
-  defp kept_routes do
-    case :persistent_term.get({__MODULE__, :routes}, nil) do
-      {read_at, routes} ->
-        if now() - read_at < kept_for_ms(), do: {:ok, routes}, else: read_routes()
-
-      nil ->
-        read_routes()
-    end
-  end
-
-  defp read_routes do
-    with {:ok, routes} <- reader().read() do
-      :persistent_term.put({__MODULE__, :routes}, {now(), routes})
-      {:ok, routes}
-    end
-  end
-
-  @doc "Has the host's routes read again the next time they are needed."
-  @spec forget_routes() :: :ok
-  def forget_routes do
-    :persistent_term.erase({__MODULE__, :routes})
-    :ok
-  end
-
-  defp now, do: System.monotonic_time(:millisecond)
-  defp kept_for_ms, do: Application.get_env(:homelab, :host_routes_ms, @routes_kept_for_ms)
-  defp reader, do: Application.get_env(:homelab, :host_routes, HostRoutes)
-
   # -- what is in the way --
 
   # Everything that overlaps `part` of the range and is not HIAB's own there. A Docker
@@ -384,8 +420,9 @@ defmodule Homelab.Deployments.NetworkRange do
     end
   end
 
-  defp none_free(kind, half, networks, routes) do
-    others = in_the_way(half, range(), networks, routes)
+  defp none_free(kind, range, networks, routes) do
+    half = half(range, kind)
+    others = in_the_way(half, range, networks, routes)
     covering = Enum.find(others, fn {_kind, other} -> Cidr.covers?(other.block, half) end)
 
     why =

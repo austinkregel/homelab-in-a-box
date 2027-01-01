@@ -10,7 +10,7 @@ defmodule Homelab.Docker.PlainEngineClient do
   a deployment that names a workload) has the answer most installs give: no swarm, so
   nothing is stranded.
 
-  `Homelab.Deployments.RouteNetwork.prepare/1`, which runs before every routed container
+  `Homelab.Deployments.RouteNetwork.prepare/2`, which runs before every routed container
   starts, finds the network there and no Traefik to connect to it, so a release that is
   about something else gets past it.
 
@@ -39,6 +39,10 @@ defmodule Homelab.Docker.PlainEngineClient do
   @impl true
   def get(path, opts \\ [])
   def get("/services", _opts), do: @not_a_swarm
+  def get("/info", _opts), do: {:ok, %{"Swarm" => %{"LocalNodeState" => "inactive"}}}
+
+  # None that has addresses, for `RouteMove`, which asks whether there is room for more.
+  def get("/networks", _opts), do: {:ok, []}
 
   def get("/networks/homelab_route_" <> _id = path, _opts),
     do: {:ok, %{"Name" => String.replace_prefix(path, "/networks/", "")}}

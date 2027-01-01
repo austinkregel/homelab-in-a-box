@@ -9,7 +9,11 @@ defmodule Homelab.Docker.HostRoutes do
   A route to everything is left out, and so are the two halves of one, `0.0.0.0/1` and
   `128.0.0.0/1`, which VPN clients add to go before the default route. Any more specific
   route, such as that of a Docker network, goes before all three.
+
+  `read/0` starts a container each time. `Homelab.Docker.KnownRoutes` keeps what it read.
   """
+
+  require Logger
 
   alias Homelab.Docker.HelperContainer
   alias Homelab.Networking.Cidr
@@ -22,15 +26,61 @@ defmodule Homelab.Docker.HostRoutes do
   # Half of all addresses. No route this wide says where one network is.
   @widest 1
 
-  @doc "Every route, as `ip route` prints it (`text`) and the block it is for."
+  @purpose "host-routes"
+
+  # Listing routes takes a moment. This is for the image, 4 MB, the first time.
+  @within_ms 30_000
+
+  @doc """
+  Every route, as `ip route` prints it (`text`) and the block it is for.
+
+  `{:error, {:no_answer_within, ms}}` when that takes longer than half a minute. The helper
+  is then removed, as is one that an earlier read left because HIAB was killed.
+  """
   @spec read() :: {:ok, [route()]} | {:error, term()}
   def read do
-    with {:ok, helper} <- HelperContainer.create([], "host-routes", "host") do
+    client = Process.get(:docker_client)
+
+    task =
+      Task.async(fn ->
+        if client, do: Process.put(:docker_client, client)
+        read_in_helper()
+      end)
+
+    case Task.yield(task, within_ms()) || Task.shutdown(task, :brutal_kill) do
+      {:ok, result} ->
+        result
+
+      nil ->
+        remove_left()
+        {:error, {:no_answer_within, within_ms()}}
+    end
+  end
+
+  defp read_in_helper do
+    with :ok <- HelperContainer.remove_left(@purpose),
+         {:ok, helper} <-
+           HelperContainer.create([], HelperContainer.labels(@purpose), "host") do
       result = HelperContainer.run(helper, "ip -4 route show table all")
       removed = HelperContainer.remove(helper)
       with {:ok, output} <- result, :ok <- removed, do: parse(output)
     end
+  rescue
+    error -> {:error, error}
   end
+
+  @doc """
+  Removes the helpers that reads of this HIAB left, for its start. One that cannot be
+  removed now is removed by the next read.
+  """
+  @spec remove_left() :: :ok
+  def remove_left do
+    with {:error, reason} <- HelperContainer.remove_left(@purpose) do
+      Logger.warning("[host_routes] a helper that was left is not removed: #{inspect(reason)}")
+    end
+  end
+
+  defp within_ms, do: Application.get_env(:homelab, :host_routes_within_ms, @within_ms)
 
   @doc """
   The routes in the output of `ip route`. `{:error, {:unreadable_route, line}}` for a line

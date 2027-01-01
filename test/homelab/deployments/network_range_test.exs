@@ -8,9 +8,10 @@ defmodule Homelab.Deployments.NetworkRangeTest do
   import Mox
 
   alias Homelab.Deployments.NetworkRange
-  alias Homelab.Docker.{HostRoutes, HostRoutesStub, Network}
+  alias Homelab.Docker.{HostRoutes, HostRoutesStub, KnownRoutes, Network}
   alias Homelab.Networking.Cidr
   alias Homelab.Settings
+  alias Homelab.StackDaemon
 
   setup :set_mox_global
 
@@ -381,11 +382,11 @@ defmodule Homelab.Deployments.NetworkRangeTest do
     setup do
       previous = Application.get_env(:homelab, :host_routes_ms)
       Application.put_env(:homelab, :host_routes_ms, 60_000)
-      NetworkRange.forget_routes()
+      KnownRoutes.forget()
 
       on_exit(fn ->
         Application.put_env(:homelab, :host_routes_ms, previous)
-        NetworkRange.forget_routes()
+        KnownRoutes.forget()
       end)
     end
 
@@ -407,6 +408,96 @@ defmodule Homelab.Deployments.NetworkRangeTest do
       assert {:error, "" <> _} = NetworkRange.create("homelab_route_1", :apps)
       Agent.update(output, fn _ -> "" end)
       assert :ok = NetworkRange.create("homelab_route_1", :apps)
+    end
+
+    test "are not waited for by what has other work to do, which has them a pass later" do
+      StackDaemon.put_env(:host_routes_in, :background)
+      test = self()
+      daemon(%{})
+
+      HostRoutesStub.stage(fn ->
+        send(test, {:reading, self()})
+        receive do: (:read -> {:ok, []})
+      end)
+
+      for _ask <- 1..3 do
+        assert {:error, message} = NetworkRange.create("homelab_route_1", :apps, :known)
+        assert message =~ "HIAB is reading the routes of this host"
+      end
+
+      assert_receive {:reading, reader}
+      ended = Process.monitor(reader)
+      send(reader, :read)
+      assert_receive {:DOWN, ^ended, :process, ^reader, :normal}
+
+      assert :ok = NetworkRange.create("homelab_route_1", :apps, :known)
+      refute_received {:reading, _another}
+    end
+
+    # Ten apps without their network ask in every pass of the reconciler.
+    test "are read once a minute at most while there is no free block, or they cannot be read" do
+      StackDaemon.put_env(:host_routes_again_ms, 60_000)
+      test = self()
+      daemon(%{})
+
+      for answer <- [
+            fn -> HostRoutes.parse("10.0.0.0/8 dev eth0") end,
+            fn -> {:error, {:no_answer_within, 30_000}} end
+          ] do
+        KnownRoutes.forget()
+
+        HostRoutesStub.stage(fn ->
+          send(test, :read)
+          answer.()
+        end)
+
+        for n <- 1..10 do
+          name = "homelab_route_#{n}"
+          assert {:error, "" <> _} = NetworkRange.create(name, :apps, :known)
+          assert {[^name], "" <> _} = NetworkRange.without_room([name])
+        end
+
+        assert_received :read
+        refute_received :read
+      end
+    end
+  end
+
+  describe "what is saved as the range and is none" do
+    for saved <- ["", "garbage", "10.201.0.0", "8.8.0.0/16"] do
+      test "#{inspect(saved)} makes no network, and the message says where it is changed" do
+        daemon = daemon(%{"homelab_route_8" => "10.201.0.0/26"})
+        {:ok, _} = Settings.set(NetworkRange.setting(), unquote(saved))
+
+        for result <- [
+              NetworkRange.create("homelab_route_7", :apps),
+              NetworkRange.create("homelab_tenant_media", :spaces, :known),
+              NetworkRange.renew("homelab_route_8")
+            ] do
+          assert {:error, message} = result
+          assert message =~ "The range that is saved for networks cannot be used."
+          assert message =~ "Settings → Infrastructure → Network addresses"
+        end
+
+        assert {["homelab_route_7"], "The range that is saved" <> _} =
+                 NetworkRange.without_room(["homelab_route_7"])
+
+        assert Map.keys(subnets(daemon)) == ["homelab_route_8"]
+      end
+    end
+  end
+
+  describe "without_room/1" do
+    test "has those that need a block, and not one that has its own in the range" do
+      HostRoutesStub.stage("10.192.0.0/10 via 192.168.1.2 dev eth0")
+      daemon(%{"homelab_route_1" => "10.201.0.0/26", "homelab_route_2" => "10.60.0.0/26"})
+      names = for n <- 1..3, do: "homelab_route_#{n}"
+
+      assert {["homelab_route_2", "homelab_route_3"], message} = NetworkRange.without_room(names)
+      assert message =~ "10.192.0.0/10 via"
+
+      HostRoutesStub.stage("")
+      assert NetworkRange.without_room(names) == :none
     end
   end
 

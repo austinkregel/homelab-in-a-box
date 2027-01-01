@@ -32,10 +32,14 @@ defmodule Homelab.Test.NetnsDaemon do
 
   Every network named exists, each with a subnet of its own, and a container's networks are
   the one it was created on and those it was connected to. `put_on_network/3` makes a
-  container look like one created before its deployment had a route network.
+  container look like one created before its deployment had a route network. After
+  `without_route_networks/1` a route network exists once it was created, with the addresses
+  it was created with.
   """
 
   import Mox
+
+  alias Homelab.Networking.Cidr
 
   @doc "Starts an empty daemon."
   def start_link do
@@ -53,6 +57,7 @@ defmodule Homelab.Test.NetnsDaemon do
         removed_volumes: [],
         failing_volumes: %{},
         subnets: %{},
+        made_networks: nil,
         files: %{},
         requests: []
       }
@@ -91,7 +96,12 @@ defmodule Homelab.Test.NetnsDaemon do
       "/volumes/" <> name, _opts ->
         delete_volume(daemon, name)
 
-      "/networks/" <> _name, _opts ->
+      "/networks/" <> name, _opts ->
+        Agent.update(
+          daemon,
+          &%{&1 | made_networks: &1.made_networks && Map.delete(&1.made_networks, name)}
+        )
+
         {:ok, ""}
     end)
 
@@ -131,13 +141,16 @@ defmodule Homelab.Test.NetnsDaemon do
   def get(_daemon, "/version"), do: {:ok, %{"ApiVersion" => "1.47"}}
   def get(_daemon, "/networks?" <> _), do: {:ok, []}
 
+  def get(daemon, "/networks") do
+    made = Agent.get(daemon, &(&1.made_networks || %{}))
+    {:ok, for({name, subnet} <- made, do: network(name, subnet))}
+  end
+
   def get(daemon, "/networks/" <> name) do
-    {:ok,
-     %{
-       "Driver" => "bridge",
-       "Containers" => %{},
-       "IPAM" => %{"Config" => [%{"Subnet" => subnet_of(name, subnet(daemon, name))}]}
-     }}
+    case made_subnet(daemon, name) do
+      :missing -> {:error, {:not_found, %{"message" => "network #{name} not found"}}}
+      subnet -> {:ok, network(name, subnet)}
+    end
   end
 
   def get(_daemon, "/volumes"), do: {:ok, %{"Volumes" => []}}
@@ -187,6 +200,12 @@ defmodule Homelab.Test.NetnsDaemon do
     do: rename(daemon, ref, name)
 
   defp post(daemon, ["containers", ref, "update"], body), do: update(daemon, ref, body)
+
+  defp post(daemon, ["networks", "create"], %{"Name" => name} = body) do
+    [%{"Subnet" => subnet}] = body["IPAM"]["Config"]
+    Agent.update(daemon, &put_in(&1.made_networks[name], subnet))
+    {:ok, %{"Id" => name}}
+  end
 
   defp post(daemon, ["networks", net, "connect"], %{"Container" => ref}),
     do: change_networks(daemon, ref, &Enum.uniq(&1 ++ [net]))
@@ -357,17 +376,43 @@ defmodule Homelab.Test.NetnsDaemon do
         Enum.any?(Map.keys(labels), &String.contains?(&1, ".services.#{name}.")),
         network = labels["traefik.docker.network"],
         network in networks,
-        do: address_in(network, subnet(daemon, network))
+        do: address_in(made_subnet(daemon, network))
   end
 
-  # In the half of the range for apps (`NetworkRange`), for an app's route network.
-  defp subnet_of("homelab_route_" <> _id, number), do: "10.201.#{number}.0/26"
-  defp subnet_of(_name, number), do: "10.#{number}.0.0/16"
+  @doc """
+  Has no route network exist until it is created. Containers that are on one keep its name,
+  so they belong on another network first (`put_on_network/3`).
+  """
+  def without_route_networks(daemon), do: Agent.update(daemon, &%{&1 | made_networks: %{}})
 
-  defp address_in("homelab_route_" <> _id, number), do: "10.201.#{number}.7"
-  defp address_in(_name, number), do: "10.#{number}.0.7"
+  @doc "The networks created since `without_route_networks/1`, with their subnets."
+  def made_networks(daemon), do: Agent.get(daemon, & &1.made_networks)
 
-  defp subnet(daemon, name) do
+  defp network(name, subnet) do
+    %{
+      "Name" => name,
+      "Driver" => "bridge",
+      "Containers" => %{},
+      "IPAM" => %{"Config" => [%{"Subnet" => subnet}]}
+    }
+  end
+
+  defp made_subnet(daemon, "homelab_route_" <> _id = name) do
+    case Agent.get(daemon, & &1.made_networks) do
+      # In the half of the range for apps (`NetworkRange`).
+      nil -> "10.201.#{number(daemon, name)}.0/26"
+      made -> Map.get(made, name, :missing)
+    end
+  end
+
+  defp made_subnet(daemon, name), do: "10.#{number(daemon, name)}.0.0/16"
+
+  defp address_in(subnet) do
+    {:ok, {first, _length}} = Cidr.parse(subnet)
+    Cidr.format_address(first + 7)
+  end
+
+  defp number(daemon, name) do
     Agent.get_and_update(daemon, fn s ->
       number = Map.get(s.subnets, name, map_size(s.subnets) + 1)
       {number, put_in(s.subnets[name], number)}

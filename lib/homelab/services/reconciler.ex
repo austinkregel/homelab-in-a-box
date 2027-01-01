@@ -977,7 +977,7 @@ defmodule Homelab.Services.Reconciler do
   defp reach_from_traefik(network, %{traefik: traefik}) do
     if (is_list(traefik) and network in traefik) or not RouteNetwork.route_network?(network),
       do: :ok,
-      else: RouteNetwork.prepare(network)
+      else: RouteNetwork.prepare(network, :known)
   end
 
   # Whether the app is up does not decide this on Docker Engine. Traefik leaves out a

@@ -65,15 +65,16 @@ defmodule HomelabWeb.SettingsLive.AppNetworks do
         label="Failed moves"
         help="An app whose move failed is not moved again by itself. Move again tries those that run once more. Deploying or starting an app moves it too."
       >
-        <button
-          type="button"
-          id="app-networks-retry"
-          phx-click="retry_route_moves"
-          phx-disable-with="Asking…"
-          class="hl-btn hl-btn-sm hl-btn-secondary"
-        >
-          Move again
-        </button>
+        <.retry label="Move again" />
+      </.setting_row>
+
+      <.setting_row
+        :if={@status.failed == [] and @status.blocked != nil}
+        id="app-networks-stopped"
+        label="Waiting apps"
+        help="HIAB looks again by itself, and moves these apps once it can. Look again now does that at once."
+      >
+        <.retry label="Look again now" />
       </.setting_row>
 
       <.table_well id="app-networks" rows={@rows} row_id={&"app-network-#{&1.deployment.id}"}>
@@ -102,6 +103,22 @@ defmodule HomelabWeb.SettingsLive.AppNetworks do
         </:col>
       </.table_well>
     </.settings_group>
+    """
+  end
+
+  attr :label, :string, required: true
+
+  defp retry(assigns) do
+    ~H"""
+    <button
+      type="button"
+      id="app-networks-retry"
+      phx-click="retry_route_moves"
+      phx-disable-with="Asking…"
+      class="hl-btn hl-btn-sm hl-btn-secondary"
+    >
+      {@label}
+    </button>
     """
   end
 

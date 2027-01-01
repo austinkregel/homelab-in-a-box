@@ -12,6 +12,7 @@ defmodule Homelab.Deployments.RouteMoveTest do
   # Several moves here fail on purpose; the runner logs the rollback.
   @moduletag :capture_log
 
+  import Ecto.Query, only: [from: 2]
   import Mox
   import Homelab.Factory
 
@@ -22,6 +23,7 @@ defmodule Homelab.Deployments.RouteMoveTest do
     Environment,
     NetworkRange,
     OperatorAction,
+    Release,
     ReleaseRunner,
     Releases,
     RouteMove,
@@ -30,6 +32,7 @@ defmodule Homelab.Deployments.RouteMoveTest do
   }
 
   alias Homelab.Deployments.ReleaseSteps.SetAsideStack
+  alias Homelab.Docker.{HostRoutesStub, KnownRoutes, Network}
   alias Homelab.Infrastructure
   alias Homelab.Infrastructure.TraefikAccessStub
   alias Homelab.Notifications.Notification
@@ -1774,27 +1777,152 @@ defmodule Homelab.Deployments.RouteMoveTest do
       advance()
       assert planned(db)
     end
+  end
 
-    test "no addresses left, until someone asks again", ctx do
-      [first, second] = for slug <- ["gitea", "wiki"], do: app(ctx.tenant, slug)
-      for app <- [first, second], do: deployed_before(ctx.daemon, app)
+  # As an older version left them: no app has a network of its own.
+  describe "without addresses for the networks" do
+    setup ctx do
+      apps = for slug <- ["gitea", "wiki", "photos"], do: app(ctx.tenant, slug)
+      for app <- apps, do: deployed_before(ctx.daemon, app)
+      NetnsDaemon.without_route_networks(ctx.daemon)
+      KnownRoutes.forget()
 
+      on_exit(fn ->
+        KnownRoutes.forget()
+        Settings.evict(NetworkRange.setting())
+      end)
+
+      Map.put(ctx, :apps, apps)
+    end
+
+    # The route appears after the move was planned: otherwise none is.
+    defp move_without_addresses(app) do
       advance()
-      release = planned(first)
+      HostRoutesStub.stage("10.192.0.0/10 via 192.168.1.2 dev eth0")
+      release = run(planned(app))
+      assert release.status == :rolled_back
+      assert release.error_message =~ "10.192.0.0/10 via 192.168.1.2"
+    end
+
+    defp a_minute_later(app) do
+      long_ago = NaiveDateTime.add(NaiveDateTime.utc_now(:second), -61)
+
+      Repo.update_all(from(r in Release, where: r.deployment_id == ^app.id),
+        set: [updated_at: long_ago]
+      )
+    end
+
+    defp planned_of(apps), do: for(app <- apps, planned(app), do: app.id)
+
+    test "every app waits, none has failed, and the reason is said", ctx do
+      [first | _] = ctx.apps
+      move_without_addresses(first)
+      a_minute_later(first)
+      advance()
+
+      assert planned_of(ctx.apps) == []
+      assert {:ok, %{failed: [], waiting: [_, _, _], blocked: blocked}} = RouteMove.status()
+      assert blocked =~ "10.192.0.0/10 via 192.168.1.2"
+    end
+
+    test "another range lets them all move, with nobody asking for it", ctx do
+      [first, second, third] = ctx.apps
+      move_without_addresses(first)
+      assert :ok = NetworkRange.put("172.29.0.0/16")
+
+      # The one that has just failed is not the next.
+      for app <- [second, third], do: assert(move(app).status == :running)
+      a_minute_later(first)
+      assert move(first).status == :running
+
+      assert Enum.sort(listed(:moved)) == Enum.sort(Enum.map(ctx.apps, & &1.id))
+
+      for {_name, subnet} <- NetnsDaemon.made_networks(ctx.daemon),
+          do: assert(subnet =~ "172.29.0.")
+    end
+
+    test "the others move once the one that failed was moved by a deploy", ctx do
+      [first, second, _third] = ctx.apps
+      move_without_addresses(first)
+      assert :ok = NetworkRange.put("172.29.0.0/16")
+      {:ok, release} = Deployments.redeploy(reload(first))
+      assert run(release).status == :running
+
+      assert {:ok, %{failed: [], blocked: nil}} = RouteMove.status()
+      assert move(second).status == :running
+    end
+
+    test "routes that could not be read are read by a later pass, and the moves go on", ctx do
+      [first, second, _third] = ctx.apps
+      advance()
+      fails = fn -> {:error, {:start_failed, :timeout}} end
+      HostRoutesStub.stage(fails)
+      assert run(planned(first)).status == :rolled_back
+
+      for _pass <- 1..3, do: advance()
+      assert planned_of(ctx.apps) == []
+      assert {:ok, %{failed: [], blocked: blocked}} = RouteMove.status()
+      assert blocked =~ "could not read this host's routes"
+
+      HostRoutesStub.stage("")
+      assert move(second).status == :running
+      a_minute_later(first)
+      assert move(first).status == :running
+    end
+
+    # What the message says decides nothing.
+    test "a move that failed for something else stays failed, whatever page it names", ctx do
+      [first, second, _third] = ctx.apps
+      advance()
 
       {:ok, _} =
-        Releases.transition_release(release, :failed, [:planning],
-          error: "The route \"10.0.0.0/8\" covers the range. How: #{NetworkRange.doc_url()}"
+        Releases.transition_release(planned(first), :failed, [:planning],
+          error: "See #{NetworkRange.doc_url()} and #{Network.address_pools_doc()}"
         )
 
-      advance()
-      assert planned(second) == nil
-      assert {:ok, %{blocked: blocked}} = RouteMove.status()
-      assert blocked =~ "10.0.0.0/8"
+      assert listed(:failed) == [first.id]
+      assert move(second).status == :running
+    end
 
-      RouteMove.retry_failed()
+    test "Docker that has none left keeps the others until someone asks, or the app moved", ctx do
+      [first, second, third] = ctx.apps
       advance()
-      assert planned(first)
+      no_address_pool(ctx.daemon)
+      assert run(planned(first)).status == :rolled_back
+
+      advance()
+      assert planned_of(ctx.apps) == []
+      assert {:ok, %{failed: [_], blocked: blocked}} = RouteMove.status()
+      assert blocked =~ Network.address_pools_doc()
+
+      NetnsDaemon.stub!(ctx.daemon)
+      RouteMove.retry_failed()
+      assert move(first).status == :running
+
+      advance()
+      no_address_pool(ctx.daemon)
+      assert run(planned(second)).status == :rolled_back
+      NetnsDaemon.stub!(ctx.daemon)
+      {:ok, release} = Deployments.redeploy(reload(second))
+      assert run(release).status == :running
+      assert move(third).status == :running
+    end
+
+    # Docker's own words, which it says of its pools.
+    defp no_address_pool(daemon) do
+      message = "all predefined address pools have been fully subnetted"
+
+      stub(Homelab.Mocks.DockerClient, :get, fn
+        "/info", _opts ->
+          {:ok, %{"Swarm" => %{"LocalNodeState" => "active", "ControlAvailable" => true}}}
+
+        path, _opts ->
+          NetnsDaemon.get(daemon, path)
+      end)
+
+      stub(Homelab.Mocks.DockerClient, :post, fn "/networks/create", _body, _opts ->
+        {:error, {:http_error, 500, %{"message" => message}}}
+      end)
     end
   end
 

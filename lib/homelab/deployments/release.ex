@@ -31,6 +31,10 @@ defmodule Homelab.Deployments.Release do
     field :plan, :map, default: %{}
     field :error_message, :string
 
+    # Whose addresses it failed for want of, as `ReleaseSteps.EnsureRouteNetwork` recorded
+    # it. Only read by `RouteMove`.
+    field :network_failure, :string, virtual: true
+
     belongs_to :tenant, Homelab.Tenants.Tenant
     belongs_to :app_template, Homelab.Catalog.AppTemplate
     belongs_to :deployment, Homelab.Deployments.Deployment

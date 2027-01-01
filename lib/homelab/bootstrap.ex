@@ -12,7 +12,7 @@ defmodule Homelab.Bootstrap do
 
   alias Homelab.Backups.Instance.Interrupted
   alias Homelab.Crypto.KeyCheck
-  alias Homelab.Docker.Client
+  alias Homelab.Docker.{Client, HostRoutes}
 
   # Names are prefixed `homelab-iab-` so this app's self-provisioned Postgres
   # never collides with an unrelated `homelab-postgres` container that may
@@ -90,6 +90,9 @@ defmodule Homelab.Bootstrap do
   The check comes before the rest because migrations and the seed encrypt with that key.
   A key that is missing or is not the database's (`Homelab.Crypto.KeyCheck`), and a
   migration that fails, each raise a `RuntimeError`, so the boot stops there.
+
+  A helper container that read the host's routes when HIAB was killed is removed as well
+  (`Homelab.Docker.HostRoutes.remove_left/0`).
   """
   @spec run_migrations() :: :ok | {:error, term()}
   def run_migrations do
@@ -102,6 +105,7 @@ defmodule Homelab.Bootstrap do
     migrate!(Homelab.ObanRepo)
 
     :ok = KeyCheck.record!()
+    :ok = HostRoutes.remove_left()
 
     maybe_seed_from_env()
   end

@@ -471,7 +471,8 @@ defmodule Homelab.Deployments do
 
   The network is the one the running workload's Traefik label names, which is where Traefik
   looks for it. For its own route network, the network is made and Traefik put on it first
-  (`RouteNetwork.prepare/1`), so both ends are there.
+  (`RouteNetwork.prepare/2`), so both ends are there. The reconciler and the event listener
+  call this for one app after another, so it does not wait for the host's routes to be read.
 
   Every attach outside a container's creation goes through here. A workload that would
   serve an app without the guard its access mode asks for is not attached, and the answer
@@ -509,8 +510,11 @@ defmodule Homelab.Deployments do
          do: Homelab.Config.orchestrator().publish(deployment.external_id, network)
   end
 
-  defp prepare_route_network(network),
-    do: if(RouteNetwork.route_network?(network), do: RouteNetwork.prepare(network), else: :ok)
+  defp prepare_route_network(network) do
+    if RouteNetwork.route_network?(network),
+      do: RouteNetwork.prepare(network, :known),
+      else: :ok
+  end
 
   defp workload_labels(_deployment, labels) when is_map(labels), do: {:ok, labels}
 
@@ -2294,7 +2298,7 @@ defmodule Homelab.Deployments do
 
   @doc """
   Makes the route network of a deployment that carries a route and puts Traefik on it
-  (`RouteNetwork.prepare/1`). `:ok` with nothing done for one that carries none.
+  (`RouteNetwork.prepare/2`). `:ok` with nothing done for one that carries none.
   """
   @spec ensure_route_network(Deployment.t()) :: :ok | {:error, term()}
   def ensure_route_network(%Deployment{} = deployment) do

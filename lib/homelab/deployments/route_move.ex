@@ -40,8 +40,15 @@ defmodule Homelab.Deployments.RouteMove do
   replace it (`GatewayProvisioner.settled?/0`). No app with a route is moved while Traefik
   cannot be asked whether it answers, or is due to be replaced: every release of a routed
   app makes sure of Traefik first, and a replacement that fails cuts every app's traffic
-  while it is tried. Nothing more is moved once Docker has no addresses left for another
-  network, since every further move would fail the same way.
+  while it is tried.
+
+  No app with a route is moved while there are no addresses for its network in HIAB's range,
+  or that cannot be told (`Network.without_room/1`). That is asked on every pass, so the moves
+  go on by themselves once there are. A move that failed for it touched nothing of its app
+  and does not count as failed: the app waits like the others, and is tried again a minute
+  later at the earliest. On a Swarm manager Docker chooses the addresses and only says that
+  it has none when it is asked for a network. Then nothing more is moved while an app is on
+  the list for that failure.
 
   ## Where its state is
 
@@ -56,10 +63,9 @@ defmodule Homelab.Deployments.RouteMove do
   require Logger
 
   alias Homelab.Deployments
-  alias Homelab.Deployments.{CrossSpaceNames, Deployment, Release, Releases}
-  alias Homelab.Deployments.{NetworkRange, RouteHold, RouteMoveFailure, RouteNetwork}
-  alias Homelab.Deployments.SpecBuilder
-  alias Homelab.Docker.Network
+  alias Homelab.Deployments.{CrossSpaceNames, Deployment, Release, Releases, ReleaseStep}
+  alias Homelab.Deployments.{RouteHold, RouteMoveFailure, RouteNetwork, SpecBuilder}
+  alias Homelab.Docker.{KnownRoutes, Network}
   alias Homelab.Infrastructure
   alias Homelab.Orchestrators.DockerSwarm
   alias Homelab.Repo
@@ -71,6 +77,9 @@ defmodule Homelab.Deployments.RouteMove do
   # The newest move release there was when a retry was last asked for: a move that failed
   # up to then does not hold its app back any more.
   @retried_setting "route_move_retried_release"
+
+  # After a move that failed for want of addresses, though there seemed to be some.
+  @again_after_seconds 60
 
   # How long a finished move stays on the list once there is nothing left to do.
   @shown_for_days 7
@@ -147,19 +156,25 @@ defmodule Homelab.Deployments.RouteMove do
 
   defp advance(workloads, shared, held) do
     moves = latest_moves()
-    movable = movable(shared, [])
+
+    groups =
+      shared
+      |> movable([])
+      |> Enum.group_by(&group(&1, workloads, shared, moves[&1.id]))
 
     waiting =
-      for deployment <- movable,
-          group(deployment, workloads, shared, moves[deployment.id]) == :waiting,
+      for deployment <- Map.get(groups, :waiting, []),
           not MapSet.member?(held, deployment.id),
+          not tried_just_now?(moves[deployment.id]),
           do: deployment
+
+    failed = for deployment <- Map.get(groups, :failed, []), do: moves[deployment.id]
 
     cond do
       waiting == [] -> :ok
       Enum.any?(Map.values(moves), &in_progress?/1) -> :ok
       # `status/0` shows the reason, for as long as it lasts.
-      reason = settling() || out_of_addresses(moves) -> not_moving(reason)
+      reason = settling() || docker_without_addresses(failed) -> not_moving(reason)
       true -> plan_next(waiting, CrossSpaceNames.links(Infrastructure.internal_network()))
     end
   end
@@ -184,8 +199,28 @@ defmodule Homelab.Deployments.RouteMove do
     end
   end
 
-  defp plan_routed(routed),
-    do: if(reason = traefik_not_ready(), do: not_moving(reason), else: plan_first(routed))
+  defp plan_routed(routed) do
+    if reason = traefik_not_ready() do
+      not_moving(reason)
+    else
+      case without_room(routed) do
+        {[], nil} ->
+          plan_first(routed)
+
+        {short, reason} ->
+          not_moving(reason)
+          plan_first(routed -- short)
+      end
+    end
+  end
+
+  # Those of `routed` there are no addresses for now, and why.
+  defp without_room(routed) do
+    case routed |> Enum.map(&RouteNetwork.name/1) |> Network.without_room() do
+      :none -> {[], nil}
+      {names, reason} -> {Enum.filter(routed, &(RouteNetwork.name(&1) in names)), reason}
+    end
+  end
 
   defp not_moving(reason), do: Logger.debug("[route_move] not moving apps: #{reason}")
 
@@ -242,19 +277,24 @@ defmodule Homelab.Deployments.RouteMove do
         end)
         |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
 
-      waiting = Map.get(groups, :waiting, [])
+      waiting = for entry <- Map.get(groups, :waiting, []), do: entry.deployment
+      failed = for entry <- Map.get(groups, :failed, []), do: entry.release
 
       {:ok,
        @groups
        |> Map.new(&{&1, Map.get(groups, &1, [])})
-       |> Map.put(:blocked, blocked(waiting, moves))}
+       |> Map.put(:blocked, blocked(waiting, failed))}
     end
   end
 
-  @doc "Lets every app whose move failed be moved again, starting now."
+  @doc """
+  Lets every app whose move failed be moved again, starting now. What keeps the moves from
+  going on is looked at anew, the host's routes among it.
+  """
   @spec retry_failed() :: :ok | {:error, Ecto.Changeset.t()}
   def retry_failed do
     newest = moves() |> select([r], max(r.id)) |> Repo.one() || 0
+    KnownRoutes.forget()
 
     with {:ok, _setting} <-
            Settings.set(@retried_setting, to_string(newest), category: "system"),
@@ -407,7 +447,16 @@ defmodule Homelab.Deployments.RouteMove do
   defp labelled_network(%{labels: labels}), do: RouteNetwork.of_labels(labels)
 
   defp failed?(nil), do: false
+  defp failed?(%Release{network_failure: "range"}), do: false
   defp failed?(%Release{} = move), do: move.status in @failed and move.id > retried_release()
+
+  defp tried_just_now?(%Release{network_failure: "range", status: status} = move)
+       when status in @failed,
+       do:
+         move.id > retried_release() and
+           NaiveDateTime.diff(NaiveDateTime.utc_now(), move.updated_at) < @again_after_seconds
+
+  defp tried_just_now?(_move), do: false
 
   defp retried_release, do: String.to_integer(Settings.get(@retried_setting, "0"))
 
@@ -416,12 +465,21 @@ defmodule Homelab.Deployments.RouteMove do
 
   defp recently_moved?(_move), do: false
 
-  # Why none of the `waiting` apps is moved.
-  defp blocked([], _moves), do: nil
+  # Why none of the `waiting` apps is moved, with the `failed` moves of others.
+  defp blocked([], _failed), do: nil
 
-  defp blocked(waiting, moves) do
-    settling() || out_of_addresses(moves) ||
-      if(Enum.all?(waiting, &SpecBuilder.carries_route?(&1.deployment)), do: traefik_not_ready())
+  defp blocked(waiting, failed) do
+    settling() || docker_without_addresses(failed) ||
+      if(Enum.all?(waiting, &SpecBuilder.carries_route?/1),
+        do: traefik_not_ready() || room_for_none(waiting)
+      )
+  end
+
+  defp room_for_none(waiting) do
+    case without_room(waiting) do
+      {short, reason} when length(short) == length(waiting) -> reason
+      _some_or_all_have -> nil
+    end
   end
 
   defp settling do
@@ -429,14 +487,8 @@ defmodule Homelab.Deployments.RouteMove do
       do: "HIAB has just started and looks after its Traefik first."
   end
 
-  defp out_of_addresses(moves) do
-    explained = [Network.address_pools_doc(), NetworkRange.doc_url()]
-
-    Enum.find_value(moves, fn {_id, move} ->
-      if failed?(move) and String.contains?(move.error_message || "", explained),
-        do: move.error_message
-    end)
-  end
+  defp docker_without_addresses(failed),
+    do: Enum.find_value(failed, &(&1.network_failure == "docker" && &1.error_message))
 
   defp traefik_not_ready do
     with :ok <- access().ready(), :ok <- access().up_to_date() do
@@ -472,13 +524,24 @@ defmodule Homelab.Deployments.RouteMove do
     moves()
     |> distinct([r], r.deployment_id)
     |> order_by([r], asc: r.deployment_id, desc: r.id)
+    |> select_merge([r], %{network_failure: subquery(network_failure())})
     |> Repo.all()
     |> Map.new(&{&1.deployment_id, &1})
   end
 
+  # For each of the `moves/0`, by its name there.
+  defp network_failure do
+    from s in ReleaseStep,
+      where: s.release_id == parent_as(:move).id,
+      where: s.type == :ensure_route_network and s.status == :failed,
+      where: not is_nil(fragment("?->>'failure'", s.resource_handle)),
+      limit: 1,
+      select: fragment("?->>'failure'", s.resource_handle)
+  end
+
   defp moves do
     kind = Deployments.route_move_kind()
-    from(r in Release, where: fragment("?->>'kind'", r.plan) == ^kind)
+    from(r in Release, as: :move, where: fragment("?->>'kind'", r.plan) == ^kind)
   end
 
   defp access,

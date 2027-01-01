@@ -117,7 +117,7 @@ defmodule Homelab.Deployments.RouteNetworkTest do
     end
   end
 
-  describe "prepare/1" do
+  describe "prepare/2" do
     test "makes the network and puts Traefik on it" do
       daemon = daemon(%{})
 

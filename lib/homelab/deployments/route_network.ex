@@ -27,7 +27,7 @@ defmodule Homelab.Deployments.RouteNetwork do
   require Logger
 
   alias Homelab.Deployments.Deployment
-  alias Homelab.Docker.Network
+  alias Homelab.Docker.{KnownRoutes, Network}
   alias Homelab.Infrastructure
 
   @prefix "homelab_route_"
@@ -67,10 +67,12 @@ defmodule Homelab.Deployments.RouteNetwork do
   `{:error, reason}` when either could not be done: a workload started then would have no
   route, so the caller stops there. With no Traefik container there is nothing to connect,
   and `Infrastructure.sync_traefik_networks/0` connects it once there is.
+
+  `reading` as for `Network.ensure_for_workload/2`.
   """
-  @spec prepare(String.t()) :: :ok | {:error, term()}
-  def prepare(network) do
-    with :ok <- Network.ensure_for_workload(network),
+  @spec prepare(String.t(), KnownRoutes.reading()) :: :ok | {:error, term()}
+  def prepare(network, reading \\ :wait) do
+    with :ok <- Network.ensure_for_workload(network, reading),
          do: Infrastructure.connect_traefik_to_network(network)
   end
 

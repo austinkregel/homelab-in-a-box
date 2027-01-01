@@ -225,6 +225,16 @@ defmodule Homelab.Catalog.Enrichers.InfraDetectorTest do
                Map.new(@trust, &{&1, "10.60.0.0/21"})
     end
 
+    for saved <- ["", "garbage", "10.201.0.0", "8.8.0.0/16"] do
+      test "says no address while #{inspect(saved)} is saved as HIAB's range" do
+        on_orchestrator(Homelab.Orchestrators.DockerEngine)
+        on_exit(fn -> Homelab.Settings.evict(NetworkRange.setting()) end)
+        {:ok, _} = Homelab.Settings.set(NetworkRange.setting(), unquote(saved))
+
+        assert InfraDetector.resolve_proxy(@trust, %{}, "") == %{}
+      end
+    end
+
     test "says private ranges on Docker Swarm, where Docker chooses the addresses" do
       on_orchestrator(Homelab.Orchestrators.DockerSwarm)
       result = InfraDetector.resolve_proxy(@trust, %{}, "")
