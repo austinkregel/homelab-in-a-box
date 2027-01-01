@@ -226,7 +226,7 @@ defmodule Homelab.Bootstrap do
       end
     else
       Logger.warning(
-        "Bootstrap: OIDC issuer/client_id not provided — leaving setup incomplete so the wizard runs (set HOMELAB_OIDC_ISSUER + HOMELAB_OIDC_CLIENT_ID, or use break-glass)."
+        "Bootstrap: OIDC issuer, client ID or client secret not provided — leaving setup incomplete so the wizard runs (set HOMELAB_OIDC_ISSUER, HOMELAB_OIDC_CLIENT_ID and HOMELAB_OIDC_CLIENT_SECRET, or use break-glass)."
       )
 
       :ok
@@ -317,7 +317,7 @@ defmodule Homelab.Bootstrap do
 
   defp oidc_configured? do
     present? = fn key -> Homelab.Settings.get(key) not in [nil, ""] end
-    present?.("oidc_issuer") and present?.("oidc_client_id")
+    Enum.all?(~w(oidc_issuer oidc_client_id oidc_client_secret), present?)
   end
 
   defp seed_default_tenant do

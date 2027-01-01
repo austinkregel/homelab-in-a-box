@@ -6,6 +6,7 @@ defmodule Homelab.SeedFromEnvTest do
   """
   use Homelab.DataCase, async: false
 
+  import ExUnit.CaptureLog
   import Mox
 
   alias Homelab.Config
@@ -74,6 +75,7 @@ defmodule Homelab.SeedFromEnvTest do
     test "stops the boot when setup cannot be marked complete" do
       put_env_for_test("HOMELAB_OIDC_ISSUER", "https://id.example.com")
       put_env_for_test("HOMELAB_OIDC_CLIENT_ID", "hiab")
+      put_env_for_test("HOMELAB_OIDC_CLIENT_SECRET", "s3cret")
 
       reject_as_duplicate(
         "system_settings",
@@ -98,6 +100,16 @@ defmodule Homelab.SeedFromEnvTest do
       assert error.message =~ "has already been taken"
       assert {:error, _} = Homelab.Tenants.get_tenant_by_slug("development")
     end
+  end
+
+  test "an issuer and a client without its secret leave setup unfinished, and the log says why" do
+    put_env_for_test("HOMELAB_OIDC_ISSUER", "https://id.example.com")
+    put_env_for_test("HOMELAB_OIDC_CLIENT_ID", "hiab")
+
+    log = capture_log(fn -> assert MigrationRunner.start_link([]) == :ignore end)
+
+    refute Settings.setup_completed?()
+    assert log =~ "HOMELAB_OIDC_CLIENT_SECRET"
   end
 
   # Setup is unfinished (no OIDC issuer yet), so the seed runs on every boot. The
@@ -171,7 +183,7 @@ defmodule Homelab.SeedFromEnvTest do
     end
 
     test "keeps the client HIAB made at its provider, whatever .env says" do
-      :ok = SignInProvider.use_provider(%{"kind" => "authentik", "sign_in" => "active"})
+      :ok = SignInProvider.use_provider(provider())
       sign_in_with("https://auth.lab.example.com", "homelab-hiab", "made-by-hiab")
       boot_env_from_compose!(operator_env() ++ own_provider_env())
 
@@ -183,13 +195,24 @@ defmodule Homelab.SeedFromEnvTest do
     end
 
     test "still takes the client from .env while nobody has signed in at the provider" do
-      :ok = SignInProvider.use_provider(%{"kind" => "authentik", "sign_in" => "pending"})
+      :ok = SignInProvider.use_provider(provider())
       boot_env_from_compose!(operator_env() ++ own_provider_env())
 
       assert MigrationRunner.start_link([]) == :ignore
       assert Settings.get("oidc_issuer") == "https://id.example.com"
       assert Settings.get("oidc_client_secret") == "s3cret"
     end
+  end
+
+  defp provider do
+    %{
+      "kind" => "authentik",
+      "client" => %{
+        "issuer" => "https://auth.lab.example.com",
+        "client_id" => "homelab-hiab",
+        "client_secret" => "made-by-hiab"
+      }
+    }
   end
 
   # What an operator who followed the install guide has in `.env`: no OIDC client, so setup

@@ -238,10 +238,11 @@ defmodule Homelab.BootstrapTest do
       System.put_env("HOMELAB_BASE_DOMAIN", "test.local")
       System.put_env("HOMELAB_OIDC_ISSUER", "https://id.test.local")
       System.put_env("HOMELAB_OIDC_CLIENT_ID", "test-client")
+      System.put_env("HOMELAB_OIDC_CLIENT_SECRET", "test-secret")
 
       on_exit(fn ->
         for k <- ~w(HOMELAB_SEED_SETUP HOMELAB_INSTANCE_NAME HOMELAB_BASE_DOMAIN
-                    HOMELAB_OIDC_ISSUER HOMELAB_OIDC_CLIENT_ID),
+                    HOMELAB_OIDC_ISSUER HOMELAB_OIDC_CLIENT_ID HOMELAB_OIDC_CLIENT_SECRET),
             do: System.delete_env(k)
       end)
 
@@ -267,7 +268,7 @@ defmodule Homelab.BootstrapTest do
       end)
 
       log = capture_log(fn -> Bootstrap.maybe_seed_from_env() end)
-      assert log =~ "OIDC issuer/client_id not provided"
+      assert log =~ "OIDC issuer, client ID or client secret not provided"
 
       # Settings still seed, but marking complete without OIDC would trap the UI in
       # the / -> /auth/oidc -> /setup -> / redirect loop, so it must stay incomplete.
