@@ -146,10 +146,12 @@ On Docker Swarm these are overlay networks, which add no route to the host. Dock
 
 Some apps use the visitor's address or name that Traefik passes on only when they are told which addresses to trust. Traefik reaches an app from the app's own network. So trust:
 
-- **On plain Docker**, the half of the range for apps: `10.201.0.0/17`, unless you changed the range. Settings shows it next to **For apps**.
+- **On plain Docker**, the half of the range for apps: `10.201.0.0/17`, unless you changed the range. Settings shows it next to **For apps**, and **New Deployment** suggests it for settings such as `TRUSTED_PROXIES` and `REAL_IP_FROM`.
 - **On Docker Swarm**, the subnet of the app's own network. `docker network inspect homelab_route_<number>` shows it.
 
 Don't trust the whole range. Other containers in the app's space reach it from the other half, and could then pass themselves off as Traefik.
+
+HIAB does not change what an app already has. Look at these settings of apps from an earlier version, where **New Deployment** suggested `172.16.0.0/12` for some of them. On plain Docker, Traefik does not come from there once the app [has moved](#apps-from-an-earlier-version), and the app then takes Traefik for the visitor. Change the value and deploy the app. Do the same when you give an app addresses in a new range.
 
 ### When Docker runs out of network addresses
 

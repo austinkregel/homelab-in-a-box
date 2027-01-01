@@ -5,6 +5,8 @@ defmodule Homelab.Catalog.Enrichers.InfraDetector do
   derived from the system's actual configuration.
   """
 
+  alias Homelab.Deployments.NetworkRange
+
   @profiles [
     %{
       id: :proxy,
@@ -148,20 +150,36 @@ defmodule Homelab.Catalog.Enrichers.InfraDetector do
 
   @doc false
   def resolve_proxy(matched_keys, _env_map, _domain) do
-    Map.new(matched_keys, fn key ->
+    proxies = proxies(Homelab.Config.fetch_orchestrator())
+
+    matched_keys
+    |> Map.new(fn key ->
       ukey = String.upcase(key)
 
       value =
         cond do
-          String.contains?(ukey, "TRUSTED_PROXIES") -> "172.16.0.0/12,10.0.0.0/8,192.168.0.0/16"
-          String.contains?(ukey, "REAL_IP") -> "172.16.0.0/12"
-          String.contains?(ukey, "SET_REAL_IP_FROM") -> "172.16.0.0/12"
+          String.contains?(ukey, "TRUSTED_PROXIES") -> proxies.list
+          String.contains?(ukey, "REAL_IP") -> proxies.one
           String.contains?(ukey, "FORWARDED") -> "X-Forwarded-For"
-          true -> "172.16.0.0/12"
+          true -> proxies.one
         end
 
       {key, value}
     end)
+    |> Map.reject(fn {_key, value} -> value == nil end)
+  end
+
+  # Where Traefik reaches an app from, for a key that takes several ranges and one that
+  # takes one. Docker chooses the addresses of a swarm's networks when it makes them. While
+  # Docker does not say whether it is in a swarm, nothing is known to suggest.
+  defp proxies({:error, _reason}), do: %{list: nil, one: nil}
+
+  defp proxies({:ok, Homelab.Orchestrators.DockerSwarm}),
+    do: %{list: "172.16.0.0/12,10.0.0.0/8,192.168.0.0/16", one: "172.16.0.0/12"}
+
+  defp proxies({:ok, _engine}) do
+    {:ok, %{apps: %{range: range}}} = NetworkRange.halves(NetworkRange.get())
+    %{list: range, one: range}
   end
 
   @doc false
