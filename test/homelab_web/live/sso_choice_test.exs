@@ -9,8 +9,8 @@ defmodule HomelabWeb.SsoChoiceTest do
   import Homelab.Factory
   import Mox
 
-  alias Homelab.{Repo, SignInProvider}
   alias Homelab.Deployments.Deployment
+  alias Homelab.{Repo, SignInProvider}
 
   @moduletag :capture_log
   @no_provider "There is no sign-in provider. Install or link one in Settings"

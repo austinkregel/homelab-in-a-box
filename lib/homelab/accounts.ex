@@ -74,20 +74,19 @@ defmodule Homelab.Accounts do
     }
 
     case get_user_by_sub(sub) || from_before(email) do
-      nil ->
-        provision_from_oidc(oidc_attrs)
-
-      %User{sub: @former_sub_prefix <> _} = user ->
-        if verified_email?(attrs) and SignInProvider.vouches_for_emails?(),
-          do: user |> User.changeset(oidc_attrs) |> Repo.update(),
-          else: {:error, :email_not_verified}
-
-      user ->
-        user
-        |> User.changeset(oidc_attrs)
-        |> Repo.update()
+      nil -> provision_from_oidc(oidc_attrs)
+      user -> update_from_oidc(user, oidc_attrs, verified_email?(attrs))
     end
   end
+
+  defp update_from_oidc(%User{sub: @former_sub_prefix <> _} = user, attrs, verified?) do
+    if verified? and SignInProvider.vouches_for_emails?(),
+      do: user |> User.changeset(attrs) |> Repo.update(),
+      else: {:error, :email_not_verified}
+  end
+
+  defp update_from_oidc(user, attrs, _verified?),
+    do: user |> User.changeset(attrs) |> Repo.update()
 
   defp verified_email?(userinfo),
     do: (Map.get(userinfo, "email_verified") || Map.get(userinfo, :email_verified)) == true

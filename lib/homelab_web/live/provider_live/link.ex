@@ -174,7 +174,7 @@ defmodule HomelabWeb.ProviderLive.Link do
 
   @doc "What became of the apps on SSO, from `Homelab.SignInProvider.redeploy_apps/0`."
   def deployed({0, []}), do: ""
-  def deployed({count, []}), do: " #{apps(count)} on SSO #{is_are(count)} being deployed again."
+  def deployed({count, []}), do: " #{apps(count)} on SSO #{be(count)} being deployed again."
 
   def deployed({count, refused}) do
     names = Enum.map_join(refused, ", ", fn {app, _reason} -> app.app_template.name end)
@@ -513,12 +513,12 @@ defmodule HomelabWeb.ProviderLive.Link do
     """
   end
 
-  @doc "\"1 app\", \"9 apps\"."
+  @doc "How many apps, as in `1 app` and `9 apps`."
   def apps(1), do: "1 app"
   def apps(count), do: "#{count} apps"
 
-  defp is_are(1), do: "is"
-  defp is_are(_count), do: "are"
+  defp be(1), do: "is"
+  defp be(_count), do: "are"
 
   defp are_restarted(1), do: "is restarted"
   defp are_restarted(_count), do: "are restarted"

@@ -155,13 +155,11 @@ defmodule Homelab.Authentik.SetUp do
   defp make(what, fun) do
     made = made()
 
-    if made[what] do
-      :ok
-    else
-      patiently(fn ->
-        with {:ok, object} <- fun.(made["access"]), do: keep(Map.put(made, what, object))
-      end)
-    end
+    if made[what], do: :ok, else: patiently(fn -> make_and_keep(made, what, fun) end)
+  end
+
+  defp make_and_keep(made, what, fun) do
+    with {:ok, object} <- fun.(made["access"]), do: keep(Map.put(made, what, object))
   end
 
   # Authentik answers 502 to 504 for moments after it started, and its worker is still busy.

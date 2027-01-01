@@ -264,34 +264,38 @@ defmodule Homelab.SignInProvider do
   @spec link(String.t(), map()) :: {:ok, t()} | {:error, reason()}
   def link(kind, attrs) do
     with nil <- current(),
-         {:ok, access, report} <- check(kind, attrs) do
-      draft = %{
-        driver: driver(kind),
-        undo: [],
-        record: %{
-          "kind" => kind,
-          "access" => access,
-          "version" => report.version,
-          "emails_verified" => report.emails_verified?,
-          "sign_in" => "pending"
-        }
-      }
-
-      [&add_mapping/1, &add_client/1, &add_forward_auth/1, &close_check/1, &save/1]
-      |> Enum.reduce_while({:ok, draft}, fn step, {:ok, draft} ->
-        case step.(draft) do
-          {:ok, draft} -> {:cont, {:ok, draft}}
-          {:error, problem} -> {:halt, {:error, undo(draft, problem)}}
-        end
-      end)
-      |> case do
-        {:ok, draft} -> {:ok, draft.record}
-        {:error, problem} -> {:error, problem}
-      end
+         {:ok, access, report} <- check(kind, attrs),
+         {:ok, draft} <-
+           make_all(%{
+             driver: driver(kind),
+             undo: [],
+             record: %{
+               "kind" => kind,
+               "access" => access,
+               "version" => report.version,
+               "emails_verified" => report.emails_verified?,
+               "sign_in" => "pending"
+             }
+           }) do
+      {:ok, draft.record}
     else
       %{} -> {:error, :linked}
       {:error, reason} -> {:error, reason}
     end
+  end
+
+  # Everything a link needs, or nothing.
+  defp make_all(draft) do
+    Enum.reduce_while(
+      [&add_mapping/1, &add_client/1, &add_forward_auth/1, &close_check/1, &save/1],
+      {:ok, draft},
+      fn step, {:ok, draft} ->
+        case step.(draft) do
+          {:ok, draft} -> {:cont, {:ok, draft}}
+          {:error, problem} -> {:halt, {:error, undo(draft, problem)}}
+        end
+      end
+    )
   end
 
   defp add_mapping(%{driver: Authentik, record: record} = draft) do

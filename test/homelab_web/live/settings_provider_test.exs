@@ -12,7 +12,7 @@ defmodule HomelabWeb.SettingsProviderTest do
   import Phoenix.LiveViewTest
 
   alias Homelab.{Audit, Config, Settings, SignInProvider, StackDaemon}
-  alias Homelab.Test.{FakeAuthentik, FakeAutHair}
+  alias Homelab.Test.{FakeAutHair, FakeAuthentik}
   alias HomelabWeb.DaisyClasses
 
   setup :set_mox_global

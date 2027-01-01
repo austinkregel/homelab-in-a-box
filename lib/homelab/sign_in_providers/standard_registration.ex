@@ -43,21 +43,19 @@ defmodule Homelab.SignInProviders.StandardRegistration do
     with {:ok, discovery} <- discover(access),
          {:ok, endpoint} <- registration_endpoint(discovery),
          {:ok, token} <- token(access, discovery) do
-      case Http.request(:post, endpoint, auth: {:bearer, token}, json: %{}) do
-        {:error, {:refused, 400, _}} ->
-          {:ok, report([])}
-
-        {:error, {:refused, status, _}} when status in [401, 403] ->
-          {:ok, report(["register clients"])}
-
-        {:error, problem} ->
-          {:error, problem}
-
-        {:ok, made} ->
-          with :ok <- delete_client(access, client(made, discovery, [])), do: {:ok, report([])}
-      end
+      :post
+      |> Http.request(endpoint, auth: {:bearer, token}, json: %{})
+      |> may_register(&delete_client(access, client(&1, discovery, [])))
     end
   end
+
+  defp may_register({:error, {:refused, 400, _}}, _delete), do: {:ok, report([])}
+
+  defp may_register({:error, {:refused, status, _}}, _delete) when status in [401, 403],
+    do: {:ok, report(["register clients"])}
+
+  defp may_register({:error, problem}, _delete), do: {:error, problem}
+  defp may_register({:ok, made}, delete), do: with(:ok <- delete.(made), do: {:ok, report([])})
 
   # aut.hair says with each sign-in whether that address is verified.
   defp report(missing),
@@ -83,9 +81,13 @@ defmodule Homelab.SignInProviders.StandardRegistration do
           lost(spec, {:unexpected, "it did not say which client it registered"})
 
         {:error, problem} ->
-          if Http.answer_lost?(problem), do: lost(spec, problem), else: {:error, problem}
+          not_registered(spec, problem)
       end
     end
+  end
+
+  defp not_registered(spec, problem) do
+    if Http.answer_lost?(problem), do: lost(spec, problem), else: {:error, problem}
   end
 
   defp lost(spec, problem), do: {:error, {:may_be_left_over, spec.name, problem}}

@@ -90,31 +90,32 @@ defmodule Homelab.SignInProviders.Authentik do
   """
   @impl true
   def check(access) do
-    with {:ok, _me} <- get(access, "/core/users/me/") do
-      views()
-      |> Enum.reduce_while(%{}, fn {name, path, what}, seen ->
-        result = get(access, path)
+    with {:ok, _me} <- get(access, "/core/users/me/"),
+         {:ok, views} <- look(access),
+         do: report(access, views)
+  end
 
-        case stopped(result) do
-          nil -> {:cont, Map.put(seen, name, {what, result})}
-          problem -> {:halt, {:error, problem}}
-        end
-      end)
-      |> case do
-        {:error, problem} -> {:error, problem}
-        seen -> report(access, seen)
+  # A view is allowed or not; anything else means Authentik was not asked.
+  defp look(access) do
+    Enum.reduce_while(views(), {:ok, %{}}, fn {name, path, what}, {:ok, seen} ->
+      result = get(access, path)
+
+      case problem(result) do
+        nil -> {:cont, {:ok, Map.put(seen, name, {what, result})}}
+        problem -> {:halt, {:error, problem}}
       end
-    end
+    end)
   end
 
   @impl true
   def status(access) do
-    with {:ok, settings} <- get(access, "/admin/settings/"),
+    with {:ok, _} = settings <- get(access, "/admin/settings/"),
          do: {:ok, %{version: version(access), emails_verified?: verified?(settings)}}
   end
 
-  # People can't change their own address.
-  defp verified?(settings), do: settings["default_user_change_email"] == false
+  # People can't change their own address, as far as the token can see.
+  defp verified?({:ok, settings}), do: settings["default_user_change_email"] == false
+  defp verified?({:error, _problem}), do: false
 
   defp views do
     [
@@ -130,16 +131,11 @@ defmodule Homelab.SignInProviders.Authentik do
     ]
   end
 
-  # A view is allowed or not; anything else means Authentik was not asked.
-  defp stopped({:ok, _}), do: nil
-  defp stopped({:error, {:refused, 403, _}}), do: nil
-  defp stopped({:error, problem}), do: problem
-
   defp report(access, views) do
     unseen = for {_name, {what, {:error, _}}} <- views, do: what
     flows = {choices(views.sign_in), choices(views.sign_out)}
     keys = choices(views.keys)
-    settings = with({_what, {:ok, settings}} <- views.settings, do: settings, else: (_ -> %{}))
+    {_what, settings} = views.settings
 
     with {:ok, missing, left_over} <- trial(access, flows, keys, outpost(views.outposts)) do
       {:ok,
@@ -227,40 +223,52 @@ defmodule Homelab.SignInProviders.Authentik do
   defp id([{_name, id} | _]), do: id
   defp id([]), do: nil
 
-  defp try_kind(access, what, path, attrs, rights) do
-    needs_flows? = is_map_key(attrs, "authorization_flow")
-    no_flows? = is_nil(attrs["authorization_flow"]) or is_nil(attrs["invalidation_flow"])
+  @nothing_missing %{missing: [], left_over: [], problem: nil}
 
+  defp try_kind(access, what, path, attrs, rights) do
     case make_trial(access, path, attrs) do
       {:ok, made} ->
-        object = at(path, made)
+        try_object(access, what, at(path, made), attrs, rights)
 
-        # A proxy provider is checked as one in the mode "proxy" unless a change names its own.
-        same = Map.take(attrs, ["name", "mode"])
-        changed = if :change in rights, do: patch(access, object, same), else: :ok
-
-        deleted = delete(access, object)
-
-        %{
-          missing: refusals([{"change #{what}", changed}, {"delete #{what}", deleted}]),
-          left_over: if(deleted == :ok, do: [], else: [attrs["name"]]),
-          problem: problem(changed) || problem(deleted)
-        }
-
-      # Without its flows a provider is refused once the right to add one is there, and that
-      # the token can't see the flows is reported already.
-      {:error, {:refused, 400, _}} when needs_flows? and no_flows? ->
-        %{missing: [], left_over: [], problem: nil}
-
-      {:error, reason} = refused ->
-        gone? = not Http.answer_lost?(reason) or delete_named(access, path, attrs["name"]) == :ok
-
-        %{
-          missing: refusals([{"create #{what}", refused}]),
-          left_over: if(gone?, do: [], else: [attrs["name"]]),
-          problem: problem(refused)
-        }
+      {:error, problem} ->
+        if refused_for_flows?(problem, attrs),
+          do: @nothing_missing,
+          else: not_made(access, what, path, attrs["name"], problem)
     end
+  end
+
+  defp try_object(access, what, object, attrs, rights) do
+    # A proxy provider is checked as one in the mode "proxy" unless a change names its own.
+    same = Map.take(attrs, ["name", "mode"])
+    changed = if :change in rights, do: patch(access, object, same), else: :ok
+    deleted = delete(access, object)
+
+    %{
+      missing: refusals([{"change #{what}", changed}, {"delete #{what}", deleted}]),
+      left_over: if(deleted == :ok, do: [], else: [attrs["name"]]),
+      problem: problem(changed) || problem(deleted)
+    }
+  end
+
+  # Without its flows a provider is refused once the right to add one is there, and that the
+  # token can't see the flows is reported already.
+  defp refused_for_flows?({:refused, 400, _}, %{} = attrs) do
+    Enum.any?(
+      ["authorization_flow", "invalidation_flow"],
+      &(is_map_key(attrs, &1) and is_nil(attrs[&1]))
+    )
+  end
+
+  defp refused_for_flows?(_problem, _attrs), do: false
+
+  defp not_made(access, what, path, name, problem) do
+    gone? = not Http.answer_lost?(problem) or delete_named(access, path, name) == :ok
+
+    %{
+      missing: refusals([{"create #{what}", {:error, problem}}]),
+      left_over: if(gone?, do: [], else: [name]),
+      problem: problem({:error, problem})
+    }
   end
 
   # An earlier check may have left its object behind, for want of the right to delete it.
@@ -275,7 +283,7 @@ defmodule Homelab.SignInProviders.Authentik do
 
   # The list of providers has to be a list, so this changes nothing: 400 with the right to
   # change the outpost, 403 without.
-  defp try_outpost(_access, nil), do: %{missing: [], left_over: [], problem: nil}
+  defp try_outpost(_access, nil), do: @nothing_missing
 
   defp try_outpost(access, %{"pk" => pk}) do
     changed =
@@ -339,12 +347,14 @@ defmodule Homelab.SignInProviders.Authentik do
       managed = Map.new(all, &{&1["managed"], &1["pk"]})
       scope = fn name -> managed["goauthentik.io/providers/oauth2/scope-#{name}"] end
       email = if verified?, do: access["email_mapping"], else: scope.("email")
-      wanted = [openid: scope.("openid"), profile: scope.("profile"), email: email]
+      all_there(openid: scope.("openid"), profile: scope.("profile"), email: email)
+    end
+  end
 
-      case for({name, nil} <- wanted, do: name) do
-        [] -> {:ok, Keyword.values(wanted)}
-        names -> {:error, {:unexpected, "it has no mapping for #{Enum.join(names, ", ")}"}}
-      end
+  defp all_there(mappings) do
+    case for({name, nil} <- mappings, do: name) do
+      [] -> {:ok, Keyword.values(mappings)}
+      names -> {:error, {:unexpected, "it has no mapping for #{Enum.join(names, ", ")}"}}
     end
   end
 
@@ -457,12 +467,15 @@ defmodule Homelab.SignInProviders.Authentik do
 
       with {:ok, made} <- create_application(access, @proxy, provider, "HIAB apps", slug) do
         made = %{"provider" => made["pk"], "application" => slug}
-
-        case put_on_outpost(access, outpost, &(&1 ++ [made["provider"]])) do
-          :ok -> {:ok, made}
-          {:error, problem} -> undo(problem, provider["name"], remove_forward_auth(access, made))
-        end
+        check_apps_with(access, outpost, made, provider["name"])
       end
+    end
+  end
+
+  defp check_apps_with(access, outpost, made, name) do
+    case put_on_outpost(access, outpost, &(&1 ++ [made["provider"]])) do
+      :ok -> {:ok, made}
+      {:error, problem} -> undo(problem, name, remove_forward_auth(access, made))
     end
   end
 
@@ -523,14 +536,16 @@ defmodule Homelab.SignInProviders.Authentik do
   end
 
   defp delete_named(access, path, name) do
-    with {:ok, found} <- named(access, path, name) do
-      Enum.reduce_while(found, :ok, fn object, :ok ->
-        case delete(access, at(path, object)) do
-          :ok -> {:cont, :ok}
-          refused -> {:halt, refused}
-        end
-      end)
-    end
+    with {:ok, found} <- named(access, path, name), do: delete_all(access, path, found)
+  end
+
+  defp delete_all(access, path, objects) do
+    Enum.reduce_while(objects, :ok, fn object, :ok ->
+      case delete(access, at(path, object)) do
+        :ok -> {:cont, :ok}
+        refused -> {:halt, refused}
+      end
+    end)
   end
 
   # An application is found by its slug, everything else by its id.
@@ -561,28 +576,33 @@ defmodule Homelab.SignInProviders.Authentik do
   """
   @spec defaults(map()) :: {:ok, map()} | {:error, Http.problem()}
   def defaults(access) do
-    for {field, view} <- [
-          {"authorization_flow", :sign_in},
-          {"invalidation_flow", :sign_out},
-          {"signing_key", :keys}
-        ],
-        reduce: {:ok, %{}} do
-      {:ok, found} ->
-        {_view, path, _what} = List.keyfind(views(), view, 0)
-
-        with {:ok, answer} <- get(access, path) do
-          case choices({view, {:ok, answer}}) do
-            [{name, id} | _] when name in @defaults ->
-              {:ok, Map.put(found, field, id)}
-
-            _others ->
-              {:error,
-               {:unexpected, "it does not have its own #{String.replace(field, "_", " ")}"}}
-          end
+    Enum.reduce_while(
+      [
+        {"authorization_flow", :sign_in},
+        {"invalidation_flow", :sign_out},
+        {"signing_key", :keys}
+      ],
+      {:ok, %{}},
+      fn {field, view}, {:ok, found} ->
+        case default(access, field, view) do
+          {:ok, id} -> {:cont, {:ok, Map.put(found, field, id)}}
+          {:error, problem} -> {:halt, {:error, problem}}
         end
+      end
+    )
+  end
 
-      problem ->
-        problem
+  defp default(access, field, view) do
+    {_view, path, what} = List.keyfind(views(), view, 0)
+
+    with {:ok, _} = answer <- get(access, path) do
+      case choices({what, answer}) do
+        [{name, id} | _] when name in @defaults ->
+          {:ok, id}
+
+        _others ->
+          {:error, {:unexpected, "it does not have its own #{String.replace(field, "_", " ")}"}}
+      end
     end
   end
 
@@ -645,26 +665,17 @@ defmodule Homelab.SignInProviders.Authentik do
   """
   @spec delete_first_token(map()) :: :ok | {:error, Http.problem()}
   def delete_first_token(first) do
+    with :works <- first_token_gone(first),
+         :ok <- delete(first, "/core/tokens/#{@first_token}/"),
+         :works <- first_token_gone(first),
+         do: {:error, {:unexpected, "its first token still works after HIAB deleted it"}}
+  end
+
+  defp first_token_gone(first) do
     case get(first, "/core/users/me/") do
-      {:error, {:refused, 403, _}} ->
-        :ok
-
-      {:ok, _me} ->
-        with :ok <- delete(first, "/core/tokens/#{@first_token}/") do
-          case get(first, "/core/users/me/") do
-            {:error, {:refused, 403, _}} ->
-              :ok
-
-            {:ok, _me} ->
-              {:error, {:unexpected, "its first token still works after HIAB deleted it"}}
-
-            {:error, problem} ->
-              {:error, problem}
-          end
-        end
-
-      {:error, problem} ->
-        {:error, problem}
+      {:ok, _me} -> :works
+      {:error, {:refused, 403, _}} -> :ok
+      {:error, problem} -> {:error, problem}
     end
   end
 

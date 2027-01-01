@@ -11,10 +11,10 @@ defmodule Homelab.AuthentikTest do
   import Mox
 
   alias Homelab.{Authentik, Backups, Deployments, Infrastructure, RefusedSettingWrites, Settings}
-  alias Homelab.{SignInProvider, StackDaemon}
   alias Homelab.Authentik.{Install, Roles}
-  alias Homelab.Deployments.{Deployment, EnvVar, Release, Releases, SpecBuilder}
+  alias Homelab.Deployments.{Deployment, Environment, EnvVar, Release, Releases, SpecBuilder}
   alias Homelab.Mocks.{DockerClient, Orchestrator}
+  alias Homelab.{SignInProvider, StackDaemon}
 
   setup :verify_on_exit!
 
@@ -227,7 +227,7 @@ defmodule Homelab.AuthentikTest do
     secrets =
       for {_, app} <- apps,
           env = env_of(app),
-          key <- Homelab.Deployments.Environment.secret_keys(app),
+          key <- Environment.secret_keys(app),
           do: env[key]
 
     assert length(secrets) == 7

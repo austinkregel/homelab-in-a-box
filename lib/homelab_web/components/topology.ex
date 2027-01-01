@@ -405,7 +405,7 @@ defmodule HomelabWeb.Topology do
               display: format_exposure(exposure),
               editable: true,
               icon: "hero-lock-closed-mini",
-              refused: if(why = assigns[:sso_refusal], do: %{"sso_protected" => why}, else: %{}),
+              refused: refused_exposures(assigns[:sso_refusal]),
               options: [
                 {"Public", "public"},
                 {"SSO Protected", "sso_protected"},
@@ -788,6 +788,10 @@ defmodule HomelabWeb.Topology do
   defp format_exposure("host"), do: "Host ports"
   defp format_exposure("host_network"), do: "Host network"
   defp format_exposure(other), do: to_string(other)
+
+  # The choices that can't be picked, each with why.
+  defp refused_exposures(nil), do: %{}
+  defp refused_exposures(why_no_sso), do: %{"sso_protected" => why_no_sso}
 
   defp route_count(1), do: "1 route"
   defp route_count(n), do: "#{n} routes"

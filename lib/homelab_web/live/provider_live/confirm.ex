@@ -5,8 +5,8 @@ defmodule HomelabWeb.ProviderLive.Confirm do
   """
   use HomelabWeb, :html
 
-  alias Homelab.{Settings, SignInProvider}
   alias Homelab.Authentik.Roles
+  alias Homelab.{Settings, SignInProvider}
 
   attr :provider, :map, required: true, doc: "the provider that waits for it"
   attr :url, :string, default: nil, doc: "HIAB's own address, when not the endpoint's"

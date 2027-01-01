@@ -6,7 +6,8 @@ defmodule Homelab.SignInProviderTest do
   import Mox
 
   alias Homelab.{Config, Deployments, RefusedSettingWrites, Settings, SignInProvider}
-  alias Homelab.Test.{FakeAuthentik, FakeAutHair}
+  alias Homelab.SignInProviders.Authentik
+  alias Homelab.Test.{FakeAutHair, FakeAuthentik}
 
   setup :set_mox_global
 
@@ -403,8 +404,7 @@ defmodule Homelab.SignInProviderTest do
       {:ok, _} = SignInProvider.confirm(%{"sub" => "a", "email" => "kim@example.com"}, nil)
       :ok = SignInProvider.unlink()
 
-      :ok =
-        Homelab.SignInProviders.Authentik.delete_client(provider["access"], provider["client"])
+      :ok = Authentik.delete_client(provider["access"], provider["client"])
 
       assert {:ok, provider} = SignInProvider.link("authentik", @authentik)
       refute SignInProvider.active?(provider)

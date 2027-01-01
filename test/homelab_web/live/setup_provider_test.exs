@@ -11,10 +11,10 @@ defmodule HomelabWeb.SetupProviderTest do
   import Mox
   import Phoenix.LiveViewTest
 
-  alias Homelab.{Config, Deployments, Infrastructure, Repo, Settings, SignInProvider, StackDaemon}
   alias Homelab.Authentik.Roles
+  alias Homelab.{Config, Deployments, Infrastructure, Repo, Settings, SignInProvider, StackDaemon}
   alias Homelab.Deployments.{Deployment, Environment, ReleaseRunner, Releases}
-  alias Homelab.Test.{FakeAuthentik, FakeAutHair, NetnsDaemon}
+  alias Homelab.Test.{FakeAutHair, FakeAuthentik, NetnsDaemon}
   alias HomelabWeb.DaisyClasses
   alias HomelabWeb.ProviderLive.Confirm
 

@@ -327,10 +327,9 @@ defmodule Homelab.Test.FakeAuthentik do
 
   defp handle(method, segments, body, caller, state) do
     {path, id} =
-      cond do
-        is_map_key(@collections, Enum.join(segments, "/")) -> {Enum.join(segments, "/"), nil}
-        true -> {segments |> Enum.drop(-1) |> Enum.join("/"), List.last(segments)}
-      end
+      if is_map_key(@collections, Enum.join(segments, "/")),
+        do: {Enum.join(segments, "/"), nil},
+        else: {segments |> Enum.drop(-1) |> Enum.join("/"), List.last(segments)}
 
     {app, model, _key, _unique, _filters} = Map.fetch!(@collections, path)
 
@@ -447,10 +446,13 @@ defmodule Homelab.Test.FakeAuthentik do
 
   defp invalid_change(_path, _body), do: nil
 
-  defp permitted(caller, permission, state, carry_out) do
-    if caller.permissions == :all or permission in caller.permissions,
-      do: carry_out.(),
-      else: {{403, %{"detail" => "You do not have permission to perform this action."}}, state}
+  defp permitted(%{permissions: :all}, _permission, _state, carry_out), do: carry_out.()
+
+  defp permitted(%{permissions: permissions}, permission, state, carry_out) do
+    case permission in permissions do
+      true -> carry_out.()
+      false -> {{403, %{"detail" => "You do not have permission to perform this action."}}, state}
+    end
   end
 
   defp not_found, do: {404, %{"detail" => "Not found."}}
