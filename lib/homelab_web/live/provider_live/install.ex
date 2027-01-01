@@ -303,7 +303,7 @@ defmodule HomelabWeb.ProviderLive.Install do
             <:sub>OIDC and forward auth · PostgreSQL, server and worker</:sub>
           </.list_item>
         </.item_list>
-        <span class="hl-help">For aut.hair, choose Use one you run.</span>
+        <span class="hl-help">HIAB doesn't install aut.hair. It can link one you run.</span>
       </div>
       <.input
         field={@form[:domain]}

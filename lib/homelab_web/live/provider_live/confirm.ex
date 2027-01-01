@@ -9,10 +9,12 @@ defmodule HomelabWeb.ProviderLive.Confirm do
   alias Homelab.Authentik.Roles
 
   attr :provider, :map, required: true, doc: "the provider that waits for it"
+  attr :url, :string, default: nil, doc: "HIAB's own address, when not the endpoint's"
 
   def confirm_card(assigns) do
     assigns =
       assign(assigns,
+        no_certificate: no_certificate(assigns.url || HomelabWeb.Endpoint.url()),
         name: SignInProvider.name(assigns.provider),
         password: SignInProvider.admin_password(assigns.provider),
         address: assigns.provider["access"]["address"],
@@ -27,6 +29,14 @@ defmodule HomelabWeb.ProviderLive.Confirm do
             "HIAB's own sign-in moves there when you have, as an administrator. Until then it works as before.",
           else: "HIAB signs people in there from then on. You become its administrator."}
       </.notice>
+      <.notice
+        :if={@no_certificate}
+        id="provider-confirm-certificate"
+        tone="warning"
+        title="HIAB has no certificate yet"
+      >
+        {@no_certificate}
+      </.notice>
       <.kv_card :if={@password} id="provider-admin" title={"#{@name}'s administrator"}>
         <.kv_row label="Address">
           <a href={@address} target="_blank" rel="noopener" class="hl-mono">{@address}</a>
@@ -40,6 +50,21 @@ defmodule HomelabWeb.ProviderLive.Confirm do
     </div>
     """
   end
+
+  defp no_certificate("https://" <> _ = url) do
+    case SignInProvider.certificates() do
+      {:ok, :there} ->
+        nil
+
+      {:ok, :coming} ->
+        "It asks for one within five minutes. Sign in once #{url} opens without a warning."
+
+      {:error, reason} ->
+        SignInProvider.describe(reason, nil)
+    end
+  end
+
+  defp no_certificate(_plain_http), do: nil
 
   attr :provider, :map, required: true
   attr :class, :any, default: "hl-btn hl-btn-sm hl-btn-primary"

@@ -30,7 +30,8 @@ defmodule Homelab.Authentik.Install do
   def new(email \\ nil), do: %__MODULE__{domain: AppAddress.suggest(@host), email: email}
 
   @doc "Whether it has to ask for the address certificates are registered with."
-  def asks_acme_email?, do: is_nil(Infrastructure.acme_email()) and not Authentik.certificates?()
+  def asks_acme_email?,
+    do: is_nil(Infrastructure.acme_email()) and not Infrastructure.tls_enforced?()
 
   def changeset(install, attrs) do
     emails = if asks_acme_email?(), do: [:email, :acme_email], else: [:email]
@@ -94,19 +95,10 @@ defmodule Homelab.Authentik.Install do
   end
 
   @doc "Why Authentik was not installed, as a sentence."
-  def describe(:linked), do: SignInProvider.describe(:linked, Roles.name())
+  def describe(reason) when reason in [:linked, :no_dns_token, :no_acme_email, :not_in_dns],
+    do: SignInProvider.describe(reason, Roles.name())
+
   def describe(:installing), do: "An Authentik is being installed already."
-
-  def describe(:no_dns_token) do
-    "HIAB has no Cloudflare token, so it can't get a certificate for its address. Set " <>
-      "TRAEFIK_DNS_API_TOKEN in .env and start HIAB again. Once setup is finished, you can " <>
-      "also enter it in Settings, under DNS & Domains."
-  end
-
-  def describe(:no_certificates) do
-    "HIAB can't get a certificate for its address yet: #{Config.base_domain()} is not in DNS. " <>
-      "Add it there, then try again."
-  end
 
   def describe({:volumes_exist, names}) do
     "An earlier Authentik left volumes in that space, and its database has a password HIAB no " <>

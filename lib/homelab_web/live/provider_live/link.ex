@@ -10,8 +10,9 @@ defmodule HomelabWeb.ProviderLive.Link do
 
   import Phoenix.LiveView, only: [attach_hook: 4, start_async: 3]
 
-  alias Homelab.{Audit, Config, Settings, SignInProvider}
+  alias Homelab.{Audit, Config, Infrastructure, Settings, SignInProvider}
   alias Homelab.Auth.BreakGlass
+  alias Homelab.Authentik.Install
 
   # What the test was made with: another answer to one of these needs another test.
   @tested ~w(kind address token client_id client_secret)
@@ -91,7 +92,8 @@ defmodule HomelabWeb.ProviderLive.Link do
 
     {:halt,
      ask(socket, :link, fn ->
-       with {:ok, provider} <- SignInProvider.link(params["kind"], params) do
+       with :ok <- keep_acme_email(params),
+            {:ok, provider} <- SignInProvider.link(params["kind"], params) do
          {:ok, _} =
            Audit.log("sign_in_provider.link", "auth", nil,
              user_id: user && user.id,
@@ -107,6 +109,18 @@ defmodule HomelabWeb.ProviderLive.Link do
   end
 
   defp event(_event, _params, socket), do: {:cont, socket}
+
+  # Setup ends with a sign-in, which comes back to an address that needs a certificate, and
+  # Settings can't be opened before.
+  defp asks_acme_email?, do: not Settings.setup_completed?() and Install.asks_acme_email?()
+
+  defp keep_acme_email(params) do
+    if asks_acme_email?() do
+      with {:ok, _email} <- Infrastructure.put_acme_email(params["acme_email"] || ""), do: :ok
+    else
+      :ok
+    end
+  end
 
   # It outlives the page: stopped halfway, it would leave at the provider what it made there.
   defp ask(socket, what, fun) do
@@ -180,7 +194,8 @@ defmodule HomelabWeb.ProviderLive.Link do
         kind: kind,
         name: SignInProvider.name(kind),
         busy?: assigns.link.busy != nil,
-        report: assigns.link.report
+        report: assigns.link.report,
+        asks_acme_email?: asks_acme_email?()
       )
 
     ~H"""
@@ -213,6 +228,20 @@ defmodule HomelabWeb.ProviderLive.Link do
         readonly={@busy?}
       />
       <.access kind={@kind} form={@form} busy?={@busy?} />
+      <div :if={@asks_acme_email?}>
+        <.input
+          field={@form["acme_email"]}
+          id="link-provider-acme-email"
+          type="email"
+          label="Email for certificates"
+          phx-debounce="300"
+          readonly={@busy?}
+        />
+        <p class="hl-help text-xs">
+          Signing in comes back to HIAB's own address, which needs a certificate. Let's Encrypt
+          registers the account with this address.
+        </p>
+      </div>
 
       <.notice :if={@link.error} id="link-provider-error" tone="error" title={elem(@link.error, 0)}>
         {elem(@link.error, 1)}

@@ -5,7 +5,7 @@ defmodule Homelab.Authentik do
   """
 
   alias Homelab.Authentik.Roles
-  alias Homelab.{CuratedStack, Infrastructure, SignInProvider}
+  alias Homelab.{CuratedStack, SignInProvider}
   alias Homelab.Deployments.Release
   alias Homelab.Tenants.Tenant
 
@@ -21,28 +21,23 @@ defmodule Homelab.Authentik do
 
     * `:linked` - HIAB has a sign-in provider
     * `:installing` - an Authentik is being installed
-    * `:no_dns_token` - HIAB has no Cloudflare token, without which there is no certificate
-      and no Traefik
-    * `:no_certificates` - HIAB can't get a certificate for its address yet, and nobody can
-      sign in there without one
+    * what `Homelab.SignInProvider.certificates/0` returns when HIAB can't get one
   """
   @spec install(install_opts()) ::
           {:ok, %{space: Tenant.t(), release: Release.t()}} | {:error, term()}
   def install(opts) do
     cond do
-      SignInProvider.current() -> {:error, :linked}
-      installing() -> {:error, :installing}
-      not (Infrastructure.tls_enforced?() or dns_token?()) -> {:error, :no_dns_token}
-      not certificates?() -> {:error, :no_certificates}
-      true -> CuratedStack.install(Roles, opts)
+      SignInProvider.current() ->
+        {:error, :linked}
+
+      installing() ->
+        {:error, :installing}
+
+      true ->
+        with {:ok, _there_or_coming} <- SignInProvider.certificates(),
+             do: CuratedStack.install(Roles, opts)
     end
   end
-
-  defp dns_token?, do: Infrastructure.dns_token_source() != nil
-
-  @doc "Whether HIAB has certificates, or has the address and the DNS to ask for them."
-  @spec certificates?() :: boolean()
-  def certificates?, do: Infrastructure.tls_enforced?() or Infrastructure.acme_ready?()
 
   @doc "The release that installs Authentik now, or nil."
   @spec installing() :: Release.t() | nil

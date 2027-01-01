@@ -45,10 +45,16 @@ defmodule Homelab.SignInProvider do
     * `{:blank, fields}` - what has to be filled in
     * `{:missing, rights, left_over}` - what the access may not do there
     * `{:not_there, what}` - a flow or key Authentik does not have
+    * `:no_dns_token`, `:no_acme_email`, `:not_in_dns` - see `certificates/0`
+    * `:invalid_email` - the address certificates are registered with is not one
   """
   @type reason ::
           :linked
           | :invalid_address
+          | :no_dns_token
+          | :no_acme_email
+          | :not_in_dns
+          | :invalid_email
           | {:blank, [String.t()]}
           | {:missing, [String.t()], [String.t()]}
           | {:not_there, String.t()}
@@ -470,6 +476,27 @@ defmodule Homelab.SignInProvider do
   # -- signing in to HIAB there --
 
   @doc """
+  Whether HIAB has certificates, for a browser comes back from the provider to an `https://`
+  address. `:there` once one was seen, `:coming` when HIAB has what it needs to get one, or
+  what it lacks:
+
+    * `:no_dns_token` - a Cloudflare token, without which there is no Traefik either
+    * `:no_acme_email` - the address they are registered with
+    * `:not_in_dns` - the base domain does not resolve
+  """
+  @spec certificates() ::
+          {:ok, :there | :coming} | {:error, :no_dns_token | :no_acme_email | :not_in_dns}
+  def certificates do
+    cond do
+      Infrastructure.tls_enforced?() -> {:ok, :there}
+      is_nil(Infrastructure.dns_token_source()) -> {:error, :no_dns_token}
+      is_nil(Infrastructure.acme_email()) -> {:error, :no_acme_email}
+      not Infrastructure.acme_ready?() -> {:error, :not_in_dns}
+      true -> {:ok, :coming}
+    end
+  end
+
+  @doc """
   Moves HIAB's sign-in to the provider, for the person that just signed in there:
   `userinfo` is what it says about them, and `user` who they are in HIAB, or nil during
   setup. Returns the user they are from now on. See
@@ -612,6 +639,25 @@ defmodule Homelab.SignInProvider do
 
   def describe(:invalid_address, _name),
     do: "The address has to be an https:// one, such as https://auth.example.com."
+
+  def describe(:no_dns_token, _name) do
+    "HIAB has no Cloudflare token, so it can't get a certificate. Set TRAEFIK_DNS_API_TOKEN " <>
+      "in .env and start HIAB again. Once setup is finished, you can also enter it in " <>
+      "Settings, under DNS & Domains."
+  end
+
+  def describe(:no_acme_email, _name) do
+    "HIAB can't get a certificate before it has an email address to register with. Enter the " <>
+      "ACME email in Settings, under DNS & Domains."
+  end
+
+  def describe(:not_in_dns, _name) do
+    "HIAB can't get a certificate yet: #{Config.base_domain()} is not in DNS. Add it there, " <>
+      "then try again."
+  end
+
+  def describe(:invalid_email, _name),
+    do: "Enter one email address for certificates, such as you@example.com."
 
   def describe({:blank, fields}, _name),
     do: "Fill in the #{Enum.map_join(fields, ", ", &label/1)}."

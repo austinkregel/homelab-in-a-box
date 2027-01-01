@@ -16,6 +16,7 @@ defmodule HomelabWeb.SetupProviderTest do
   alias Homelab.Deployments.{Deployment, Environment, ReleaseRunner, Releases}
   alias Homelab.Test.{FakeAuthentik, FakeAutHair, NetnsDaemon}
   alias HomelabWeb.DaisyClasses
+  alias HomelabWeb.ProviderLive.Confirm
 
   setup :set_mox_global
   setup :verify_on_exit!
@@ -335,6 +336,53 @@ defmodule HomelabWeb.SetupProviderTest do
 
       refute has_element?(view, "#link-provider-report")
       assert has_element?(view, "#link-provider-submit[disabled]")
+    end
+
+    test "asks for the address certificates are registered with when there is none",
+         %{conn: conn, fake: fake} do
+      Settings.set("tls_enforced", "false")
+      view = step(conn, "link")
+      answer(view, @authentik)
+      test_it(view)
+
+      link_it(view)
+      assert has_element?(view, "#link-provider-error", "Enter one email address")
+      assert FakeAuthentik.made_by_hiab(fake) == []
+
+      answer(view, %{"acme_email" => "casey@example.com"})
+      link_it(view)
+      assert SignInProvider.pending()
+      assert Infrastructure.acme_email() == "casey@example.com"
+    end
+
+    test "says what is missing for a certificate before somebody signs in there" do
+      {:ok, provider} = SignInProvider.link("authentik", @authentik)
+      notice = "#provider-confirm-certificate"
+
+      card = fn url ->
+        (&Confirm.confirm_card/1)
+        |> render_component(provider: provider, url: url)
+        |> LazyHTML.from_fragment()
+        |> LazyHTML.query(notice)
+        |> LazyHTML.text()
+      end
+
+      https = "https://example.com"
+      assert card.(https) == ""
+
+      Settings.set("tls_enforced", "false")
+      assert card.(https) =~ "HIAB has no Cloudflare token"
+
+      Settings.set("acme_dns_api_token", "cf-token")
+      assert card.(https) =~ "Enter the ACME email in Settings"
+
+      {:ok, _} = Infrastructure.put_acme_email("casey@example.com")
+      StackDaemon.put_env(:dns_readiness_check, false)
+      assert card.(https) =~ "example.com is not in DNS"
+
+      StackDaemon.put_env(:dns_readiness_check, true)
+      assert card.(https) =~ "Sign in once https://example.com opens without a warning"
+      assert card.("http://localhost:4000") == ""
     end
 
     test "a link that fails says why, and keeps the answers", %{conn: conn, fake: fake} do
