@@ -82,7 +82,9 @@ defmodule Homelab.Authentik.SetUp do
     {:ok, env} = Environment.values(worker)
     %{password: password, token: token} = Roles.first_variables()
     address = "https://#{ctx.deployment.domain}"
-    first = %{"address" => address, "token" => env[token]}
+    # The same one at every try, for what an earlier one made has it.
+    mark = Authentik.mark(env[token])
+    first = %{"address" => address, "token" => env[token], "mark" => mark}
 
     patiently(fn ->
       with {:ok, own} <- Authentik.make_account(first),
@@ -92,6 +94,7 @@ defmodule Homelab.Authentik.SetUp do
              Map.merge(defaults, %{
                "address" => address,
                "token" => own,
+               "mark" => mark,
                "email_mapping" => mapping
              }),
            {:ok, status} <- Authentik.status(access) do
@@ -127,7 +130,7 @@ defmodule Homelab.Authentik.SetUp do
     do: make("forward_auth", &SignInProvider.make_forward_auth(Authentik, &1))
 
   defp part("use", _step, ctx) do
-    with :ok <- use_it(SignInProvider.current(), ctx.deployment.id),
+    with :ok <- use_it(SignInProvider.current(), ctx),
          :ok <- forget() do
       {count, refused} = SignInProvider.redeploy_apps()
       {:ok, %{"redeployed" => count, "not_redeployed" => Enum.map(refused, &elem(&1, 0).id)}}
@@ -136,20 +139,20 @@ defmodule Homelab.Authentik.SetUp do
     end
   end
 
-  defp use_it(nil, id) do
+  defp use_it(nil, ctx) do
     made()
     |> Map.take(~w(access version emails_verified admin_password client forward_auth))
     |> Map.merge(%{
       "kind" => Authentik.driver_id(),
-      "deployment_id" => id,
-      "sign_in" => "pending"
+      "deployment_id" => ctx.deployment.id,
+      "installed_by" => ctx.release.plan["installed_by"]
     })
     |> SignInProvider.use_provider()
   end
 
   # An attempt before this one got as far as that.
-  defp use_it(%{"deployment_id" => id}, id), do: :ok
-  defp use_it(_another, _id), do: {:error, :linked}
+  defp use_it(%{"deployment_id" => id}, %{deployment: %{id: id}}), do: :ok
+  defp use_it(_another, _ctx), do: {:error, :linked}
 
   # An attempt before this one may have made it already.
   defp make(what, fun) do

@@ -13,8 +13,15 @@ defmodule Homelab.Authentik do
     * `space` - the id of an existing space, or the attributes of one to create
     * `domain` - the address Authentik is opened at, under the base domain
     * `email` - the address of its first administrator
+    * `browser` - the id of the browser session it is installed from, which is shown the
+      first password though nobody is signed in
   """
-  @type install_opts :: %{space: integer() | map(), domain: String.t(), email: String.t()}
+  @type install_opts :: %{
+          required(:space) => integer() | map(),
+          required(:domain) => String.t(),
+          required(:email) => String.t(),
+          optional(:browser) => String.t() | nil
+        }
 
   @doc """
   Installs Authentik. Besides what `Homelab.CuratedStack.install/2` refuses:
@@ -35,9 +42,12 @@ defmodule Homelab.Authentik do
 
       true ->
         with {:ok, _there_or_coming} <- SignInProvider.certificates(),
-             do: CuratedStack.install(Roles, opts)
+             do: CuratedStack.install(Roles, Map.put(opts, :plan, plan(opts[:browser])))
     end
   end
+
+  defp plan(nil), do: %{}
+  defp plan(browser), do: %{"installed_by" => SignInProvider.browser_hash(browser)}
 
   @doc "The release that installs Authentik now, or nil."
   @spec installing() :: Release.t() | nil

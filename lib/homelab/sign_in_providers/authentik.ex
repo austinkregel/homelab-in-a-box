@@ -4,12 +4,15 @@ defmodule Homelab.SignInProviders.Authentik do
   the forward-auth provider that covers every app under the base domain.
 
   A client at Authentik is two objects, an OAuth2 provider and the application it belongs
-  to. HIAB keeps the ids of both, and changes and deletes only those.
+  to. HIAB keeps the ids of both. Somebody else may have something under such an id by now,
+  on an Authentik that was set up again, so before HIAB changes or deletes an object it reads
+  it, and refuses with `{:not_ours, name}` unless the object is its own.
 
-  The `access` has `"address"` and `"token"`, and for the clients HIAB makes the ids of the
-  two flows (`"authorization_flow"`, `"invalidation_flow"`) and of the `"signing_key"`. With
-  an `"email_mapping"` they are told that email addresses are verified; without one they get
-  Authentik's own, which says they are not.
+  The `access` has `"address"` and `"token"`, and for what HIAB makes the ids of the two
+  flows (`"authorization_flow"`, `"invalidation_flow"`) and of the `"signing_key"`, and the
+  `"mark"`, which is in the name of everything this HIAB makes there and in no other's. With
+  an `"email_mapping"` the clients are told that email addresses are verified; without one
+  they get Authentik's own, which says they are not.
   """
 
   @behaviour Homelab.Behaviours.SignInProvider
@@ -18,13 +21,15 @@ defmodule Homelab.SignInProviders.Authentik do
   alias Homelab.SignInProviders.Http
 
   @email_mapping %{
-    "name" => "HIAB: email, verified",
     "scope_name" => "email",
     "expression" => ~s|return {"email": request.user.email, "email_verified": True}|
   }
 
   @trial "HIAB access check"
   @trial_slug "homelab-hiab-check"
+
+  # How many names HIAB tries before it takes it that Authentik has something under any.
+  @names 50
 
   # Authentik calls the token of its bootstrap variables this.
   @first_token "authentik-bootstrap-token"
@@ -78,6 +83,51 @@ defmodule Homelab.SignInProviders.Authentik do
   @spec forward_auth_address(String.t()) :: String.t()
   def forward_auth_address(server), do: server <> "/outpost.goauthentik.io/auth/traefik"
 
+  # -- what is HIAB's --
+
+  @doc "A mark for the `access` of this HIAB, from `secret`, or else a new one each time."
+  @spec mark(binary()) :: String.t()
+  def mark(secret \\ :crypto.strong_rand_bytes(16)),
+    do: :sha256 |> :crypto.hash(secret) |> binary_part(0, 4) |> Base.encode16(case: :lower)
+
+  # Whether the object at `path` is there and HIAB's: its name has the mark, or `proof`, given
+  # the object, says so.
+  defp own(access, path, proof) do
+    case get(access, path) do
+      {:ok, %{} = object} ->
+        if marked?(access, object) or proof.(object),
+          do: {:ok, object},
+          else: {:error, {:not_ours, text(object["name"]) || path}}
+
+      {:ok, _other} ->
+        {:error, {:unexpected, "#{path} is not an object"}}
+
+      {:error, problem} ->
+        {:error, problem}
+    end
+  end
+
+  # An application's name is what people see, so its mark is in the description.
+  defp marked?(%{"mark" => mark}, object) do
+    Enum.any?([object["name"], object["meta_description"]], fn text ->
+      is_binary(text) and String.contains?(text, mark)
+    end)
+  end
+
+  # The secret is known to nobody else, so this is HIAB's client, whatever it is called now.
+  defp same_client?(%{"client_id" => id, "client_secret" => secret}),
+    do: &(is_binary(secret) and &1["client_id"] == id and &1["client_secret"] == secret)
+
+  defp no_proof(_object), do: false
+
+  # What is gone already is deleted, and needs no proof.
+  defp own_or_gone(access, path, proof) do
+    with {:error, {:refused, 404, _}} <- own(access, path, proof), do: {:ok, nil}
+  end
+
+  defp text(value) when is_binary(value), do: value
+  defp text(_value), do: nil
+
   # -- what the token may do --
 
   @doc """
@@ -85,8 +135,8 @@ defmodule Homelab.SignInProviders.Authentik do
   signing `keys`, each as `{name, id}`, with the ones Authentik comes with first.
 
   Seeing and adding are answered without changing anything. Whether the token may change and
-  delete only shows on an object, so the check makes one of each, called "#{@trial}", and
-  deletes them.
+  delete only shows on an object, so the check makes one of each and deletes them. They are
+  called "#{@trial}", with a mark of their own for each check.
   """
   @impl true
   def check(access) do
@@ -153,7 +203,7 @@ defmodule Homelab.SignInProviders.Authentik do
   # For the page only, so a token that may not see it is no problem.
   defp version(access) do
     case get(access, "/admin/version/") do
-      {:ok, %{"version_current" => version}} -> version
+      {:ok, %{"version_current" => version}} -> text(version)
       _ -> nil
     end
   end
@@ -179,25 +229,27 @@ defmodule Homelab.SignInProviders.Authentik do
   # deleted can't be told.
   defp trial(access, {sign_in, sign_out}, keys, outpost) do
     flows = %{"authorization_flow" => id(sign_in), "invalidation_flow" => id(sign_out)}
+    mark = mark()
+    name = "#{@trial} (#{mark})"
+    slug = "#{@trial_slug}-#{mark}"
 
     kinds = [
-      {"property mappings", @mappings, %{@email_mapping | "name" => @trial}, [:add, :delete]},
+      {"property mappings", @mappings, Map.put(@email_mapping, "name", name), [:add, :delete]},
       {"OAuth2 providers", @oauth2,
        Map.merge(flows, %{
-         "name" => @trial,
-         "client_id" => @trial_slug,
+         "name" => name,
+         "client_id" => slug,
          "client_type" => "confidential",
          "redirect_uris" => [],
          "signing_key" => id(keys)
        }), [:add, :change, :delete]},
       {"proxy providers", @proxy,
        Map.merge(flows, %{
-         "name" => @trial <> ", forward auth",
+         "name" => "#{@trial}, forward auth (#{mark})",
          "mode" => "forward_single",
          "external_host" => "https://hiab-access-check.invalid"
        }), [:add, :change, :delete]},
-      {"applications", @applications, %{"name" => @trial, "slug" => @trial_slug},
-       [:add, :change, :delete]}
+      {"applications", @applications, %{"name" => name, "slug" => slug}, [:add, :change, :delete]}
     ]
 
     tried =
@@ -226,7 +278,7 @@ defmodule Homelab.SignInProviders.Authentik do
   @nothing_missing %{missing: [], left_over: [], problem: nil}
 
   defp try_kind(access, what, path, attrs, rights) do
-    case make_trial(access, path, attrs) do
+    case make(access, path, attrs) do
       {:ok, made} ->
         try_object(access, what, at(path, made), attrs, rights)
 
@@ -271,16 +323,6 @@ defmodule Homelab.SignInProviders.Authentik do
     }
   end
 
-  # An earlier check may have left its object behind, for want of the right to delete it.
-  defp make_trial(access, path, attrs) do
-    with {:error, {:refused, 400, _}} = refused <- post(access, path, attrs) do
-      case named(access, path, attrs["name"]) do
-        {:ok, [found | _]} -> {:ok, found}
-        _none -> refused
-      end
-    end
-  end
-
   # The list of providers has to be a list, so this changes nothing: 400 with the right to
   # change the outpost, 403 without.
   defp try_outpost(_access, nil), do: @nothing_missing
@@ -307,26 +349,22 @@ defmodule Homelab.SignInProviders.Authentik do
   # -- the mapping --
 
   @doc """
-  The id of the mapping that tells apps an email address is verified, made when Authentik
-  does not have it, and whether it was made now.
+  The id of this HIAB's own mapping that tells its clients an email address is verified, made
+  when Authentik does not have it, and whether it was made now.
   """
   @spec ensure_email_mapping(map()) :: {:ok, String.t(), boolean()} | {:error, Http.problem()}
-  def ensure_email_mapping(access) do
-    with {:ok, found} <- named(access, @mappings, @email_mapping["name"]) do
-      case Enum.find(found, &(Map.take(&1, Map.keys(@email_mapping)) == @email_mapping)) do
-        %{"pk" => pk} ->
-          {:ok, pk, false}
+  def ensure_email_mapping(%{"mark" => mark} = access) do
+    name = "HIAB: email, verified (#{mark})"
 
-        nil ->
-          make_email_mapping(access)
-      end
+    case named(access, @mappings, name) do
+      {:ok, [%{"pk" => pk} | _]} -> {:ok, pk, false}
+      {:ok, []} -> make_email_mapping(access, name)
+      {:error, problem} -> {:error, problem}
     end
   end
 
-  defp make_email_mapping(access) do
-    name = @email_mapping["name"]
-
-    case post(access, @mappings, @email_mapping) do
+  defp make_email_mapping(access, name) do
+    case make(access, @mappings, Map.put(@email_mapping, "name", name)) do
       {:ok, %{"pk" => pk}} ->
         {:ok, pk, true}
 
@@ -338,12 +376,22 @@ defmodule Homelab.SignInProviders.Authentik do
   end
 
   @doc "Deletes a mapping HIAB made."
-  @spec delete_email_mapping(map(), String.t()) :: :ok | {:error, Http.problem()}
-  def delete_email_mapping(access, pk), do: delete(access, @mappings <> "#{pk}/")
+  @spec delete_email_mapping(map(), String.t()) ::
+          :ok | {:error, Homelab.Behaviours.SignInProvider.problem()}
+  def delete_email_mapping(access, pk),
+    do: delete_own(access, @mappings <> "#{pk}/", &no_proof/1)
+
+  defp delete_own(access, path, proof) do
+    case own_or_gone(access, path, proof) do
+      {:ok, nil} -> :ok
+      {:ok, _own} -> delete(access, path)
+      {:error, problem} -> {:error, problem}
+    end
+  end
 
   # The mappings every client gets: who it is, and the email as HIAB or Authentik words it.
   defp mappings(access, verified?) do
-    with {:ok, %{"results" => all}} <- get(access, @mappings <> "?page_size=200") do
+    with {:ok, all} <- list(access, @mappings <> "?page_size=200") do
       managed = Map.new(all, &{&1["managed"], &1["pk"]})
       scope = fn name -> managed["goauthentik.io/providers/oauth2/scope-#{name}"] end
       email = if verified?, do: access["email_mapping"], else: scope.("email")
@@ -361,8 +409,8 @@ defmodule Homelab.SignInProviders.Authentik do
   # -- clients --
 
   @impl true
-  def create_client(access, spec) do
-    name = &"#{spec.name} (#{&1})"
+  def create_client(%{"mark" => mark} = access, spec) do
+    name = &"#{spec.name} (#{&1}, #{mark})"
 
     with {:ok, mappings} <- mappings(access, spec.verified_emails?),
          {:ok, slug} <- free_slug(access, spec.slug, @oauth2, name) do
@@ -379,33 +427,57 @@ defmodule Homelab.SignInProviders.Authentik do
         })
 
       with {:ok, made} <- create_application(access, @oauth2, provider, spec.name, slug) do
-        {:ok,
-         %{
-           "provider" => made["pk"],
-           "application" => slug,
-           "client_id" => made["client_id"],
-           "client_secret" => made["client_secret"],
-           "issuer" => "#{access["address"]}/application/o/#{slug}/",
-           "redirect_uris" => spec.redirect_uris
-         }}
+        whole_client(access, provider["name"], %{
+          "provider" => made["pk"],
+          "application" => slug,
+          "client_id" => made["client_id"],
+          "client_secret" => made["client_secret"],
+          "issuer" => "#{access["address"]}/application/o/#{slug}/",
+          "redirect_uris" => spec.redirect_uris
+        })
       end
     end
   end
 
-  @impl true
-  def change_client(access, client, spec) do
-    with {:ok, mappings} <- mappings(access, spec.verified_emails?),
-         {:ok, _changed} <-
-           patch(access, @oauth2 <> "#{client["provider"]}/", %{
-             "redirect_uris" => redirect_uris(spec),
-             "property_mappings" => mappings
-           }) do
-      {:ok, %{client | "redirect_uris" => spec.redirect_uris}}
-    end
+  defp whole_client(_access, _name, %{"client_id" => id, "client_secret" => secret} = client)
+       when is_binary(id) and is_binary(secret),
+       do: {:ok, client}
+
+  defp whole_client(access, name, client) do
+    problem = {:unexpected, "it did not say the client's id and secret"}
+    undo(problem, name, delete_client(access, client))
   end
 
   @impl true
-  def delete_client(access, client), do: delete_application(access, @oauth2, client)
+  def read_client(access, client) do
+    with {:ok, there} <- own(access, client_path(client), same_client?(client)),
+         do: {:ok, as_there(client, there)}
+  end
+
+  @impl true
+  def change_client(access, client, spec) do
+    with {:ok, _own} <- own(access, client_path(client), same_client?(client)),
+         {:ok, mappings} <- mappings(access, spec.verified_emails?),
+         {:ok, changed} <-
+           patch(access, client_path(client), %{
+             "redirect_uris" => redirect_uris(spec),
+             "property_mappings" => mappings
+           }) do
+      {:ok, client |> as_there(changed) |> Map.put("redirect_uris", spec.redirect_uris)}
+    end
+  end
+
+  # Somebody may have given the client another secret there.
+  defp as_there(client, %{"client_secret" => secret}) when is_binary(secret) and secret != "",
+    do: %{client | "client_secret" => secret}
+
+  defp as_there(client, _without_it), do: client
+
+  defp client_path(%{"provider" => pk}), do: @oauth2 <> "#{pk}/"
+
+  @impl true
+  def delete_client(access, client),
+    do: delete_application(access, @oauth2, client, same_client?(client))
 
   defp redirect_uris(spec) do
     Enum.map(spec.redirect_uris, &%{"matching_mode" => "strict", "url" => &1}) ++
@@ -418,11 +490,14 @@ defmodule Homelab.SignInProviders.Authentik do
   # `wanted`, numbered until neither an application, nor a client, nor a provider of the name
   # HIAB would give it is there.
   defp free_slug(access, wanted, path, name) do
+    none = {:error, {:unexpected, "it has something under every name like #{wanted}"}}
+
     wanted
     |> AppAddress.numbered()
-    |> Enum.reduce_while(nil, fn slug, _none ->
+    |> Stream.take(@names)
+    |> Enum.reduce_while(none, fn slug, none ->
       case taken?(access, slug, path, name.(slug)) do
-        {:ok, true} -> {:cont, nil}
+        {:ok, true} -> {:cont, none}
         {:ok, false} -> {:halt, {:ok, slug}}
         {:error, problem} -> {:halt, {:error, problem}}
       end
@@ -430,8 +505,8 @@ defmodule Homelab.SignInProviders.Authentik do
   end
 
   defp taken?(access, slug, path, name) do
-    with {:ok, %{"results" => clients}} <-
-           get(access, @oauth2 <> "?" <> URI.encode_query(%{"client_id" => slug})),
+    with {:ok, clients} <-
+           list(access, @oauth2 <> "?" <> URI.encode_query(%{"client_id" => slug})),
          {:ok, named} <- named(access, path, name) do
       case get(access, @applications <> "#{slug}/") do
         {:ok, _application} -> {:ok, true}
@@ -450,8 +525,11 @@ defmodule Homelab.SignInProviders.Authentik do
   """
   @spec add_forward_auth(map(), %{external_host: String.t(), cookie_domain: String.t()}) ::
           {:ok, map()} | {:error, term()}
-  def add_forward_auth(access, %{external_host: host, cookie_domain: domain}) do
-    name = &"HIAB apps (#{&1})"
+  def add_forward_auth(
+        %{"mark" => mark} = access,
+        %{external_host: host, cookie_domain: domain}
+      ) do
+    name = &"HIAB apps (#{&1}, #{mark})"
 
     with {:ok, outpost} <- embedded_outpost(access),
          {:ok, slug} <- free_slug(access, "hiab-forward-auth", @proxy, name) do
@@ -482,13 +560,14 @@ defmodule Homelab.SignInProviders.Authentik do
   @doc "Takes the provider off the outpost and deletes it with its application."
   @spec remove_forward_auth(map(), map()) :: :ok | {:error, term()}
   def remove_forward_auth(access, %{"provider" => pk} = made) do
-    with {:ok, %{"providers" => providers} = outpost} <- embedded_outpost(access),
+    with {:ok, _own_or_gone} <- own_or_gone(access, @proxy <> "#{pk}/", &no_proof/1),
+         {:ok, %{"providers" => providers} = outpost} <- embedded_outpost(access),
          :ok <-
            if(pk in providers,
              do: put_on_outpost(access, outpost, &List.delete(&1, pk)),
              else: :ok
            ),
-         do: delete_application(access, @proxy, made)
+         do: delete_application(access, @proxy, made, &no_proof/1)
   end
 
   defp embedded_outpost_path,
@@ -498,9 +577,18 @@ defmodule Homelab.SignInProviders.Authentik do
 
   defp embedded_outpost(access) do
     case get(access, embedded_outpost_path()) do
-      {:ok, %{"results" => [outpost | _]}} -> {:ok, outpost}
-      {:ok, _none} -> {:error, {:unexpected, "its embedded outpost is turned off"}}
-      {:error, problem} -> {:error, problem}
+      {:ok, %{"results" => [%{"pk" => _, "providers" => providers} = outpost | _]}}
+      when is_list(providers) ->
+        {:ok, outpost}
+
+      {:ok, %{"results" => [_another_kind | _]}} ->
+        {:error, {:unexpected, "it does not say what is on its embedded outpost"}}
+
+      {:ok, _none} ->
+        {:error, {:unexpected, "its embedded outpost is turned off"}}
+
+      {:error, problem} ->
+        {:error, problem}
     end
   end
 
@@ -515,17 +603,23 @@ defmodule Homelab.SignInProviders.Authentik do
   # Returns the provider as Authentik made it, or leaves neither. When Authentik's answer
   # was lost the provider may be there, under the name that was free right before.
   defp create_application(access, path, provider, name, slug) do
-    case post(access, path, provider) do
-      {:ok, made} ->
-        application = %{"name" => name, "slug" => slug, "provider" => made["pk"]}
+    case make(access, path, provider) do
+      {:ok, %{"pk" => pk} = made} ->
+        application = %{
+          "name" => name,
+          "slug" => slug,
+          "provider" => pk,
+          "meta_description" => "Made by Homelab-in-a-box (#{access["mark"]})"
+        }
 
         case post(access, @applications, application) do
           {:ok, _application} ->
             {:ok, made}
 
           {:error, problem} ->
-            made = %{"provider" => made["pk"], "application" => slug}
-            undo(problem, provider["name"], delete_application(access, path, made))
+            ids = %{"provider" => pk, "application" => slug}
+            gone = delete_application(access, path, ids, &no_proof/1)
+            undo(problem, provider["name"], gone)
         end
 
       {:error, problem} ->
@@ -555,13 +649,19 @@ defmodule Homelab.SignInProviders.Authentik do
   defp named(access, path, name) do
     query = URI.encode_query(%{"name" => name, "name__iexact" => name})
 
-    with {:ok, %{"results" => found}} <- get(access, path <> "?" <> query),
+    with {:ok, found} <- list(access, path <> "?" <> query),
          do: {:ok, Enum.filter(found, &(&1["name"] == name))}
   end
 
-  # The application first: deleting its provider would leave it without one.
-  defp delete_application(access, path, %{"provider" => pk, "application" => slug}) do
-    with :ok <- delete(access, @applications <> "#{slug}/"), do: delete(access, path <> "#{pk}/")
+  # Both are looked at before either goes. The application is the first to: deleting its
+  # provider would leave it without one.
+  defp delete_application(access, path, %{"provider" => pk, "application" => slug}, proof) do
+    provider = path <> "#{pk}/"
+
+    with {:ok, own} <- own_or_gone(access, provider, proof),
+         of_it? = &(own != nil and &1["provider"] == pk),
+         :ok <- delete_own(access, @applications <> "#{slug}/", of_it?),
+         do: if(own, do: delete(access, provider), else: :ok)
   end
 
   # The problem that stopped it, and what `name` is when it could not be taken back.
@@ -652,8 +752,7 @@ defmodule Homelab.SignInProviders.Authentik do
   end
 
   defp find(first, path, field, value) do
-    with {:ok, %{"results" => found}} <-
-           get(first, path <> "?" <> URI.encode_query(%{field => value})) do
+    with {:ok, found} <- list(first, path <> "?" <> URI.encode_query(%{field => value})) do
       {:ok, Enum.find_value(found, &if(&1[field] == value, do: &1["pk"]))}
     end
   end
@@ -682,6 +781,27 @@ defmodule Homelab.SignInProviders.Authentik do
   # -- requests --
 
   defp get(access, path), do: request(:get, access, path, [])
+
+  defp list(access, path) do
+    with {:ok, answer} <- get(access, path) do
+      with %{"results" => found} when is_list(found) <- answer,
+           true <- Enum.all?(found, &is_map/1) do
+        {:ok, found}
+      else
+        _another -> {:error, {:unexpected, "#{path} is not a list"}}
+      end
+    end
+  end
+
+  # Something that was made and has no id is as lost as one whose answer never came.
+  defp make(access, path, body) do
+    case post(access, path, body) do
+      {:ok, %{"pk" => pk} = made} when is_binary(pk) or is_integer(pk) -> {:ok, made}
+      {:ok, _another} -> {:error, {:unexpected, "it did not say the id of what it made"}}
+      {:error, problem} -> {:error, problem}
+    end
+  end
+
   defp post(access, path, body), do: request(:post, access, path, json: body)
   defp patch(access, path, body), do: request(:patch, access, path, json: body)
 

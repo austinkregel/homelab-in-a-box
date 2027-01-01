@@ -11,6 +11,9 @@ defmodule Homelab.SignInProviders.StandardRegistration do
   A client comes back with a token of its own, the only thing that can change or delete it.
   The provider chooses the client's id, so when its answer to a registration is lost nobody
   knows which client to delete.
+
+  The provider also says where to ask for what. HIAB follows that only on the provider's own
+  origin: an address elsewhere, such as one on HIAB's own network, is not asked.
   """
 
   @behaviour Homelab.Behaviours.SignInProvider
@@ -41,11 +44,11 @@ defmodule Homelab.SignInProviders.StandardRegistration do
   @impl true
   def check(access) do
     with {:ok, discovery} <- discover(access),
-         {:ok, endpoint} <- registration_endpoint(discovery),
+         {:ok, endpoint} <- registration_endpoint(access, discovery),
          {:ok, token} <- token(access, discovery) do
-      :post
-      |> Http.request(endpoint, auth: {:bearer, token}, json: %{})
-      |> may_register(&delete_client(access, client(&1, discovery, [])))
+      access
+      |> ask(:post, endpoint, auth: {:bearer, token}, json: %{})
+      |> may_register(&delete_client(access, texts(&1, issued())))
     end
   end
 
@@ -71,47 +74,46 @@ defmodule Homelab.SignInProviders.StandardRegistration do
   @impl true
   def create_client(access, spec) do
     with {:ok, discovery} <- discover(access),
-         {:ok, endpoint} <- registration_endpoint(discovery),
-         {:ok, token} <- token(access, discovery) do
-      case Http.request(:post, endpoint, auth: {:bearer, token}, json: metadata(spec)) do
-        {:ok, %{"client_id" => _} = made} ->
-          {:ok, client(made, discovery, spec.redirect_uris)}
-
-        {:ok, _other} ->
-          lost(spec, {:unexpected, "it did not say which client it registered"})
-
-        {:error, problem} ->
-          not_registered(spec, problem)
-      end
+         {:ok, endpoint} <- registration_endpoint(access, discovery),
+         {:ok, token} <- token(access, discovery),
+         {:error, problem} <- register(access, discovery, endpoint, token, spec) do
+      if Http.answer_lost?(problem),
+        do: {:error, {:may_be_left_over, spec.name, problem}},
+        else: {:error, problem}
     end
   end
 
-  defp not_registered(spec, problem) do
-    if Http.answer_lost?(problem), do: lost(spec, problem), else: {:error, problem}
+  defp register(access, discovery, endpoint, token, spec) do
+    with {:ok, made} <-
+           ask(access, :post, endpoint, auth: {:bearer, token}, json: metadata(spec)),
+         {:ok, client} <- client(made, discovery, spec.redirect_uris),
+         :ok <- on_its_origin(access, client["registration_client_uri"]),
+         do: {:ok, client}
   end
 
-  defp lost(spec, problem), do: {:error, {:may_be_left_over, spec.name, problem}}
-
-  # An update replaces all of the client's metadata, and has to name the client.
+  # aut.hair does not tell a secret a second time.
   @impl true
-  def change_client(_access, client, spec) do
+  def read_client(_access, client), do: {:ok, client}
+
+  # An update replaces all of the client's metadata, and has to name the client. Where it
+  # says to ask from then on is not followed when it is not on the provider's origin.
+  @impl true
+  def change_client(access, client, spec) do
     body = Map.put(metadata(spec), "client_id", client["client_id"])
 
-    with {:ok, %{} = changed} <-
-           Http.request(:put, client["registration_client_uri"],
+    with {:ok, answer} <-
+           ask(access, :put, client["registration_client_uri"],
              auth: own_token(client),
              json: body
-           ) do
-      {:ok,
-       client
-       |> Map.merge(Map.take(changed, issued()))
-       |> Map.put("redirect_uris", spec.redirect_uris)}
-    end
+           ),
+         changed = Map.merge(client, texts(answer, issued())),
+         :ok <- on_its_origin(access, changed["registration_client_uri"]),
+         do: {:ok, Map.put(changed, "redirect_uris", spec.redirect_uris)}
   end
 
   @impl true
-  def delete_client(_access, client) do
-    case Http.request(:delete, client["registration_client_uri"], auth: own_token(client)) do
+  def delete_client(access, client) do
+    case ask(access, :delete, client["registration_client_uri"], auth: own_token(client)) do
       {:ok, _} -> :ok
       # RFC 7592, section 2: what a provider answers for a client it does not have.
       {:error, {:refused, 401, _}} -> :ok
@@ -137,30 +139,46 @@ defmodule Homelab.SignInProviders.StandardRegistration do
   defp issued, do: ~w(client_secret registration_access_token registration_client_uri)
 
   defp client(made, discovery, redirect_uris) do
-    made
-    |> Map.take(issued())
-    |> Map.merge(%{
-      "client_id" => to_string(made["client_id"]),
-      "issuer" => discovery.issuer,
-      "redirect_uris" => redirect_uris
-    })
+    given = texts(made, ["client_id" | issued()])
+
+    case ["client_id" | issued()] -- Map.keys(given) do
+      [] ->
+        {:ok, Map.merge(given, %{"issuer" => discovery.issuer, "redirect_uris" => redirect_uris})}
+
+      missing ->
+        {:error, {:unexpected, "it registered a client without #{Enum.join(missing, ", ")}"}}
+    end
   end
 
-  defp discover(%{"address" => address}) do
-    url = address <> "/.well-known/openid-configuration"
+  # A client's id may be a number.
+  defp texts(%{} = answer, keys) do
+    for {key, value} <- Map.take(answer, keys),
+        is_binary(value) or is_integer(value),
+        into: %{},
+        do: {key, to_string(value)}
+  end
 
-    case Http.request(:get, url) do
-      {:ok, %{"issuer" => _} = document} -> {:ok, OidcDiscovery.parse(document)}
+  defp texts(_answer, _keys), do: %{}
+
+  defp discover(%{"address" => address} = access) do
+    url = OidcDiscovery.document_url(address)
+
+    with {:ok, %{"issuer" => _} = document} <- ask(access, :get, url),
+         discovery = OidcDiscovery.parse(document),
+         :ok <- OidcDiscovery.check_issuer(discovery, address) do
+      {:ok, discovery}
+    else
       {:ok, _other} -> {:error, {:unexpected, "#{url} is not a discovery document"}}
+      {:error, {:another_issuer, why}} -> {:error, {:unexpected, why}}
       {:error, problem} -> {:error, problem}
     end
   end
 
-  defp registration_endpoint(%OidcDiscovery{raw: %{"registration_endpoint" => endpoint}})
+  defp registration_endpoint(access, %OidcDiscovery{raw: %{"registration_endpoint" => endpoint}})
        when is_binary(endpoint),
-       do: {:ok, endpoint}
+       do: with(:ok <- on_its_origin(access, endpoint), do: {:ok, endpoint})
 
-  defp registration_endpoint(_discovery),
+  defp registration_endpoint(_access, _discovery),
     do: {:error, {:unexpected, "its discovery document names no registration_endpoint"}}
 
   defp token(access, discovery) do
@@ -171,10 +189,21 @@ defmodule Homelab.SignInProviders.StandardRegistration do
       scope: @scope
     ]
 
-    case Http.request(:post, discovery.token_endpoint, form: form) do
-      {:ok, %{"access_token" => token}} -> {:ok, token}
+    case ask(access, :post, discovery.token_endpoint, form: form) do
+      {:ok, %{"access_token" => token}} when is_binary(token) -> {:ok, token}
       {:ok, _other} -> {:error, {:unexpected, "it gave no token"}}
       {:error, problem} -> {:error, problem}
     end
+  end
+
+  defp ask(access, method, url, opts \\ []) do
+    with :ok <- on_its_origin(access, url),
+         do: Http.request(method, url, [explain: &Http.oauth_error/1] ++ opts)
+  end
+
+  defp on_its_origin(%{"address" => address}, url) do
+    if OidcDiscovery.same_origin?(url, address),
+      do: :ok,
+      else: {:error, {:unexpected, "it sends HIAB to an address that is not at #{address}"}}
   end
 end

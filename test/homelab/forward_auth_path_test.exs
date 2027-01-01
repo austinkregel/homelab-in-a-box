@@ -10,10 +10,13 @@ defmodule Homelab.ForwardAuthPathTest do
   defp routers(yaml),
     do: Regex.scan(~r/^    (hiab-forward-auth-path\S*):\n      rule: '(.+)'$/m, yaml)
 
-  test "the path is refused on the provider's host, over HTTP and HTTPS" do
-    yaml = Infrastructure.forward_auth_path_yaml("auth.example.com")
+  test "the path is refused on every host of the provider, over HTTP and HTTPS" do
+    yaml = Infrastructure.forward_auth_path_yaml(["auth.example.com", "login.example.com"])
 
-    rule = "Host(`auth.example.com`) && PathRegexp(`(?i)outpost\\.goauthentik\\.io`)"
+    rule =
+      "(Host(`auth.example.com`) || Host(`login.example.com`)) && " <>
+        "PathRegexp(`(?i)outpost\\.goauthentik\\.io`)"
+
     assert [[_, tls, ^rule], [_, plain, ^rule]] = routers(yaml)
     assert tls != plain
 
@@ -24,7 +27,7 @@ defmodule Homelab.ForwardAuthPathTest do
 
   # Traefik refuses a file whose `http` has nothing in it.
   test "without a host the file has comments only" do
-    for line <- nil |> Infrastructure.forward_auth_path_yaml() |> String.split("\n", trim: true),
+    for line <- [] |> Infrastructure.forward_auth_path_yaml() |> String.split("\n", trim: true),
         do: assert(String.starts_with?(line, "#"))
   end
 end

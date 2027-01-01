@@ -100,7 +100,8 @@ defmodule Homelab.CuratedStack do
 
   @doc """
   Creates the stack's apps and starts the release that deploys them. The `space` in `opts`
-  is the id of an existing one, or the attributes of one to create; the rest is the stack's.
+  is the id of an existing one, or the attributes of one to create, and `plan`, if there is
+  one, goes into the release's plan. The rest is the stack's.
 
   Refused with `{:error, :stack_in_space}` in a space that has it, and with
   `{:error, {:volumes_exist, names}}` where an earlier one's volumes are: they would be
@@ -110,7 +111,7 @@ defmodule Homelab.CuratedStack do
           {:ok, %{space: Tenant.t(), release: Release.t()}} | {:error, term()}
   def install(stack, opts) do
     with {:ok, made} <- create(stack, opts),
-         {:ok, release} <- deploy(stack, made) do
+         {:ok, release} <- deploy(stack, made, Map.get(opts, :plan, %{})) do
       for %{id: id} <- made.deployments, do: Backups.announce_deployment_change(id)
       ActivityLog.info("deploy", "Installing #{stack.name()} in #{made.space.name}")
       {:ok, %{space: made.space, release: release}}
@@ -155,10 +156,14 @@ defmodule Homelab.CuratedStack do
     deployment
   end
 
-  defp deploy(stack, %{space: space, deployments: deployments} = made) do
+  defp deploy(stack, %{space: space, deployments: deployments} = made, plan) do
     volumes = volumes(deployments)
     {companions, [app]} = Enum.split(deployments, -1)
-    plan = volumes |> FailedInstall.plan(made.created_space) |> Map.put("stack", stack.source())
+
+    plan =
+      plan
+      |> Map.merge(FailedInstall.plan(volumes, made.created_space))
+      |> Map.put("stack", stack.source())
 
     with :ok <- none_exist(volumes),
          :ok <- Network.ensure_for_workload(SpecBuilder.tenant_network(space)),

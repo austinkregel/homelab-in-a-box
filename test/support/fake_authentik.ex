@@ -72,6 +72,7 @@ defmodule Homelab.Test.FakeAuthentik do
     %{
       "address" => address,
       "token" => @token,
+      "mark" => "00c0ffee",
       "authorization_flow" => "flow-implicit",
       "invalidation_flow" => "flow-provider-invalidation",
       "signing_key" => "key-self-signed",
@@ -96,6 +97,9 @@ defmodule Homelab.Test.FakeAuthentik do
     Agent.update(fake, &%{&1 | faults: [fault | &1.faults]})
   end
 
+  @doc "Answers requests whose method and path match with `body`, and does nothing else."
+  def answer(fake, method, path, body), do: fail(fake, method, path, {200, body})
+
   def heal(fake), do: Agent.update(fake, &%{&1 | faults: []})
 
   @doc "Changes the system settings, such as whether people may change their own address."
@@ -115,9 +119,13 @@ defmodule Homelab.Test.FakeAuthentik do
     end)
   end
 
-  @doc "Adds an object somebody else made."
-  def add(fake, path, object),
-    do: Agent.update(fake, &put_in(&1.objects[path][object[key(path)]], object))
+  @doc "Adds an object somebody else made, or puts it in the place of the one with its id."
+  def add(fake, path, object) do
+    Agent.update(fake, fn state ->
+      next = if is_integer(object["pk"]), do: max(state.next, object["pk"] + 1), else: state.next
+      put_in(%{state | next: next}.objects[path][object[key(path)]], object)
+    end)
+  end
 
   def all(fake, path), do: fake |> Agent.get(& &1.objects[path]) |> Map.values()
 
@@ -212,6 +220,9 @@ defmodule Homelab.Test.FakeAuthentik do
 
       status when is_integer(status) ->
         respond(conn, {status, %{"detail" => "made to fail"}})
+
+      {status, body} ->
+        respond(conn, {status, body})
 
       reason ->
         Req.Test.transport_error(conn, reason)

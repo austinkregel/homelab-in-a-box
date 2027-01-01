@@ -13,19 +13,23 @@ defmodule Homelab.SignInProvider do
     * `deployment_id` - its app, when HIAB installed it
     * `emails_verified` - whether HIAB's clients are told that addresses are verified
     * `client` - HIAB's own client, as the driver returned it
+    * `mapping_made` - whether HIAB may delete its property mapping at Authentik
     * `forward_auth` - the `address` Traefik asks, and at Authentik the `domain` it covers
       and what was `made` there for it
-    * `sign_in` - `"pending"` until somebody has signed in to HIAB there once, then
-      `"active"`. Pending, HIAB signs people in as it did before.
+    * `admin_password` - the first password of an Authentik HIAB installed, and as
+      `installed_by` the browser it may be shown in, until the first sign-in
 
   HIAB signs in with the `oidc_*` settings, which `confirm/2` moves to the client, and
-  Traefik asks the setting `forward_auth_address`, which an operator can change by hand.
+  Traefik asks the setting `forward_auth_address`. An operator can change both by hand, so
+  `current/0` adds as `sign_in` what is so now: `"active"` when those settings are of the
+  client, else `"pending"`, and then HIAB signs people in as it did before.
   """
 
   require Logger
 
   alias Homelab.{Accounts, Config, Deployments, Infrastructure, Repo, Settings}
   alias Homelab.Accounts.User
+  alias Homelab.Auth.OidcDiscovery
   alias Homelab.Deployments.{Access, Deployment, SpecBuilder}
   alias Homelab.SignInProviders.{Authentik, Http, StandardRegistration}
 
@@ -65,7 +69,21 @@ defmodule Homelab.SignInProvider do
 
   @doc "The provider HIAB uses, or nil."
   @spec current() :: t() | nil
-  def current, do: read(@setting)
+  def current do
+    if provider = read(@setting) do
+      Map.put(
+        provider,
+        "sign_in",
+        if(signs_in_with?(provider["client"]), do: "active", else: "pending")
+      )
+    end
+  end
+
+  # With its secret, for a client that was made anew can have the id of the one before.
+  defp signs_in_with?(%{"issuer" => issuer, "client_id" => id, "client_secret" => secret}) do
+    Settings.get("oidc_client_id") == id and Settings.get("oidc_client_secret") == secret and
+      OidcDiscovery.same_issuer?(Settings.get("oidc_issuer"), issuer)
+  end
 
   @doc "A provider that was unlinked while HIAB signs people in there, or nil."
   @spec unlinked() :: t() | nil
@@ -195,11 +213,33 @@ defmodule Homelab.SignInProvider do
   def check(kind, attrs) do
     driver = driver(kind)
 
-    with {:ok, access} <- access(driver, attrs),
-         {:ok, report} <- driver.check(access),
-         :ok <- may_all(report),
-         {:ok, access} <- choose(driver, access, attrs, report),
-         do: {:ok, access, report}
+    guarded(fn ->
+      with {:ok, access} <- access(driver, attrs),
+           {:ok, report} <- driver.check(access),
+           :ok <- may_all(report),
+           {:ok, access} <- choose(driver, access, attrs, report),
+           do: {:ok, access, report}
+    end)
+  end
+
+  # Whatever a provider answers, what was made there before has to be deleted again, and the
+  # exception about it may have the token in it, so only its kind and place are told.
+  defp guarded(fun) do
+    fun.()
+  rescue
+    error ->
+      kind = inspect(error.__struct__)
+      Logger.error("Sign-in provider: #{kind}\n#{places(__STACKTRACE__)}")
+      {:error, {:unexpected, "HIAB stopped with #{kind}, and its log has the place"}}
+  end
+
+  defp places(stacktrace) do
+    stacktrace
+    |> Enum.map(fn
+      {module, fun, args, at} when is_list(args) -> {module, fun, length(args), at}
+      entry -> entry
+    end)
+    |> Exception.format_stacktrace()
   end
 
   defp access(driver, attrs) do
@@ -263,55 +303,71 @@ defmodule Homelab.SignInProvider do
   """
   @spec link(String.t(), map()) :: {:ok, t()} | {:error, reason()}
   def link(kind, attrs) do
+    driver = driver(kind)
+
     with nil <- current(),
          {:ok, access, report} <- check(kind, attrs),
-         {:ok, draft} <-
+         {:ok, _draft} <-
            make_all(%{
-             driver: driver(kind),
+             driver: driver,
              undo: [],
              record: %{
                "kind" => kind,
-               "access" => access,
+               "access" => marked(driver, access),
                "version" => report.version,
-               "emails_verified" => report.emails_verified?,
-               "sign_in" => "pending"
+               "emails_verified" => report.emails_verified?
              }
            }) do
-      {:ok, draft.record}
+      {:ok, current()}
     else
       %{} -> {:error, :linked}
       {:error, reason} -> {:error, reason}
     end
   end
 
+  # The one from before, when HIAB may still have things there with it.
+  defp marked(Authentik, %{"address" => address} = access) do
+    mark =
+      case unlinked() do
+        %{"kind" => "authentik", "address" => ^address, "mark" => mark} -> mark
+        _none_or_another -> Authentik.mark()
+      end
+
+    Map.put(access, "mark", mark)
+  end
+
+  defp marked(_driver, access), do: access
+
   # Everything a link needs, or nothing.
   defp make_all(draft) do
     Enum.reduce_while(
       [&add_mapping/1, &add_client/1, &add_forward_auth/1, &close_check/1, &save/1],
       {:ok, draft},
-      fn step, {:ok, draft} ->
-        case step.(draft) do
-          {:ok, draft} -> {:cont, {:ok, draft}}
-          {:error, problem} -> {:halt, {:error, undo(draft, problem)}}
-        end
-      end
+      fn step, {:ok, draft} -> take(step, draft) end
     )
+  end
+
+  defp take(step, draft) do
+    case guarded(fn -> step.(draft) end) do
+      {:ok, draft} -> {:cont, {:ok, draft}}
+      {:error, problem} -> {:halt, {:error, undo(draft, problem)}}
+    end
   end
 
   defp add_mapping(%{driver: Authentik, record: record} = draft) do
     access = record["access"]
 
-    with {:ok, pk, made?} <- Authentik.ensure_email_mapping(access) do
-      draft = put_in(draft.record["access"]["email_mapping"], pk)
+    with {:ok, pk, made_now?} <- Authentik.ensure_email_mapping(access) do
+      draft =
+        draft
+        |> put_in([:record, "access", "email_mapping"], pk)
+        |> put_in([:record, "mapping_made"], true)
+
+      delete = fn -> Authentik.delete_email_mapping(access, pk) end
 
       {:ok,
-       if(made?,
-         do:
-           draft
-           |> put_in([:record, "mapping_made"], true)
-           |> undoable("the property mapping for email", fn ->
-             Authentik.delete_email_mapping(access, pk)
-           end),
+       if(made_now?,
+         do: undoable(draft, "the property mapping for email", delete),
          else: draft
        )}
     end
@@ -331,21 +387,28 @@ defmodule Homelab.SignInProvider do
          driver.delete_client(access, client)
        end)}
     else
-      {:kept, client} ->
-        {:ok, %{draft | record: Map.merge(record, %{"client" => client, "sign_in" => "active"})}}
-
-      {:error, problem} ->
-        {:error, problem}
+      {:kept, client} -> take_up(draft, client)
+      {:error, problem} -> {:error, problem}
     end
   end
 
-  # A provider that was unlinked while HIAB signs people in there has HIAB's client still.
+  # HIAB signs people in with it all the while, unless an operator changed that by hand.
+  defp take_up(draft, client) do
+    with :ok <- if(signs_in_with?(unlinked()["client"]), do: save_secret(client), else: :ok),
+         do: {:ok, put_in(draft.record["client"], client)}
+  end
+
+  defp save_secret(client), do: Settings.put_all([secret_setting(client)])
+
+  # A provider that was unlinked while HIAB signs people in there has HIAB's client still,
+  # unless it was set up again and has somebody else's in that place.
   defp keep_client(driver, %{"kind" => kind, "access" => %{"address" => address} = access}, spec) do
     with %{"kind" => ^kind, "address" => ^address, "client" => client} <- unlinked(),
          {:ok, client} <- driver.change_client(access, client, spec) do
       {:kept, client}
     else
       {:error, {:refused, status, _}} when status in [401, 404] -> :gone
+      {:error, {:not_ours, _name}} -> :gone
       {:error, problem} -> {:error, problem}
       _none_or_another -> :gone
     end
@@ -377,7 +440,7 @@ defmodule Homelab.SignInProvider do
 
   # The newest first: the client is told of the mapping.
   defp undo(%{undo: undo}, problem) do
-    case for({what, undo} <- undo, undo.() != :ok, do: what) do
+    case for({what, undo} <- undo, guarded(undo) != :ok, do: what) do
       [] -> problem
       left_over -> {:left_over, left_over, problem}
     end
@@ -447,19 +510,19 @@ defmodule Homelab.SignInProvider do
   def remove_forward_auth(_provider), do: :ok
 
   @doc """
-  Keeps the path Traefik asks at aut.hair off its public address, when it is an app of this
-  HIAB: it is only for Traefik, and aut.hair does not tell who is asking. At another host
-  that is for whoever runs it. Authentik's has to be public, for people sign in through it.
+  Keeps the path Traefik asks at aut.hair off every public address of it, when it is an app
+  of this HIAB: it is only for Traefik, and aut.hair does not tell who is asking. At another
+  host that is for whoever runs it. Authentik's has to be public, for people sign in
+  through it.
   """
   @spec keep_check_private(t() | nil) :: :ok | {:error, term()}
-  def keep_check_private(%{"kind" => "aut_hair", "access" => %{"address" => address}}) do
-    if app_at(address), do: refuse_path(URI.parse(address).host), else: :ok
-  end
+  def keep_check_private(%{"kind" => "aut_hair", "access" => %{"address" => address}}),
+    do: if(app = app_at(address), do: refuse_path(hosts(app)), else: :ok)
 
   def keep_check_private(_provider), do: :ok
 
-  defp refuse_path(host) do
-    with {:error, reason} <- Infrastructure.ensure_forward_auth_path(host),
+  defp refuse_path(hosts) do
+    with {:error, reason} <- Infrastructure.ensure_forward_auth_path(hosts),
          do: {:error, {:proxy, reason}}
   end
 
@@ -473,9 +536,20 @@ defmodule Homelab.SignInProvider do
     ])
   end
 
-  defp setting(key, record), do: {key, Jason.encode!(record), encrypt: true, category: "auth"}
+  # The provider may have given the client another secret, and HIAB has to sign in with that
+  # one when it signs in with the client.
+  defp update(%{"client" => client} = changes) do
+    provider = current()
+    secret = if active?(provider), do: [secret_setting(client)], else: []
+    Settings.put_all([setting(@setting, Map.merge(provider, changes)) | secret])
+  end
 
-  defp update(changes), do: Settings.put_all([setting(@setting, Map.merge(current(), changes))])
+  defp setting(key, record) do
+    {key, record |> Map.delete("sign_in") |> Jason.encode!(), encrypt: true, category: "auth"}
+  end
+
+  defp secret_setting(client),
+    do: {"oidc_client_secret", client["client_secret"], encrypt: true, category: "auth"}
 
   # -- signing in to HIAB there --
 
@@ -502,25 +576,23 @@ defmodule Homelab.SignInProvider do
 
   @doc """
   Moves HIAB's sign-in to the provider, for the person that just signed in there:
-  `userinfo` is what it says about them, and `user` who they are in HIAB, or nil during
-  setup. Returns the user they are from now on. See
-  `Homelab.Accounts.move_to_provider/2` for who that is, and when it is refused.
+  `userinfo` is what it says about them, and `user` who they are in HIAB, or nil while it has
+  no people. Returns the user they are from now on. See
+  `Homelab.Accounts.move_to_provider/3` for who that is, and when it is refused.
   """
   @spec confirm(map(), User.t() | nil) :: {:ok, User.t()} | {:error, term()}
   def confirm(userinfo, user) do
     %{"client" => client} = provider = pending()
+    same_issuer? = OidcDiscovery.same_issuer?(Settings.get("oidc_issuer"), client["issuer"])
 
     Repo.transact(fn ->
-      with {:ok, user} <- Accounts.move_to_provider(userinfo, user),
+      with {:ok, user} <- Accounts.move_to_provider(userinfo, user, same_issuer?),
            :ok <-
              Settings.put_all([
                {"oidc_issuer", client["issuer"], category: "auth"},
                {"oidc_client_id", client["client_id"], category: "auth"},
-               {"oidc_client_secret", client["client_secret"], encrypt: true, category: "auth"},
-               setting(
-                 @setting,
-                 provider |> Map.delete("admin_password") |> Map.put("sign_in", "active")
-               )
+               secret_setting(client),
+               setting(@setting, Map.drop(provider, ["admin_password", "installed_by"]))
              ]),
            do: {:ok, user}
     end)
@@ -545,23 +617,27 @@ defmodule Homelab.SignInProvider do
   # -- looking after it --
 
   @doc """
-  Asks the provider whether it answers, and keeps its version. When people were allowed to
-  change their own address there, or no longer are, HIAB's client is changed to say so.
+  Asks the provider whether it answers and still has HIAB's client, and keeps its version
+  and the client's secret. When people were allowed to change their own address there, or no
+  longer are, the client is changed to say so.
   """
   @spec refresh() :: {:ok, t()} | {:error, reason()}
-  def refresh do
-    %{"access" => access, "client" => client} = provider = current()
-    driver = driver(provider)
+  def refresh, do: guarded(fn -> refresh(current()) end)
 
-    with {:ok, %{version: version, emails_verified?: verified?}} <- driver.status(access),
-         {:ok, client} <-
-           if(verified? == provider["emails_verified"],
-             do: {:ok, client},
-             else: driver.change_client(access, client, client_spec(verified?))
-           ),
+  defp refresh(%{"access" => access} = provider) do
+    with {:ok, %{version: version, emails_verified?: verified?}} <-
+           driver(provider).status(access),
+         {:ok, client} <- client_now(provider, verified?),
          said = %{"version" => version, "emails_verified" => verified?, "client" => client},
          :ok <- if(Map.take(provider, Map.keys(said)) == said, do: :ok, else: update(said)),
          do: {:ok, current()}
+  end
+
+  # As it is at the provider, told whether addresses are verified.
+  defp client_now(%{"access" => access, "client" => client} = provider, verified?) do
+    if verified? == provider["emails_verified"],
+      do: driver(provider).read_client(access, client),
+      else: driver(provider).change_client(access, client, client_spec(verified?))
   end
 
   @doc "Whether HIAB's client may send people back to the address HIAB has now."
@@ -574,8 +650,10 @@ defmodule Homelab.SignInProvider do
     %{"access" => access, "client" => client} = provider = current()
     spec = client_spec(provider["emails_verified"])
 
-    with {:ok, client} <- driver(provider).change_client(access, client, spec),
-         do: update(%{"client" => client})
+    guarded(fn ->
+      with {:ok, client} <- driver(provider).change_client(access, client, spec),
+           do: update(%{"client" => client})
+    end)
   end
 
   @doc """
@@ -584,6 +662,22 @@ defmodule Homelab.SignInProvider do
   """
   @spec admin_password(t()) :: String.t() | nil
   def admin_password(provider), do: provider["admin_password"]
+
+  @doc """
+  Whether that password may be shown to `user`, who is an administrator, or in `browser`,
+  which is the one the install was started in (`browser_hash/1`).
+  """
+  @spec shows_admin_password?(t(), User.t() | nil, String.t() | nil) :: boolean()
+  def shows_admin_password?(provider, user, browser) do
+    by = provider["installed_by"]
+
+    Accounts.admin?(user) or
+      (is_binary(by) and is_binary(browser) and browser_hash(browser) == by)
+  end
+
+  @doc "What is kept of the id of a browser session."
+  @spec browser_hash(String.t()) :: String.t()
+  def browser_hash(browser), do: :sha256 |> :crypto.hash(browser) |> Base.encode16(case: :lower)
 
   @doc """
   Stops using the provider, which goes on running. Its forward auth is removed, and so is a
@@ -596,19 +690,18 @@ defmodule Homelab.SignInProvider do
   def unlink(opts \\ []) do
     provider = current()
 
-    with :ok <- if(opts[:leave], do: :ok, else: remove_made(provider)),
-         :ok <- open_check(provider) do
-      address = provider["forward_auth"]["address"]
+    remove = if opts[:leave], do: fn -> :ok end, else: fn -> remove_made(provider) end
 
-      Settings.put_all(
-        [{:delete, @setting}] ++
-          if(Config.forward_auth_address() == address,
-            do: [{:delete, "forward_auth_address"}],
-            else: []
-          ) ++
-          if(active?(provider), do: [setting(@unlinked, kept(provider))], else: [])
-      )
-    end
+    with :ok <- guarded(remove),
+         :ok <- open_check(provider),
+         do: Settings.put_all([{:delete, @setting} | left_behind(provider)])
+  end
+
+  # An address set by hand since stays, and so does a client people sign in with.
+  defp left_behind(%{"forward_auth" => %{"address" => address}} = provider) do
+    asked = if Config.forward_auth_address() == address, do: [{:delete, "forward_auth_address"}]
+    used = if active?(provider), do: [setting(@unlinked, kept(provider))]
+    List.wrap(asked) ++ List.wrap(used)
   end
 
   defp remove_made(%{"access" => access} = provider) do
@@ -625,14 +718,14 @@ defmodule Homelab.SignInProvider do
   end
 
   defp open_check(%{"kind" => "aut_hair", "access" => %{"address" => address}}),
-    do: if(app_at(address), do: refuse_path(nil), else: :ok)
+    do: if(app_at(address), do: refuse_path([]), else: :ok)
 
   defp open_check(_provider), do: :ok
 
-  defp kept(provider) do
+  defp kept(%{"access" => access} = provider) do
     provider
     |> Map.take(["kind", "client"])
-    |> Map.put("address", provider["access"]["address"])
+    |> Map.merge(Map.take(access, ["address", "mark"]))
   end
 
   # -- words --

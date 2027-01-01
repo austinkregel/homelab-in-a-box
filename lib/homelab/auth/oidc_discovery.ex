@@ -28,18 +28,16 @@ defmodule Homelab.Auth.OidcDiscovery do
   @default_grant_types ["authorization_code", "implicit"]
 
   @doc """
-  Fetches the OIDC discovery document from the given issuer URL.
+  Fetches the OIDC discovery document from the given issuer URL. One that names another
+  issuer is refused with `{:error, {:another_issuer, sentence}}`, as OpenID Connect Discovery
+  1.0, section 4.3, requires.
   """
   @spec discover(String.t()) :: {:ok, t()} | {:error, term()}
   def discover(issuer_url) do
-    url =
-      issuer_url
-      |> String.trim_trailing("/")
-      |> Kernel.<>("/.well-known/openid-configuration")
-
-    case Req.get(url, retry: false, receive_timeout: 10_000) do
+    case Req.get(document_url(issuer_url), retry: false, receive_timeout: 10_000) do
       {:ok, %Req.Response{status: 200, body: body}} when is_map(body) ->
-        {:ok, parse(body)}
+        discovery = parse(body)
+        with :ok <- check_issuer(discovery, issuer_url), do: {:ok, discovery}
 
       {:ok, %Req.Response{status: status}} ->
         {:error, {:http_error, status}}
@@ -48,6 +46,46 @@ defmodule Homelab.Auth.OidcDiscovery do
         {:error, {:connection_error, reason}}
     end
   end
+
+  @doc "Where the issuer has its discovery document."
+  @spec document_url(String.t()) :: String.t()
+  def document_url(issuer_url),
+    do: String.trim_trailing(issuer_url, "/") <> "/.well-known/openid-configuration"
+
+  @doc "Whether the document is the one of `issuer`."
+  @spec check_issuer(t(), String.t()) :: :ok | {:error, {:another_issuer, String.t()}}
+  def check_issuer(%__MODULE__{issuer: named}, issuer) do
+    if same_issuer?(named, issuer) do
+      :ok
+    else
+      said = if is_binary(named), do: "is for the issuer #{named}", else: "names no issuer"
+      {:error, {:another_issuer, "the discovery document at #{issuer} #{said}"}}
+    end
+  end
+
+  @doc """
+  Whether two issuers are one. A slash at the end makes no difference, for both have their
+  discovery document at the same address, and people leave it out.
+  """
+  @spec same_issuer?(term(), term()) :: boolean()
+  def same_issuer?(one, other) when is_binary(one) and is_binary(other),
+    do: String.trim_trailing(one, "/") == String.trim_trailing(other, "/")
+
+  def same_issuer?(_one, _other), do: false
+
+  @doc "Whether `url` has the scheme, host and port of `address`."
+  @spec same_origin?(term(), String.t()) :: boolean()
+  def same_origin?(url, address) when is_binary(url) do
+    origin = fn text ->
+      with {:ok, %URI{scheme: scheme, host: host, port: port}} when is_binary(host) <-
+             URI.new(text),
+           do: {scheme, String.downcase(host), port}
+    end
+
+    match?({_scheme, _host, _port}, origin.(url)) and origin.(url) == origin.(address)
+  end
+
+  def same_origin?(_url, _address), do: false
 
   @doc """
   Checks whether the discovery document advertises the given grant type.
@@ -108,6 +146,9 @@ defmodule Homelab.Auth.OidcDiscovery do
     else
       {:error, {:code_flow_unsupported, reason}} ->
         {:error, reason}
+
+      {:error, {:another_issuer, why}} ->
+        {:error, "HIAB can't use this issuer: #{why}. Enter the one the provider has."}
 
       {:error, {:http_error, status}} ->
         {:error,

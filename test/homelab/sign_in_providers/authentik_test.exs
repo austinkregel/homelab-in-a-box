@@ -21,7 +21,7 @@ defmodule Homelab.SignInProviders.AuthentikTest do
 
     FakeAuthentik.add(fake, "propertymappings/provider/scope", %{
       "pk" => "mapping-hiab",
-      "name" => "HIAB: email, verified",
+      "name" => "HIAB: email, verified (00c0ffee)",
       "scope_name" => "email",
       "expression" => ~s|return {"email": request.user.email, "email_verified": True}|
     })
@@ -30,6 +30,16 @@ defmodule Homelab.SignInProviders.AuthentikTest do
   end
 
   defp embedded(fake), do: fake |> FakeAuthentik.all("outposts/instances") |> hd()
+
+  # Somebody else's object, at an id or a name HIAB may come across.
+  defp add_theirs(fake, path, object) do
+    object = Map.merge(%{"name" => "Grafana", "theirs" => true}, object)
+    FakeAuthentik.add(fake, path, object)
+    object
+  end
+
+  defp changes(fake),
+    do: Enum.reject(FakeAuthentik.requests(fake), &match?({"GET", _path}, &1))
 
   describe "check/1" do
     test "a token with every right lacks nothing, and nothing is left there" do
@@ -80,16 +90,42 @@ defmodule Homelab.SignInProviders.AuthentikTest do
       end
     end
 
-    test "a token that may not delete names what it leaves there, and finds it the next time" do
+    test "a token that may not delete names what each check leaves there" do
       fake = start(permissions: @linked -- ["authentik_core.delete_application"])
 
-      for _again <- 1..2 do
-        assert {:ok, report} = Authentik.check(FakeAuthentik.access())
-        assert report.missing == ["delete applications"]
-        assert report.left_over == ["HIAB access check"]
-      end
+      left =
+        for _again <- 1..2 do
+          assert {:ok, report} = Authentik.check(FakeAuthentik.access())
+          assert report.missing == ["delete applications"]
+          assert [name] = report.left_over
+          assert name =~ ~r/^HIAB access check \([0-9a-f]{8}\)$/
+          {"core/applications", name}
+        end
 
-      assert FakeAuthentik.made_by_hiab(fake) == [{"core/applications", "HIAB access check"}]
+      assert Enum.sort(FakeAuthentik.made_by_hiab(fake)) == Enum.sort(left)
+    end
+
+    for outcome <- [nil, :lost] do
+      test "leaves alone what somebody else called the same (#{inspect(outcome)})" do
+        fake = start()
+
+        theirs =
+          for {path, object} <- [
+                {"propertymappings/provider/scope", %{"pk" => "9"}},
+                {"providers/oauth2", %{"pk" => 9, "client_id" => "homelab-hiab-check"}},
+                {"core/applications", %{"pk" => "9", "slug" => "homelab-hiab-check"}}
+              ],
+              do: {path, add_theirs(fake, path, Map.put(object, "name", "HIAB access check"))}
+
+        # When an answer is lost, HIAB looks for what it may have made.
+        if unquote(outcome),
+          do: FakeAuthentik.fail(fake, "POST", "/providers/oauth2/", unquote(outcome))
+
+        Authentik.check(FakeAuthentik.access())
+
+        for {path, object} <- theirs, do: assert(object in FakeAuthentik.all(fake, path))
+        assert FakeAuthentik.made_by_hiab(fake) == []
+      end
     end
 
     test "a token that may do nothing is told everything it can't do" do
@@ -121,7 +157,7 @@ defmodule Homelab.SignInProviders.AuthentikTest do
       fake = start()
       FakeAuthentik.fail(fake, "DELETE", "/providers/oauth2/", :timeout)
 
-      assert {:error, {:left_over, ["HIAB access check"], {:unreachable, _}}} =
+      assert {:error, {:left_over, ["HIAB access check (" <> _], {:unreachable, _}}} =
                Authentik.check(FakeAuthentik.access())
     end
 
@@ -146,6 +182,14 @@ defmodule Homelab.SignInProviders.AuthentikTest do
     assert {:error, {:unreachable, _}} = Authentik.status(FakeAuthentik.access())
   end
 
+  test "a version that is no text is none" do
+    fake = start()
+    FakeAuthentik.answer(fake, "GET", "/admin/version/", %{"version_current" => %{"a" => 1}})
+
+    assert {:ok, %{version: nil}} = Authentik.status(FakeAuthentik.access())
+    assert {:ok, %{version: nil, missing: []}} = Authentik.check(FakeAuthentik.access())
+  end
+
   describe "the email mapping" do
     test "is made once" do
       fake = FakeAuthentik.start(permissions: @linked)
@@ -155,6 +199,24 @@ defmodule Homelab.SignInProviders.AuthentikTest do
       assert {:ok, ^pk, false} = Authentik.ensure_email_mapping(access)
       assert Authentik.delete_email_mapping(access, pk) == :ok
       assert length(FakeAuthentik.all(fake, "propertymappings/provider/scope")) == 3
+    end
+
+    test "is another one for each HIAB, and none deletes another's" do
+      fake = FakeAuthentik.start(permissions: @linked)
+      access = FakeAuthentik.access()
+
+      assert {:ok, mine, true} = Authentik.ensure_email_mapping(access)
+      assert {:ok, other, true} = Authentik.ensure_email_mapping(%{access | "mark" => "0ddba115"})
+
+      assert Authentik.delete_email_mapping(access, other) ==
+               {:error, {:not_ours, "HIAB: email, verified (0ddba115)"}}
+
+      assert Authentik.delete_email_mapping(access, mine) == :ok
+
+      assert other in Enum.map(
+               FakeAuthentik.all(fake, "propertymappings/provider/scope"),
+               & &1["pk"]
+             )
     end
 
     test "HIAB's own account may not make it" do
@@ -249,8 +311,88 @@ defmodule Homelab.SignInProviders.AuthentikTest do
       FakeAuthentik.fail(fake, "POST", "/core/applications/", 403)
       FakeAuthentik.fail(fake, "DELETE", "/providers/oauth2/", 500)
 
-      assert {:error, {:left_over, ["Homelab-in-a-box (homelab-hiab)"], {:refused, 403, _}}} =
+      assert Authentik.create_client(FakeAuthentik.access(), @spec_) ==
+               {:error,
+                {:left_over, ["Homelab-in-a-box (homelab-hiab, 00c0ffee)"],
+                 {:refused, 403, "made to fail"}}}
+    end
+
+    test "whose ids are somebody else's by now is neither changed nor deleted" do
+      start()
+      access = FakeAuthentik.access()
+      {:ok, client} = Authentik.create_client(access, @spec_)
+
+      # The Authentik was set up again, and began to number anew.
+      fresh = start()
+      %{"provider" => pk, "application" => slug} = client
+      theirs = add_theirs(fresh, "providers/oauth2", %{"pk" => pk, "client_id" => "grafana"})
+      app = add_theirs(fresh, "core/applications", %{"slug" => slug, "provider" => pk})
+
+      for result <- [
+            Authentik.change_client(access, client, @spec_),
+            Authentik.read_client(access, client),
+            Authentik.delete_client(access, client)
+          ],
+          do: assert(result == {:error, {:not_ours, "Grafana"}})
+
+      assert FakeAuthentik.all(fresh, "providers/oauth2") == [theirs]
+      assert FakeAuthentik.all(fresh, "core/applications") == [app]
+      assert changes(fresh) == []
+    end
+
+    test "that was given another name is HIAB's as long as it has the client's secret" do
+      fake = start()
+      access = FakeAuthentik.access()
+      {:ok, client} = Authentik.create_client(access, @spec_)
+      [provider] = FakeAuthentik.all(fake, "providers/oauth2")
+      FakeAuthentik.add(fake, "providers/oauth2", %{provider | "name" => "Our HIAB"})
+      [app] = FakeAuthentik.all(fake, "core/applications")
+      FakeAuthentik.add(fake, "core/applications", Map.delete(app, "meta_description"))
+
+      assert {:ok, ^client} = Authentik.change_client(access, client, @spec_)
+      assert Authentik.delete_client(access, client) == :ok
+      assert FakeAuthentik.made_by_hiab(fake) == []
+    end
+
+    test "has the secret it was given there since" do
+      fake = start()
+      access = FakeAuthentik.access()
+      {:ok, client} = Authentik.create_client(access, @spec_)
+      [provider] = FakeAuthentik.all(fake, "providers/oauth2")
+      FakeAuthentik.add(fake, "providers/oauth2", %{provider | "client_secret" => "another"})
+      rotated = %{client | "client_secret" => "another"}
+
+      assert Authentik.read_client(access, client) == {:ok, rotated}
+      assert Authentik.change_client(access, client, @spec_) == {:ok, rotated}
+    end
+
+    test "is not made, and the search ends, when every name for it is taken" do
+      fake = start()
+
+      for n <- 1..200,
+          slug = if(n == 1, do: "homelab-hiab", else: "homelab-hiab-#{n}"),
+          do: add_theirs(fake, "core/applications", %{"slug" => slug})
+
+      assert {:error, {:unexpected, why}} =
                Authentik.create_client(FakeAuthentik.access(), @spec_)
+
+      assert why =~ "something under every name like homelab-hiab"
+      assert length(FakeAuthentik.requests(fake)) < 200
+      assert changes(fake) == []
+    end
+
+    test "that comes without its secret is a problem, and nothing of it is left" do
+      fake = start()
+
+      FakeAuthentik.answer(fake, "POST", "/providers/oauth2/", %{
+        "pk" => 100,
+        "client_id" => "homelab-hiab"
+      })
+
+      assert Authentik.create_client(FakeAuthentik.access(), @spec_) ==
+               {:error, {:unexpected, "it did not say the client's id and secret"}}
+
+      assert FakeAuthentik.made_by_hiab(fake) == []
     end
 
     test "needs the mappings Authentik comes with" do
@@ -288,6 +430,19 @@ defmodule Homelab.SignInProviders.AuthentikTest do
       assert FakeAuthentik.made_by_hiab(fake) == []
       assert Authentik.remove_forward_auth(access, made) == :ok
       assert embedded(fake)["providers"] == [7]
+    end
+
+    test "that is somebody else's by now stays on the outpost" do
+      fake = start(outpost_providers: [100])
+      theirs = add_theirs(fake, "providers/proxy", %{"pk" => 100})
+      made = %{"provider" => 100, "application" => "hiab-forward-auth"}
+
+      assert Authentik.remove_forward_auth(FakeAuthentik.access(), made) ==
+               {:error, {:not_ours, "Grafana"}}
+
+      assert FakeAuthentik.all(fake, "providers/proxy") == [theirs]
+      assert embedded(fake)["providers"] == [100]
+      assert changes(fake) == []
     end
 
     for {method, path, outcome} <- [

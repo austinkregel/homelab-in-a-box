@@ -126,7 +126,15 @@ defmodule Homelab.AuthentikTest do
     end
 
     test "while there is a provider" do
-      :ok = SignInProvider.use_provider(%{"kind" => "authentik", "forward_auth" => %{}})
+      client = %{"issuer" => "i", "client_id" => "c", "client_secret" => "s"}
+
+      :ok =
+        SignInProvider.use_provider(%{
+          "kind" => "authentik",
+          "client" => client,
+          "forward_auth" => %{}
+        })
+
       refused("HIAB has a sign-in provider already")
     end
 

@@ -4,7 +4,8 @@ defmodule Homelab.Behaviours.SignInProvider do
   OpenID Connect clients it makes, changes and deletes.
 
   HIAB changes and deletes only what it made. An implementation is given the client it
-  returned from `c:create_client/2`, never one it looked up.
+  returned from `c:create_client/2`, never one it looked up, and makes sure that what is
+  there under that id is still HIAB's.
 
   Every `access` and `client` is a map with string keys that can be stored as JSON. What is
   in them is the implementation's own, besides the keys a `t:client/0` names.
@@ -50,12 +51,13 @@ defmodule Homelab.Behaviours.SignInProvider do
         }
 
   @typedoc """
-  Why something was not done. `{:left_over, names, problem}` is a problem that leaves
-  behind what is named, and `{:may_be_left_over, name, problem}` one where the provider's
-  answer was lost.
+  Why something was not done. `{:not_ours, name}` is about an object that is there in the
+  place of HIAB's, `{:left_over, names, problem}` is a problem that leaves behind what is
+  named, and `{:may_be_left_over, name, problem}` one where the provider's answer was lost.
   """
   @type problem ::
           Http.problem()
+          | {:not_ours, String.t()}
           | {:left_over, [String.t()], problem()}
           | {:may_be_left_over, String.t(), problem()}
 
@@ -71,6 +73,11 @@ defmodule Homelab.Behaviours.SignInProvider do
               | {:error, problem()}
 
   @callback create_client(access(), spec()) :: {:ok, client()} | {:error, problem()}
+
+  @doc "The client with the secret it has there now, which somebody may have changed."
+  @callback read_client(access(), client()) :: {:ok, client()} | {:error, problem()}
+
+  @doc "Makes the client what `spec` says. Returns it with the secret it has there now."
   @callback change_client(access(), client(), spec()) :: {:ok, client()} | {:error, problem()}
 
   @doc "Deletes the client. One that is gone already is deleted."

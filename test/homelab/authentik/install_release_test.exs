@@ -299,7 +299,8 @@ defmodule Homelab.Authentik.InstallReleaseTest do
 
     test "somebody links a provider before it is done", context do
       {release, apps} = install!(context.fake)
-      other = %{"kind" => "authentik", "deployment_id" => nil, "forward_auth" => %{}}
+      client = %{"issuer" => "i", "client_id" => "c", "client_secret" => "s"}
+      other = %{"kind" => "authentik", "client" => client, "forward_auth" => %{}}
 
       NetnsDaemon.on_create(context.daemon, apps.server.id, fn ->
         :ok = SignInProvider.use_provider(other)
@@ -307,7 +308,7 @@ defmodule Homelab.Authentik.InstallReleaseTest do
 
       assert {:cancel, {:rolled_back, reason}} = run(release)
       assert reason =~ "HIAB has a sign-in provider already"
-      assert SignInProvider.current() == other
+      assert SignInProvider.current() == Map.put(other, "sign_in", "pending")
       assert NetnsDaemon.containers(context.daemon) == []
       assert Settings.get("auth_provider_install") == nil
     end

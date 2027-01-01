@@ -62,9 +62,10 @@ defmodule Homelab.Authentik.Install do
   @doc """
   Installs Authentik as `attrs` say. Returns what `Homelab.Authentik.install/1` does, or
   `{:error, changeset}` when an answer is refused. The address for certificates is HIAB's
-  from then on, whatever becomes of the install.
+  from then on, whatever becomes of the install. `browser` is the id of the browser session
+  that asks for it, if nobody is signed in.
   """
-  def run(attrs) do
+  def run(attrs, browser \\ nil) do
     changeset = changeset(new(), attrs)
 
     with {:ok, install} <- apply_action(changeset, :insert),
@@ -72,7 +73,8 @@ defmodule Homelab.Authentik.Install do
       Authentik.install(%{
         space: Answers.space(install.space, @space),
         domain: install.domain,
-        email: install.email
+        email: install.email,
+        browser: browser
       })
     end
   end

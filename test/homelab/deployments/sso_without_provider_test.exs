@@ -103,8 +103,8 @@ defmodule Homelab.Deployments.SsoWithoutProviderTest do
         SignInProvider.use_provider(%{
           "kind" => "authentik",
           "access" => %{"address" => "https://auth.example.com", "token" => "t"},
-          "forward_auth" => %{"address" => address, "domain" => "example.com"},
-          "sign_in" => "active"
+          "client" => %{"issuer" => "i", "client_id" => "c", "client_secret" => "s"},
+          "forward_auth" => %{"address" => address, "domain" => "example.com"}
         })
 
       assert Config.forward_auth_address() == address

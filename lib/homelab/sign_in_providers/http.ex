@@ -20,13 +20,15 @@ defmodule Homelab.SignInProviders.Http do
   @timeout_ms 15_000
 
   @doc """
-  Sends one request. `opts` are `Req`'s. The body of the answer is a map or a list, or nil
+  Sends one request. `opts` are `Req`'s, and `:explain`, which is given the body of a refusal
+  and returns what may be said about it. The body of the answer is a map or a list, or nil
   when there is none.
   """
   @spec request(atom(), String.t(), keyword()) ::
           {:ok, map() | list() | nil} | {:error, problem()}
   def request(method, url, opts \\ []) do
     timeout = Application.get_env(:homelab, :sign_in_provider_timeout_ms, @timeout_ms)
+    {explain, opts} = Keyword.pop(opts, :explain, &explanation/1)
 
     [
       method: method,
@@ -41,10 +43,11 @@ defmodule Homelab.SignInProviders.Http do
     |> Req.merge(opts)
     |> Req.merge(Application.get_env(:homelab, :sign_in_provider_req_options, []))
     |> Req.request()
-    |> answer()
+    |> answer(explain)
   end
 
-  defp answer({:ok, %Req.Response{status: status, body: body}}) when status in 200..299 do
+  defp answer({:ok, %Req.Response{status: status, body: body}}, _explain)
+       when status in 200..299 do
     cond do
       body in ["", nil] -> {:ok, nil}
       is_map(body) or is_list(body) -> {:ok, body}
@@ -52,18 +55,35 @@ defmodule Homelab.SignInProviders.Http do
     end
   end
 
-  defp answer({:ok, %Req.Response{status: status} = response}) when status in 300..399 do
+  defp answer({:ok, %Req.Response{status: status} = response}, _explain)
+       when status in 300..399 do
     to = response |> Req.Response.get_header("location") |> List.first("another address")
     {:error, {:refused, status, "it sends HIAB on to #{to}"}}
   end
 
-  defp answer({:ok, %Req.Response{status: status, body: body}}),
-    do: {:error, {:refused, status, explanation(body)}}
+  defp answer({:ok, %Req.Response{status: status, body: body}}, explain),
+    do: {:error, {:refused, status, explain.(body)}}
 
-  defp answer({:error, %{reason: :timeout}}),
+  defp answer({:error, %{reason: :timeout}}, _explain),
     do: {:error, {:unreachable, "it did not answer in time"}}
 
-  defp answer({:error, exception}), do: {:error, {:unreachable, Exception.message(exception)}}
+  defp answer({:error, exception}, _explain),
+    do: {:error, {:unreachable, Exception.message(exception)}}
+
+  # RFC 6749 section 5.2, RFC 6750 section 3.1 and RFC 7591 section 3.2.2.
+  @oauth_errors ~w(
+    invalid_request invalid_client invalid_grant unauthorized_client unsupported_grant_type
+    invalid_scope invalid_token insufficient_scope invalid_redirect_uri
+    invalid_client_metadata invalid_software_statement unapproved_software_statement
+  )
+
+  @doc """
+  The OAuth error code in the body of a refusal, or `""`. Nothing else of the body is
+  passed on, for an answer that may come from something that is no provider at all.
+  """
+  @spec oauth_error(term()) :: String.t()
+  def oauth_error(%{"error" => code}) when code in @oauth_errors, do: code
+  def oauth_error(_body), do: ""
 
   # OAuth's `error_description`, Django's `detail`, or Django's list of messages by field.
   defp explanation(%{"error_description" => text}) when is_binary(text), do: text
@@ -99,6 +119,11 @@ defmodule Homelab.SignInProviders.Http do
 
   def describe({:unexpected, why}, name),
     do: "#{name} did not answer as expected: #{sentence(why)}"
+
+  def describe({:not_ours, object}, name) do
+    "#{name} has \"#{object}\" in the place of what HIAB made there, or somebody gave it " <>
+      "another name. HIAB left it as it is."
+  end
 
   def describe({:may_be_left_over, client, problem}, name) do
     "#{describe(problem, name)} #{name} may have a client nobody uses: look for " <>

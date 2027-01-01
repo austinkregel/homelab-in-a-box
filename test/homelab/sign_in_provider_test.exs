@@ -5,7 +5,7 @@ defmodule Homelab.SignInProviderTest do
   import Homelab.Factory
   import Mox
 
-  alias Homelab.{Config, Deployments, RefusedSettingWrites, Settings, SignInProvider}
+  alias Homelab.{Accounts, Config, Deployments, RefusedSettingWrites, Settings, SignInProvider}
   alias Homelab.SignInProviders.Authentik
   alias Homelab.Test.{FakeAutHair, FakeAuthentik}
 
@@ -80,7 +80,7 @@ defmodule Homelab.SignInProviderTest do
       assert {:error, reason} = SignInProvider.check("authentik", @authentik)
       text = SignInProvider.describe(reason, "Authentik")
       assert text =~ "delete applications"
-      assert text =~ "HIAB could not delete what it made there to find out: HIAB access check."
+      assert text =~ "HIAB could not delete what it made there to find out: HIAB access check ("
     end
 
     test "sends nothing to an address that is not https" do
@@ -203,6 +203,56 @@ defmodule Homelab.SignInProviderTest do
       assert left_over == ["the provider for forward auth", "the client homelab-hiab"]
       assert SignInProvider.describe(problem, "Authentik") =~ "the client homelab-hiab"
     end
+
+    test "takes back what was made there when an answer is not what it should be" do
+      fake = authentik()
+      [outpost] = FakeAuthentik.all(fake, "outposts/instances")
+      FakeAuthentik.add(fake, "outposts/instances", Map.delete(outpost, "providers"))
+
+      assert {:error, {:unexpected, why}} = SignInProvider.link("authentik", @authentik)
+      assert why == "it does not say what is on its embedded outpost"
+      assert clean?(fake)
+    end
+
+    test "says neither on the page nor in the log what an exception has in it" do
+      fake = authentik()
+      FakeAuthentik.answer(fake, "GET", "/flows/instances/", %{"results" => "hiab-token"})
+
+      log =
+        capture_log(fn ->
+          assert {:error, {:unexpected, why}} = SignInProvider.link("authentik", @authentik)
+          assert why =~ ~r/^HIAB stopped with [A-Za-z.]+, and its log has the place$/
+        end)
+
+      assert log =~ "Sign-in provider: "
+      assert log =~ "sign_in_providers/authentik.ex"
+      refute log =~ "hiab-token"
+      assert clean?(fake)
+      assert SignInProvider.current() == nil
+    end
+
+    test "another HIAB linked there keeps everything it has" do
+      fake = authentik()
+      {:ok, first} = SignInProvider.link("authentik", @authentik)
+
+      # A second HIAB, which knows nothing of the first.
+      for key <- ~w(auth_provider forward_auth_address), do: Settings.delete(key)
+      {:ok, second} = SignInProvider.link("authentik", @authentik)
+      assert first["access"]["email_mapping"] != second["access"]["email_mapping"]
+
+      :ok = SignInProvider.use_provider(first)
+      assert SignInProvider.unlink() == :ok
+
+      assert second["access"]["email_mapping"] in Enum.map(
+               FakeAuthentik.all(fake, "propertymappings/provider/scope"),
+               & &1["pk"]
+             )
+
+      :ok = SignInProvider.use_provider(second)
+      assert SignInProvider.register_redirect() == :ok
+      assert SignInProvider.unlink() == :ok
+      assert clean?(fake)
+    end
   end
 
   describe "linking aut.hair" do
@@ -245,6 +295,7 @@ defmodule Homelab.SignInProviderTest do
 
       insert(:deployment,
         domain: "aut.example.com",
+        additional_domains: [%{"host" => "login.example.net"}],
         tenant: insert(:tenant, slug: "identity"),
         app_template: insert(:app_template, slug: "aut-hair", exposure_mode: :public)
       )
@@ -269,7 +320,7 @@ defmodule Homelab.SignInProviderTest do
                "http://homelab_identity_aut-hair:8000/outpost.goauthentik.io/auth/nginx"
 
       assert_received {:uploaded, tar}
-      assert tar =~ "Host(`aut.example.com`)"
+      assert tar =~ "(Host(`aut.example.com`) || Host(`login.example.net`)) && PathRegexp("
 
       assert SignInProvider.unlink() == :ok
       assert_received {:uploaded, tar}
@@ -286,6 +337,21 @@ defmodule Homelab.SignInProviderTest do
         assert SignInProvider.describe(problem, "aut.hair") =~ "Traefik did not take"
       end)
 
+      assert FakeAutHair.clients(fake) == %{}
+      assert SignInProvider.current() == nil
+    end
+
+    test "has its client deleted again when HIAB stops with an exception" do
+      fake = FakeAutHair.start()
+      stub(Homelab.Mocks.DockerClient, :upload_archive, fn _, _, _ -> raise "a secret" end)
+
+      log =
+        capture_log(fn ->
+          assert {:error, problem} = SignInProvider.link("aut_hair", @aut_hair)
+          assert SignInProvider.describe(problem, "aut.hair") =~ "HIAB stopped with RuntimeError"
+        end)
+
+      refute log =~ "a secret"
       assert FakeAutHair.clients(fake) == %{}
       assert SignInProvider.current() == nil
     end
@@ -340,6 +406,31 @@ defmodule Homelab.SignInProviderTest do
       assert Settings.get("oidc_client_secret") == provider["client"]["client_secret"]
       assert SignInProvider.active?(SignInProvider.current())
       assert SignInProvider.pending() == nil
+    end
+
+    test "an ID counts only at the issuer it came from" do
+      Settings.set("oidc_issuer", "https://old.example.com")
+      kim = insert(:user, sub: "1", email: "kim@example.com")
+      lee = insert(:user, sub: "2", email: "lee@example.com")
+
+      # Both number their people from 1.
+      {:ok, moved} = SignInProvider.confirm(%{"sub" => "1", "email" => "kim@example.com"}, kim)
+      assert moved.id == kim.id
+
+      assert Accounts.get_or_create_from_oidc(%{"sub" => "2", "email" => "max@example.net"}) ==
+               {:error, :not_allowed}
+
+      assert Repo.reload!(lee).email == "lee@example.com"
+    end
+
+    test "at the issuer HIAB has already, everybody keeps their ID", %{provider: provider} do
+      # People leave the slash at the end out.
+      Settings.set("oidc_issuer", String.trim_trailing(provider["client"]["issuer"], "/"))
+      kim = insert(:user, sub: "1", email: "kim@example.com")
+      lee = insert(:user, sub: "2", email: "lee@example.com")
+
+      {:ok, _} = SignInProvider.confirm(%{"sub" => "1", "email" => "kim@example.com"}, kim)
+      assert Repo.reload!(lee).sub == "2"
     end
 
     test "moves nothing when the person is refused" do
@@ -411,6 +502,42 @@ defmodule Homelab.SignInProviderTest do
       assert [_] = FakeAuthentik.all(fake, "providers/oauth2")
     end
 
+    test "linked again after the sign-in was changed by hand, it waits for a sign-in" do
+      {:ok, _} = SignInProvider.confirm(%{"sub" => "a", "email" => "kim@example.com"}, nil)
+      :ok = SignInProvider.unlink()
+
+      Settings.set("oidc_issuer", "https://keycloak.example.com")
+      Settings.set("oidc_client_id", "hiab")
+
+      assert {:ok, provider} = SignInProvider.link("authentik", @authentik)
+      refute SignInProvider.active?(provider)
+      assert SignInProvider.pending() == provider
+      assert Settings.get("oidc_issuer") == "https://keycloak.example.com"
+    end
+
+    test "linked again at an Authentik that was set up again, leaves what is there alone" do
+      {:ok, _} = SignInProvider.confirm(%{"sub" => "a", "email" => "kim@example.com"}, nil)
+      %{"provider" => pk} = SignInProvider.current()["client"]
+      :ok = SignInProvider.unlink()
+
+      fresh = authentik()
+
+      theirs = %{
+        "pk" => pk,
+        "name" => "Grafana",
+        "client_id" => "grafana",
+        "client_secret" => "theirs",
+        "redirect_uris" => [%{"url" => "https://grafana.example.com/cb"}]
+      }
+
+      FakeAuthentik.add(fresh, "providers/oauth2", theirs)
+
+      assert {:ok, provider} = SignInProvider.link("authentik", @authentik)
+      assert theirs in FakeAuthentik.all(fresh, "providers/oauth2")
+      assert provider["client"]["client_id"] == "homelab-hiab"
+      assert provider["client"]["client_secret"] != "theirs"
+    end
+
     test "a provider that refuses stays linked, unless its things are left", %{fake: fake} do
       FakeAuthentik.fail(fake, "PATCH", "/outposts/", :econnrefused)
 
@@ -451,6 +578,35 @@ defmodule Homelab.SignInProviderTest do
       assert SignInProvider.vouches_for_emails?()
     end
 
+    test "signs in with the client's secret it has there now", %{fake: fake} do
+      {:ok, _} = SignInProvider.confirm(%{"sub" => "a", "email" => "kim@example.com"}, nil)
+      [client] = FakeAuthentik.all(fake, "providers/oauth2")
+      FakeAuthentik.add(fake, "providers/oauth2", %{client | "client_secret" => "rotated"})
+
+      assert {:ok, provider} = SignInProvider.refresh()
+      assert provider["client"]["client_secret"] == "rotated"
+      assert Settings.get("oidc_client_secret") == "rotated"
+      assert SignInProvider.active?(provider)
+    end
+
+    test "leaves the secret of a sign-in elsewhere as it is", %{fake: fake} do
+      Settings.set("oidc_client_secret", "of-the-one-before")
+      [client] = FakeAuthentik.all(fake, "providers/oauth2")
+      FakeAuthentik.add(fake, "providers/oauth2", %{client | "client_secret" => "rotated"})
+
+      assert {:ok, %{"client" => %{"client_secret" => "rotated"}}} = SignInProvider.refresh()
+      assert Settings.get("oidc_client_secret") == "of-the-one-before"
+    end
+
+    test "says so when the client is somebody else's by now", %{provider: provider} do
+      fresh = authentik()
+      pk = provider["client"]["provider"]
+      FakeAuthentik.add(fresh, "providers/oauth2", %{"pk" => pk, "name" => "Grafana"})
+
+      assert {:error, {:not_ours, "Grafana"} = problem} = SignInProvider.refresh()
+      assert SignInProvider.describe(problem, "Authentik") =~ "HIAB left it as it is."
+    end
+
     test "says why it does not answer, and changes nothing", %{fake: fake, provider: provider} do
       FakeAuthentik.fail(fake, "GET", "/admin/settings/", :timeout)
 
@@ -473,14 +629,55 @@ defmodule Homelab.SignInProviderTest do
     assert url == SignInProvider.redirect_uri()
   end
 
-  test "the admin's first password is kept until somebody has signed in there" do
-    %{provider: provider} = linked()
-    :ok = SignInProvider.use_provider(Map.put(provider, "admin_password", "first"))
-    assert SignInProvider.admin_password(SignInProvider.current()) == "first"
+  test "a client secret that an update changed is the one HIAB signs in with" do
+    fake = FakeAutHair.start()
+    {:ok, %{"client" => client}} = SignInProvider.link("aut_hair", @aut_hair)
+    {:ok, _} = SignInProvider.confirm(%{"sub" => "1", "email" => "kim@example.com"}, nil)
 
-    {:ok, _} = SignInProvider.confirm(%{"sub" => "a", "email" => "kim@example.com"}, nil)
+    FakeAutHair.fail(
+      fake,
+      "PUT",
+      "/api/oauth/register/#{client["client_id"]}",
+      {200, %{client | "client_secret" => "rotated"}}
+    )
 
-    assert SignInProvider.admin_password(SignInProvider.current()) == nil
+    assert SignInProvider.register_redirect() == :ok
+    assert SignInProvider.current()["client"]["client_secret"] == "rotated"
+    assert Settings.get("oidc_client_secret") == "rotated"
+  end
+
+  describe "the admin's first password" do
+    setup do
+      %{provider: provider} = linked()
+
+      :ok =
+        SignInProvider.use_provider(
+          Map.merge(provider, %{
+            "admin_password" => "first",
+            "installed_by" => SignInProvider.browser_hash("browser")
+          })
+        )
+
+      %{provider: SignInProvider.current()}
+    end
+
+    test "is kept until somebody has signed in there", %{provider: provider} do
+      assert SignInProvider.admin_password(provider) == "first"
+      {:ok, _} = SignInProvider.confirm(%{"sub" => "a", "email" => "kim@example.com"}, nil)
+      assert SignInProvider.admin_password(SignInProvider.current()) == nil
+      refute is_map_key(SignInProvider.current(), "installed_by")
+    end
+
+    test "is for the browser that started the install, and for administrators", context do
+      shows? = &SignInProvider.shows_admin_password?(context.provider, &1, &2)
+      {:ok, breakglass} = Accounts.get_or_create_breakglass_admin()
+
+      assert shows?.(nil, "browser")
+      assert shows?.(breakglass, "another")
+      refute shows?.(nil, "another")
+      refute shows?.(nil, nil)
+      refute shows?.(insert(:user, role: :member), "another")
+    end
   end
 
   test "on_sso/1 names the addresses of apps on SSO the provider would not check" do

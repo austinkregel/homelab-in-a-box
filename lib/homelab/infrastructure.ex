@@ -532,12 +532,12 @@ defmodule Homelab.Infrastructure do
   @forward_auth_path_router "hiab-forward-auth-path"
 
   @doc """
-  Has Traefik refuse requests to `host` for the path it asks about apps on SSO, or, for
-  nil, takes that back. Traefik itself asks inside Docker and is not refused.
+  Has Traefik refuse requests to these `hosts`, and no others, for the path it asks about
+  apps on SSO. Traefik itself asks inside Docker and is not refused.
   """
-  @spec ensure_forward_auth_path(String.t() | nil) :: :ok | {:error, term()}
-  def ensure_forward_auth_path(host) do
-    case put_dynamic_config(@forward_auth_path_file, forward_auth_path_yaml(host)) do
+  @spec ensure_forward_auth_path([String.t()]) :: :ok | {:error, term()}
+  def ensure_forward_auth_path(hosts) do
+    case put_dynamic_config(@forward_auth_path_file, forward_auth_path_yaml(hosts)) do
       written when written in [:ok, :unchanged] ->
         :ok
 
@@ -553,16 +553,17 @@ defmodule Homelab.Infrastructure do
   The rule looks for the path anywhere, as a web server may take it behind `/index.php`.
   Its priority is above any an app's own routes get, which is the length of their rule.
   """
-  @spec forward_auth_path_yaml(String.t() | nil) :: String.t()
-  def forward_auth_path_yaml(nil), do: "# Nothing is refused.\n"
+  @spec forward_auth_path_yaml([String.t()]) :: String.t()
+  def forward_auth_path_yaml([]), do: "# Nothing is refused.\n"
 
-  def forward_auth_path_yaml(host) do
+  def forward_auth_path_yaml(hosts) do
     r = @forward_auth_path_router
+    any_host = Enum.map_join(hosts, " || ", &"Host(`#{&1}`)")
 
     router = fn name, entrypoint, tls ->
       [
         "    #{name}:",
-        "      rule: 'Host(`#{host}`) && PathRegexp(`(?i)outpost\\.goauthentik\\.io`)'",
+        "      rule: '(#{any_host}) && PathRegexp(`(?i)outpost\\.goauthentik\\.io`)'",
         "      priority: 100000",
         "      entryPoints:",
         "        - #{entrypoint}",

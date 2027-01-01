@@ -50,6 +50,20 @@ defmodule Homelab.SignInProviders.HttpTest do
     end
   end
 
+  test "a refusal says what the caller lets through", %{bypass: bypass, url: url} do
+    for {body, text} <- [
+          {~s({"error": "invalid_client", "error_description": "Inside."}), "invalid_client"},
+          {~s({"error": "Inside."}), ""},
+          {~s({"detail": "Inside."}), ""},
+          {~s(["Inside."]), ""}
+        ] do
+      answer(bypass, 400, body)
+
+      assert Http.request(:get, url, explain: &Http.oauth_error/1) ==
+               {:error, {:refused, 400, text}}
+    end
+  end
+
   test "a redirect is not followed, and says where it goes", %{bypass: bypass, url: url} do
     answer(bypass, 302, "", [{"location", "https://elsewhere.example.com/"}])
 
@@ -103,6 +117,9 @@ defmodule Homelab.SignInProviders.HttpTest do
 
     assert Http.describe({:refused, 400, "Taken."}, "Authentik") ==
              "Authentik answered HTTP 400: Taken."
+
+    assert Http.describe({:not_ours, "Grafana"}, "Authentik") =~
+             ~s(Authentik has "Grafana" in the place of what HIAB made there)
 
     assert Http.describe({:may_be_left_over, "HIAB", {:unreachable, "gone"}}, "aut.hair") =~
              ~s(look for "HIAB" there and delete it.)
