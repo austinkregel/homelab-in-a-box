@@ -815,21 +815,24 @@ defmodule Homelab.Services.Reconciler do
     state = close_routes(state, unguarded, placed)
 
     judged
-    |> Enum.flat_map(fn {deployment, workload, unguarded} ->
-      if workload == nil or MapSet.member?(leased, deployment.id) or
-           Deployments.held_by_release?(deployment.id) do
-        [deployment | Netns.children(deployment) ++ Netns.not_left_yet(deployment)]
-      else
-        unguarded = for {app, _routes} <- unguarded, do: app
-        enforce_route(deployment, workload, unguarded, placed)
-        unguarded
-      end
-    end)
+    |> Enum.flat_map(&enforce_judged(&1, leased, placed))
     |> Enum.map(& &1.id)
     |> Deployments.clear_unguarded_except()
     |> Enum.each(&broadcast(&1.id, &1.status))
 
     state
+  end
+
+  # The apps whose record of an unguarded route stays.
+  defp enforce_judged({deployment, workload, unguarded}, leased, placed) do
+    if workload == nil or MapSet.member?(leased, deployment.id) or
+         Deployments.held_by_release?(deployment.id) do
+      [deployment | Netns.children(deployment) ++ Netns.not_left_yet(deployment)]
+    else
+      unguarded = for {app, _routes} <- unguarded, do: app
+      enforce_route(deployment, workload, unguarded, placed)
+      unguarded
+    end
   end
 
   defp unguarded_routes(_deployment, nil), do: []

@@ -108,5 +108,6 @@ defmodule Homelab.Observability.StackExport do
   defp describe(:not_in_a_container),
     do: "it does not run in a container, so it cannot join the stack's network."
 
+  defp describe(reason) when is_binary(reason), do: reason
   defp describe(reason), do: inspect(reason)
 end

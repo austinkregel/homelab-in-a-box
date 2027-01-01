@@ -1552,6 +1552,5 @@ defmodule Homelab.Deployments.ReleaseRunner do
   # holding the environment of the deployment.
   defp crash_message(exception), do: exception |> CrashReports.scrub() |> Exception.message()
 
-  defp format_error(reason) when is_binary(reason), do: reason
-  defp format_error(reason), do: inspect(reason)
+  defp format_error(reason), do: DeployFailure.text(reason)
 end

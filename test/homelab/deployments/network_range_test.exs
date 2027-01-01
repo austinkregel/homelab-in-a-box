@@ -1,21 +1,22 @@
-defmodule Homelab.Deployments.RouteRangeTest do
+defmodule Homelab.Deployments.NetworkRangeTest do
   @moduledoc """
-  Which addresses an app's route network gets, and what is said when there are none.
+  Which addresses the networks of apps and spaces get, and what is said when there are none.
   """
 
   use Homelab.DataCase, async: false
 
   import Mox
 
-  alias Homelab.Deployments.RouteRange
-  alias Homelab.Docker.{HostRoutesStub, Network}
+  alias Homelab.Deployments.NetworkRange
+  alias Homelab.Docker.{HostRoutes, HostRoutesStub, Network}
+  alias Homelab.Networking.Cidr
   alias Homelab.Settings
 
   setup :set_mox_global
 
   setup do
     Settings.reset_cache()
-    on_exit(fn -> Settings.evict(RouteRange.setting()) end)
+    on_exit(fn -> Settings.evict(NetworkRange.setting()) end)
     Process.put(:docker_client, Homelab.Mocks.DockerClient)
     :ok
   end
@@ -60,9 +61,9 @@ defmodule Homelab.Deployments.RouteRangeTest do
 
   defp overlap?(one, other) do
     [one, other] =
-      for text <- [one, other], do: text |> Homelab.Networking.Cidr.parse() |> elem(1)
+      for text <- [one, other], do: text |> Cidr.parse() |> elem(1)
 
-    Homelab.Networking.Cidr.overlap?(one, other)
+    Cidr.overlap?(one, other)
   end
 
   defp answer("/info", _networks, _on),
@@ -96,11 +97,11 @@ defmodule Homelab.Deployments.RouteRangeTest do
     %{"Name" => name, "Driver" => "bridge", "IPAM" => %{"Config" => [%{"Subnet" => subnet}]}}
   end
 
-  defp send_self(message), do: send(Application.get_env(:homelab, :route_range_test), message)
+  defp send_self(message), do: send(Application.get_env(:homelab, :network_range_test), message)
 
   setup do
-    Application.put_env(:homelab, :route_range_test, self())
-    on_exit(fn -> Application.delete_env(:homelab, :route_range_test) end)
+    Application.put_env(:homelab, :network_range_test, self())
+    on_exit(fn -> Application.delete_env(:homelab, :network_range_test) end)
   end
 
   defp subnets(daemon), do: Agent.get(daemon, & &1)
@@ -123,7 +124,7 @@ defmodule Homelab.Deployments.RouteRangeTest do
       daemon =
         daemon(%{"homelab_route_1" => "10.201.0.0/26", "homelab_route_3" => "10.201.0.128/26"})
 
-      assert :ok = RouteRange.create("homelab_route_4")
+      assert :ok = NetworkRange.create("homelab_route_4", :apps)
       assert subnets(daemon)["homelab_route_4"] == "10.201.0.64/26"
     end
 
@@ -131,13 +132,13 @@ defmodule Homelab.Deployments.RouteRangeTest do
       daemon = daemon(%{"mine" => "10.201.0.0/24"})
       HostRoutesStub.stage("10.201.1.0/24 via 192.168.1.2 dev eth0\n10.201.2.9 dev wg0")
 
-      assert :ok = RouteRange.create("homelab_route_1")
+      assert :ok = NetworkRange.create("homelab_route_1", :apps)
       assert subnets(daemon)["homelab_route_1"] == "10.201.2.64/26"
     end
 
     test "is left as it is when it is there already" do
       daemon(%{"homelab_route_1" => "172.30.0.0/16"})
-      assert :ok = RouteRange.create("homelab_route_1")
+      assert :ok = NetworkRange.create("homelab_route_1", :apps)
       refute_received {:created, _, _}
     end
 
@@ -148,7 +149,7 @@ defmodule Homelab.Deployments.RouteRangeTest do
       |> Enum.map(fn n ->
         Task.async(fn ->
           Process.put(:docker_client, Homelab.Mocks.DockerClient)
-          RouteRange.create("homelab_route_#{n}")
+          NetworkRange.create("homelab_route_#{n}", :apps)
         end)
       end)
       |> Task.await_many()
@@ -183,7 +184,7 @@ defmodule Homelab.Deployments.RouteRangeTest do
       daemon = daemon(%{})
       made_meanwhile(daemon, "theirs", "10.201.0.0/25")
 
-      assert :ok = RouteRange.create("homelab_route_1")
+      assert :ok = NetworkRange.create("homelab_route_1", :apps)
       assert subnets(daemon)["homelab_route_1"] == "10.201.0.128/26"
     end
 
@@ -191,7 +192,7 @@ defmodule Homelab.Deployments.RouteRangeTest do
       %{} |> daemon() |> made_meanwhile(nil, nil)
 
       assert {:error, {:network_create_failed, {:http_error, 403, %{"message" => message}}}} =
-               RouteRange.create("homelab_route_1")
+               NetworkRange.create("homelab_route_1", :apps)
 
       assert message =~ "Pool overlaps"
       assert_received {:created, _, _}
@@ -199,22 +200,108 @@ defmodule Homelab.Deployments.RouteRangeTest do
     end
   end
 
+  describe "the network of a space" do
+    test "is the next 256 addresses of the upper half, out of the range apps trust" do
+      daemon = daemon(%{"homelab_route_1" => "10.201.0.0/26"})
+      assert :ok = Network.ensure_for_workload("homelab_tenant_films")
+      assert :ok = Network.ensure_for_workload("homelab_tenant_music")
+
+      assert_received {:created, "homelab_tenant_films",
+                       %{"Subnet" => "10.201.128.0/24", "Gateway" => "10.201.128.1"}}
+
+      assert subnets(daemon)["homelab_tenant_music"] == "10.201.129.0/24"
+
+      {:ok, %{apps: trusted}} = NetworkRange.halves(NetworkRange.get())
+
+      for space <- ~w(films music),
+          do: refute(overlap?(trusted.range, subnets(daemon)["homelab_tenant_#{space}"]))
+    end
+
+    test "gets its block beside an app's that is made at the same time" do
+      daemon = daemon(%{})
+
+      1..10
+      |> Enum.flat_map(&["homelab_route_#{&1}", "homelab_tenant_s#{&1}"])
+      |> Enum.map(fn name ->
+        Task.async(fn ->
+          Process.put(:docker_client, Homelab.Mocks.DockerClient)
+          Network.ensure_for_workload(name)
+        end)
+      end)
+      |> Task.await_many()
+      |> Enum.each(&assert(&1 == :ok))
+
+      subnets = subnets(daemon)
+      assert map_size(subnets) == 20
+      for _ <- 1..20, do: assert_received({:created, _, _})
+      refute_received {:created, _, _}
+    end
+
+    test "stays as it is for the next app in it, with no free block and no routes to read" do
+      daemon = daemon(%{"homelab_tenant_old" => "172.20.0.0/16", "theirs" => "10.201.0.0/16"})
+      HostRoutesStub.stage(fn -> {:error, :no_helper} end)
+
+      assert :ok = Network.ensure_for_workload("homelab_tenant_old")
+      assert subnets(daemon)["homelab_tenant_old"] == "172.20.0.0/16"
+      refute_received {:created, _, _}
+    end
+
+    test "is not made with addresses of Docker's choice when there is no free block" do
+      daemon(%{"theirs" => "10.201.128.0/17"})
+      assert {:error, "" <> message} = Network.ensure_for_workload("homelab_tenant_new")
+      assert message =~ "theirs (10.201.128.0/17) covers all of 10.201.128.0/17"
+      assert message =~ "range for spaces"
+      refute_received {:created, _, _}
+    end
+  end
+
+  test "HIAB's own network, and one it does not know, get Docker's addresses" do
+    for name <- ["homelab-iab-internal", "bridge", "something"],
+        do: assert(NetworkRange.kind(name) == nil)
+  end
+
+  test "each half has room for so many" do
+    assert NetworkRange.halves("10.201.0.0/16") ==
+             {:ok,
+              %{
+                apps: %{range: "10.201.0.0/17", room: 512},
+                spaces: %{range: "10.201.128.0/17", room: 128}
+              }}
+
+    assert {:ok, %{apps: %{room: 32}, spaces: %{range: "10.60.8.0/21", room: 8}}} =
+             NetworkRange.halves("10.60.0.0/20")
+
+    assert {:error, _} = NetworkRange.halves("10.60.0.0/21")
+  end
+
   describe "without a free block no network is made, and the message says" do
-    defp refused do
-      assert {:error, {:no_route_addresses, message}} = RouteRange.create("homelab_route_9")
+    defp refused(name \\ "homelab_route_99", kind \\ :apps) do
+      assert {:error, "" <> message} = NetworkRange.create(name, kind)
       refute_received {:created, _, _}
       message
     end
 
-    test "which route covers the range, and where to change it" do
+    # As many as these numbers, each in the block with its number in 10.201.0.0/20.
+    defp apps(numbers) do
+      for n <- numbers,
+          into: %{},
+          do: {"homelab_route_#{n}", "10.201.#{div(n, 4)}.#{rem(n, 4) * 64}/26"}
+    end
+
+    defp spaces(numbers),
+      do: for(n <- numbers, into: %{}, do: {"homelab_tenant_s#{n}", "10.201.#{8 + n}.0/24"})
+
+    test "which route covers the half for apps, and where to change it" do
       daemon(%{})
       HostRoutesStub.stage("10.0.0.0/8 via 192.168.1.2 dev eth0")
 
       message = refused()
-      assert message =~ ~s(The route "10.0.0.0/8 via 192.168.1.2 dev eth0" covers all of)
-      assert message =~ "10.201.0.0/16"
-      assert message =~ "Settings → Infrastructure → App network addresses"
-      assert message =~ RouteRange.doc_url()
+
+      assert message =~
+               ~s(The route "10.0.0.0/8 via 192.168.1.2 dev eth0" covers all of 10.201.0.0/17, the half of HIAB's range for apps)
+
+      assert message =~ "Settings → Infrastructure → Network addresses"
+      assert message =~ NetworkRange.doc_url()
     end
 
     test "which Docker network covers it, once, though it has a route too" do
@@ -222,24 +309,52 @@ defmodule Homelab.Deployments.RouteRangeTest do
       HostRoutesStub.stage("10.201.0.0/16 dev br-1 scope link  src 10.201.0.1")
 
       message = refused()
-      assert message =~ "The Docker network theirs (10.201.0.0/16) covers all of 10.201.0.0/16"
+      assert message =~ "The Docker network theirs (10.201.0.0/16) covers all of 10.201.0.0/17"
       refute message =~ "the route"
     end
 
-    test "that the range is full, and what besides app networks is in it" do
-      {:ok, _} = Settings.set(RouteRange.setting(), "10.201.0.0/24")
-
-      apps = for n <- 0..2, into: %{}, do: {"homelab_route_#{n}", "10.201.0.#{n * 64}/26"}
-      daemon(Map.put(apps, "homelab_route_3", "10.201.0.192/26"))
-      message = refused()
-      assert message =~ "No addresses are left in 10.201.0.0/24"
-      refute message =~ "Besides"
+    test "which half is full, and what is in it that is not HIAB's" do
+      {:ok, _} = Settings.set(NetworkRange.setting(), "10.201.0.0/20")
+      apps = apps(0..31)
 
       daemon(apps)
-      HostRoutesStub.stage("10.201.0.200 dev wg0")
+      message = refused()
 
-      assert refused() =~
-               ~s(Besides app networks these are in it: the route "10.201.0.200 dev wg0")
+      assert message =~
+               "No addresses are left in 10.201.0.0/21, the half of HIAB's range for apps"
+
+      refute message =~ "in it too"
+
+      # The space came before this range did, with addresses that Docker chose.
+      apps
+      |> Map.drop(["homelab_route_0", "homelab_route_1"])
+      |> Map.put("homelab_tenant_old", "10.201.0.0/26")
+      |> daemon()
+
+      HostRoutesStub.stage("10.201.0.100 dev wg0")
+      message = refused()
+
+      assert message =~
+               "These are in it too: the Docker network homelab_tenant_old (10.201.0.0/26)"
+
+      assert message =~ ~s(the route "10.201.0.100 dev wg0")
+
+      daemon(spaces(0..7))
+      message = refused("homelab_tenant_new", :spaces)
+      assert message =~ "left in 10.201.8.0/21, the half of HIAB's range for spaces"
+      refute message =~ "in it too"
+    end
+
+    test "nothing about the half that still has room" do
+      {:ok, _} = Settings.set(NetworkRange.setting(), "10.201.0.0/20")
+
+      daemon = daemon(apps(0..31))
+      assert :ok = NetworkRange.create("homelab_tenant_new", :spaces)
+      assert subnets(daemon)["homelab_tenant_new"] == "10.201.8.0/24"
+
+      daemon = daemon(spaces(0..7))
+      assert :ok = NetworkRange.create("homelab_route_1", :apps)
+      assert subnets(daemon)["homelab_route_1"] == "10.201.0.0/26"
     end
 
     test "that the routes could not be read" do
@@ -249,7 +364,7 @@ defmodule Homelab.Deployments.RouteRangeTest do
       message = refused()
       assert message =~ "could not read this host's routes"
       assert message =~ "image_pull_failed"
-      assert message =~ RouteRange.doc_url()
+      assert message =~ NetworkRange.doc_url()
     end
   end
 
@@ -259,18 +374,18 @@ defmodule Homelab.Deployments.RouteRangeTest do
 
       HostRoutesStub.stage(fn ->
         send(test, :read)
-        Homelab.Docker.HostRoutes.parse(Agent.get(output, & &1))
+        HostRoutes.parse(Agent.get(output, & &1))
       end)
     end
 
     setup do
       previous = Application.get_env(:homelab, :host_routes_ms)
       Application.put_env(:homelab, :host_routes_ms, 60_000)
-      RouteRange.forget_routes()
+      NetworkRange.forget_routes()
 
       on_exit(fn ->
         Application.put_env(:homelab, :host_routes_ms, previous)
-        RouteRange.forget_routes()
+        NetworkRange.forget_routes()
       end)
     end
 
@@ -279,7 +394,7 @@ defmodule Homelab.Deployments.RouteRangeTest do
       daemon(%{})
       counted(output)
 
-      for n <- 1..5, do: assert(:ok = RouteRange.create("homelab_route_#{n}"))
+      for n <- 1..5, do: assert(:ok = NetworkRange.create("homelab_route_#{n}", :apps))
       assert_received :read
       refute_received :read
     end
@@ -289,63 +404,75 @@ defmodule Homelab.Deployments.RouteRangeTest do
       daemon(%{})
       counted(output)
 
-      assert {:error, {:no_route_addresses, _}} = RouteRange.create("homelab_route_1")
+      assert {:error, "" <> _} = NetworkRange.create("homelab_route_1", :apps)
       Agent.update(output, fn _ -> "" end)
-      assert :ok = RouteRange.create("homelab_route_1")
+      assert :ok = NetworkRange.create("homelab_route_1", :apps)
     end
   end
 
   describe "choosing another range" do
-    test "one that is no private, aligned IPv4 range of a /24 or larger is refused" do
+    test "one that is no private, aligned IPv4 range of a /20 or larger is refused" do
       for {text, why} <- [
             {"", "no range of IPv4 addresses"},
             {"10.5.0.0", "no range of IPv4 addresses"},
             {"fd00::/16", "no range of IPv4 addresses"},
             {"10.5.1.0/16", "is 10.5.0.0/16"},
-            {"10.5.0.0/25", "too small"},
+            {"10.5.0.0/21", "too small"},
             {"172.0.0.0/8", "not for private networks"},
             {"100.64.0.0/16", "not for private networks"}
           ] do
-        assert {:error, message} = RouteRange.put(text)
+        assert {:error, message} = NetworkRange.put(text)
         assert {text, message =~ why} == {text, true}
       end
 
-      assert RouteRange.get() == "10.201.0.0/16"
+      assert NetworkRange.get() == "10.201.0.0/16"
     end
 
     test "one that overlaps what the host has is refused, by name" do
       daemon(%{"theirs" => "10.50.0.0/24"})
       HostRoutesStub.stage("10.60.0.0/16 dev wg0\n10.50.0.0/24 dev br-1")
 
-      assert {:error, message} = RouteRange.put("10.50.0.0/16")
+      assert {:error, message} = NetworkRange.put("10.50.0.0/16")
       assert message =~ "the Docker network theirs (10.50.0.0/24)"
       refute message =~ "route"
 
-      assert {:error, message} = RouteRange.put("10.60.5.0/24")
+      assert {:error, message} = NetworkRange.put("10.60.16.0/20")
       assert message =~ ~s(the route "10.60.0.0/16 dev wg0")
-      assert RouteRange.get() == "10.201.0.0/16"
+      assert NetworkRange.get() == "10.201.0.0/16"
     end
 
     test "the app networks that are in it do not count against it" do
       daemon(%{"homelab_route_1" => "10.201.0.0/26"})
       HostRoutesStub.stage("10.201.0.0/26 dev br-1\nlocal 10.201.0.1 dev br-1 table local")
 
-      assert :ok = RouteRange.put(" 10.201.0.0/20 ")
-      assert RouteRange.get() == "10.201.0.0/20"
+      assert :ok = NetworkRange.put(" 10.201.0.0/20 ")
+      assert NetworkRange.get() == "10.201.0.0/20"
+    end
+
+    test "a space's network may be in the upper half, and is in the way in the lower one" do
+      daemon(%{"homelab_tenant_films" => "10.201.128.0/24"})
+      assert :ok = NetworkRange.put("10.200.0.0/15")
+
+      assert {:error, message} = NetworkRange.put("10.201.128.0/17")
+      assert message =~ "the Docker network homelab_tenant_films (10.201.128.0/24)"
+
+      daemon(%{"homelab_tenant_old" => "172.20.0.0/16"})
+      assert {:error, message} = NetworkRange.put("172.20.0.0/16")
+      assert message =~ "homelab_tenant_old (172.20.0.0/16)"
     end
 
     test "nothing is saved when the routes cannot be read" do
       daemon(%{})
       HostRoutesStub.stage(fn -> {:error, :no_helper} end)
-      assert {:error, message} = RouteRange.put("10.60.0.0/16")
+      assert {:error, message} = NetworkRange.put("10.60.0.0/16")
       assert message =~ "was not saved"
-      assert RouteRange.get() == "10.201.0.0/16"
+      assert NetworkRange.get() == "10.201.0.0/16"
     end
 
     test "the networks made from then on are in it" do
       daemon = daemon(%{"homelab_route_1" => "10.201.0.0/26"})
-      assert :ok = RouteRange.put("10.60.0.0/16")
-      assert :ok = RouteRange.create("homelab_route_2")
+      assert :ok = NetworkRange.put("10.60.0.0/16")
+      assert :ok = NetworkRange.create("homelab_route_2", :apps)
 
       assert subnets(daemon) == %{
                "homelab_route_1" => "10.201.0.0/26",
@@ -356,13 +483,13 @@ defmodule Homelab.Deployments.RouteRangeTest do
 
   describe "renew/1" do
     setup do
-      {:ok, _} = Settings.set(RouteRange.setting(), "10.60.0.0/16")
+      {:ok, _} = Settings.set(NetworkRange.setting(), "10.60.0.0/16")
       :ok
     end
 
     test "gives a network no app is on addresses in the range" do
       daemon = daemon(%{"homelab_route_1" => "10.201.0.0/26"})
-      assert :ok = RouteRange.renew("homelab_route_1")
+      assert :ok = NetworkRange.renew("homelab_route_1")
       assert subnets(daemon) == %{"homelab_route_1" => "10.60.0.0/26"}
     end
 
@@ -371,7 +498,7 @@ defmodule Homelab.Deployments.RouteRangeTest do
       daemon = daemon(networks, %{"homelab_route_1" => ["the-app"]})
 
       for name <- ["homelab_route_1", "homelab_route_2", "homelab_route_3"],
-          do: assert(:ok = RouteRange.renew(name))
+          do: assert(:ok = NetworkRange.renew(name))
 
       assert subnets(daemon) == networks
     end
@@ -379,7 +506,7 @@ defmodule Homelab.Deployments.RouteRangeTest do
     test "keeps the one there is when the range has no free block" do
       daemon = daemon(%{"homelab_route_1" => "10.201.0.0/26"})
       HostRoutesStub.stage("10.60.0.0/16 dev wg0")
-      assert {:error, {:no_route_addresses, _}} = RouteRange.renew("homelab_route_1")
+      assert {:error, "" <> _} = NetworkRange.renew("homelab_route_1")
       assert subnets(daemon) == %{"homelab_route_1" => "10.201.0.0/26"}
     end
   end

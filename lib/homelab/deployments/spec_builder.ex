@@ -524,12 +524,18 @@ defmodule Homelab.Deployments.SpecBuilder do
     end
   end
 
+  @tenant_network_prefix "homelab_tenant_"
+
   @doc """
   Builds the tenant-scoped network name used to bridge related deployments.
   """
   def tenant_network(tenant) do
-    "homelab_tenant_#{sanitize(tenant.slug)}"
+    @tenant_network_prefix <> sanitize(tenant.slug)
   end
+
+  @doc "Whether `network` is the network of some space."
+  @spec tenant_network?(String.t()) :: boolean()
+  def tenant_network?(network), do: String.starts_with?(network, @tenant_network_prefix)
 
   defp sanitize(slug) do
     slug

@@ -26,13 +26,13 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
   alias Homelab.Deployments
 
   alias Homelab.Deployments.{
+    NetworkRange,
     Release,
     ReleaseRunner,
     Releases,
     RouteMove,
     RouteNetwork,
     RouteProbe,
-    RouteRange,
     SpecBuilder
   }
 
@@ -40,10 +40,10 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
   alias Homelab.Backups.Hold
   alias Homelab.Docker.{Client, HelperContainer, HostRoutes, Network, ReqClient}
   alias Homelab.{Infrastructure, LiveTraefik, StackDaemon, SwarmTestDaemon}
+  alias Homelab.Networking.Cidr
   alias Homelab.Notifications.Notification
   alias Homelab.Orchestrators.{DockerEngine, DockerSwarm}
   alias Homelab.Services.{DockerEventListener, GatewayProvisioner, Reconciler}
-  alias Homelab.Networking.Cidr
   alias Homelab.{Settings, Tenants}
 
   @image "python:3-alpine"
@@ -222,8 +222,7 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
         ids = Enum.sort(Enum.map(apps, & &1.id))
         assert eventually(fn -> Enum.sort(moved_ids()) end, &(&1 == ids), 300)
 
-        for _pass <- 1..2, do: :ok = Reconciler.sync_now(60_000)
-        Process.sleep(3 * @tick_ms)
+        nothing_more_happens!()
 
         # A route that is cut and granted again answers only if no other container started
         # in between, so an answer now does not show that it was never cut.
@@ -261,8 +260,7 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
 
       events = everything_runs!()
       assert eventually(fn -> moved_ids() end, &(&1 == [free.id]), 120)
-      for _pass <- 1..2, do: :ok = Reconciler.sync_now(60_000)
-      Process.sleep(3 * @tick_ms)
+      nothing_more_happens!()
 
       for app <- apps -- [free] do
         assert {app.domain, container!(app), started(events, app)} ==
@@ -307,8 +305,7 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
       assert held.() == [needed.id]
 
       assert {:ok, _} = Deployments.stop_deployment(reload(needy))
-      for _pass <- 1..2, do: :ok = Reconciler.sync_now(60_000)
-      Process.sleep(3 * @tick_ms)
+      nothing_more_happens!()
 
       assert held.() == [needed.id]
       assert {moved_ids(), started(events, needed)} == {[other.id], 0}
@@ -473,8 +470,7 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
       assert reload(app).unguarded_at == nil
 
       # The labels that name the owner of each route are no reason to replace anything.
-      for _pass <- 1..2, do: :ok = Reconciler.sync_now(60_000)
-      Process.sleep(2 * @tick_ms)
+      nothing_more_happens!()
       assert started(events, app) == 1
       assert container!(app) == moved
     end
@@ -660,8 +656,7 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
       assert {:error, _} = GatewayProvisioner.last_result()
       tried = length(traefik_starts(events))
 
-      for _pass <- 1..3, do: :ok = Reconciler.sync_now(60_000)
-      Process.sleep(3 * @tick_ms)
+      nothing_more_happens!()
 
       assert length(traefik_starts(events)) == tried
       assert moved_ids() == []
@@ -678,23 +673,23 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
     end
   end
 
-  # What HIAB tells the operator to use in place of a name of another space.
   # A bridge gives the host a route, so these addresses matter outside a swarm.
-  describe "the addresses of an app's network" do
+  describe "the addresses of networks" do
     @describetag daemon: :plain
-    @range "10.201.0.0/16"
+    @for_apps "10.201.0.0/17"
+    @for_spaces "10.201.128.0/17"
 
     setup do
       StackDaemon.put_env(:host_routes, HostRoutes)
-      RouteRange.forget_routes()
+      NetworkRange.forget_routes()
 
       on_exit(fn ->
-        RouteRange.forget_routes()
-        Settings.evict(RouteRange.setting())
+        NetworkRange.forget_routes()
+        Settings.evict(NetworkRange.setting())
       end)
     end
 
-    test "are in the range for the 21st as for the first, and leave Docker's own alone" do
+    test "are in the range for the 21st app as for the first, and for its space" do
       for n <- 1..20,
           do: assert(:ok = Network.ensure_for_workload("#{RouteNetwork.prefix()}90000#{n}"))
 
@@ -705,8 +700,64 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
       assert subnet(RouteNetwork.name(app)) == "10.201.5.0/26"
       assert [_] = containers(app)
 
-      # The network of its space is Docker's choice, and the first pools are still free.
-      assert "172." <> _ = subnet("homelab_tenant_isolationmany")
+      assert subnet("homelab_tenant_isolationmany") == "10.201.128.0/24"
+    end
+
+    # What an app is told to trust (`NetworkRange.halves/1`) is where Traefik comes from,
+    # and nothing else the app is reached from.
+    test "of Traefik are trusted by an app, and those of a container in its space are not" do
+      app = app!("isolationtrust")
+      run!(planned_release(app))
+      beside!("isolationtrust")
+      assert eventually(fn -> LiveTraefik.status(app.domain) end, &(&1 == {:ok, 200}))
+
+      beside = address_on("hiabtest-isolationtrust", "homelab_tenant_isolationtrust")
+      traefik = address_on("homelab-traefik", RouteNetwork.name(app))
+      assert {:ok, %{apps: trusted, spaces: spaces}} = NetworkRange.halves(NetworkRange.get())
+
+      assert {trusted.range, spaces.range} == {@for_apps, @for_spaces}
+      assert {inside?(traefik, @for_apps), inside?(beside, @for_apps)} == {true, false}
+      assert inside?(beside, @for_spaces)
+
+      # These are the addresses the app sees.
+      assert {0, _} =
+               exec!("hiabtest-isolationtrust", ["wget", "-qO", "/dev/null", url(app)])
+
+      log = log(app)
+      assert log =~ "#{traefik} - - "
+      assert log =~ "#{beside} - - "
+    end
+
+    test "stay those of Docker for a space from an older version, for its next app too" do
+      space = "isolationold"
+      network = SpecBuilder.tenant_network(%{slug: space})
+
+      assert {:ok, _} =
+               Client.post("/networks/create", %{"Name" => network, "Driver" => "bridge"})
+
+      before = subnet(network)
+      refute inside?(before, "10.201.0.0/16")
+
+      # Nothing is free for spaces, and this one needs nothing.
+      host_route!("#{@for_spaces} via #{beyond_bridge()}")
+      first = app!(space)
+      run!(planned_release(first))
+      next = app!(space, tenant: first.tenant, slug: "next", domain: "next.example.test")
+      run!(planned_release(next))
+
+      for app <- [first, next],
+          do: assert(eventually(fn -> LiveTraefik.status(app.domain) end, &(&1 == {:ok, 200})))
+
+      assert subnet(network) == before
+      assert network in container_networks(container!(next))
+
+      # A space that has no network yet does.
+      new = planned_release(app!("isolationnone"))
+      assert {:cancel, {:rolled_back, _}} = ReleaseRunner.run(new.id, owner: "t")
+      message = Releases.get_release(new.id).error_message
+      assert message =~ "covers all of #{@for_spaces}, the half of HIAB's range for spaces"
+      refute message =~ "\\\""
+      assert networks_named("homelab_tenant_isolationnone") == []
     end
 
     test "pass over a route of the host to somewhere else" do
@@ -726,15 +777,15 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
       run!(planned_release(moved))
       [old, other] = for app <- [tried, waiting], do: deployed_before!(app)
       host_route!("10.192.0.0/10 via #{beyond_bridge()}")
-      RouteRange.forget_routes()
+      NetworkRange.forget_routes()
 
       release = planned_release(new)
       assert {:cancel, {:rolled_back, _}} = ReleaseRunner.run(release.id, owner: "t")
 
       message = Releases.get_release(release.id).error_message
       assert message =~ ~s(The route "10.192.0.0/10 via)
-      assert message =~ "covers all of #{@range}"
-      assert message =~ "Settings → Infrastructure → App network addresses"
+      assert message =~ "covers all of #{@for_apps}"
+      assert message =~ "Settings → Infrastructure → Network addresses"
       assert containers(new) == []
 
       assert {:cancel, {:rolled_back, _}} =
@@ -765,7 +816,7 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
       run!(planned_release(first))
       assert subnet(RouteNetwork.name(first)) == "10.201.0.0/26"
 
-      assert :ok = RouteRange.put("10.60.0.0/16")
+      assert :ok = NetworkRange.put("10.60.0.0/16")
       run!(planned_release(second))
       assert subnet(RouteNetwork.name(second)) == "10.60.0.0/26"
 
@@ -799,7 +850,7 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
       assert subnet(RouteNetwork.name(vpn)) == "10.201.0.0/26"
       assert RouteNetwork.name(vpn) in container_networks(container!(vpn))
 
-      assert :ok = RouteRange.put("10.60.0.0/16")
+      assert :ok = NetworkRange.put("10.60.0.0/16")
       assert {:ok, _} = Deployments.stop_deployment(reload(vpn))
       assert {:ok, start} = Deployments.start_deployment(reload(vpn))
       run!(start)
@@ -812,8 +863,9 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
                Client.get("/containers/#{container!(vpn)}/json")
 
       assert [allowed] = for("FIREWALL_OUTBOUND_SUBNETS=" <> allowed <- env, do: allowed)
-      assert "10.60.0.0/26" in String.split(allowed, ",")
-      refute allowed =~ "10.201."
+
+      # The space keeps the network it has.
+      assert Enum.sort(String.split(allowed, ",")) == ["10.201.128.0/24", "10.60.0.0/26"]
     end
 
     test "come from the range for every app of an older version, with the routes read once" do
@@ -821,17 +873,16 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
       apps = for space <- ~w(isolationa isolationb isolationc), do: app!(space)
       for app <- apps, do: deployed_before!(app)
 
+      # HIAB starts, and has not read the routes: the older version never did.
+      NetworkRange.forget_routes()
       events = everything_runs!()
       ids = Enum.sort(Enum.map(apps, & &1.id))
       assert eventually(fn -> Enum.sort(moved_ids()) end, &(&1 == ids), 300)
 
-      {:ok, range} = Cidr.parse(@range)
-
       subnets =
         for app <- apps do
           subnet = subnet(RouteNetwork.name(app))
-          {:ok, block} = Cidr.parse(subnet)
-          assert {subnet, Cidr.covers?(range, block)} == {subnet, true}
+          assert {subnet, inside?(subnet, @for_apps)} == {subnet, true}
           assert LiveTraefik.status(app.domain) == {:ok, 200}
           subnet
         end
@@ -853,6 +904,15 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
       {:ok, {first, _length}} = Cidr.parse(subnet)
       assert gateway == Cidr.format_address(first + 1)
       subnet
+    end
+
+    defp url(app), do: "http://" <> address(app) <> "/"
+
+    defp address_on(container, network), do: endpoints(container)[network]["IPAddress"]
+
+    defp inside?(text, range) do
+      [block, range] = for text <- [text, range], do: text |> Cidr.parse() |> elem(1)
+      Cidr.covers?(range, block)
     end
 
     defp networks_named(prefix),
@@ -886,6 +946,7 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
     end
   end
 
+  # What HIAB tells the operator to use in place of a name of another space.
   describe "the public address of an app" do
     @describetag daemon: :plain
 
@@ -966,6 +1027,16 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
     start_supervised!(DockerEventListener)
     start_supervised!({Reconciler, interval: @tick_ms})
     events
+  end
+
+  # A pass plans every release it has a reason for before it returns, so after three that
+  # planned none there is nothing left to start.
+  defp nothing_more_happens! do
+    for _pass <- 1..3 do
+      :ok = Reconciler.sync_now(60_000)
+      active = from r in Release, where: r.status in ^Release.active_statuses()
+      assert Repo.all(active) == []
+    end
   end
 
   # HIAB starts no Traefik without a token. With no ACME email Traefik never uses it.
@@ -1272,7 +1343,7 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
 
     for name <-
           ~w(homelab-traefik hiabtest-asker hiabtest-writer hiabtest-isolationone
-             hiabtest-isolationthree hiabtest-port443) ++
+             hiabtest-isolationthree hiabtest-isolationtrust hiabtest-port443) ++
             [@database],
         do: delete!("#{url}/containers/#{name}?force=true&v=true")
 

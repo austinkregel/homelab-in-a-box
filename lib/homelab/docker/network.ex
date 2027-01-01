@@ -22,7 +22,7 @@ defmodule Homelab.Docker.Network do
 
   require Logger
 
-  alias Homelab.Deployments.{RouteNetwork, RouteRange}
+  alias Homelab.Deployments.NetworkRange
   alias Homelab.Docker.Client
 
   @bridge %{"Driver" => "bridge"}
@@ -160,11 +160,13 @@ defmodule Homelab.Docker.Network do
   # daemon refuses the second create. A bridge is refused with a conflict, an overlay
   # with a 500, so a refused create is settled by whether the network is there now.
   #
-  # A bridge for an app's route gets its addresses from HIAB (`RouteRange`).
+  # A bridge for a space or for an app's route gets its addresses from HIAB.
   defp create(name) do
     with {:ok, attrs} <- attrs() do
-      if attrs == @bridge and RouteNetwork.route_network?(name),
-        do: RouteRange.create(name),
+      kind = NetworkRange.kind(name)
+
+      if kind && attrs == @bridge,
+        do: NetworkRange.create(name, kind),
         else: create(name, attrs)
     end
   end
@@ -512,8 +514,8 @@ defmodule Homelab.Docker.Network do
 
   Needed by a firewalled network donor (gluetun): its kill-switch drops any reply that
   is not headed for the tunnel, so the subnets Traefik reaches it from have to be named
-  explicitly in `FIREWALL_OUTBOUND_SUBNETS`. Read from the daemon rather than assumed,
-  because Docker picks these from its address pool and they differ per host.
+  explicitly in `FIREWALL_OUTBOUND_SUBNETS`. Read from the daemon rather than assumed: a
+  network keeps the addresses it was made with, and Docker picks those of an overlay.
 
   Best-effort by design: a donor whose subnets could not be read should still deploy,
   and the readiness check is what tells the operator the route will not work.

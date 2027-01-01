@@ -1851,13 +1851,12 @@ defmodule Homelab.Infrastructure do
     end)
   end
 
-  # Traefik's CURRENT tenant-network memberships. Matched on the `homelab_tenant_` prefix
-  # `SpecBuilder.tenant_network/1` builds, so the ingress network, the default bridge and
-  # anything an operator attached by hand are all out of scope for the prune above.
+  # Traefik's CURRENT tenant-network memberships. The ingress network, the default bridge
+  # and anything an operator attached by hand are all out of scope for the prune above.
   defp traefik_tenant_networks do
     case traefik_attachments() do
       {:ok, _id, networks} ->
-        {:ok, networks |> Map.keys() |> Enum.filter(&String.starts_with?(&1, "homelab_tenant_"))}
+        {:ok, networks |> Map.keys() |> Enum.filter(&SpecBuilder.tenant_network?/1)}
 
       :absent ->
         {:ok, []}

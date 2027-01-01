@@ -35,7 +35,7 @@ defmodule Homelab.Deployments.ReleaseSteps.DeployContainer do
   require Logger
 
   alias Homelab.Deployments
-  alias Homelab.Deployments.{Releases, SpecBuilder}
+  alias Homelab.Deployments.{DeployFailure, Releases, SpecBuilder}
 
   alias Homelab.Deployments.ReleaseSteps.{
     PullImage,
@@ -206,7 +206,7 @@ defmodule Homelab.Deployments.ReleaseSteps.DeployContainer do
   failure itself is on the release, the Activity log and the rollback notification.
   """
   def mark_failed(%{external_id: nil} = deployment, reason) do
-    _ = Deployments.update_status(deployment, :failed, error: inspect(reason))
+    _ = Deployments.update_status(deployment, :failed, error: DeployFailure.text(reason))
     :ok
   end
 

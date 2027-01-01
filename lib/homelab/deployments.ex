@@ -12,6 +12,7 @@ defmodule Homelab.Deployments do
   alias Homelab.Backups
   alias Homelab.Backups.Hold
   alias Homelab.Deployments.Datastore
+  alias Homelab.Deployments.DeployFailure
   alias Homelab.Deployments.Deployment
   alias Homelab.Deployments.Environment
   alias Homelab.Deployments.Netns
@@ -2271,11 +2272,11 @@ defmodule Homelab.Deployments do
           {:error, reason} ->
             ActivityLog.error(
               "deploy",
-              "#{deployment.app_template.name} failed: #{inspect(reason)}",
+              "#{deployment.app_template.name} failed: #{DeployFailure.text(reason)}",
               %{deployment_id: deployment.id}
             )
 
-            update_status(deployment, :failed, error: inspect(reason))
+            update_status(deployment, :failed, error: DeployFailure.text(reason))
             {:error, reason}
         end
 

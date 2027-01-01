@@ -9,7 +9,7 @@ defmodule Homelab.Deployments.ReleaseSteps.EnsureRouteNetwork do
   request.
 
   A network that no app's container is on, because the app was stopped, is made again when
-  its addresses are not in the range for app networks any more (`RouteRange.renew/1`).
+  its addresses are not in the part of HIAB's range for apps any more (`NetworkRange.renew/1`).
 
   Fails the release when the network cannot be made or Traefik cannot join it. Nothing has
   been stopped yet, so the previous container keeps serving. There is no other network to
@@ -25,8 +25,8 @@ defmodule Homelab.Deployments.ReleaseSteps.EnsureRouteNetwork do
   require Logger
 
   alias Homelab.Deployments
+  alias Homelab.Deployments.{NetworkRange, RouteNetwork}
   alias Homelab.Deployments.ReleaseSteps.Conditions
-  alias Homelab.Deployments.{RouteNetwork, RouteRange}
 
   @impl true
   def skip?(_step, ctx) do
@@ -38,14 +38,14 @@ defmodule Homelab.Deployments.ReleaseSteps.EnsureRouteNetwork do
     deployment = Deployments.get_deployment!(step.resource_handle["deployment_id"])
     network = RouteNetwork.name(deployment)
 
-    with :ok <- RouteRange.renew(network), :ok <- RouteNetwork.prepare(network) do
+    with :ok <- NetworkRange.renew(network), :ok <- RouteNetwork.prepare(network) do
       {:ok, %{"deployment_id" => deployment.id, "network" => network}}
     else
       {:error, reason} -> {:error, describe(network, reason)}
     end
   end
 
-  defp describe(_network, {:no_route_addresses, message}), do: message
+  defp describe(_network, message) when is_binary(message), do: message
 
   defp describe(network, {:no_addresses_left, _network, message, doc}) do
     "Docker has no addresses left for the network #{network}: \"#{message}\". " <>

@@ -10,7 +10,7 @@ defmodule Homelab.Deployments.ReleaseSteps.EnsureRouteNetworkTest do
   import Mox
 
   alias Homelab.Deployments
-  alias Homelab.Deployments.{ReleaseRunner, Releases, RouteRange}
+  alias Homelab.Deployments.{NetworkRange, ReleaseRunner, Releases}
   alias Homelab.Docker.{HostRoutesStub, Network}
 
   @moduletag :capture_log
@@ -133,7 +133,7 @@ defmodule Homelab.Deployments.ReleaseSteps.EnsureRouteNetworkTest do
 
     assert release.status == :rolled_back
     assert release.error_message =~ "10.192.0.0/10 via 192.168.1.2 dev eth0"
-    assert release.error_message =~ RouteRange.doc_url()
+    assert release.error_message =~ NetworkRange.doc_url()
 
     # The app is as it was: nothing was made, deployed or put on another network.
     assert events() == []
@@ -154,7 +154,7 @@ defmodule Homelab.Deployments.ReleaseSteps.EnsureRouteNetworkTest do
     assert {app.external_id, app.status} == {"old", :running}
   end
 
-  for {name, url} <- [range: RouteRange.doc_url(), pools: Network.address_pools_doc()] do
+  for {name, url} <- [range: NetworkRange.doc_url(), pools: Network.address_pools_doc()] do
     test "the page the message about the #{name} names has that section" do
       assert_section(unquote(url))
     end

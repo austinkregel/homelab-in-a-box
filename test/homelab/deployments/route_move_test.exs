@@ -20,12 +20,12 @@ defmodule Homelab.Deployments.RouteMoveTest do
   alias Homelab.Deployments.{
     Deployment,
     Environment,
+    NetworkRange,
     OperatorAction,
     ReleaseRunner,
     Releases,
     RouteMove,
     RouteNetwork,
-    RouteRange,
     SpecBuilder
   }
 
@@ -1784,7 +1784,7 @@ defmodule Homelab.Deployments.RouteMoveTest do
 
       {:ok, _} =
         Releases.transition_release(release, :failed, [:planning],
-          error: "The route \"10.0.0.0/8\" covers the range. How: #{RouteRange.doc_url()}"
+          error: "The route \"10.0.0.0/8\" covers the range. How: #{NetworkRange.doc_url()}"
         )
 
       advance()

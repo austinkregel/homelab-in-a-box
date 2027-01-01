@@ -57,7 +57,8 @@ defmodule Homelab.Deployments.RouteMove do
 
   alias Homelab.Deployments
   alias Homelab.Deployments.{CrossSpaceNames, Deployment, Release, Releases}
-  alias Homelab.Deployments.{RouteHold, RouteMoveFailure, RouteNetwork, RouteRange, SpecBuilder}
+  alias Homelab.Deployments.{NetworkRange, RouteHold, RouteMoveFailure, RouteNetwork}
+  alias Homelab.Deployments.SpecBuilder
   alias Homelab.Docker.Network
   alias Homelab.Infrastructure
   alias Homelab.Orchestrators.DockerSwarm
@@ -429,7 +430,7 @@ defmodule Homelab.Deployments.RouteMove do
   end
 
   defp out_of_addresses(moves) do
-    explained = [Network.address_pools_doc(), RouteRange.doc_url()]
+    explained = [Network.address_pools_doc(), NetworkRange.doc_url()]
 
     Enum.find_value(moves, fn {_id, move} ->
       if failed?(move) and String.contains?(move.error_message || "", explained),

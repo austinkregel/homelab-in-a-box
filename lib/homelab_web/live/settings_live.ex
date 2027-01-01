@@ -9,7 +9,7 @@ defmodule HomelabWeb.SettingsLive do
   alias Homelab.Infrastructure.DaemonFacts
   alias Homelab.Networking.Hostname
   alias Homelab.Deployments.{Adoption, AdoptionPolicy, PermanentHome, Reclaim}
-  alias Homelab.Deployments.{Releases, RouteMove, RouteRange}
+  alias Homelab.Deployments.{NetworkRange, Releases, RouteMove}
   alias Homelab.Infrastructure.SwarmSettings
   alias Homelab.Observability
   alias Homelab.Observability.{ReplacedApps, Stack, StackLink, Stacks}
@@ -1026,8 +1026,8 @@ defmodule HomelabWeb.SettingsLive do
 
     swarm ++
       [
-        PendingChanges.group(:route_range, "app_networks", [
-          PendingChanges.required("range", "App network addresses", a.route_range)
+        PendingChanges.group(:network_range, "network_addresses", [
+          PendingChanges.required("range", "Network addresses", a.network_range)
         ]),
         PendingChanges.group(:adoption_root, "storage", [
           PendingChanges.required("adoption_root", "Adoption root", a.adoption_root)
@@ -1325,12 +1325,12 @@ defmodule HomelabWeb.SettingsLive do
     end
   end
 
-  defp save_group(%{id: :route_range}, params, socket) do
-    case RouteRange.put(params["range"]) do
+  defp save_group(%{id: :network_range}, params, socket) do
+    case NetworkRange.put(params["range"]) do
       :ok ->
         {:ok,
          socket
-         |> put_flash(:info, "App networks made from now on get addresses in the new range.")
+         |> put_flash(:info, "Networks made from now on get addresses in the new range.")
          |> load_section_data("infrastructure")}
 
       {:error, message} ->
@@ -1823,7 +1823,7 @@ defmodule HomelabWeb.SettingsLive do
       |> assign(:swarm_mode?, swarm_mode?)
       |> assign(:swarm_fields, SwarmSettings.fields())
       |> assign(:route_move, RouteMove.status())
-      |> assign(:route_range, RouteRange.get())
+      |> assign(:network_range, NetworkRange.get())
       |> assign(:sweep_mode, Settings.get("reconciler_sweep_mode", "sever_only"))
       |> assign(:orphans, Reconciler.list_orphans())
 
@@ -2285,7 +2285,7 @@ defmodule HomelabWeb.SettingsLive do
       swarm_state={@swarm_state}
       swarm_values={Map.merge(@swarm_values, Map.get(@settings_params, "swarm", %{}))}
       route_move={@route_move}
-      route_range={shown(@settings_params, "app_networks", "range", @route_range)}
+      network_range={shown(@settings_params, "network_addresses", "range", @network_range)}
       sweep_mode={@sweep_mode}
       orphans={@orphans}
     />
@@ -2309,7 +2309,7 @@ defmodule HomelabWeb.SettingsLive do
       swarm_errors={@swarm_errors}
       daemon_facts={@daemon_facts}
       route_move={@route_move}
-      route_range={shown(@settings_params, "app_networks", "range", @route_range)}
+      network_range={shown(@settings_params, "network_addresses", "range", @network_range)}
       sweep_mode={@sweep_mode}
       orphans={@orphans}
     />

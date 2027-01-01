@@ -360,7 +360,7 @@ defmodule Homelab.Test.NetnsDaemon do
         do: address_in(network, subnet(daemon, network))
   end
 
-  # In the range for app networks (`RouteRange`), for an app's route network.
+  # In the half of the range for apps (`NetworkRange`), for an app's route network.
   defp subnet_of("homelab_route_" <> _id, number), do: "10.201.#{number}.0/26"
   defp subnet_of(_name, number), do: "10.#{number}.0.0/16"
 

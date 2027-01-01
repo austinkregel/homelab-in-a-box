@@ -50,7 +50,17 @@ defmodule Homelab.Deployments.DeployFailureTest do
         do: assert(DeployFailure.describe(reason) =~ "Web did not come up: " <> says)
   end
 
+  test "the text the orchestrator gave, as it is", %{web: web} do
+    message = ~s(The route "10.0.0.0/8 dev eth0" covers all of 10.201.0.0/17.)
+    assert DeployFailure.describe({:deploy_failed, web.id, message}) == message
+    assert DeployFailure.describe({:adopt_deploy_failed, web.id, message}) == message
+
+    assert DeployFailure.describe({:deploy_failed, web.id, message, :timeout}) ==
+             message <> " Its previous container could not be looked at: :timeout"
+  end
+
   test "nothing about a failure of another kind", %{web: web} do
+    assert DeployFailure.describe({:deploy_failed, web.id, :image_not_found, :timeout}) == nil
     assert DeployFailure.describe({:deploy_failed, web.id, {:pull_failed, "web:1", "no"}}) == nil
     assert DeployFailure.describe(:timeout) == nil
   end

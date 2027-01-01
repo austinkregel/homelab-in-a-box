@@ -88,5 +88,6 @@ defmodule Homelab.CuratedStack.Answers do
   def describe(:stack_in_space, stack), do: "That space already has #{stack.name()}."
   def describe(:space_not_found, _stack), do: "That space no longer exists."
   def describe({:connection_error, _} = reason, _), do: Storage.volume_names_error(reason)
+  def describe(reason, _stack) when is_binary(reason), do: reason
   def describe(reason, _stack), do: "It stopped with #{inspect(reason)}."
 end

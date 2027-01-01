@@ -2,9 +2,9 @@ defmodule HomelabWeb.SettingsLive.InfrastructureSection do
   @moduledoc """
   The Infrastructure section of Settings: the Docker connection, the cluster panel for
   the selected orchestrator (Swarm levers, or read-only Docker Engine daemon facts), the
-  apps still to move onto a network of their own and the addresses of those networks
-  (`AppNetworks`), the orchestrator and reverse-proxy choices, the storage roots, and the
-  orphan sweep with the orphans it is tracking.
+  apps still to move onto a network of their own (`AppNetworks`), the addresses of the
+  networks HIAB makes (`NetworkAddresses`), the orchestrator and reverse-proxy choices, the
+  storage roots, and the orphan sweep with the orphans it is tracking.
 
   The addresses, the storage roots and the Swarm levers are fields of `#settings-form`,
   saved from the save bar. The orchestrator, reverse-proxy and sweep-mode choices save on
@@ -13,7 +13,7 @@ defmodule HomelabWeb.SettingsLive.InfrastructureSection do
   use HomelabWeb, :html
 
   alias Homelab.Infrastructure.DaemonFacts
-  alias HomelabWeb.SettingsLive.AppNetworks
+  alias HomelabWeb.SettingsLive.{AppNetworks, NetworkAddresses}
 
   attr :docker_socket_path, :string, required: true
   attr :docker_version_info, :any, required: true, doc: "`{:ok, body}` or `{:error, reason}`"
@@ -44,7 +44,7 @@ defmodule HomelabWeb.SettingsLive.InfrastructureSection do
     doc: "`DaemonFacts.load/0`'s result; only loaded, and only read, without `swarm_mode?`"
 
   attr :route_move, :any, required: true, doc: "`RouteMove.status/0`'s result"
-  attr :route_range, :string, required: true, doc: "`RouteRange.get/0`, or what was typed"
+  attr :network_range, :string, required: true, doc: "`NetworkRange.get/0`, or what was typed"
   attr :sweep_mode, :string, required: true
   attr :orphans, :list, required: true
 
@@ -83,7 +83,7 @@ defmodule HomelabWeb.SettingsLive.InfrastructureSection do
         </.settings_group>
 
         <AppNetworks.group route_move={@route_move} />
-        <AppNetworks.addresses :if={not @swarm_mode?} range={@route_range} />
+        <NetworkAddresses.group :if={not @swarm_mode?} range={@network_range} />
 
         {if @swarm_mode?, do: render_swarm_cluster(assigns), else: render_engine_daemon(assigns)}
 

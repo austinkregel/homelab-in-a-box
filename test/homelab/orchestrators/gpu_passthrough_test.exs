@@ -5,7 +5,7 @@ defmodule Homelab.Orchestrators.NetworkAliasTest do
   severs its own DNS.
   """
 
-  use ExUnit.Case, async: true
+  use Homelab.DataCase, async: true
 
   import Mox
 
@@ -50,6 +50,7 @@ defmodule Homelab.Orchestrators.NetworkAliasTest do
     stub(Homelab.Mocks.DockerClient, :get, fn
       "/info", _opts -> {:ok, %{"Swarm" => daemon_swarm(create_path)}}
       "/nodes", _opts -> {:ok, []}
+      "/networks", _opts -> {:ok, []}
       "/networks/" <> _rest, _opts -> {:error, {:not_found, "nope"}}
       _path, _opts -> {:ok, %{}}
     end)
@@ -162,7 +163,7 @@ defmodule Homelab.Orchestrators.GpuPassthroughTest do
   can pass a device at all. These tests pin what each actually puts on the wire.
   """
 
-  use ExUnit.Case, async: true
+  use Homelab.DataCase, async: true
 
   import Mox
 
@@ -211,6 +212,9 @@ defmodule Homelab.Orchestrators.GpuPassthroughTest do
 
       "/nodes", _opts ->
         {:ok, [gpu_node("NVIDIA-GPU")]}
+
+      "/networks", _opts ->
+        {:ok, []}
 
       # Not found — so each driver creates the network in its own native driver rather
       # than recreating a mismatched one. The network is not what these tests are about.

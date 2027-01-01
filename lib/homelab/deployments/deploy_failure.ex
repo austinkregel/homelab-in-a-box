@@ -1,7 +1,8 @@
 defmodule Homelab.Deployments.DeployFailure do
   @moduledoc """
-  What to tell the operator when the container of a deploy did not come up: what it did,
-  and what in the app's settings may be the cause (`Homelab.Deployments.RouteHold`).
+  What to tell the operator about a deploy that failed. When its container did not come up:
+  what it did, and what in the app's settings may be the cause
+  (`Homelab.Deployments.RouteHold`).
   """
 
   require Logger
@@ -12,16 +13,19 @@ defmodule Homelab.Deployments.DeployFailure do
 
   @doc """
   The text for the `reason` of a failed release step. `nil` when it is not about a container
-  that did not come up.
+  that did not come up, and the orchestrator gave no text of its own.
   """
   @spec describe(term()) :: String.t() | nil
-  def describe({:deploy_failed, id, {:replacement_not_proven, _container, why}, restore}) do
-    describe(id, new_container(why)) <>
-      " Its previous container could not be looked at: #{inspect(restore)}"
+  def describe({:deploy_failed, id, reason, restore}) do
+    with "" <> text <- describe({:deploy_failed, id, reason}),
+         do: "#{text} Its previous container could not be looked at: #{inspect(restore)}"
   end
 
   def describe({:deploy_failed, id, {:replacement_not_proven, _container, why}}),
     do: describe(id, new_container(why))
+
+  def describe({:deploy_failed, _id, message}) when is_binary(message), do: message
+  def describe({:adopt_deploy_failed, _id, message}) when is_binary(message), do: message
 
   def describe({:stopped_before_up, id, _state}),
     do: describe(id, "its container started and stopped again")
@@ -33,6 +37,11 @@ defmodule Homelab.Deployments.DeployFailure do
     do: describe(id, "its container was not up, or not healthy, when the time for it was over")
 
   def describe(_reason), do: nil
+
+  @doc "An error's `reason` as it is saved and shown: a text as it is, anything else inspected."
+  @spec text(term()) :: String.t()
+  def text(reason) when is_binary(reason), do: reason
+  def text(reason), do: inspect(reason)
 
   # What an app behind a VPN container names is found under that container's deployment.
   defp describe(id, what) do

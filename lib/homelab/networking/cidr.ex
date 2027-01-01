@@ -52,6 +52,11 @@ defmodule Homelab.Networking.Cidr do
   @spec aligned?(block()) :: boolean()
   def aligned?(block), do: normalize(block) == block
 
+  @doc "The lower and the upper half of a block."
+  @spec halves(block()) :: {block(), block()}
+  def halves({first, length}) when length < 32,
+    do: {{first, length + 1}, {first + size(length + 1), length + 1}}
+
   @doc "Whether all of `inner` is in `outer`."
   @spec covers?(block(), block()) :: boolean()
   def covers?({outer, outer_length}, {inner, inner_length}),
