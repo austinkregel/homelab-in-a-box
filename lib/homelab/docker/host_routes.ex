@@ -57,28 +57,31 @@ defmodule Homelab.Docker.HostRoutes do
     end
   end
 
+  # A helper that Docker cannot remove is stopped and does nothing, and the routes are needed
+  # all the same: no network can be made without them.
   defp read_in_helper do
-    with :ok <- HelperContainer.remove_left(@purpose),
-         {:ok, helper} <-
-           HelperContainer.create([], HelperContainer.labels(@purpose), "host") do
+    remove_left()
+
+    with {:ok, helper} <- HelperContainer.create([], HelperContainer.labels(@purpose), "host") do
       result = HelperContainer.run(helper, "ip -4 route show table all")
-      removed = HelperContainer.remove(helper)
-      with {:ok, output} <- result, :ok <- removed, do: parse(output)
+      helper |> HelperContainer.remove() |> log_not_removed()
+      with {:ok, output} <- result, do: parse(output)
     end
   rescue
     error -> {:error, error}
   end
 
   @doc """
-  Removes the helpers that reads of this HIAB left, for its start. One that cannot be
-  removed now is removed by the next read.
+  Removes the helpers that reads of this HIAB left, for its start and before each read. The
+  next read tries again one that cannot be removed now.
   """
   @spec remove_left() :: :ok
-  def remove_left do
-    with {:error, reason} <- HelperContainer.remove_left(@purpose) do
-      Logger.warning("[host_routes] a helper that was left is not removed: #{inspect(reason)}")
-    end
-  end
+  def remove_left, do: @purpose |> HelperContainer.remove_left() |> log_not_removed()
+
+  defp log_not_removed(:ok), do: :ok
+
+  defp log_not_removed({:error, reason}),
+    do: Logger.warning("[host_routes] a helper is not removed: #{inspect(reason)}")
 
   defp within_ms, do: Application.get_env(:homelab, :host_routes_within_ms, @within_ms)
 

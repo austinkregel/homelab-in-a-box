@@ -6,6 +6,7 @@ defmodule Homelab.Docker.HostRoutesReadTest do
 
   use Homelab.DataCase, async: false
 
+  import ExUnit.CaptureLog
   import Mox
 
   alias Homelab.Backups.Instance.Database
@@ -102,6 +103,16 @@ defmodule Homelab.Docker.HostRoutesReadTest do
     test "is removed by the next read", ctx do
       assert {:ok, [_route]} = HostRoutes.read()
       assert ids(ctx.containers) == ctx.kept
+    end
+
+    test "does not keep the routes from being read when Docker cannot remove it", ctx do
+      busy = {:error, {:http_error, 500, %{"message" => "device or resource busy"}}}
+      stub(DockerClient, :delete, fn "/containers/" <> _, _opts -> busy end)
+
+      log = capture_log(fn -> assert {:ok, [_route]} = HostRoutes.read() end)
+
+      assert log =~ "device or resource busy"
+      assert "left" in ids(ctx.containers)
     end
   end
 
