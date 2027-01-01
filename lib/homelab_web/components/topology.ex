@@ -285,10 +285,14 @@ defmodule HomelabWeb.Topology do
             role="option"
             aria-selected={to_string(value == @prop.value)}
             data-value={value}
-            class="search-select-option w-full cursor-pointer px-3 py-1.5 text-left text-xs text-[color:var(--ink-muted)] transition-colors hover:bg-[var(--wash)] aria-selected:font-semibold aria-selected:text-[color:var(--primary-text)]"
+            disabled={@prop[:refused][value] != nil and value != @prop.value}
+            class="search-select-option w-full cursor-pointer px-3 py-1.5 text-left text-xs text-[color:var(--ink-muted)] transition-colors hover:bg-[var(--wash)] disabled:cursor-default disabled:hover:bg-transparent aria-selected:font-semibold aria-selected:text-[color:var(--primary-text)]"
           >
             {label}
           </button>
+          <p :for={{_value, why} <- @prop[:refused] || %{}} class="hl-help px-3 py-1.5 text-xs">
+            {why}
+          </p>
         </div>
       </div>
     </div>
@@ -401,6 +405,7 @@ defmodule HomelabWeb.Topology do
               display: format_exposure(exposure),
               editable: true,
               icon: "hero-lock-closed-mini",
+              refused: if(why = assigns[:sso_refusal], do: %{"sso_protected" => why}, else: %{}),
               options: [
                 {"Public", "public"},
                 {"SSO Protected", "sso_protected"},

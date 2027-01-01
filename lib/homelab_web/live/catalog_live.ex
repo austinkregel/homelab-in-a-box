@@ -10,10 +10,12 @@ defmodule HomelabWeb.CatalogLive do
   alias Homelab.Deployments.Environment
   alias Homelab.Deployments.VolumeSpec
   alias Homelab.Catalog.MetadataEnricher
+  alias Homelab.ChangesetErrors
   alias Homelab.ComputeAgent
   alias Homelab.Deployments
   alias Homelab.Observability.{Stack, StackInstall, Stacks}
   alias Homelab.Pluteus
+  alias Homelab.SignInProvider
   alias Homelab.Stalwart
 
   alias Homelab.Tenants
@@ -492,7 +494,8 @@ defmodule HomelabWeb.CatalogLive do
          |> put_flash(:info, "#{template.name} deployment started!")}
 
       {:error, %Ecto.Changeset{} = changeset} ->
-        {:noreply, put_flash(socket, :error, "Deployment failed: #{inspect(changeset.errors)}")}
+        why = ChangesetErrors.to_sentence(changeset)
+        {:noreply, put_flash(socket, :error, "Deployment failed: #{why}")}
 
       {:error, reason} ->
         {:noreply, put_flash(socket, :error, "Deployment failed: #{inspect(reason)}")}
@@ -1178,10 +1181,17 @@ defmodule HomelabWeb.CatalogLive do
                     :for={{value, label} <- deploy_access_options()}
                     value={value}
                     selected={value == to_string(@selected_template.exposure_mode)}
+                    disabled={
+                      value == "sso_protected" and sso_refusal() != nil and
+                        @selected_template.exposure_mode != :sso_protected
+                    }
                   >
                     {label}
                   </option>
                 </select>
+                <span :if={why = sso_refusal()} id="deploy-access-sso-refusal" class="hl-help">
+                  SSO can't be chosen. {why}
+                </span>
                 <span class="hl-help">
                   Reverse proxy serves via Traefik at the domain above. Host ports bind the
                   container's ports to the host instead. Host network puts the container in the
@@ -1681,6 +1691,10 @@ defmodule HomelabWeb.CatalogLive do
   defp parse_port_params(ports_map), do: ConfigForm.parse_ports(ports_map)
 
   defp parse_volume_params(volumes_map), do: VolumeSpec.parse(volumes_map)
+
+  # The dialog's domain is only read when it is posted, so a domain the provider does not
+  # cover is refused by the deploy.
+  defp sso_refusal, do: SignInProvider.sso_refusal([])
 
   defp deploy_access_options do
     [

@@ -15,6 +15,7 @@ defmodule HomelabWeb.DeployWizardRedesignTest do
   setup do
     stub(Homelab.Mocks.DnsProvider, :list_records, fn _zone -> {:ok, []} end)
     stub(Homelab.Mocks.Orchestrator, :list_volumes, fn -> {:ok, []} end)
+    Homelab.Settings.set("forward_auth_address", "http://authelia:9091/api/verify")
 
     prev_registries = Application.get_env(:homelab, :registries)
     Application.put_env(:homelab, :registries, [HomelabWeb.CatalogStubRegistry])

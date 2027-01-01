@@ -25,6 +25,7 @@ defmodule HomelabWeb.DeploymentSettings do
   alias Homelab.Deployments.Netns
   alias Homelab.Deployments.RuntimeSpec
   alias Homelab.Deployments.SettingsForm
+  alias Homelab.SignInProvider
   alias Phoenix.LiveView.JS
 
   @restart_policies [
@@ -252,6 +253,13 @@ defmodule HomelabWeb.DeploymentSettings do
       |> assign(:allowed, SettingsForm.allowed_exposures(assigns.form))
       |> assign(:auth_choices, @auth_choices)
       |> assign(
+        :sso_refusal,
+        assigns.form
+        |> SettingsForm.live_routes()
+        |> Enum.map(& &1["host"])
+        |> SignInProvider.sso_refusal()
+      )
+      |> assign(
         :guarded,
         Enum.filter(assigns.form.ports, &SettingsForm.guarded?(assigns.form, &1))
       )
@@ -356,6 +364,9 @@ defmodule HomelabWeb.DeploymentSettings do
           label="Authentication"
           help="Applies to every route, including ones you add."
         >
+          <:note :if={@editing && @sso_refusal}>
+            <span id="settings-auth-sso-refusal">{@sso_refusal}</span>
+          </:note>
           <.choices
             :if={@editing}
             id="settings-auth"
@@ -363,6 +374,7 @@ defmodule HomelabWeb.DeploymentSettings do
             label="Authentication"
             options={@auth_choices}
             selected={@form.auth}
+            disabled={if(@sso_refusal, do: ["sso_protected"], else: [])}
           />
           <.read_value :if={!@editing} id="settings-auth-value">{auth_label(@form.auth)}</.read_value>
         </.setting_row>
@@ -1820,6 +1832,7 @@ defmodule HomelabWeb.DeploymentSettings do
   attr :label, :string, required: true
   attr :options, :list, required: true
   attr :selected, :string, default: nil
+  attr :disabled, :list, default: [], doc: "values that can't be picked; a selected one stays"
 
   defp choices(assigns) do
     ~H"""
@@ -1828,10 +1841,18 @@ defmodule HomelabWeb.DeploymentSettings do
         :for={{value, text} <- @options}
         class={[
           "hl-btn hl-btn-sm hl-btn-secondary has-[:focus-visible]:outline-2",
+          "has-[:disabled]:cursor-default has-[:disabled]:opacity-55",
           @selected == value && "hl-primary"
         ]}
       >
-        <input type="radio" name={@name} value={value} checked={@selected == value} class="sr-only" />
+        <input
+          type="radio"
+          name={@name}
+          value={value}
+          checked={@selected == value}
+          disabled={value in @disabled and @selected != value}
+          class="sr-only"
+        />
         {text}
       </label>
     </div>
