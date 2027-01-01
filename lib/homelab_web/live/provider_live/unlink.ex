@@ -8,7 +8,6 @@ defmodule HomelabWeb.ProviderLive.Unlink do
   """
   use HomelabWeb, :html
 
-  import HomelabWeb.ProviderLive.Link, only: [apps: 1]
   import Phoenix.LiveView, only: [attach_hook: 4, start_async: 3]
 
   alias Homelab.{Audit, SignInProvider}
@@ -146,7 +145,7 @@ defmodule HomelabWeb.ProviderLive.Unlink do
       <div class="flex flex-col gap-4">
         <.kv_card id="unlink-provider-consequences" title="On unlink">
           <.kv_row id="unlink-provider-sso" label="Apps on SSO">
-            {on_sso(@name, @unlink.on_sso)}
+            {on_sso(@unlink.on_sso)}
           </.kv_row>
           <.kv_row id="unlink-provider-sign-in" label="HIAB sign-in">
             {if @active?,
@@ -239,11 +238,8 @@ defmodule HomelabWeb.ProviderLive.Unlink do
     "#{count} policies, groups or people are bound to the application HIAB apps at #{name}."
   end
 
-  defp on_sso(_name, 0), do: "None"
-
-  # A container keeps the address it was deployed with.
-  defp on_sso(name, count) do
-    "#{apps(count)}. Each asks #{name} until its next deploy. After that nobody can open it, " <>
-      "until there is another provider"
-  end
+  # A container keeps the address it was deployed with. One line of the card holds no more.
+  defp on_sso(0), do: "None"
+  defp on_sso(1), do: "1 app. Nobody can open it after its next deploy"
+  defp on_sso(count), do: "#{count} apps. Nobody can open them after their next deploy"
 end

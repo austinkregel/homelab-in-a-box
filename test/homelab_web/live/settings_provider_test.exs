@@ -295,9 +295,12 @@ defmodule HomelabWeb.SettingsProviderTest do
 
       insert(:deployment, exposure_mode_override: "sso_protected", external_id: "c-1")
       view |> element("#open-provider-unlink") |> render_click()
-      row = "#unlink-provider-sso"
-      assert has_element?(view, row, "asks Authentik until its next deploy")
-      assert has_element?(view, row, "After that nobody can open it")
+
+      assert has_element?(
+               view,
+               "#unlink-provider-sso",
+               "Nobody can open it after its next deploy"
+             )
     end
 
     test "says what stops working before another base domain is saved", %{conn: conn} do

@@ -439,7 +439,9 @@ defmodule HomelabWeb.ProviderLive.Link do
 
     ~H"""
     <.kv_row :if={@address} id="provider-replaces-address" label="Forward auth address">
-      Replaces <span class="hl-mono break-all">{@address}</span>
+      <span class="block whitespace-normal">
+        Replaces <span class="hl-mono break-all">{@address}</span>
+      </span>
     </.kv_row>
     """
   end
