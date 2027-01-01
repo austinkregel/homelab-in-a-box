@@ -2,8 +2,9 @@ defmodule HomelabWeb.Plugs.RequireAuth do
   @moduledoc """
   Ensures the user is authenticated. Assigns :current_user when present.
 
-  If Homelab.Settings.setup_completed?/0 returns false, the request
-  is allowed through so the setup wizard can work without auth.
+  If Homelab.Settings.setup_completed?/0 returns false, the request is allowed through:
+  every page leads to the setup wizard then, and `HomelabWeb.Plugs.RequireSetupAdmin` says
+  who may use that.
   """
   import Plug.Conn
   import Phoenix.Controller

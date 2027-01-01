@@ -54,7 +54,7 @@ defmodule HomelabWeb.SsoChoiceTest do
           "address" => "https://auth.example.com/outpost.goauthentik.io/auth/traefik",
           "domain" => "example.com"
         },
-        "sign_in" => "active"
+        "client" => %{"issuer" => "i", "client_id" => "c", "client_secret" => "s"}
       })
   end
 

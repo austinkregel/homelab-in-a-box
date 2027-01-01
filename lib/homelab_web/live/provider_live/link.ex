@@ -158,8 +158,12 @@ defmodule HomelabWeb.ProviderLive.Link do
   defp answered(what, {:ok, {:error, reason}}, socket, _linked),
     do: failed(socket, what, &SignInProvider.describe(reason, &1))
 
-  defp answered(what, {:exit, reason}, socket, _linked),
-    do: failed(socket, what, fn _name -> "It stopped with #{inspect(reason)}." end)
+  # The reason can have the token in it.
+  defp answered(what, {:exit, _reason}, socket, _linked) do
+    failed(socket, what, fn _name ->
+      "It stopped unexpectedly. HIAB's log has the reason."
+    end)
+  end
 
   defp failed(socket, what, text) do
     update(socket, :provider_link, fn link ->

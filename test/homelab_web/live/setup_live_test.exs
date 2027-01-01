@@ -7,10 +7,8 @@ defmodule HomelabWeb.SetupLiveTest do
   setup :set_mox_global
   setup :verify_on_exit!
 
-  setup %{conn: _conn} do
+  setup do
     Homelab.Settings.set("setup_completed", "false")
-
-    conn = Phoenix.ConnTest.build_conn()
 
     Homelab.Mocks.Orchestrator
     |> stub(:list_services, fn -> {:ok, []} end)
@@ -23,7 +21,7 @@ defmodule HomelabWeb.SetupLiveTest do
     |> stub(:display_name, fn -> "Traefik" end)
     |> stub(:description, fn -> "Traefik reverse proxy" end)
 
-    {:ok, conn: conn}
+    :ok
   end
 
   describe "step 1 - welcome" do

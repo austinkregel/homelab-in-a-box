@@ -24,7 +24,7 @@ defmodule HomelabWeb.SetupOidcFixesTest do
     |> stub(:display_name, fn -> "Traefik" end)
     |> stub(:description, fn -> "Traefik reverse proxy" end)
 
-    {:ok, conn: Phoenix.ConnTest.build_conn()}
+    :ok
   end
 
   defp discover(conn, doc) do

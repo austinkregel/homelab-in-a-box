@@ -5,19 +5,27 @@ defmodule HomelabWeb.ProviderLive.Confirm do
   """
   use HomelabWeb, :html
 
+  alias Homelab.Auth.BreakGlass
   alias Homelab.Authentik.Roles
   alias Homelab.{Settings, SignInProvider}
 
   attr :provider, :map, required: true, doc: "the provider that waits for it"
+  attr :user, :map, required: true, doc: "who is signed in, or nil"
+  attr :browser, :string, default: nil, doc: "the id of the browser session in setup"
   attr :url, :string, default: nil, doc: "HIAB's own address, when not the endpoint's"
 
   def confirm_card(assigns) do
+    %{provider: provider, user: user, browser: browser} = assigns
+    password = SignInProvider.admin_password(provider)
+    shown? = password != nil and SignInProvider.shows_admin_password?(provider, user, browser)
+
     assigns =
       assign(assigns,
         no_certificate: no_certificate(assigns.url || HomelabWeb.Endpoint.url()),
-        name: SignInProvider.name(assigns.provider),
-        password: SignInProvider.admin_password(assigns.provider),
-        address: assigns.provider["access"]["address"],
+        name: SignInProvider.name(provider),
+        password: if(shown?, do: password),
+        kept_from_here?: password != nil and not shown?,
+        address: provider["access"]["address"],
         signs_in?: Settings.get("oidc_issuer") not in [nil, ""]
       )
 
@@ -46,7 +54,21 @@ defmodule HomelabWeb.ProviderLive.Confirm do
       </.kv_card>
       <p :if={@password} id="provider-admin-help" class="hl-help">
         Write the password down, or change it in {@name}. HIAB forgets it when you have signed in.
+        Until then only an administrator sees it, and the browser it was installed from.
       </p>
+      <.notice
+        :if={@kept_from_here?}
+        id="provider-admin-elsewhere"
+        tone="info"
+        title={"#{@name}'s first password is shown in the browser that installed it"}
+      >
+        If that browser is gone, run this on the host, and sign in at
+        <a href={~p"/auth/break-glass"} class="hl-mono">/auth/break-glass</a>
+        with what it prints:
+        <code id="provider-admin-arm" class="hl-mono break-all select-all">
+          {BreakGlass.arm_command()}
+        </code>
+      </.notice>
     </div>
     """
   end
@@ -66,19 +88,43 @@ defmodule HomelabWeb.ProviderLive.Confirm do
 
   defp no_certificate(_plain_http), do: nil
 
+  @doc "Whether the page at `uri` was opened at the address HIAB is known by."
+  def own_address?(uri), do: URI.parse(uri).host == HomelabWeb.Endpoint.host()
+
   attr :provider, :map, required: true
+  attr :own_address?, :boolean, required: true, doc: "what `own_address?/1` says of the page"
+  attr :page, :string, required: true, doc: "the path of the page"
   attr :class, :any, default: "hl-btn hl-btn-sm hl-btn-primary"
 
-  # At the address HIAB is known by, whichever one the page was opened at: the sign-in comes
-  # back there, to the browser session it began in.
+  # The sign-in comes back to the address HIAB is known by, to the browser session it began
+  # in, so it can't begin anywhere else.
+  def confirm_button(%{own_address?: true} = assigns) do
+    ~H"""
+    <.form
+      for={%{}}
+      id="provider-confirm-form"
+      action={SignInProvider.confirm_path()}
+      method="post"
+    >
+      <button id="provider-confirm-sign-in" type="submit" class={@class}>
+        Sign in to {SignInProvider.name(@provider)}
+      </button>
+    </.form>
+    """
+  end
+
   def confirm_button(assigns) do
+    assigns = assign(assigns, :url, HomelabWeb.Endpoint.url())
+
     ~H"""
     <a
-      id="provider-confirm-sign-in"
-      href={HomelabWeb.Endpoint.url() <> SignInProvider.confirm_path()}
+      id="provider-confirm-elsewhere"
+      href={@url <> @page}
+      target="_blank"
+      rel="noopener"
       class={@class}
     >
-      Sign in to {SignInProvider.name(@provider)}
+      Go on at {@url}
     </a>
     """
   end

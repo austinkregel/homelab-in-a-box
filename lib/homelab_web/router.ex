@@ -42,7 +42,7 @@ defmodule HomelabWeb.Router do
 
     get "/oidc", AuthController, :login
     get "/oidc/callback", AuthController, :callback
-    get "/oidc/confirm", AuthController, :confirm
+    post "/oidc/confirm", AuthController, :confirm
     get "/logout", AuthController, :logout
 
     # Emergency, non-OIDC admin login. 404s unless HOMELAB_BREAKGLASS_TOKEN is set
@@ -52,11 +52,16 @@ defmodule HomelabWeb.Router do
     post "/break-glass", BreakGlassController, :create
   end
 
-  # Setup wizard -- blocked once setup is complete
+  # Setup wizard -- blocked once setup is complete, and for everybody but an administrator
+  # once there is one. The plug guards the request and the hook the socket it opens.
   scope "/", HomelabWeb do
-    pipe_through :browser
+    pipe_through [:browser, HomelabWeb.Plugs.RequireSetupAdmin]
 
-    live_session :setup, on_mount: [{HomelabWeb.Live.Hooks, :redirect_if_setup_done}] do
+    live_session :setup,
+      on_mount: [
+        {HomelabWeb.Live.Hooks, :redirect_if_setup_done},
+        {HomelabWeb.Live.Hooks, :require_setup_admin}
+      ] do
       live "/setup", SetupLive, :index
     end
   end
@@ -87,9 +92,8 @@ defmodule HomelabWeb.Router do
   #
   # `/settings` is the one that matters most: it is where privilege is granted (the role
   # dropdown), where the identity provider is pointed (repoint `oidc_issuer` at an IdP
-  # you control and you own the next login), and where authentication itself can be
-  # switched back off (`rerun_setup` deletes `setup_completed`, and RequireAuth
-  # deliberately fails open while setup is incomplete). `/settings/export` travels with
+  # you control and you own the next login), and where every page can be closed but the
+  # setup wizard (`rerun_setup` deletes `setup_completed`). `/settings/export` travels with
   # it because it dumps the instance's configuration as JSON.
   #
   # The rest create or reconfigure real infrastructure: `/deploy/new`, `/workbench` and

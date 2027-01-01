@@ -101,7 +101,9 @@ defmodule HomelabWeb.ProviderLive.Unlink do
   defp why({:ok, {:error, reason}}, provider),
     do: SignInProvider.describe(reason, SignInProvider.name(provider))
 
-  defp why({:exit, reason}, _provider), do: "It stopped with #{inspect(reason)}."
+  # The reason can have the token in it.
+  defp why({:exit, _reason}, _provider),
+    do: "It stopped unexpectedly. HIAB's log has the reason."
 
   # -- the dialog --
 

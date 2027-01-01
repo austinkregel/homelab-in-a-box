@@ -118,9 +118,9 @@ defmodule HomelabWeb.SetupLive do
   end
 
   @impl true
-  def handle_params(params, _uri, socket) do
+  def handle_params(params, uri, socket) do
     step = parse_step(params)
-    socket = assign(socket, :step, step)
+    socket = assign(socket, step: step, own_address?: Confirm.own_address?(uri))
 
     socket =
       cond do
@@ -550,7 +550,12 @@ defmodule HomelabWeb.SetupLive do
       >
         Use another provider
       </button>
-      <Confirm.confirm_button provider={@provider} class="hl-btn hl-btn-primary hl-btn-lifted" />
+      <Confirm.confirm_button
+        provider={@provider}
+        own_address?={@own_address?}
+        page={~p"/setup?step=3"}
+        class="hl-btn hl-btn-primary hl-btn-lifted"
+      />
     </div>
     """
   end
@@ -686,7 +691,7 @@ defmodule HomelabWeb.SetupLive do
 
   defp render_authentication(%{provider: %{"sign_in" => "pending"}} = assigns) do
     ~H"""
-    <Confirm.confirm_card provider={@provider} />
+    <Confirm.confirm_card provider={@provider} user={@current_user} browser={@setup_browser} />
     <Unlink.unlink_dialog :if={@provider_unlink} unlink={@provider_unlink} />
     """
   end

@@ -223,7 +223,10 @@ defmodule HomelabWeb.SettingsLiveTest do
       Bypass.expect(bypass, "GET", "/.well-known/openid-configuration", fn conn ->
         conn
         |> Plug.Conn.put_resp_content_type("application/json")
-        |> Plug.Conn.resp(200, Jason.encode!(@discovery))
+        |> Plug.Conn.resp(
+          200,
+          Jason.encode!(Map.put(@discovery, "issuer", "http://localhost:#{bypass.port}"))
+        )
       end)
     end
 
@@ -630,7 +633,7 @@ defmodule HomelabWeb.SettingsLiveTest do
              "a refused member should be told why, not bounced silently"
 
       assert Homelab.Settings.setup_completed?(),
-             "a member turned authentication off for the whole instance"
+             "a member closed every page but setup for the whole instance"
     end
 
     test "the button says what it actually does before it does it", %{conn: conn} do

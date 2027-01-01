@@ -31,9 +31,9 @@ defmodule HomelabWeb.UnsetInstanceNameTest do
     assert value_of(view, "#general-instance-name") in [[], [""]]
   end
 
-  test "the setup wizard's first step shows it blank" do
+  test "the setup wizard's first step shows it blank", %{conn: conn} do
     {:ok, _} = Settings.set("setup_completed", "false")
-    {:ok, view, _html} = live(Phoenix.ConnTest.build_conn(), ~p"/setup?step=1")
+    {:ok, view, _html} = live(conn, ~p"/setup?step=1")
 
     assert has_element?(view, "#step1_instance_name")
     assert value_of(view, "#step1_instance_name") in [[], [""]]

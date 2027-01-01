@@ -86,12 +86,14 @@ defmodule HomelabWeb.ProviderLive.Install do
 
   # It outlives the page: stopped halfway, it would leave apps nothing deploys.
   defp event("install_provider", %{"install" => params}, socket) do
+    browser = socket.assigns[:setup_browser]
+
     {:halt,
      socket
      |> update(:provider_install, &%{&1 | form: answered(params), busy?: true, error: nil})
      |> start_async(:provider_install, fn ->
        Homelab.Workers.TaskSupervisor
-       |> Task.Supervisor.async_nolink(fn -> Install.run(params) end)
+       |> Task.Supervisor.async_nolink(fn -> Install.run(params, browser) end)
        |> Task.await(:infinity)
      end)}
   end
@@ -108,8 +110,9 @@ defmodule HomelabWeb.ProviderLive.Install do
   defp async(:provider_install, {:ok, {:error, reason}}, socket),
     do: {:halt, refused(socket, Install.describe(reason))}
 
-  defp async(:provider_install, {:exit, reason}, socket),
-    do: {:halt, refused(socket, Install.describe(reason))}
+  # The reason can have the answers in it, and is in the log.
+  defp async(:provider_install, {:exit, _reason}, socket),
+    do: {:halt, refused(socket, "It stopped unexpectedly. HIAB's log has the reason.")}
 
   defp async(_name, _result, socket), do: {:cont, socket}
 
@@ -355,7 +358,7 @@ defmodule HomelabWeb.ProviderLive.Install do
       <.notice
         id="install-provider-password"
         tone="info"
-        title="The admin's first password is shown once, when the install finishes"
+        title="The admin's first password is shown here when the install finishes"
       >
         HIAB forgets it when you have signed in there.
       </.notice>

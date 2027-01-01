@@ -11,8 +11,20 @@ defmodule HomelabWeb.SetupProviderTest do
   import Mox
   import Phoenix.LiveViewTest
 
+  alias Homelab.{
+    Accounts,
+    Config,
+    Deployments,
+    Infrastructure,
+    Repo,
+    Settings,
+    SignInProvider,
+    StackDaemon
+  }
+
+  alias Homelab.Accounts.User
+  alias Homelab.Auth.BreakGlass
   alias Homelab.Authentik.Roles
-  alias Homelab.{Config, Deployments, Infrastructure, Repo, Settings, SignInProvider, StackDaemon}
   alias Homelab.Deployments.{Deployment, Environment, ReleaseRunner, Releases}
   alias Homelab.Test.{FakeAutHair, FakeAuthentik, NetnsDaemon}
   alias HomelabWeb.DaisyClasses
@@ -41,11 +53,11 @@ defmodule HomelabWeb.SetupProviderTest do
     {:ok, daemon} = NetnsDaemon.start_link()
     NetnsDaemon.stub!(daemon)
 
-    # Nobody has signed in yet, and HIAB is opened at the base domain.
-    Repo.delete_all(Homelab.Accounts.User)
+    # Nobody has signed in yet.
+    Repo.delete_all(User)
 
     %{
-      conn: %{Phoenix.ConnTest.build_conn() | host: "example.com"},
+      conn: browser(),
       daemon: daemon,
       fake: FakeAuthentik.start(permissions: FakeAuthentik.every_right())
     }
@@ -53,6 +65,12 @@ defmodule HomelabWeb.SetupProviderTest do
 
   @install %{"domain" => "id.example.com", "space" => "new", "email" => "casey@example.com"}
   @authentik %{"address" => "https://auth.example.com", "token" => "hiab-token"}
+
+  # A new one, in which nobody is signed in, at the address HIAB is known by.
+  defp browser, do: %{unauthenticated_conn() | host: HomelabWeb.Endpoint.host()}
+
+  # The same browser once more, with its session.
+  defp again(conn), do: conn |> get(~p"/setup") |> recycle() |> Map.put(:host, conn.host)
 
   defp step(conn, way \\ nil) do
     path = if way, do: ~p"/setup?step=3&way=#{way}", else: ~p"/setup?step=3"
@@ -211,12 +229,37 @@ defmodule HomelabWeb.SetupProviderTest do
 
       assert has_element?(
                view,
-               "#provider-confirm-sign-in[href='#{HomelabWeb.Endpoint.url()}/auth/oidc/confirm']",
+               "#provider-confirm-form[method=post][action='/auth/oidc/confirm'] " <>
+                 "#provider-confirm-sign-in",
                "Sign in to Authentik"
              )
 
       refute has_element?(view, "#setup-next")
       assert DaisyClasses.find(render(view)) == []
+    end
+
+    test "shows the password in no other browser, and says how to get it", context do
+      mine = again(context.conn)
+      view = step(mine)
+      install(view)
+      ReleaseRunner.run(release!(context.fake).id, owner: "t")
+      _ = :sys.get_state(view.pid)
+      password = SignInProvider.admin_password(SignInProvider.current())
+
+      # The browser that installed it, on a page opened anew.
+      assert has_element?(step(mine), "#provider-admin", password)
+
+      {:ok, other, html} = live(browser(), ~p"/setup?step=3")
+      refute html =~ password
+      refute render(other) =~ password
+      refute has_element?(other, "#provider-admin")
+      assert has_element?(other, "#provider-admin-elsewhere a[href='/auth/break-glass']")
+      assert has_element?(other, "#provider-admin-arm", BreakGlass.arm_command())
+      assert DaisyClasses.find(render(other)) == []
+
+      # And with what that says to do.
+      {:ok, breakglass} = Accounts.get_or_create_breakglass_admin()
+      assert has_element?(step(log_in_user(browser(), breakglass)), "#provider-admin", password)
     end
 
     test "marks each part while it runs, and once it is done", context do
@@ -361,7 +404,7 @@ defmodule HomelabWeb.SetupProviderTest do
 
       card = fn url ->
         (&Confirm.confirm_card/1)
-        |> render_component(provider: provider, url: url)
+        |> render_component(provider: provider, user: nil, url: url)
         |> LazyHTML.from_fragment()
         |> LazyHTML.query(notice)
         |> LazyHTML.text()
@@ -435,13 +478,23 @@ defmodule HomelabWeb.SetupProviderTest do
     end
 
     test "goes on to the first space when somebody has", %{conn: conn} do
-      {:ok, _} = SignInProvider.confirm(%{"sub" => "a", "email" => "kim@example.com"}, nil)
-      view = step(conn)
+      {:ok, kim} = SignInProvider.confirm(%{"sub" => "a", "email" => "kim@example.com"}, nil)
+      view = conn |> log_in_user(kim) |> step()
 
       assert has_element?(view, "#setup-provider", "HIAB signs people in at Authentik")
       view |> element("#setup-next") |> render_click()
       assert_patch(view, ~p"/setup?step=4")
       assert has_element?(view, "#step4-form")
+    end
+
+    test "the sign-in begins at HIAB's own address, for it comes back there", %{conn: conn} do
+      view = step(%{conn | host: "192.0.2.7"})
+      refute has_element?(view, "#provider-confirm-form")
+
+      assert has_element?(
+               view,
+               "#provider-confirm-elsewhere[href='#{HomelabWeb.Endpoint.url()}/setup?step=3']"
+             )
     end
 
     test "another one can be used instead", %{conn: conn, fake: fake} do

@@ -13,6 +13,8 @@ defmodule HomelabWeb.SettingsLive.AuthenticationSection do
   alias HomelabWeb.ProviderLive.{Install, Link, Unlink}
   alias HomelabWeb.SettingsLive.ProviderSection
 
+  attr :current_user, :map, required: true
+  attr :own_address?, :boolean, required: true, doc: "whether HIAB is open at its own address"
   attr :provider, :map, required: true
   attr :provider_check, :any, required: true
   attr :provider_install, :map, required: true
@@ -36,7 +38,13 @@ defmodule HomelabWeb.SettingsLive.AuthenticationSection do
 
     ~H"""
     <div id="authentication-section" class="hl-settings">
-      <ProviderSection.provider :if={@provider} provider={@provider} check={@provider_check} />
+      <ProviderSection.provider
+        :if={@provider}
+        provider={@provider}
+        check={@provider_check}
+        user={@current_user}
+        own_address?={@own_address?}
+      />
       <ProviderSection.none
         :if={is_nil(@provider)}
         progress={@provider_progress}

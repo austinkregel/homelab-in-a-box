@@ -32,7 +32,7 @@ defmodule HomelabWeb.SetupOrchestratorTest do
       Settings.reset_cache()
     end)
 
-    {:ok, conn: Phoenix.ConnTest.build_conn()}
+    :ok
   end
 
   defp daemon(swarm) do

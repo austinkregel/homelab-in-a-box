@@ -28,6 +28,7 @@ defmodule HomelabWeb.SettingsLive do
   alias Homelab.Backups.Retention
   alias Homelab.Backups.TargetConfig
 
+  alias HomelabWeb.ProviderLive.Confirm
   alias HomelabWeb.SecretReveal
 
   alias HomelabWeb.SettingsLive.{
@@ -102,12 +103,13 @@ defmodule HomelabWeb.SettingsLive do
   end
 
   @impl true
-  def handle_params(params, _uri, socket) do
+  def handle_params(params, uri, socket) do
     section = params["section"] || "general"
     section = if section in @sections, do: section, else: "general"
 
     {:noreply,
      socket
+     |> assign(:own_address?, Confirm.own_address?(uri))
      |> assign(:active_section, section)
      |> reset_settings_form()
      |> load_section_data(section)}
@@ -637,18 +639,14 @@ defmodule HomelabWeb.SettingsLive do
     end
   end
 
-  # Deleting `setup_completed` is not a navigation aid. `RequireAuth` deliberately lets
-  # EVERY request through while that key is false -- that fail-open is what makes the
-  # wizard reachable before any user exists -- so clearing it switches authentication
-  # off for the entire instance until the wizard is finished again. Two guards, both
-  # kept at this call site so they hold before A5's route-level `:require_admin` lands
-  # and remain true defence-in-depth after it:
+  # Deleting `setup_completed` is not a navigation aid: every page but the wizard is closed
+  # until it is finished again, and the wizard to everybody but an administrator. Two
+  # guards, besides the route's `:require_admin`:
   #
-  #   * admin only: a member could otherwise turn auth off for everybody.
+  #   * admin only: a member could otherwise close HIAB for everybody.
   #   * refuse without OIDC: re-running setup with a working issuer/client id is
-  #     recoverable -- you finish the wizard and enforcement comes back. Without one
-  #     there is nothing to finish it with, so the instance would be left open with no
-  #     way to close it except a pre-placed break-glass token.
+  #     recoverable -- an administrator signs in and finishes the wizard. Without one
+  #     nobody can sign in again except by break-glass.
   def handle_event("rerun_setup", _params, socket) do
     cond do
       not admin?(socket) ->
@@ -664,7 +662,7 @@ defmodule HomelabWeb.SettingsLive do
          put_flash(
            socket,
            :error,
-           "Refusing to re-run setup: no OIDC Issuer URL and Client ID are configured. Re-running setup turns authentication off for this instance until the wizard is finished, and without a working provider there is nothing to finish it with. Configure Authentication first."
+           "Refusing to re-run setup: no OIDC Issuer URL and Client ID are configured. Until the wizard is finished again only an administrator can open HIAB, and without a working provider nobody can sign in as one. Configure Authentication first."
          )}
 
       true ->
@@ -2467,6 +2465,8 @@ defmodule HomelabWeb.SettingsLive do
   defp section_content(%{active_section: "authentication"} = assigns) do
     ~H"""
     <AuthenticationSection.section
+      current_user={@current_user}
+      own_address?={@own_address?}
       provider={@provider}
       provider_check={@provider_check}
       provider_install={@provider_install}

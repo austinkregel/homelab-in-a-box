@@ -136,7 +136,10 @@ defmodule HomelabWeb.SettingsProviderTest do
       render_async(view, 5_000)
 
       assert has_element?(view, "#flash-info", "Authentik is linked.")
-      assert has_element?(view, "#provider-waits #provider-confirm-sign-in")
+      # Opened at another address than HIAB's own, where the sign-in could not come back to.
+      assert has_element?(view, "#provider-waits #provider-confirm-elsewhere")
+      view = open(%{conn | host: HomelabWeb.Endpoint.host()})
+      assert has_element?(view, "#provider-waits form[method=post] #provider-confirm-sign-in")
       assert has_element?(view, "#provider", "Authentik 2026.11.1")
       # Until then the client from before is the one in use, and can be changed.
       assert has_element?(view, "#oidc-settings #oidc-issuer[value='https://login.example.com']")

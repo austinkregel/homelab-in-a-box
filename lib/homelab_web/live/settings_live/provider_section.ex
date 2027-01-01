@@ -68,8 +68,9 @@ defmodule HomelabWeb.SettingsLive.ProviderSection do
     {:halt, socket |> assign(:provider_check, failed) |> check_again()}
   end
 
-  defp async(:provider_check, {:exit, reason}, socket) do
-    failed = {:error, "The check stopped with #{inspect(reason)}."}
+  # The reason can have the token in it.
+  defp async(:provider_check, {:exit, _reason}, socket) do
+    failed = {:error, "The check stopped unexpectedly. HIAB's log has the reason."}
     {:halt, socket |> assign(:provider_check, failed) |> check_again()}
   end
 
@@ -81,8 +82,10 @@ defmodule HomelabWeb.SettingsLive.ProviderSection do
     {:halt, put_flash(socket, :error, "Not registered. #{SignInProvider.describe(reason, name)}")}
   end
 
-  defp async(:provider_redirect, {:exit, reason}, socket),
-    do: {:halt, put_flash(socket, :error, "Not registered: #{inspect(reason)}.")}
+  defp async(:provider_redirect, {:exit, _reason}, socket) do
+    said = "It may not be registered: that stopped unexpectedly. HIAB's log has the reason."
+    {:halt, put_flash(socket, :error, said)}
+  end
 
   defp async(_name, _result, socket), do: {:cont, socket}
 
@@ -157,6 +160,8 @@ defmodule HomelabWeb.SettingsLive.ProviderSection do
 
   attr :provider, :map, required: true
   attr :check, :any, required: true, doc: "the assign `provider_check`"
+  attr :user, :map, required: true, doc: "who is signed in"
+  attr :own_address?, :boolean, required: true, doc: "as `Confirm.confirm_button/1` takes it"
 
   @doc "Which one it is, where, and whether it answers."
   def provider(assigns) do
@@ -170,8 +175,14 @@ defmodule HomelabWeb.SettingsLive.ProviderSection do
 
     ~H"""
     <div :if={@waits?} id="provider-waits" class="flex flex-col gap-3">
-      <Confirm.confirm_card provider={@provider} />
-      <div><Confirm.confirm_button provider={@provider} /></div>
+      <Confirm.confirm_card provider={@provider} user={@user} />
+      <div>
+        <Confirm.confirm_button
+          provider={@provider}
+          own_address?={@own_address?}
+          page={~p"/settings?section=authentication"}
+        />
+      </div>
     </div>
 
     <.settings_group id="provider-settings" title="Provider">

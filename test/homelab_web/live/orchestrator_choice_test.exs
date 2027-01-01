@@ -113,7 +113,7 @@ defmodule HomelabWeb.OrchestratorChoiceTest do
   describe "the setup wizard's orchestrator step" do
     setup do
       Settings.set("setup_completed", "false")
-      {:ok, conn: Phoenix.ConnTest.build_conn()}
+      :ok
     end
 
     test "refuses an orchestrator id that names no driver, and stays on the step",

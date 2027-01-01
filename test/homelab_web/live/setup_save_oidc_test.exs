@@ -32,7 +32,7 @@ defmodule HomelabWeb.SetupSaveOidcTest do
       Enum.each(~w(oidc_issuer oidc_client_id oidc_client_secret), &Settings.evict/1)
     end)
 
-    {:ok, conn: Phoenix.ConnTest.build_conn(), bypass: Bypass.open()}
+    {:ok, bypass: Bypass.open()}
   end
 
   defp serve_discovery(bypass, fields) do

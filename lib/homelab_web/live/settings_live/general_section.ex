@@ -133,15 +133,15 @@ defmodule HomelabWeb.SettingsLive.GeneralSection do
           label="Run the setup wizard again"
           help={
             "Clears setup completion. Needs an OIDC provider set up under Authentication " <>
-              "to finish the wizard with. Until the wizard is finished again, every page " <>
-              "is open to anyone who can reach this instance."
+              "to finish the wizard with. Until the wizard is finished again, every other " <>
+              "page is closed, and only an administrator can open the wizard."
           }
         >
           <button
             type="button"
             id="rerun-setup-button"
             phx-click="rerun_setup"
-            data-confirm="Re-running setup turns authentication OFF for this whole instance until the wizard is finished again — anyone who can reach it will be let straight in. Continue?"
+            data-confirm="Every page but the wizard is closed until an administrator has finished it again. Apps keep running. Continue?"
             class="hl-btn hl-btn-danger"
           >
             Run setup again

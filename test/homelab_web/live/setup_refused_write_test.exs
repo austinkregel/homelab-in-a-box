@@ -47,7 +47,7 @@ defmodule HomelabWeb.SetupRefusedWriteTest do
     end)
 
     {:ok, _} = Settings.set("setup_completed", "false")
-    {:ok, conn: Phoenix.ConnTest.build_conn()}
+    :ok
   end
 
   defp assert_refused(view, key) do

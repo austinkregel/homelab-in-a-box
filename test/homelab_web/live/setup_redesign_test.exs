@@ -29,7 +29,7 @@ defmodule HomelabWeb.SetupRedesignTest do
       Homelab.Config.reset_inferred_orchestrator()
     end)
 
-    {:ok, conn: Phoenix.ConnTest.build_conn()}
+    :ok
   end
 
   @steps ["Instance", "Infrastructure", "Authentication", "First space", "Done"]
