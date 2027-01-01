@@ -1380,13 +1380,19 @@ defmodule Homelab.Deployments.SpecBuilder do
   # middleware instead and serve no route, which reads as an app that isn't there.
   @no_sign_in_provider "http://no-sign-in-provider.invalid/"
 
+  @forward_auth_headers ~w(X-authentik-username X-authentik-groups X-authentik-email)
+
+  @doc "The headers of the provider's answer that Traefik passes to an app on SSO."
+  @spec forward_auth_headers() :: [String.t()]
+  def forward_auth_headers, do: @forward_auth_headers
+
   defp exposure_middleware_definitions(router, "sso_protected") do
     %{
       "traefik.http.middlewares.#{router}-auth.forwardauth.address" =>
         Homelab.Config.forward_auth_address() || @no_sign_in_provider,
       "traefik.http.middlewares.#{router}-auth.forwardauth.trustForwardHeader" => "true",
       "traefik.http.middlewares.#{router}-auth.forwardauth.authResponseHeaders" =>
-        "X-authentik-username,X-authentik-groups,X-authentik-email"
+        Enum.join(@forward_auth_headers, ",")
     }
   end
 

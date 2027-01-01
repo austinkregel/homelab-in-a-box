@@ -15,6 +15,7 @@ defmodule HomelabWeb.SettingsLive do
   alias Homelab.Observability.{ReplacedApps, Stack, StackLink, Stacks}
   alias Homelab.Orchestrators.DockerSwarm
   alias Homelab.SelfRestart
+  alias Homelab.SignInProvider
   alias Homelab.Services.BackupScheduler
   alias Homelab.Services.Reconciler
   alias Homelab.Stalwart
@@ -42,6 +43,7 @@ defmodule HomelabWeb.SettingsLive do
     MailSection,
     ObservabilitySection,
     PendingChanges,
+    ProviderSection,
     RegistriesSection,
     RegistrySection,
     UsersSection
@@ -94,6 +96,7 @@ defmodule HomelabWeb.SettingsLive do
       |> reset_settings_form()
       |> load_section_data("general")
       |> assign_header()
+      |> ProviderSection.attach(&reload_provider/1)
 
     {:ok, socket}
   end
@@ -1104,13 +1107,16 @@ defmodule HomelabWeb.SettingsLive do
     ]
   end
 
+  # The client at a provider people sign in to HIAB with is HIAB's to change.
   defp groups("authentication", a) do
-    [
+    oidc =
       PendingChanges.group(:oidc, "oidc", [
         PendingChanges.value("issuer", "Issuer URL", a.oidc_issuer),
         PendingChanges.value("client_id", "Client ID", a.oidc_client_id),
         PendingChanges.write_only("client_secret", "Client secret")
-      ]),
+      ])
+
+    forward_auth =
       PendingChanges.group(:forward_auth, "forward_auth", [
         PendingChanges.value(
           "forward_auth_address",
@@ -1118,7 +1124,8 @@ defmodule HomelabWeb.SettingsLive do
           a.forward_auth_address
         )
       ])
-    ]
+
+    if SignInProvider.active?(a.provider), do: [forward_auth], else: [oidc, forward_auth]
   end
 
   defp groups("infrastructure", a) do
@@ -1902,6 +1909,12 @@ defmodule HomelabWeb.SettingsLive do
     |> assign_changes()
   end
 
+  # The fields show what is in effect with the provider there is now.
+  defp reload_provider(%{assigns: %{active_section: "authentication"}} = socket),
+    do: socket |> reset_settings_form() |> load_section_data("authentication")
+
+  defp reload_provider(socket), do: socket
+
   defp load_section(socket, "general") do
     params = %{
       "instance_name" => Settings.get("instance_name", ""),
@@ -1924,11 +1937,9 @@ defmodule HomelabWeb.SettingsLive do
       if(Settings.get("oidc_client_secret"), do: "••••••••", else: "")
     )
     |> assign(:oidc_redirect_uri, oidc_redirect_uri())
-    # The RESOLVED address, not the raw setting: with the key unset this shows the
-    # default that is actually in effect, so the field never implies "nothing is
-    # configured" when a hardcoded default is doing the work.
     |> assign(:forward_auth_address, Homelab.Config.forward_auth_address())
     |> assign_new(:oidc_check, fn -> nil end)
+    |> ProviderSection.load()
   end
 
   defp load_section(socket, "infrastructure") do
@@ -2456,6 +2467,13 @@ defmodule HomelabWeb.SettingsLive do
   defp section_content(%{active_section: "authentication"} = assigns) do
     ~H"""
     <AuthenticationSection.section
+      provider={@provider}
+      provider_check={@provider_check}
+      provider_install={@provider_install}
+      provider_progress={@provider_progress}
+      provider_failure={@provider_failure}
+      provider_link={@provider_link}
+      provider_unlink={@provider_unlink}
       oidc_issuer={shown(@settings_params, "oidc", "issuer", @oidc_issuer)}
       oidc_client_id={shown(@settings_params, "oidc", "client_id", @oidc_client_id)}
       oidc_client_secret_placeholder={@oidc_client_secret_placeholder}

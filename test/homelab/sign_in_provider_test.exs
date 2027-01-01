@@ -473,18 +473,11 @@ defmodule Homelab.SignInProviderTest do
     assert url == SignInProvider.redirect_uri()
   end
 
-  test "the admin's first password is kept until it is forgotten" do
+  test "the admin's first password is kept until somebody has signed in there" do
     %{provider: provider} = linked()
     :ok = SignInProvider.use_provider(Map.put(provider, "admin_password", "first"))
-
     assert SignInProvider.admin_password(SignInProvider.current()) == "first"
-    assert SignInProvider.forget_admin_password() == :ok
-    assert SignInProvider.current() == provider
-  end
 
-  test "the admin's first password is forgotten when somebody has signed in there" do
-    %{provider: provider} = linked()
-    :ok = SignInProvider.use_provider(Map.put(provider, "admin_password", "first"))
     {:ok, _} = SignInProvider.confirm(%{"sub" => "a", "email" => "kim@example.com"}, nil)
 
     assert SignInProvider.admin_password(SignInProvider.current()) == nil

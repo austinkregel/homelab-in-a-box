@@ -528,8 +528,8 @@ defmodule Homelab.SignInProvider do
              do: {:ok, client},
              else: driver.change_client(access, client, client_spec(verified?))
            ),
-         :ok <-
-           update(%{"version" => version, "emails_verified" => verified?, "client" => client}),
+         said = %{"version" => version, "emails_verified" => verified?, "client" => client},
+         :ok <- if(Map.take(provider, Map.keys(said)) == said, do: :ok, else: update(said)),
          do: {:ok, current()}
   end
 
@@ -549,15 +549,10 @@ defmodule Homelab.SignInProvider do
 
   @doc """
   The password of the admin of an Authentik HIAB installed, until somebody has signed in
-  there or `forget_admin_password/0`.
+  there.
   """
   @spec admin_password(t()) :: String.t() | nil
   def admin_password(provider), do: provider["admin_password"]
-
-  @doc "Forgets the password, once it was written down."
-  @spec forget_admin_password() :: :ok | {:error, Ecto.Changeset.t()}
-  def forget_admin_password,
-    do: Settings.put_all([setting(@setting, Map.delete(current(), "admin_password"))])
 
   @doc """
   Stops using the provider, which goes on running. Its forward auth is removed, and so is a

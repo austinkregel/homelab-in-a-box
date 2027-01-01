@@ -1,10 +1,25 @@
 defmodule HomelabWeb.SettingsLive.AuthenticationSection do
   @moduledoc """
-  The Authentication section of Settings: the OIDC provider, the result of its last
-  discovery check, and the forward-auth endpoint Traefik asks about SSO routes.
+  The Authentication section of Settings: the sign-in provider, the OIDC client HIAB signs
+  people in with, and the forward-auth endpoint Traefik asks about SSO routes.
+
+  Once people sign in to HIAB at the provider, the client is HIAB's to keep and is only
+  shown. Until then, and without a provider, it is entered here.
   """
   use HomelabWeb, :html
 
+  alias Homelab.Deployments.SpecBuilder
+  alias Homelab.SignInProvider
+  alias HomelabWeb.ProviderLive.{Install, Link, Unlink}
+  alias HomelabWeb.SettingsLive.ProviderSection
+
+  attr :provider, :map, required: true
+  attr :provider_check, :any, required: true
+  attr :provider_install, :map, required: true
+  attr :provider_progress, :map, required: true
+  attr :provider_failure, :string, required: true
+  attr :provider_link, :map, required: true
+  attr :provider_unlink, :map, required: true
   attr :oidc_issuer, :string, required: true
   attr :oidc_client_id, :string, required: true
   attr :oidc_client_secret_placeholder, :string, required: true
@@ -13,9 +28,23 @@ defmodule HomelabWeb.SettingsLive.AuthenticationSection do
   attr :forward_auth_address, :string, required: true
 
   def section(assigns) do
+    assigns =
+      assign(assigns,
+        by_hand?: not SignInProvider.active?(assigns.provider),
+        set_by: ProviderSection.set_by(assigns.provider, assigns.forward_auth_address)
+      )
+
     ~H"""
     <div id="authentication-section" class="hl-settings">
+      <ProviderSection.provider :if={@provider} provider={@provider} check={@provider_check} />
+      <ProviderSection.none
+        :if={is_nil(@provider)}
+        progress={@provider_progress}
+        failure={@provider_failure}
+      />
+
       <.notice
+        :if={@by_hand?}
         id="oidc-lockout-warning"
         tone="warning"
         icon="hero-exclamation-triangle"
@@ -32,7 +61,14 @@ defmodule HomelabWeb.SettingsLive.AuthenticationSection do
         phx-submit="save_settings"
         class="hl-settings"
       >
-        <.settings_group id="oidc-settings" title="OIDC provider">
+        <ProviderSection.sign_in
+          :if={!@by_hand?}
+          provider={@provider}
+          issuer={@oidc_issuer}
+          client_id={@oidc_client_id}
+          redirect_uri={@oidc_redirect_uri}
+        />
+        <.settings_group :if={@by_hand?} id="oidc-settings" title="OIDC provider">
           <.setting_row
             id="setting-oidc-issuer"
             label="Issuer URL"
@@ -122,9 +158,23 @@ defmodule HomelabWeb.SettingsLive.AuthenticationSection do
               aria-label="Forward auth address"
               class="hl-input hl-mono"
             />
+            <:note :if={@set_by}><span id="forward-auth-set-by">{@set_by}</span></:note>
+          </.setting_row>
+          <.setting_row id="setting-forward-auth-headers" label="Headers passed to apps">
+            <div class="hl-row flex-wrap justify-end">
+              <span :for={header <- SpecBuilder.forward_auth_headers()} class="hl-tag hl-mono">
+                {header}
+              </span>
+            </div>
           </.setting_row>
         </.settings_group>
       </.form>
+
+      <ProviderSection.danger :if={@provider} provider={@provider} />
+
+      <Install.install_dialog :if={@provider_install} install={@provider_install} />
+      <Link.link_dialog :if={@provider_link} link={@provider_link} />
+      <Unlink.unlink_dialog :if={@provider_unlink} unlink={@provider_unlink} />
     </div>
     """
   end
