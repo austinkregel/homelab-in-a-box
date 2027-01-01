@@ -235,6 +235,18 @@ defmodule Homelab.Catalog.Enrichers.InfraDetectorTest do
       end
     end
 
+    test "says no address while the network of a space is in the half for apps" do
+      on_orchestrator(Homelab.Orchestrators.DockerEngine)
+      Process.put(:docker_client, Homelab.Mocks.DockerClient)
+
+      Mox.stub(Homelab.Mocks.DockerClient, :get, fn "/networks", _opts ->
+        config = [%{"Subnet" => "172.16.2.0/24"}]
+        {:ok, [%{"Name" => "homelab_tenant_old", "IPAM" => %{"Config" => config}}]}
+      end)
+
+      assert InfraDetector.resolve_proxy(@trust, %{}, "") == %{}
+    end
+
     test "says private ranges on Docker Swarm, where Docker chooses the addresses" do
       on_orchestrator(Homelab.Orchestrators.DockerSwarm)
       result = InfraDetector.resolve_proxy(@trust, %{}, "")

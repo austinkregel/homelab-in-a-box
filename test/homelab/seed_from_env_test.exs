@@ -142,6 +142,15 @@ defmodule Homelab.SeedFromEnvTest do
       refute NetworkRange.pending?()
     end
 
+    test "keeps the network range that is saved when .env has only blanks for it" do
+      {:ok, _} = Settings.set("network_range", "10.60.0.0/16")
+      boot_env_from_compose!(operator_env())
+      put_env_for_test("HOMELAB_NETWORK_RANGE", "  ")
+
+      assert MigrationRunner.start_link([]) == :ignore
+      assert {NetworkRange.pending?(), NetworkRange.get()} == {false, "10.60.0.0/16"}
+    end
+
     test "keeps the network range that is saved once setup is finished" do
       {:ok, _} = Settings.set("network_range", "10.60.0.0/16")
       {:ok, _} = Settings.mark_setup_completed()

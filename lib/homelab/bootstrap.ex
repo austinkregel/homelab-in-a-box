@@ -224,10 +224,8 @@ defmodule Homelab.Bootstrap do
 
   # An environment variable's value, or nil when it is unset or blank.
   defp env_value(env_key) do
-    case System.get_env(env_key) do
-      value when value in [nil, ""] -> nil
-      value -> value
-    end
+    value = System.get_env(env_key, "")
+    if String.trim(value) != "", do: value
   end
 
   @doc """

@@ -11,6 +11,7 @@ defmodule HomelabWeb.SettingsLive.NetworkAddresses do
 
   attr :range, :string, required: true, doc: "the range in use, or what was typed"
   attr :refusal, :any, required: true, doc: "`NetworkRange.refusal/0`'s result"
+  attr :untrusted, :any, required: true, doc: "`NetworkRange.untrusted/0`'s result"
 
   def group(assigns) do
     assigns = assign(assigns, :halves, NetworkRange.halves(assigns.range))
@@ -49,7 +50,7 @@ defmodule HomelabWeb.SettingsLive.NetworkAddresses do
           <.setting_row
             id="infra-network-range-apps"
             label="For apps"
-            help="The network an app shares with the reverse proxy only. When an app asks which proxies to trust, give it this range."
+            help={"The network an app shares with the reverse proxy only. " <> trust(@untrusted, @range)}
           >
             <span class="hl-mono">{apps.range}</span>
             <:note>Room for {apps.room} apps</:note>
@@ -73,4 +74,11 @@ defmodule HomelabWeb.SettingsLive.NetworkAddresses do
     </.settings_group>
     """
   end
+
+  # Another range that is typed is refused when a space's network is in this half of it.
+  defp trust({range, why}, range),
+    do: "Don't give this range to an app that asks which proxies to trust. " <> why
+
+  defp trust(_trusted_or_of_another, _range),
+    do: "When an app asks which proxies to trust, give it this range."
 end

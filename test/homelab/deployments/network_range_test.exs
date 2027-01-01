@@ -665,6 +665,57 @@ defmodule Homelab.Deployments.NetworkRangeTest do
       end
     end
 
+    test "is refused once in the log, in whatever order the networks and routes are listed" do
+      named("10.60.0.0/16")
+      networks = [network("theirs", "10.60.1.0/24"), network("mine", "10.60.0.0/24")]
+      routes = ["10.60.8.0/24 dev wg1", "10.60.4.0/24 dev wg0"]
+
+      {results, times} =
+        logged(fn ->
+          for order <- [& &1, &Enum.reverse/1] do
+            stub(Homelab.Mocks.DockerClient, :get, fn "/networks", _opts ->
+              {:ok, order.(networks)}
+            end)
+
+            routes |> order.() |> Enum.join("\n") |> HostRoutesStub.stage()
+            NetworkRange.settle(:wait)
+          end
+        end)
+
+      assert [{:error, message}, {:error, message}] = results
+      for name <- ~w(theirs mine wg0 wg1), do: assert(message =~ name)
+      assert times == 1
+    end
+
+    # Each finds none saved before any of them has saved it.
+    test "is saved once by deploys that need it at the same time, and none fails" do
+      daemon(%{})
+      named("10.60.0.0/16")
+      StackDaemon.put_env(:host_routes_ms, 60_000)
+      on_exit(&KnownRoutes.forget/0)
+      assert {:ok, []} = KnownRoutes.read_since(KnownRoutes.now())
+
+      for _round <- 1..10 do
+        Settings.delete(NetworkRange.setting())
+
+        1..20
+        |> Enum.map(fn _ ->
+          Task.async(fn ->
+            Process.put(:docker_client, Homelab.Mocks.DockerClient)
+            receive do: (:go -> NetworkRange.settle(:known))
+          end)
+        end)
+        |> Enum.map(fn task ->
+          send(task.pid, :go)
+          task
+        end)
+        |> Task.await_many()
+        |> Enum.each(&assert(&1 == :ok))
+
+        assert Settings.get(NetworkRange.setting()) == "10.60.0.0/16"
+      end
+    end
+
     test "waits while the host's routes cannot be read, and is not refused for it" do
       daemon(%{})
       named("10.60.0.0/16")
@@ -678,6 +729,35 @@ defmodule Homelab.Deployments.NetworkRangeTest do
       HostRoutesStub.stage("")
       assert :ok = Network.settle_range()
       refute NetworkRange.pending?()
+    end
+  end
+
+  # Docker chose the addresses of the space's network, from pools of its own that start at
+  # 172.16.0.0.
+  describe "the default range with the network of an old space in the half for apps" do
+    setup do
+      %{daemon: daemon(%{"bridge" => "172.16.0.0/24", "homelab_tenant_old" => "172.16.2.0/24"})}
+    end
+
+    test "still has networks made in it, and is not to be trusted", ctx do
+      assert :ok = NetworkRange.create("homelab_route_1", :apps)
+      assert subnets(ctx.daemon)["homelab_route_1"] == "172.16.1.0/26"
+
+      assert {"172.16.0.0/16", why} = NetworkRange.untrusted()
+      assert why =~ "homelab_tenant_old (172.16.2.0/24)"
+      refute why =~ "bridge"
+    end
+
+    test "is to be trusted once the space's network is in the other half, or gone", ctx do
+      for other <- [%{"homelab_tenant_old" => "172.16.128.0/24"}, %{}] do
+        Agent.update(ctx.daemon, fn _ -> Map.put(other, "bridge", "172.16.0.0/24") end)
+        assert NetworkRange.untrusted() == nil
+      end
+    end
+
+    test "is not to be trusted while Docker does not list its networks" do
+      stub(Homelab.Mocks.DockerClient, :get, fn _path, _opts -> {:error, :timeout} end)
+      assert {"172.16.0.0/16", "HIAB could not read" <> _} = NetworkRange.untrusted()
     end
   end
 

@@ -91,13 +91,13 @@ defmodule HomelabWeb.SettingsInfrastructureTest do
     )
   end
 
-  defp stub_engine(info) do
+  defp stub_engine(info, networks \\ []) do
     stub(Homelab.Mocks.DockerClient, :get, fn
       "/info", _ -> {:ok, info}
       "/version", _ -> {:ok, %{"Version" => "27.3.1"}}
       "/containers/json?all=true" <> _filters, _ -> {:ok, []}
       "/services", _ -> {:ok, []}
-      "/networks", _ -> {:ok, []}
+      "/networks", _ -> {:ok, networks}
       _, _ -> {:error, {:not_found, %{}}}
     end)
   end
@@ -530,6 +530,28 @@ defmodule HomelabWeb.SettingsInfrastructureTest do
       typed.("10.60.0.0/21")
       assert has_element?(view, "#network-range-error", "too small")
       refute has_element?(view, "#infra-network-range-apps")
+    end
+
+    test "the half for apps is not one to trust while the network of a space is in it",
+         %{conn: conn} do
+      stub_engine(engine_info())
+      assert conn |> open() |> has_element?("#infra-network-range-apps", "give it this range")
+
+      old = %{
+        "Name" => "homelab_tenant_old",
+        "IPAM" => %{"Config" => [%{"Subnet" => "172.16.2.0/24"}]}
+      }
+
+      stub_engine(engine_info(), [old])
+      view = open(conn)
+      refute has_element?(view, "#infra-network-range-apps", "give it this range")
+      assert has_element?(view, "#infra-network-range-apps", "homelab_tenant_old (172.16.2.0/24)")
+
+      view
+      |> form("#settings-form", %{"network_addresses" => %{"range" => "10.60.0.0/16"}})
+      |> render_change()
+
+      assert has_element?(view, "#infra-network-range-apps", "give it this range")
     end
 
     test "another range saves from the save bar", %{conn: conn} do

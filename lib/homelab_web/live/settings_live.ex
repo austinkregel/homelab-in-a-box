@@ -1825,6 +1825,7 @@ defmodule HomelabWeb.SettingsLive do
       |> assign(:route_move, RouteMove.status())
       |> assign(:network_range, NetworkRange.get())
       |> assign(:network_range_refusal, NetworkRange.refusal())
+      |> assign(:network_range_untrusted, NetworkRange.untrusted())
       |> assign(:sweep_mode, Settings.get("reconciler_sweep_mode", "sever_only"))
       |> assign(:orphans, Reconciler.list_orphans())
 
@@ -2288,6 +2289,7 @@ defmodule HomelabWeb.SettingsLive do
       route_move={@route_move}
       network_range={shown(@settings_params, "network_addresses", "range", @network_range)}
       network_range_refusal={@network_range_refusal}
+      network_range_untrusted={@network_range_untrusted}
       sweep_mode={@sweep_mode}
       orphans={@orphans}
     />
@@ -2313,6 +2315,7 @@ defmodule HomelabWeb.SettingsLive do
       route_move={@route_move}
       network_range={shown(@settings_params, "network_addresses", "range", @network_range)}
       network_range_refusal={@network_range_refusal}
+      network_range_untrusted={@network_range_untrusted}
       sweep_mode={@sweep_mode}
       orphans={@orphans}
     />

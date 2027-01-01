@@ -15,7 +15,8 @@ defmodule Homelab.Deployments.NetworkRange do
 
   An app that has to be told which proxies to trust is told the lower half (`halves/1`).
   Nothing but Traefik shares a route network with an app. Were spaces in the same half, any
-  container in the app's space could pass itself off as Traefik.
+  container in the app's space could pass itself off as Traefik. When an old space's network
+  is there all the same, no app is told to trust it (`untrusted/0`).
 
   ## Bridges only
 
@@ -40,7 +41,8 @@ defmodule Homelab.Deployments.NetworkRange do
   The one saved in Settings. While none is saved it is the one `HOMELAB_NETWORK_RANGE` names,
   for an operator who has to choose before HIAB makes or moves anything, and without that
   172.16.0.0/16. That is in 172.16.0.0/12, which many apps trust as Docker's, and in none of
-  Docker's own pools, so Docker gives it to no other network.
+  the pools Docker has unless it is given others (`default-address-pools`), so with those
+  Docker gives it to no other network.
 
   The variable is checked against the host as a range from Settings is, and saved
   (`settle/1`). Until then no network gets addresses.
@@ -122,6 +124,42 @@ defmodule Homelab.Deployments.NetworkRange do
   defp half(range, :apps), do: range |> Cidr.halves() |> elem(0)
   defp half(range, :spaces), do: range |> Cidr.halves() |> elem(1)
 
+  @doc """
+  The range in use and why an app must not be told to trust its half for apps, or nil when
+  it may be: the network of a space is in it, or Docker does not say.
+
+  `put/1` and `settle/1` refuse such a range. The default is used all the same, because the
+  apps that have a route network in it, or get one, work: it is in none of Docker's own
+  pools, but an operator can have given Docker others that start there, before HIAB chose
+  the addresses of spaces.
+  """
+  @spec untrusted() :: {String.t(), String.t()} | nil
+  def untrusted do
+    text = get()
+
+    with {:ok, range} <- validate(text), why when why != nil <- untrusted(half(range, :apps)) do
+      {text, why}
+    else
+      _no_range_or_trusted -> nil
+    end
+  end
+
+  defp untrusted(half) do
+    with {:ok, networks} <- networks(),
+         [_ | _] = spaces <-
+           Enum.filter(networks, &(kind(&1.name) == :spaces and Cidr.overlap?(&1.block, half))) do
+      named = Enum.map_join(spaces, ", ", &"#{&1.name} (#{Cidr.to_string(&1.block)})")
+      "The network of a space has addresses in it: #{named}."
+    else
+      [] ->
+        nil
+
+      {:error, reason} ->
+        "HIAB could not read Docker's networks, so it cannot tell whether that of a space " <>
+          "is in it: #{inspect(reason)}."
+    end
+  end
+
   # -- choosing another --
 
   @doc """
@@ -134,7 +172,7 @@ defmodule Homelab.Deployments.NetworkRange do
          {:ok, networks} <- not_saved_unless(networks()),
          {:ok, routes} <- not_saved_unless(KnownRoutes.read_since(KnownRoutes.now())),
          :ok <- clear_of_others(range, networks, routes),
-         do: save(Cidr.to_string(range))
+         do: alone(fn -> save(Cidr.to_string(range)) end)
   end
 
   defp not_saved_unless({:error, reason}),
@@ -236,8 +274,8 @@ defmodule Homelab.Deployments.NetworkRange do
          {:read, {:ok, networks}} <- {:read, listed_networks()},
          {:read, {:ok, routes}} <- {:read, readable(routes_now(reading))},
          :ok <- clear_of_others(range, networks, routes) do
-      # One can have been saved in Settings while the routes were read.
-      if pending?(), do: save(Cidr.to_string(range)), else: :ok
+      # One can have been saved while the routes were read, in Settings or for another deploy.
+      alone(fn -> if pending?(), do: save(Cidr.to_string(range)), else: :ok end)
     else
       {:read, {:error, message}} -> {:error, message}
       {:error, message} -> refuse(text, message)
@@ -489,16 +527,19 @@ defmodule Homelab.Deployments.NetworkRange do
 
   # Everything that overlaps `part` of the range and is not HIAB's own there. A Docker
   # network has a route on the host too, which says nothing its network does not.
+  #
+  # By address, and not in the order they were listed: a message about the same ones has to
+  # be the same (`refuse/2`).
   defp in_the_way(part, range, networks, routes) do
     of_docker = Enum.map(networks, & &1.block)
 
     for(
-      network <- networks,
+      network <- Enum.sort_by(networks, &{&1.block, &1.name}),
       Cidr.overlap?(network.block, part),
       not belongs?(network, range),
       do: {:network, network}
     ) ++
-      for route <- routes,
+      for route <- Enum.sort_by(routes, &{&1.block, &1.text}),
           Cidr.overlap?(route.block, part),
           not Enum.any?(of_docker, &Cidr.covers?(&1, route.block)),
           do: {:route, route}

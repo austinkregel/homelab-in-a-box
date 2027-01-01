@@ -141,7 +141,7 @@ HIAB gives each space and each app with a domain or a TCP route a Docker network
 | Apps (`homelab_route_<number>`) | `172.16.0.0/17` | 64 | 512 apps |
 | Spaces (`homelab_tenant_<space>`) | `172.16.128.0/17` | 256 | 128 spaces |
 
-Docker takes its own addresses from `172.17.0.0` up, so it does not use this range by itself. Many apps trust a proxy in `172.16.0.0/12`, where Docker's networks usually are, and this range is in it. So [those apps](#apps-that-ask-for-a-trusted-proxy) keep working.
+With its own settings, Docker takes addresses from `172.17.0.0` up, so it does not use this range by itself. It can when `default-address-pools` in `/etc/docker/daemon.json` includes it. Many apps trust a proxy in `172.16.0.0/12`, where Docker's networks usually are, and this range is in it. So [those apps](#apps-that-ask-for-a-trusted-proxy) keep working.
 
 You can change the range in **Settings → Infrastructure → Network addresses**, which shows both halves, or [before HIAB starts](#choosing-the-range-before-hiab-starts).
 
@@ -173,7 +173,10 @@ After an upgrade HIAB [moves apps from an earlier version](#apps-from-an-earlier
 HOMELAB_NETWORK_RANGE=10.60.0.0/16
 ```
 
-Do this when a VLAN or VPN behind your router uses addresses in `172.16.0.0/16`, or a VPN on the host that is not connected at that moment. To see what the host knows of, run `ip route` on it. Each line starts with the addresses it is for. What is listed there is skipped without this.
+Do this when one of these uses addresses in `172.16.0.0/16`:
+
+- **A VLAN or VPN behind your router**, or a VPN on the host that is not connected at that moment. HIAB cannot see those.
+- **A route on the host for all of the range, or for a whole half of it.** To see them, run `ip route` on the host. Each line starts with the addresses it is for. HIAB skips one for a smaller part, such as `172.16.4.0/24`, without this. One such as `172.16.0.0/12` leaves nothing to skip to. If it takes the half for apps (`172.16.0.0/17`), no app moves, and deploying one that needs a network of its own fails. If it takes the half for spaces (`172.16.128.0/17`), the first app in a new space cannot be deployed.
 
 HIAB checks the range against the networks and routes of the host, as it does in Settings, and then saves it there. Once setup is finished, the range that is saved counts, and the variable no longer does: change it in Settings from then on.
 
@@ -187,6 +190,8 @@ Some apps use the visitor's address or name that Traefik passes on only when the
 - **On Docker Swarm**, the subnet of the app's own network. `docker network inspect homelab_route_<number>` shows it.
 
 Don't trust the whole range. Other containers in the app's space reach it from the other half, and could then pass themselves off as Traefik.
+
+If Docker was given address pools of its own that start at `172.16.0.0`, a space from before HIAB had a range can be in the half for apps. Settings then says so next to **For apps**, and **New Deployment** suggests nothing, because every container in that space could pass itself off as Traefik. The apps work as before. To have a half you can trust, choose another range and [give the app an address in it](#network-addresses).
 
 HIAB does not change what an app already has. An app that trusts `172.16.0.0/12`, which **New Deployment** suggested for some apps in an earlier version, keeps working in the default range. To keep other containers in its space from passing as Traefik, change the value to the half for apps and deploy the app.
 
