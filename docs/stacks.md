@@ -7,6 +7,8 @@ A stack is a set of apps that HIAB installs and connects in one go. Find them un
 - [compute-agent-server](#compute-agent-server): a dashboard for machines that run compute-agent
 - [Stalwart](mail.md): mail, calendars and contacts that stay inside your network
 
+Authentik, the sign-in provider, is installed from **Settings → Authentication** instead: see [Sign-in](sign-in.md#installing-authentik).
+
 If an install fails, HIAB removes the apps, the volumes it made and the space it made. The reason is in the notification and on the Activity page.
 
 ## Observability

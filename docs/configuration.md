@@ -12,7 +12,7 @@
 | Page | What is there |
 |---|---|
 | **General** | Instance name, base domain, other wildcard certificates, HTTPS, exporting the settings, running the setup wizard again |
-| **Authentication** | Issuer, client ID and secret, forward-auth address |
+| **Authentication** | The [sign-in provider](sign-in.md). For a provider of your own: issuer, client ID and secret, forward-auth address |
 | **Infrastructure** | Docker connection, [range for the networks of apps and spaces](networking.md#network-addresses), orchestrator, adoption and managed roots, orphan sweep, facts about the Docker host |
 | **DNS & Domains** | Registrar, public and internal DNS, record address, ACME email, the token used for certificates |
 | **Mail** | The [mail server](mail.md): its state, what to enter in an app, passwords, DNS records |
@@ -54,11 +54,10 @@ Set these in `.env`, then run `docker compose -f docker-compose.prod.yml up -d`.
 |---|---|
 | `HOMELAB_BASE_DOMAIN` | The base domain, with at least two labels. Once setup is finished, the one in **Settings → General** counts. Without either, HIAB does not start. |
 | `PHX_HOST` | The hostname of the UI. Use the same name as the base domain. Links and the sign-in redirect are built from it. |
-| `HOMELAB_OIDC_CLIENT_SECRET` | From your sign-in provider. |
 
 ### First start
 
-While setup is unfinished, HIAB writes each of these into its settings **every time it starts**, over what the wizard saved. The same goes for the base domain and client secret above. A variable that is unset or blank is not written.
+While setup is unfinished, HIAB writes each of these into its settings **every time it starts**, over what the wizard saved. The same goes for the base domain above. A variable that is unset or blank is not written. The three for OIDC are not read any more once HIAB signs in at a provider it installed or linked.
 
 | Variable | Default | |
 |---|---|---|
@@ -66,6 +65,7 @@ While setup is unfinished, HIAB writes each of these into its settings **every t
 | `HOMELAB_INSTANCE_NAME` | None | |
 | `HOMELAB_OIDC_ISSUER` | None | |
 | `HOMELAB_OIDC_CLIENT_ID` | None | |
+| `HOMELAB_OIDC_CLIENT_SECRET` | None | |
 | `HOMELAB_ORCHESTRATOR` | What the host runs | `docker_engine` or `docker_swarm`; anything else stops the start. It also replaces a stored value that names neither, after setup too. |
 | `HOMELAB_GATEWAY` | `traefik` | |
 | `HOMELAB_NETWORK_RANGE` | `172.16.0.0/16` | The [range for the networks of apps and spaces](networking.md#network-addresses). After setup too, it counts for as long as no range is saved in Settings. HIAB checks it against the host and then saves it there. While it cannot be used, HIAB makes no network for an app or a space and moves no app. Not used on Docker Swarm. |

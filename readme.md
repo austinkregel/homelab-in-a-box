@@ -12,7 +12,7 @@ No agent to install, no compose files to hand-write, no YAML to keep in sync.
 
 - A Linux amd64 host with Docker and the Compose plugin, and ports 80 and 443 free
 - A domain whose DNS is on Cloudflare, and an API token that can edit it
-- An OpenID Connect sign-in provider, such as Authentik, Keycloak, Pocket ID or Zitadel
+- Nothing for sign-in: HIAB can install Authentik. It also links an Authentik or aut.hair you run, and takes any other OpenID Connect provider
 
 [Requirements](docs/requirements.md) has the details, and what works without a public address.
 
@@ -21,12 +21,12 @@ No agent to install, no compose files to hand-write, no YAML to keep in sync.
 ```bash
 git clone https://github.com/austinkregel/homelab-in-a-box
 cd homelab-in-a-box
-cp .env.example .env      # fill in the domain, sign-in and Cloudflare values
+cp .env.example .env      # fill in the domain and the Cloudflare token
 docker volume create homelab-iab-secrets
 docker compose -f docker-compose.prod.yml up -d
 ```
 
-Then follow [Install](docs/install.md) from step 4. The first sign-in takes a one-time token, because there is no certificate yet, and the ports should stay closed to the internet until setup is finished.
+Then follow [Install](docs/install.md) from step 4. Keep the ports closed to the internet until setup is finished.
 
 ## Documentation
 
@@ -34,6 +34,7 @@ Then follow [Install](docs/install.md) from step 4. The first sign-in takes a on
 |---|---|
 | [Requirements](docs/requirements.md) | Software, domain, Cloudflare token, sign-in provider, ports |
 | [Install](docs/install.md) | From an empty host to your first sign-in, with screenshots |
+| [Sign-in](docs/sign-in.md) | Installing Authentik, linking a provider, apps on SSO |
 | [Networking](docs/networking.md) | DNS, certificates, and how apps become reachable |
 | [Using it](docs/using.md) | Spaces, deploying, importing, backups, users, the API |
 | [Configuration](docs/configuration.md) | Every settings page and environment variable |

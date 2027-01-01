@@ -58,9 +58,13 @@ Without a token HIAB does not start Traefik. The UI is then only at `127.0.0.1:4
 
 ## A sign-in provider
 
-HIAB has no passwords of its own. It signs people in through any OpenID Connect provider with a discovery document (`/.well-known/openid-configuration`), such as Authentik, Keycloak, Pocket ID or Zitadel.
+HIAB has no passwords of its own. A [sign-in provider](sign-in.md) signs people in, and you choose it during setup:
 
-Make a client for HIAB at the provider and note:
+- **Authentik, installed by HIAB.** Have nothing ready but the Cloudflare token and the DNS records. It takes about 570 MB of memory when idle.
+- **An Authentik or aut.hair you run.** Have an [API token](sign-in.md#the-rights-of-the-token) or a [registration client](sign-in.md#linking-an-authair-you-run) ready.
+- **Any other OpenID Connect provider** with a discovery document (`/.well-known/openid-configuration`), such as Keycloak, Pocket ID or Zitadel.
+
+For the last one, make a client for HIAB at the provider and note:
 
 - the **issuer URL**, such as `https://id.example.com`
 - the **client ID** and **client secret**
@@ -79,7 +83,7 @@ A redirect URL that differs from this in any way makes sign-in fail.
 
 HIAB's container has to be able to reach the issuer. A name that resolves to `127.0.0.1` there is the container itself.
 
-**If the provider is going to run on this same host,** install HIAB first and sign in with [break-glass](operations.md#locked-out). Deploying or importing the provider is then your first task.
+**If such a provider is going to run on this same host,** install HIAB first and sign in with [break-glass](operations.md#locked-out). Deploying or importing the provider is then your first task.
 
 ## Ports and public access
 

@@ -190,7 +190,7 @@ For each app HIAB makes and checks the backup, takes over the passwords it alrea
 
 ## Users
 
-HIAB asks your sign-in provider who somebody is, and decides for itself whether to let them in. The provider alone is not enough: a public one, such as Google, signs in anyone.
+HIAB asks your [sign-in provider](sign-in.md) who somebody is, and decides for itself whether to let them in. The provider alone is not enough: a public one, such as Google, signs in anyone.
 
 **The first person to sign in becomes the administrator.** Signing in with break-glass does not count. After that, HIAB lets in a new person only when one of these settings allows it. They have no page in Settings yet, so set them on the host.
 
@@ -215,6 +215,8 @@ If you set `oidc_allowed_emails` before anyone has signed in, the first person h
 | `service` | Use the [API](#the-api) with a machine token |
 
 Change roles in **Settings → Users**.
+
+People keep their account and role when HIAB's sign-in [moves to another provider](sign-in.md#when-hiabs-own-sign-in-moves).
 
 If your sign-in provider is down, see [Locked out](operations.md#locked-out).
 

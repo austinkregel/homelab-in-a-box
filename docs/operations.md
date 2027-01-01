@@ -72,6 +72,12 @@ HIAB now takes an app off Traefik when its container [lacks the check its access
 - **An SSO or LAN only app with an extra route to a second port,** last deployed by v0.0.24 to v0.0.34, is open on that path. After the update it is taken off Traefik, and you get a notification. Its [move to a network of its own](networking.md#apps-from-an-earlier-version) adds the check and brings it back. If HIAB doesn't move it, deploy it again.
 - **Apps that share the network of another app,** such as a VPN container, are only fully checked once that container was deployed by the new version. Until then, a route that was open before you renamed an app, changed its port or made it internal can stay open if that change was never deployed. Deploy the container once to close it.
 
+HIAB can now [install or link a sign-in provider](sign-in.md). An install that already signs people in needs nothing done.
+
+- **HIAB's own sign-in and the forward-auth address stay as they are,** and apps on SSO keep working.
+- **If apps are on SSO and you never set a forward-auth address,** HIAB writes down the one it used so far, which names an Authentik proxy called `authentik-proxy`.
+- **Without a forward-auth address and without apps on SSO,** SSO is refused until you install or link a provider, or enter an address.
+
 ## Locked out
 
 When your sign-in provider is down, or there is no certificate yet, sign in with a one-time token instead. On the host:
