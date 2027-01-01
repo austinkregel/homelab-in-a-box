@@ -24,7 +24,8 @@ defmodule Homelab.Deployments.RouteMoveTest do
     ReleaseRunner,
     Releases,
     RouteMove,
-    RouteNetwork
+    RouteNetwork,
+    SpecBuilder
   }
 
   alias Homelab.Deployments.ReleaseSteps.SetAsideStack
@@ -38,7 +39,7 @@ defmodule Homelab.Deployments.RouteMoveTest do
   alias Homelab.Settings
   alias Homelab.StackDaemon
   alias Homelab.Tenants
-  alias Homelab.Test.NetnsDaemon
+  alias Homelab.Test.{DeployedLabels, NetnsDaemon}
 
   setup :set_mox_global
   setup :verify_on_exit!
@@ -257,6 +258,48 @@ defmodule Homelab.Deployments.RouteMoveTest do
 
       assert move(db).status == :running
       assert RouteNetwork.name(db) in container(ctx.daemon, reload(db).external_id).networks
+    end
+  end
+
+  # Its access was set to SSO and no deploy has added the check, so Traefik does not serve it.
+  describe "an app without the check it is to have" do
+    setup ctx do
+      app = app(ctx.tenant, "gitea")
+      old = deployed_before(ctx.daemon, app)
+      labels = Map.put(DeployedLabels.of(app), "traefik.docker.network", "homelab-iab-internal")
+      NetnsDaemon.put_labels(ctx.daemon, old, labels)
+      {:ok, _} = Deployments.update_deployment(app, %{exposure_mode_override: "sso_protected"})
+
+      start_supervised!({Reconciler, interval: :manual})
+      # It makes a pass of its own when it starts.
+      _ = :sys.get_state(Reconciler)
+      refute Infrastructure.internal_network() in container(ctx.daemon, old).networks
+      Map.merge(ctx, %{app: app, old: old})
+    end
+
+    test "gets it from its move, which opens its route again", ctx do
+      assert run(planned(ctx.app)).status == :running
+      :ok = Reconciler.sync_now()
+
+      moved = container(ctx.daemon, reload(ctx.app).external_id)
+      assert RouteNetwork.name(ctx.app) in moved.networks
+      {:ok, %{labels: labels}} = DockerEngine.get_service(moved.id)
+      assert SpecBuilder.unguarded_apps(reload(ctx.app), labels) == []
+      assert labels["homelab-router.gitea-example-com"] == to_string(ctx.app.id)
+      assert reload(ctx.app).unguarded_at == nil
+    end
+
+    test "has its previous container back after a move that failed, still not served", ctx do
+      NetnsDaemon.plan(ctx.daemon, ctx.app.id, %{exits_after_ms: 0})
+      assert run(planned(ctx.app)).status == :rolled_back
+      :ok = Reconciler.sync_now()
+
+      assert reload(ctx.app).external_id == ctx.old
+      assert %{state: "running", networks: networks} = container(ctx.daemon, ctx.old)
+      refute Infrastructure.internal_network() in networks
+      refute RouteNetwork.name(ctx.app) in networks
+      assert %DateTime{} = reload(ctx.app).unguarded_at
+      assert planned(ctx.app) == nil
     end
   end
 
@@ -952,7 +995,18 @@ defmodule Homelab.Deployments.RouteMoveTest do
       assert reason =~ "Press Start"
     end
 
-    test "is a Start, for one that crashed and that Docker started again", ctx do
+    test "is that Docker starts it again, for one that has just exited", ctx do
+      {:ok, services} = DockerEngine.list_services()
+      restarting = Map.new(services, &{&1.id, %{&1 | state: :restarting}})
+
+      RouteMove.advance(restarting, MapSet.new())
+      assert planned(ctx.app) == nil
+
+      advance()
+      assert planned(ctx.app)
+    end
+
+    test "is to stay up, for one that crashed and that Docker started again", ctx do
       {:ok, _} =
         Deployments.update_deployment(reload(ctx.app), %{
           status: :failed,
@@ -961,6 +1015,7 @@ defmodule Homelab.Deployments.RouteMoveTest do
 
       reason = reason(:crashed, ctx.app)
       assert reason =~ "It stopped after it was deployed (Container exited with code 1)."
+      assert reason =~ "It moves by itself once it has stayed up"
       assert reason =~ "Press Start"
       refute reason =~ "deploy failed"
     end

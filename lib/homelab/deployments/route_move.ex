@@ -11,6 +11,13 @@ defmodule Homelab.Deployments.RouteMove do
   (`Deployments.plan_route_move/1`) until none is left. Any other release of such an app
   moves it too, because every release builds the container for its route network.
 
+  An app whose container lacks the SSO or LAN only check it is to have is moved like any
+  other, also when the deploy that was to add the check failed. Traefik does not serve it
+  (`Homelab.Deployments.SpecBuilder.unguarded_apps/2`), so its visitors lose nothing by a
+  move, and a move builds the container with the check, which is what opens its route again.
+  One that fails leaves the previous container as it was, still not served, and is not tried
+  again by itself.
+
   ## What it leaves alone
 
   An app that is not running, stopped by its operator or not. One that is in another
@@ -53,6 +60,7 @@ defmodule Homelab.Deployments.RouteMove do
   alias Homelab.Deployments.{RouteHold, RouteMoveFailure, RouteNetwork, SpecBuilder}
   alias Homelab.Docker.Network
   alias Homelab.Infrastructure
+  alias Homelab.Orchestrators.DockerSwarm
   alias Homelab.Repo
   alias Homelab.Services.{GatewayProvisioner, Reconciler}
   alias Homelab.Settings
@@ -74,8 +82,9 @@ defmodule Homelab.Deployments.RouteMove do
     * `:held` - it names something a network of its own cuts it off from, is named by an app
       of another space, or is on a network that a move would drop
     * `:deploying` - another release has it in hand, which moves it
-    * `:down`, `:crashed`, `:deploy_failed` - it has to be started, which moves it. The
-      container of the last two runs: Docker started it again, or a deploy put it back
+    * `:down`, `:crashed`, `:deploy_failed` - a Start moves it. The container of the last two
+      runs: Docker started it again, or a deploy put it back. On Docker Engine such an app is
+      reported running once it has stayed up, and then waits for its turn
     * `:unhealthy`, `:starting` - it is moved once it is up
     * `:waiting` - it is moved as soon as those before it are
     * `:moved` - it was, in the last #{@shown_for_days} days
@@ -283,9 +292,10 @@ defmodule Homelab.Deployments.RouteMove do
 
   # An app that is still where it was and that no move has tried, or that may be tried
   # again. Only a running one is moved without anybody doing anything.
+  defp unmoved(:running, %{state: :restarting}), do: :starting
   defp unmoved(:running, _workload), do: :waiting
   defp unmoved(:stopped, _workload), do: :down
-  defp unmoved(:failed, %{state: :running}), do: :crashed
+  defp unmoved(:failed, %{state: state}) when state in [:running, :restarting], do: :crashed
   defp unmoved(:failed, _workload), do: :down
 
   defp unmoved(status, %{health: :unhealthy}) when status in [:pending, :deploying],
@@ -333,7 +343,7 @@ defmodule Homelab.Deployments.RouteMove do
   defp reason(group, deployment, move, links) when group in [:down, :crashed, :deploy_failed] do
     sentences([
       not_up(group, deployment),
-      if(links, do: RouteHold.start(links), else: "Press Start on its page: that moves it too."),
+      if(links, do: RouteHold.start(links), else: to_start(group)),
       last_failure(move)
     ])
   end
@@ -342,6 +352,16 @@ defmodule Homelab.Deployments.RouteMove do
 
   defp reason(group, _deployment, move, links),
     do: sentences([not_yet(group), RouteHold.held(links), last_failure(move)])
+
+  # On Docker Engine the reconciler reports one whose container runs again as running once it
+  # has stayed up, and a running one is moved.
+  defp to_start(group) do
+    if group == :down or Homelab.Config.orchestrator() == DockerSwarm,
+      do: "Press Start on its page: that moves it too.",
+      else:
+        "It moves by itself once it has stayed up for a while. Press Start on its page to " <>
+          "move it now."
+  end
 
   defp not_up(:down, _deployment), do: "It is not running."
   defp not_up(:deploy_failed, _deployment), do: "Its last deploy failed."
