@@ -32,7 +32,9 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
     SpecBuilder
   }
 
-  alias Homelab.Docker.{Client, Network, ReqClient}
+  alias Homelab.{Backups, BackupTarget}
+  alias Homelab.Backups.Hold
+  alias Homelab.Docker.{Client, HelperContainer, Network, ReqClient}
   alias Homelab.{Infrastructure, LiveTraefik, StackDaemon, SwarmTestDaemon}
   alias Homelab.Notifications.Notification
   alias Homelab.Orchestrators.{DockerEngine, DockerSwarm}
@@ -321,7 +323,7 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
 
       write_volume!("hiabtest-need", "need", address(needed))
       insert(:user, role: :admin)
-      for app <- [needed, needy], do: deployed_before!(app)
+      [_, old] = for app <- [needed, needy], do: deployed_before!(app)
 
       everything_runs!()
 
@@ -343,7 +345,133 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
         refute text =~ "runs again"
       end
 
-      assert containers(needy) == []
+      # Docker starts it again and again, and it exits each time.
+      assert eventually(
+               fn -> for c <- containers(needy), do: {c["State"], c["Id"] == old} end,
+               &(&1 == [{"restarting", true}])
+             )
+    end
+  end
+
+  # A backup stops the app while it reads the app's files, and a move replaces the app's
+  # container.
+  describe "a move and a backup of the same app" do
+    @describetag daemon: :plain
+
+    setup do
+      SwarmTestDaemon.pull!(HelperContainer.image())
+      BackupTarget.configure_local(compression: "gzip", daemon: false)
+
+      app = app!("isolationa", volumes: [%{"path" => "/data"}])
+      old = deployed_before!(app)
+      assert {0, _} = exec!(old, ["sh", "-c", "echo kept > /data/note"])
+      %{app: app, old: old}
+    end
+
+    test "the move waits for the backup, and then moves the app", %{app: app, old: old} do
+      {:ok, hold} = Hold.acquire(reload(app), :backup)
+      {:ok, _} = Hold.pause(hold)
+
+      assert {:ok, %{"State" => %{"Running" => false}}} =
+               Client.get("/containers/#{old}/json")
+
+      {:ok, services} = DockerEngine.list_services()
+      workloads = Map.new(services, &{&1.id, &1})
+      RouteMove.advance(workloads, Hold.held_ids())
+      assert Releases.get_active_release(app.id) == nil
+
+      # Planned by a pass that read who has the app before the backup took it.
+      release = planned_move(app)
+      assert {:snooze, _} = ReleaseRunner.run(release.id, owner: "t")
+      assert %{status: :planning, lease_owner: nil} = Releases.get_release(release.id)
+      assert [%{"Id" => ^old}] = named("/containers/json?all=true&", "homelab_isolation")
+      assert containers(app) == []
+
+      assert {:ok, []} = Hold.release(hold)
+      assert container!(app) == old
+      assert {:error, {:busy, :release}} = Hold.acquire(reload(app), :backup)
+      assert eventually(fn -> LiveTraefik.status(app.domain) end, &(&1 == {:ok, 200}))
+      run!(release)
+      moved!(app)
+    end
+
+    test "the backup waits for the move, and then reads what the app wrote", %{app: app} do
+      release = planned_move(app)
+      job = insert(:backup_job, deployment: reload(app))
+      test_pid = self()
+
+      # Asked while the move waits for the new container's route, each time it looks.
+      StackDaemon.put_env(LiveTraefik,
+        asked: fn -> send(test_pid, {:backup, Backups.execute_backup(job)}) end
+      )
+
+      run!(release)
+      Application.put_env(:homelab, LiveTraefik, [])
+      assert_received {:backup, {:waiting, %{status: :pending}}}
+      assert Hold.active() == []
+      moved = moved!(app)
+
+      assert {:ok, %{status: :completed, error_message: nil} = job} = Backups.execute_backup(job)
+      assert ["/data"] = Enum.map(job.manifest["mounts"], & &1["path"])
+      assert container!(app) == moved
+      assert eventually(fn -> LiveTraefik.status(app.domain) end, &(&1 == {:ok, 200}))
+      assert {0, "kept"} = exec!(moved, ["cat", "/data/note"])
+    end
+
+    # As the scheduled run of every app's backup does on the first boot after an update.
+    test "both get done when they start together", %{app: app} do
+      events = everything_runs!()
+      job = insert(:backup_job, deployment: reload(app))
+
+      back_up = fn ->
+        case Backups.execute_backup(Backups.get_backup_job(job.id) |> elem(1)) do
+          {:ok, job} -> job.status
+          {:waiting, _job} -> :waiting
+        end
+      end
+
+      assert eventually(back_up, &(&1 == :completed), 180)
+      assert eventually(fn -> moved_ids() end, &(&1 == [app.id]), 180)
+      moved = moved!(app)
+      assert {0, "kept"} = exec!(moved, ["cat", "/data/note"])
+      assert started(events, app) in 1..3
+      assert Hold.active() == []
+    end
+
+    defp moved!(app) do
+      assert eventually(fn -> LiveTraefik.status(app.domain) end, &(&1 == {:ok, 200}))
+      assert [%{"Id" => id}] = named("/containers/json?all=true&", "homelab_isolation")
+      assert RouteNetwork.name(app) in container_networks(id)
+      refute ingress() in container_networks(id)
+      id
+    end
+  end
+
+  # The settings were saved and no deploy has applied them.
+  describe "an app without the check it is to have" do
+    @describetag daemon: :plain
+
+    test "is closed until its move, which adds the check" do
+      app = app!("isolationa")
+      old = deployed_before!(app)
+      {:ok, _} = Deployments.update_deployment(reload(app), %{exposure_mode_override: "private"})
+
+      events = everything_runs!()
+      assert eventually(fn -> moved_ids() end, &(&1 == [app.id]), 180)
+      assert eventually(fn -> LiveTraefik.status(app.domain) end, &(&1 == {:ok, 200}))
+
+      moved = container!(app)
+      assert moved != old
+      assert {:ok, %{labels: labels}} = DockerEngine.get_service(moved)
+      assert SpecBuilder.unguarded_apps(reload(app), labels) == []
+      assert to_string(app.id) in for({"homelab-router." <> _, id} <- labels, do: id)
+      assert reload(app).unguarded_at == nil
+
+      # The labels that name the owner of each route are no reason to replace anything.
+      for _pass <- 1..2, do: :ok = Reconciler.sync_now(60_000)
+      Process.sleep(2 * @tick_ms)
+      assert started(events, app) == 1
+      assert container!(app) == moved
     end
   end
 

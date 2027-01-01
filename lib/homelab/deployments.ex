@@ -489,7 +489,7 @@ defmodule Homelab.Deployments do
       Repo.preload(deployment, [:tenant, :app_template, network_children: :app_template])
 
     if (ingress_published?(deployment) or carries_child_routes?(deployment)) and
-         attachable?(deployment) do
+         container_attachable?(deployment) do
       with {:ok, labels} <- workload_labels(deployment, labels),
            do: attach_if_guarded(deployment, labels)
     else
@@ -594,6 +594,11 @@ defmodule Homelab.Deployments do
     not Netns.child?(deployment) and not Access.host_network_mode?(deployment)
   end
 
+  # `attachable?/1` is about the container a deploy makes. One that is to leave another's
+  # namespace lives there until a deploy has given it a container of its own.
+  defp container_attachable?(deployment),
+    do: attachable?(deployment) and not Netns.still_in_anothers?(deployment)
+
   @doc """
   Severs a deployment's public path by detaching its workload from the network its route
   runs over — Traefik loses the backend address and stops routing to it. Traefik itself
@@ -619,7 +624,7 @@ defmodule Homelab.Deployments do
 
     # Same asymmetry as publishing: a workload with no endpoint of its own was never on a
     # route network, so there is nothing to detach and the daemon would refuse.
-    if attachable?(deployment) do
+    if container_attachable?(deployment) do
       case workload_labels(deployment, labels) do
         {:ok, labels} ->
           sever_route(

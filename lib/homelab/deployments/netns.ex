@@ -120,6 +120,17 @@ defmodule Homelab.Deployments.Netns do
   end
 
   @doc """
+  Whether the deployment's container lives in the namespace it was last recorded to be
+  created in, whatever the deployment's settings say now (`not_left_yet/1`).
+  """
+  @spec still_in_anothers?(Deployment.t()) :: boolean()
+  def still_in_anothers?(%Deployment{external_id: nil}), do: false
+  def still_in_anothers?(%Deployment{netns_parent_external_id: nil}), do: false
+
+  def still_in_anothers?(%Deployment{netns_parent_external_id: container} = deployment),
+    do: uses_network_of?(deployment, container)
+
+  @doc """
   Whether the container `workload` of `deployment` lives in another container's namespace,
   which is not what `child?/1` says while a change of it waits for a deploy.
   """

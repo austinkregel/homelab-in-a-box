@@ -11,7 +11,7 @@ defmodule Homelab.LiveStack do
   import ExUnit.Callbacks
 
   alias Homelab.{Deployments, StackDaemon}
-  alias Homelab.Deployments.{ReleaseRunner, Releases}
+  alias Homelab.Deployments.{ReleaseRunner, Releases, RouteNetwork}
   alias Homelab.Docker.{Client, HelperContainer}
   alias Homelab.Observability.{StackHttp, StackRoles}
   alias Homelab.SwarmTestDaemon
@@ -70,7 +70,14 @@ defmodule Homelab.LiveStack do
     for name <- ["homelab-traefik", @self],
         do: delete!("#{url}/containers/#{name}?force=true&v=true")
 
-    delete!("#{url}/networks/homelab_tenant_#{space}")
+    route_networks =
+      for %{"NetworkSettings" => %{"Networks" => networks}} <- containers,
+          network <- Map.keys(networks),
+          RouteNetwork.route_network?(network),
+          do: network
+
+    for network <- ["homelab_tenant_#{space}" | Enum.uniq(route_networks)],
+        do: remove_network!("#{url}/networks/#{network}")
 
     %{body: %{"Volumes" => volumes}} =
       Req.get!("#{url}/volumes",
@@ -83,6 +90,18 @@ defmodule Homelab.LiveStack do
   defp delete!(url) do
     assert {:ok, %Req.Response{status: status}} = Req.delete(url, retry: false)
     assert status in [200, 204, 404]
+  end
+
+  @doc """
+  Removes the network at `url`. A Swarm manager lets go of it a moment after the last
+  container or task on it has gone.
+  """
+  def remove_network!(url, tries \\ 30) do
+    case Req.delete(url, retry: false) do
+      {:ok, %{status: status}} when status in [204, 404] -> :ok
+      {:ok, _in_use} when tries > 0 -> Process.sleep(1_000) && remove_network!(url, tries - 1)
+      other -> flunk("#{url} was not removed: #{inspect(other)}")
+    end
   end
 
   @doc "Runs `release`, and asserts that every step of it did what it had to."

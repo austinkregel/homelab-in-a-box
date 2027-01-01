@@ -73,6 +73,34 @@ defmodule Homelab.Deployments.IngressPublishTest do
     assert :ok = Deployments.unpublish_deployment(child)
   end
 
+  # Its settings are saved and no deploy has given it a container of its own.
+  test "one that is to leave its donor's network is not attached while it lives there", ctx do
+    {:ok, left} =
+      ctx.tenant
+      |> tunneled_child(ctx.donor)
+      |> Deployments.update_deployment(%{
+        network_parent_id: nil,
+        netns_parent_external_id: "gluetun-1"
+      })
+
+    network = "homelab_route_#{left.id}"
+    labels = %{"traefik.docker.network" => network}
+
+    in_network = fn container ->
+      stub(Homelab.Mocks.Orchestrator, :get_service, fn "sonarr-1" ->
+        {:ok, %{id: "sonarr-1", labels: labels, network_of: container}}
+      end)
+    end
+
+    in_network.("gluetun-1")
+    assert :ok = Deployments.publish_deployment(left)
+    assert :ok = Deployments.unpublish_deployment(left)
+
+    in_network.(nil)
+    expect(Homelab.Mocks.Orchestrator, :publish, fn "sonarr-1", ^network -> :ok end)
+    assert :ok = Deployments.publish_deployment(left)
+  end
+
   test "an ordinary routed deployment IS attached, on its own route network", ctx do
     deployment =
       insert(:deployment,

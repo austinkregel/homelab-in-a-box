@@ -88,7 +88,7 @@ defmodule Homelab.SwarmTestDaemon do
 
     on_exit(fn ->
       assert {:ok, %Req.Response{status: status}} =
-               Req.delete("#{url}/containers/#{id}", params: [force: true], retry: false)
+               Req.delete("#{url}/containers/#{id}", params: [force: true, v: true], retry: false)
 
       assert status in [204, 404]
     end)

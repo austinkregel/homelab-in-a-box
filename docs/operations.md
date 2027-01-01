@@ -57,7 +57,7 @@ Apps now [come back when Docker or the host restarts](using.md#when-an-app-stops
 
 HIAB now takes an app off Traefik when its container [lacks the check its access asks for](networking.md#access-modes).
 
-- **An SSO or LAN only app with an extra route to a second port,** last deployed by v0.0.24 to v0.0.34, is open on that path. After the update it is taken off Traefik, and you get a notification. Deploy it again to add the check and bring it back.
+- **An SSO or LAN only app with an extra route to a second port,** last deployed by v0.0.24 to v0.0.34, is open on that path. After the update it is taken off Traefik, and you get a notification. Its [move to a network of its own](networking.md#apps-from-an-earlier-version) adds the check and brings it back. If HIAB doesn't move it, deploy it again.
 - **Apps that share the network of another app,** such as a VPN container, are only fully checked once that container was deployed by the new version. Until then, a route that was open before you renamed an app, changed its port or made it internal can stay open if that change was never deployed. Deploy the container once to close it.
 
 ## Locked out

@@ -137,11 +137,8 @@ defmodule Homelab.Deployments.ReleaseMarksRunningTest do
     app = unnamed(ctx)
 
     looks(fn id, look ->
-      if look == 1 do
-        app
-        |> Deployments.transition_status(:failed, [:deploying], error: "Container exited")
-        |> elem(0)
-      end
+      if look == 1,
+        do: Deployments.transition_status(app, :failed, [:deploying], error: "Container exited")
 
       up(id)
     end)
