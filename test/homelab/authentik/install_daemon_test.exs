@@ -18,7 +18,8 @@ defmodule Homelab.Authentik.InstallDaemonTest do
 
   alias Homelab.{Authentik, LiveBrowser, Repo, Settings, SignInProvider, StackDaemon}
   alias Homelab.Authentik.Roles
-  alias Homelab.Deployments.{Deployment, ReleaseRunner}
+  alias Homelab.Deployments.{Deployment, ReleaseRunner, SpecBuilder}
+  alias Homelab.Docker.Network
   alias Homelab.SwarmTestDaemon
 
   @space "authentiktest"
@@ -81,13 +82,18 @@ defmodule Homelab.Authentik.InstallDaemonTest do
              )
   end
 
-  test "an install that fails leaves no app, container, volume or space" do
+  test "an install that fails leaves no app, container, volume, network or space" do
+    release = install!()
+    assert {:ok, space} = Homelab.Tenants.get_tenant_by_slug(@space)
+    network = SpecBuilder.tenant_network(space)
+    assert Network.exists?(network) == {:ok, true}
+
     StackDaemon.put_env(:tls_probe_result, :self_signed)
     StackDaemon.put_env(:set_up_authentik_address_ms, 0)
+    assert {:cancel, {:rolled_back, reason}} = ReleaseRunner.run(release.id, owner: "t")
+    assert reason =~ "#{@domain} did not become reachable"
 
-    release = install!()
-    assert {:cancel, {:rolled_back, _}} = ReleaseRunner.run(release.id, owner: "t")
-
+    assert Network.exists?(network) == {:ok, false}
     assert Repo.all(Deployment) == []
     assert Homelab.Tenants.get_tenant_by_slug(@space) == {:error, :not_found}
     assert SignInProvider.current() == nil
