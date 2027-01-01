@@ -26,7 +26,7 @@
 
 Passwords and tokens are stored encrypted, and so are the environment variables of your apps. The export leaves the passwords and tokens out, and holds nothing about apps.
 
-**Run the setup wizard again** turns sign-in off for the whole instance until the wizard is finished. Do not use it while the host is reachable from the internet.
+**Run the setup wizard again** closes every other page until the wizard is finished. Only an administrator can use the wizard then: somebody who signed in before, or came in with [break-glass](operations.md#locked-out). Your apps keep running.
 
 ## Settings without a page
 
@@ -61,7 +61,7 @@ While setup is unfinished, HIAB writes each of these into its settings **every t
 
 | Variable | Default | |
 |---|---|---|
-| `HOMELAB_SEED_SETUP` | `true` in the compose file | Turns this on. Setup is finished without the wizard once the issuer and client ID are both set. |
+| `HOMELAB_SEED_SETUP` | `true` in the compose file | Turns this on. Setup is finished without the wizard once the issuer, client ID and client secret are all set. If one is missing, the log says so and setup stays open. |
 | `HOMELAB_INSTANCE_NAME` | None | |
 | `HOMELAB_OIDC_ISSUER` | None | |
 | `HOMELAB_OIDC_CLIENT_ID` | None | |

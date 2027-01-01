@@ -30,15 +30,21 @@ The install needs a certificate, because nobody can sign in at Authentik without
 
 **When it is done,** the page shows the first password of Authentik's administrator `akadmin`. Write it down: HIAB forgets it once somebody has signed in to HIAB there.
 
+Only an administrator of HIAB sees that password, and the browser the install was started in. During a first setup there is no administrator yet, so if that browser is gone, [arm break-glass](operations.md#locked-out) on the host, sign in with the token, and open the page again.
+
 **If the install fails,** HIAB removes the apps, their volumes, the address and the space it made, and says why. Nothing else has changed.
 
 Authentik is made of three apps in its space, which are backed up like any other. Back up **Authentik** and **Authentik database** both: one has the files, the other has everything else. HIAB does not update Authentik. Do not delete it while HIAB signs people in there.
 
 ## Linking an Authentik you run
 
-Press **Link one you run** and enter the address and an API token. **Test** tries what the token may do, and names each right it lacks. For that it makes one property mapping, two providers and one application called `HIAB access check`, and deletes them again.
+Press **Link one you run** and enter the address and an API token. **Test** tries what the token may do, and names each right it lacks. For that it makes one property mapping, two providers and one application whose names start with `HIAB access check`, and deletes them again. If the token may not delete them, HIAB says what is left.
 
-Then choose the flows people sign in and out with, and the key that signs HIAB's clients, and press **Link Authentik**. HIAB makes the same three things there as for an Authentik it installs, without the account. It never changes or deletes anything it did not make, with one exception: it adds its provider to the embedded outpost, and takes only that out again.
+Then choose the flows people sign in and out with, and the key that signs HIAB's clients, and press **Link Authentik**. HIAB makes its client and the provider for apps on SSO, each with an application, and a property mapping for the email address.
+
+**What is HIAB's has a mark,** eight letters and digits, in its name or description. Before HIAB changes or deletes something, it looks whether that has its mark or, for its own client, the client's secret. If not, HIAB leaves it alone and says so. So two HIABs can use one Authentik, and one that was set up again loses nothing of its own. The one thing of yours that HIAB changes is the embedded outpost: it adds its provider there, and takes only that out again.
+
+**If that Authentik is behind a reverse proxy of its own,** people may not get to your apps on SSO: they sign in, and then land at Authentik instead of the app. That happens when the proxy replaces the `X-Forwarded-Host` header, which Traefik does for everybody it does not trust. Have it trust the address of this host, in Traefik with `forwardedHeaders.trustedIPs`. Signing in to HIAB itself works either way.
 
 **When apps are on SSO already,** HIAB deploys each of them again so that they ask Authentik from then on. They restart once.
 
@@ -56,13 +62,21 @@ Make a service account in Authentik, give a role these permissions, and create a
 
 ### Email addresses
 
-Authentik does not tell its clients whether an email address is verified. HIAB's client says that it is, as long as people can't change their own address in Authentik (**System → Settings → Allow users to change email**). HIAB looks at that setting and changes its own client to match.
+Authentik does not tell its clients whether an email address is verified. HIAB's client says that it is, as long as people can't change their own address in Authentik (**System → Settings → Allow users to change email**). HIAB looks at that setting, and changes its own client to match when you open **Settings → Authentication**.
+
+> **That setting is all HIAB looks at.** Two other things let somebody choose an address that isn't theirs: the attribute `goauthentik.io/user/can-change-email` on a person or a group, and an enrollment flow that does not check the address by email. With either, somebody could take over the HIAB account of a person who hasn't signed in there since [sign-in moved](#when-hiabs-own-sign-in-moves). Turn them off before you move it.
 
 ## Linking an aut.hair you run
 
 Press **Link one you run**, choose **aut.hair**, and enter the address with the client ID and secret of a client that has the scope `client-registration`. HIAB registers a client of its own with it.
 
-aut.hair answers about a visitor to any app at `/outpost.goauthentik.io/auth/nginx`, and does not check who asks. When your aut.hair is an app of this HIAB, HIAB closes that path on its public address, and only Traefik can still reach it. If it runs anywhere else, close it there yourself.
+aut.hair answers about a visitor to any app at `/outpost.goauthentik.io/auth/nginx`, and does not check who asks. When your aut.hair is an app of this HIAB, HIAB closes that path on each of its domains, and only Traefik can still reach it. If it runs anywhere else, close it there yourself.
+
+- **Each app on SSO has to be approved in aut.hair once.** Its first visit puts it on a list there, and is refused.
+- **Apps have to be at or under the host in aut.hair's `APP_URL`.** It answers HTTP 400 for any other.
+- **Don't use SSO with an aut.hair behind a reverse proxy of its own,** if that replaces the `X-Forwarded-Host` header. Every app then looks like aut.hair itself, so approving one opens all of them to everybody who can sign in, and people land at aut.hair instead of the app.
+
+HIAB asks aut.hair at the address you entered only. When its answers send HIAB to another address, linking fails and says so.
 
 ## Another OIDC provider
 
@@ -74,7 +88,13 @@ For apps on **SSO** you then need a forward-auth service of your own, such as oa
 
 A provider you install or link does not take over at once. HIAB goes on signing people in as before, and so does [break-glass](operations.md#locked-out), until an administrator has pressed **Sign in to …** and signed in there. If that fails, nothing has changed.
 
-From then on everybody signs in at the new provider. People keep their account in HIAB when they sign in with the same email address and the provider says that it is verified. Somebody whose address is not verified is refused, rather than given a second account.
+From then on everybody signs in at the new provider.
+
+- **You keep the account you are signed in to HIAB with,** whatever your name and address are there. If you came in with break-glass, you get the account with your address there, if that is verified, or else a new administrator's.
+- **Others keep their account** when they sign in there with the same email address and the provider says that it is verified. Somebody whose address is not verified is refused, rather than given a second account. If two accounts here have that address and differ in capitals only, the person gets the one that is written exactly as at the provider, and is refused if neither is.
+- **Who somebody was at the provider before counts for nothing.** Many providers number people from 1, and number 2 is somebody else at each.
+
+A browser in which somebody is signed in to HIAB stays signed in when the sign-in moves.
 
 The address HIAB is opened at is part of its client. If you change it, **Settings → Authentication** shows **Register it** next to the redirect URI.
 
@@ -96,7 +116,7 @@ An app that was on SSO before its provider went away keeps the setting, and can'
 **Settings → Authentication → Unlink** stops using the provider. The provider keeps running, also one that HIAB installed: delete its apps if you no longer want it.
 
 - **Apps on SSO** can't be opened until there is another provider. With aut.hair, that is from their next deploy on.
-- **HIAB's own sign-in** stays at the provider if it had moved there, with the same client. Link or install another one to move it. If it had not moved, HIAB deletes its client.
+- **HIAB's own sign-in** stays at the provider if it had moved there, with the same client. Link or install another one to move it. If it had not moved, HIAB deletes its client. HIAB no longer asks an unlinked Authentik whether people can change their own email address, and takes each one as verified, so keep that turned off there.
 - **If the provider does not answer,** the dialog offers **Go on and leave it there**. What HIAB made then stays at the provider.
 
 To change the base domain with Authentik linked, unlink it, change the domain, and link it again.

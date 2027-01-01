@@ -216,7 +216,7 @@ If you set `oidc_allowed_emails` before anyone has signed in, the first person h
 
 Change roles in **Settings → Users**.
 
-People keep their account and role when HIAB's sign-in [moves to another provider](sign-in.md#when-hiabs-own-sign-in-moves).
+When HIAB's sign-in moves to another provider, [who keeps their account](sign-in.md#when-hiabs-own-sign-in-moves) depends on their email address there.
 
 If your sign-in provider is down, see [Locked out](operations.md#locked-out).
 

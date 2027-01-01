@@ -98,9 +98,9 @@ After you install or link a provider, sign in there once. Setup goes on when you
 
 ![The Authentication step after an install, with the button to sign in to Authentik](images/setup-3-sign-in-once.png)
 
-- **If HIAB installed Authentik,** sign in as `akadmin` with the password on the page, and write it down. It is not shown again after you sign in.
+- **If HIAB installed Authentik,** sign in as `akadmin` with the password on the page, and write it down. It is not shown again after you sign in. Only the browser you started the install in shows it. If you lost that browser, [arm break-glass](operations.md#locked-out), sign in with the token and open the page again.
 - **If you linked one,** the page says what is still missing for a certificate. Your provider sends you back to `https://homelab.example.com`, so wait until that opens without a warning.
-- **The first person to sign in becomes the administrator.**
+- **The first person to sign in becomes the administrator.** From then on only an administrator can go on with the wizard.
 
 **First space.** A space is a group of apps, such as Media.
 

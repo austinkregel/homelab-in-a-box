@@ -66,7 +66,7 @@ HIAB has no passwords of its own. A [sign-in provider](sign-in.md) signs people 
 
 For the last one, make a client for HIAB at the provider and note:
 
-- the **issuer URL**, such as `https://id.example.com`
+- the **issuer URL**, such as `https://id.example.com`. It has to be the `issuer` in the provider's discovery document; only a slash at the end may differ.
 - the **client ID** and **client secret**
 
 Set the client up like this, with your own hostname:

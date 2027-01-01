@@ -77,6 +77,8 @@ HIAB can now [install or link a sign-in provider](sign-in.md). An install that a
 - **HIAB's own sign-in and the forward-auth address stay as they are,** and apps on SSO keep working.
 - **If apps are on SSO and you never set a forward-auth address,** HIAB writes down the one it used so far, which names an Authentik proxy called `authentik-proxy`.
 - **Without a forward-auth address and without apps on SSO,** SSO is refused until you install or link a provider, or enter an address.
+- **The issuer in Settings has to be the one your provider names** in its discovery document, apart from a slash at the end. If nobody can sign in after the update, the page names both: [use a one-time token](#locked-out) and correct the issuer.
+- **If you go back to the version before,** sign-in and your other apps work. The pages of the three Authentik apps that HIAB installed show an error there. While an Authentik install is under way, that version does not start: wait until the install is finished or has failed.
 
 ## Locked out
 
