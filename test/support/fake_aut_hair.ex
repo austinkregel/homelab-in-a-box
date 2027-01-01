@@ -10,6 +10,8 @@ defmodule Homelab.Test.FakeAutHair do
   those to a server of the test itself on `localhost`.
   """
 
+  alias Homelab.Test.PassOn
+
   @address "https://aut.example.com"
 
   @doc "`:scopes` are those of the client HIAB signs in to it with."
@@ -56,7 +58,7 @@ defmodule Homelab.Test.FakeAutHair do
   def clients(fake), do: Agent.get(fake, & &1.clients)
   def requests(fake), do: fake |> Agent.get(& &1.requests) |> Enum.reverse()
 
-  defp answer(%{host: "localhost"} = conn, _fake), do: Homelab.Test.PassOn.answer(conn)
+  defp answer(%{host: "localhost"} = conn, _fake), do: PassOn.answer(conn)
 
   defp answer(conn, fake) do
     request = {conn.method, conn.request_path}

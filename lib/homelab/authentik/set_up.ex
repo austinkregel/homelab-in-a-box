@@ -123,12 +123,8 @@ defmodule Homelab.Authentik.SetUp do
       Authentik.create_client(access, SignInProvider.client_spec(made(ctx)["emails_verified"]))
     end
 
-    with :ok <- make(ctx, "client", create) do
-      patiently(fn ->
-        with {:ok, client} <- SignInProvider.name_issuer(made(ctx)["client"]),
-             do: keep(ctx, Map.put(made(ctx), "client", client))
-      end)
-    end
+    with :ok <- make(ctx, "client", create),
+         do: patiently(fn -> name_issuer(ctx, made(ctx)) end)
   end
 
   defp part("forward_auth", _step, ctx),
@@ -142,6 +138,11 @@ defmodule Homelab.Authentik.SetUp do
     else
       {:error, reason} -> {:error, describe(reason)}
     end
+  end
+
+  defp name_issuer(ctx, made) do
+    with {:ok, client} <- SignInProvider.name_issuer(made["client"]),
+         do: keep(ctx, %{made | "client" => client})
   end
 
   defp use_it(nil, ctx) do

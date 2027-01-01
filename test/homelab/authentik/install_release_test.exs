@@ -11,8 +11,18 @@ defmodule Homelab.Authentik.InstallReleaseTest do
   import Homelab.Factory
   import Mox
 
-  alias Homelab.{Authentik, Config, CuratedStack, Deployments, Docker, Settings}
-  alias Homelab.{SignInProvider, StackDaemon, Tenants}
+  alias Homelab.{
+    Authentik,
+    Config,
+    CuratedStack,
+    Deployments,
+    Docker,
+    Settings,
+    SignInProvider,
+    StackDaemon,
+    Tenants
+  }
+
   alias Homelab.Authentik.{Roles, SetUp}
   alias Homelab.Deployments.{Deployment, Environment, EnvVar, Release, ReleaseRunner, Releases}
   alias Homelab.Deployments.RouteNetwork
