@@ -61,6 +61,12 @@ defmodule Homelab.Test.FakeAuthentik do
   def token, do: @token
   def first_token, do: @first_token
 
+  @doc "The permissions of a token an operator links with: HIAB's own, and property mappings."
+  def every_right do
+    Authentik.permissions() ++
+      ~w(authentik_providers_oauth2.add_scopemapping authentik_providers_oauth2.delete_scopemapping)
+  end
+
   @doc "What HIAB keeps about it once it is linked."
   def access(address \\ "https://auth.example.com") do
     %{

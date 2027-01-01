@@ -188,7 +188,7 @@ defmodule Homelab.Deployments.SpecBuilderTest do
       refute Map.has_key?(spec.labels, "homelab.adopted")
     end
 
-    test "the sso_protected forwardAuth address comes from configuration, not a literal" do
+    test "without a sign-in provider SSO asks an address that never answers" do
       tenant = build_tenant(%{slug: "friends"})
       template = build_template(%{slug: "nextcloud", exposure_mode: :sso_protected})
       deployment = build_deployment(tenant, template)
@@ -202,7 +202,7 @@ defmodule Homelab.Deployments.SpecBuilderTest do
                  String.ends_with?(k, ".forwardauth.address")
                end)
 
-      assert address == Homelab.Config.forward_auth_address()
+      assert address == "http://no-sign-in-provider.invalid/"
     end
 
     test "adopted templates carry the homelab.adopted label" do
@@ -942,8 +942,7 @@ defmodule Homelab.Deployments.SpecBuilderTest do
       end)
 
       assert Enum.any?(names, fn name ->
-               spec.labels["traefik.http.middlewares.#{name}.forwardauth.address"] ==
-                 Homelab.Config.forward_auth_address()
+               is_map_key(spec.labels, "traefik.http.middlewares.#{name}.forwardauth.address")
              end)
     end
 

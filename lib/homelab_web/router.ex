@@ -42,6 +42,7 @@ defmodule HomelabWeb.Router do
 
     get "/oidc", AuthController, :login
     get "/oidc/callback", AuthController, :callback
+    get "/oidc/confirm", AuthController, :confirm
     get "/logout", AuthController, :logout
 
     # Emergency, non-OIDC admin login. 404s unless HOMELAB_BREAKGLASS_TOKEN is set

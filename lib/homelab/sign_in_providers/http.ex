@@ -100,11 +100,6 @@ defmodule Homelab.SignInProviders.Http do
   def describe({:unexpected, why}, name),
     do: "#{name} did not answer as expected: #{sentence(why)}"
 
-  def describe({:left_over, names, problem}, name) do
-    "#{describe(problem, name)} HIAB could not delete what it had made there by then: " <>
-      "#{Enum.join(names, ", ")}."
-  end
-
   def describe({:may_be_left_over, client, problem}, name) do
     "#{describe(problem, name)} #{name} may have a client nobody uses: look for " <>
       "\"#{client}\" there and delete it."

@@ -4,9 +4,7 @@ defmodule Homelab.SignInProviders.AuthentikTest do
   alias Homelab.SignInProviders.Authentik
   alias Homelab.Test.FakeAuthentik
 
-  @linked Authentik.permissions() ++
-            ~w(authentik_providers_oauth2.add_scopemapping
-               authentik_providers_oauth2.delete_scopemapping)
+  @linked FakeAuthentik.every_right()
 
   @spec_ %{
     name: "Homelab-in-a-box",

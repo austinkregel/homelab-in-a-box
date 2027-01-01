@@ -1,0 +1,627 @@
+defmodule Homelab.SignInProvider do
+  @moduledoc """
+  The sign-in provider HIAB uses: an Authentik it installed, or an Authentik or aut.hair it
+  was linked to. There is one at a time.
+
+  At the provider HIAB has a client of its own, to sign people in to HIAB, and at Authentik a
+  forward-auth provider that checks every app on SSO under the base domain. What it keeps
+  about them is one encrypted setting, `auth_provider`, a JSON object with
+
+    * `kind` - the `driver_id` of the `Homelab.Behaviours.SignInProvider`
+    * `access` - what the driver needs to use its API
+    * `version` - the provider's, when it says
+    * `deployment_id` - its app, when HIAB installed it
+    * `emails_verified` - whether HIAB's clients are told that addresses are verified
+    * `client` - HIAB's own client, as the driver returned it
+    * `forward_auth` - the `address` Traefik asks, and at Authentik the `domain` it covers
+      and what was `made` there for it
+    * `sign_in` - `"pending"` until somebody has signed in to HIAB there once, then
+      `"active"`. Pending, HIAB signs people in as it did before.
+
+  HIAB signs in with the `oidc_*` settings, which `confirm/2` moves to the client, and
+  Traefik asks the setting `forward_auth_address`, which an operator can change by hand.
+  """
+
+  require Logger
+
+  alias Homelab.{Accounts, Config, Deployments, Infrastructure, Repo, Settings}
+  alias Homelab.Accounts.User
+  alias Homelab.Deployments.{Access, Deployment, SpecBuilder}
+  alias Homelab.SignInProviders.{Authentik, Http, StandardRegistration}
+
+  @setting "auth_provider"
+  @unlinked "auth_provider_unlinked"
+  @client_name "Homelab-in-a-box"
+  @client_slug "homelab-hiab"
+
+  @type t :: %{String.t() => term()}
+
+  @typedoc """
+  Why something was not done; `describe/2` makes a sentence of it. Besides the driver's
+  problems:
+
+    * `:linked` - there is a provider already
+    * `:invalid_address` - the address is not an `https://` one
+    * `{:blank, fields}` - what has to be filled in
+    * `{:missing, rights, left_over}` - what the access may not do there
+    * `{:not_there, what}` - a flow or key Authentik does not have
+  """
+  @type reason ::
+          :linked
+          | :invalid_address
+          | {:blank, [String.t()]}
+          | {:missing, [String.t()], [String.t()]}
+          | {:not_there, String.t()}
+          | Ecto.Changeset.t()
+          | Homelab.Behaviours.SignInProvider.problem()
+
+  # -- what there is --
+
+  @doc "The provider HIAB uses, or nil."
+  @spec current() :: t() | nil
+  def current, do: read(@setting)
+
+  @doc "A provider that was unlinked while HIAB signs people in there, or nil."
+  @spec unlinked() :: t() | nil
+  def unlinked, do: read(@unlinked)
+
+  defp read(key) do
+    case Settings.get(key) do
+      nil -> nil
+      json -> Jason.decode!(json)
+    end
+  end
+
+  @doc "The driver of the provider, by its record or its `driver_id`."
+  @spec driver(t() | String.t()) :: module()
+  def driver(%{"kind" => kind}), do: driver(kind)
+
+  def driver(kind) do
+    Enum.find(Config.sign_in_providers(), &(&1.driver_id() == kind)) ||
+      raise ArgumentError, "#{inspect(kind)} is not a sign-in provider"
+  end
+
+  @doc "What the provider is called."
+  @spec name(t() | String.t()) :: String.t()
+  def name(provider), do: driver(provider).display_name()
+
+  @doc "Whether HIAB signs people in at the provider."
+  @spec active?(t() | nil) :: boolean()
+  def active?(%{"sign_in" => "active"}), do: true
+  def active?(_provider), do: false
+
+  @doc "The client to confirm the sign-in with, while the provider waits for that."
+  @spec pending() :: t() | nil
+  def pending do
+    case current() do
+      %{"sign_in" => "pending"} = provider -> provider
+      _ -> nil
+    end
+  end
+
+  # -- SSO --
+
+  @doc """
+  Why an app at `hosts` can't be on SSO, as a sentence, or nil when it can.
+
+  At Authentik one provider covers every app under the base domain, and it answers 404 for
+  one that is elsewhere. Nothing is known about a forward auth address set by hand, so that
+  is taken to cover everything.
+  """
+  @spec sso_refusal([String.t() | nil]) :: String.t() | nil
+  def sso_refusal(hosts) do
+    address = Config.forward_auth_address()
+
+    case current() do
+      _provider when is_nil(address) ->
+        "There is no sign-in provider. Install or link one in Settings, under Authentication."
+
+      %{"forward_auth" => %{"address" => ^address, "domain" => domain}} = provider ->
+        case Enum.reject(hosts, &(&1 in [nil, ""] or under?(&1, domain))) do
+          [] ->
+            nil
+
+          others ->
+            "#{name(provider)} checks apps under #{domain}, not #{Enum.join(others, ", ")}."
+        end
+
+      _by_hand ->
+        nil
+    end
+  end
+
+  defp under?(host, domain), do: host == domain or String.ends_with?(host, "." <> domain)
+
+  @doc """
+  Deploys every running app on SSO again, so that Traefik asks the provider there is now. An
+  app keeps the address it was deployed with. Returns how many are being deployed, and the
+  ones that could not be, each with the reason.
+  """
+  @spec redeploy_apps() :: {non_neg_integer(), [{Deployment.t(), term()}]}
+  def redeploy_apps do
+    results = for app <- running_apps(), do: {app, redeploy(app)}
+    refused = for {app, {:error, reason}} <- results, do: {app, reason}
+
+    for {app, reason} <- refused,
+        do: Logger.error("SSO: deployment #{app.id} was not deployed again: #{inspect(reason)}")
+
+    {length(results) - length(refused), refused}
+  end
+
+  @doc "The apps on SSO that have a container."
+  @spec running_apps() :: [Deployment.t()]
+  def running_apps, do: Enum.filter(Deployments.list_on_sso(), &is_binary(&1.external_id))
+
+  # The routes of an app in another's network namespace are on that one's container.
+  defp redeploy(%Deployment{network_parent_id: nil} = app),
+    do: Deployments.reconverge_release(app)
+
+  defp redeploy(app),
+    do: Deployments.redeploy_netns_stack(app, plan: %{"kind" => "reconfigure"})
+
+  # -- linking --
+
+  @doc """
+  Asks the provider at `attrs["address"]` what the access may do there. Returns the access as
+  `link/2` takes it, with the first flows and key for the ones left out.
+  """
+  @spec check(String.t(), map()) :: {:ok, map(), map()} | {:error, reason()}
+  def check(kind, attrs) do
+    driver = driver(kind)
+
+    with {:ok, access} <- access(driver, attrs),
+         {:ok, report} <- driver.check(access),
+         :ok <- may_all(report),
+         {:ok, access} <- choose(driver, access, attrs, report),
+         do: {:ok, access, report}
+  end
+
+  defp access(driver, attrs) do
+    fields = ["address" | secrets(driver)]
+    attrs = Map.new(fields, &{&1, attrs |> Map.get(&1, "") |> to_string() |> String.trim()})
+
+    case for({field, ""} <- attrs, do: field) do
+      [] ->
+        with {:ok, address} <- address(attrs["address"]),
+             do: {:ok, %{attrs | "address" => address}}
+
+      blank ->
+        {:error, {:blank, blank}}
+    end
+  end
+
+  defp secrets(Authentik), do: ["token"]
+  defp secrets(StandardRegistration), do: ["client_id", "client_secret"]
+
+  defp address(text) do
+    case URI.new(String.trim_trailing(text, "/")) do
+      {:ok, %URI{scheme: "https", host: host, userinfo: nil, query: nil, fragment: nil} = uri}
+      when is_binary(host) and host != "" ->
+        {:ok, URI.to_string(uri)}
+
+      _ ->
+        {:error, :invalid_address}
+    end
+  end
+
+  defp may_all(%{missing: []}), do: :ok
+  defp may_all(%{missing: missing, left_over: left}), do: {:error, {:missing, missing, left}}
+
+  defp choose(Authentik, access, attrs, %{flows: {sign_in, sign_out}, keys: keys}) do
+    Enum.reduce_while(
+      [
+        {"authorization_flow", sign_in, "sign-in flow"},
+        {"invalidation_flow", sign_out, "sign-out flow"},
+        {"signing_key", keys, "signing key"}
+      ],
+      {:ok, access},
+      fn {field, choices, what}, {:ok, access} ->
+        ids = Enum.map(choices, fn {_name, id} -> id end)
+        wanted = attrs[field] || List.first(ids)
+
+        if wanted in ids and not is_nil(wanted),
+          do: {:cont, {:ok, Map.put(access, field, wanted)}},
+          else: {:halt, {:error, {:not_there, what}}}
+      end
+    )
+  end
+
+  defp choose(_driver, access, _attrs, _report), do: {:ok, access}
+
+  @doc """
+  Links the provider: makes HIAB's client there, and has Traefik ask it about the apps on
+  SSO. When a step fails, what the steps before it made is deleted again.
+
+  HIAB goes on signing people in as it does until `confirm/2`. The apps on SSO are for the
+  caller to deploy again (`redeploy_apps/0`).
+  """
+  @spec link(String.t(), map()) :: {:ok, t()} | {:error, reason()}
+  def link(kind, attrs) do
+    with nil <- current(),
+         {:ok, access, report} <- check(kind, attrs) do
+      draft = %{
+        driver: driver(kind),
+        undo: [],
+        record: %{
+          "kind" => kind,
+          "access" => access,
+          "version" => report.version,
+          "emails_verified" => report.emails_verified?,
+          "sign_in" => "pending"
+        }
+      }
+
+      [&add_mapping/1, &add_client/1, &add_forward_auth/1, &close_check/1, &save/1]
+      |> Enum.reduce_while({:ok, draft}, fn step, {:ok, draft} ->
+        case step.(draft) do
+          {:ok, draft} -> {:cont, {:ok, draft}}
+          {:error, problem} -> {:halt, {:error, undo(draft, problem)}}
+        end
+      end)
+      |> case do
+        {:ok, draft} -> {:ok, draft.record}
+        {:error, problem} -> {:error, problem}
+      end
+    else
+      %{} -> {:error, :linked}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp add_mapping(%{driver: Authentik, record: record} = draft) do
+    access = record["access"]
+
+    with {:ok, pk, made?} <- Authentik.ensure_email_mapping(access) do
+      draft = put_in(draft.record["access"]["email_mapping"], pk)
+
+      {:ok,
+       if(made?,
+         do:
+           draft
+           |> put_in([:record, "mapping_made"], true)
+           |> undoable("the property mapping for email", fn ->
+             Authentik.delete_email_mapping(access, pk)
+           end),
+         else: draft
+       )}
+    end
+  end
+
+  defp add_mapping(draft), do: {:ok, draft}
+
+  defp add_client(%{driver: driver, record: %{"access" => access} = record} = draft) do
+    spec = client_spec(record["emails_verified"])
+
+    with :gone <- keep_client(driver, record, spec),
+         {:ok, client} <- driver.create_client(access, spec) do
+      {:ok,
+       draft
+       |> put_in([:record, "client"], client)
+       |> undoable("the client #{client["client_id"]}", fn ->
+         driver.delete_client(access, client)
+       end)}
+    else
+      {:kept, client} ->
+        {:ok, %{draft | record: Map.merge(record, %{"client" => client, "sign_in" => "active"})}}
+
+      {:error, problem} ->
+        {:error, problem}
+    end
+  end
+
+  # A provider that was unlinked while HIAB signs people in there has HIAB's client still.
+  defp keep_client(driver, %{"kind" => kind, "access" => %{"address" => address} = access}, spec) do
+    with %{"kind" => ^kind, "address" => ^address, "client" => client} <- unlinked(),
+         {:ok, client} <- driver.change_client(access, client, spec) do
+      {:kept, client}
+    else
+      {:error, {:refused, status, _}} when status in [401, 404] -> :gone
+      {:error, problem} -> {:error, problem}
+      _none_or_another -> :gone
+    end
+  end
+
+  defp add_forward_auth(%{driver: driver, record: %{"access" => access}} = draft) do
+    with {:ok, forward_auth} <- make_forward_auth(driver, access) do
+      record = Map.put(draft.record, "forward_auth", forward_auth)
+
+      {:ok,
+       undoable(%{draft | record: record}, "the provider for forward auth", fn ->
+         remove_forward_auth(record)
+       end)}
+    end
+  end
+
+  defp close_check(%{record: record} = draft) do
+    with :ok <- keep_check_private(record),
+         do:
+           {:ok,
+            undoable(draft, "the route that keeps its check private", fn -> open_check(record) end)}
+  end
+
+  defp save(%{record: record} = draft) do
+    with :ok <- use_provider(record), do: {:ok, draft}
+  end
+
+  defp undoable(draft, what, undo), do: %{draft | undo: [{what, undo} | draft.undo]}
+
+  # The newest first: the client is told of the mapping.
+  defp undo(%{undo: undo}, problem) do
+    case for({what, undo} <- undo, undo.() != :ok, do: what) do
+      [] -> problem
+      left_over -> {:left_over, left_over, problem}
+    end
+  end
+
+  # -- the parts, which an install makes one by one --
+
+  @doc "HIAB's own client as it has to be at the provider."
+  @spec client_spec(boolean()) :: Homelab.Behaviours.SignInProvider.spec()
+  def client_spec(verified_emails?) do
+    %{
+      name: @client_name,
+      slug: @client_slug,
+      redirect_uris: [redirect_uri()],
+      post_logout_redirect_uris: [],
+      verified_emails?: verified_emails?
+    }
+  end
+
+  @doc "The address a sign-in to HIAB comes back to."
+  @spec redirect_uri() :: String.t()
+  def redirect_uri, do: HomelabWeb.Endpoint.url() <> "/auth/oidc/callback"
+
+  @doc "Where somebody signs in to confirm that it works."
+  @spec confirm_path() :: String.t()
+  def confirm_path, do: "/auth/oidc/confirm"
+
+  @doc """
+  Makes what the driver needs at the provider to check the apps on SSO, and returns it with
+  the address Traefik is to ask.
+  """
+  @spec make_forward_auth(module(), map()) ::
+          {:ok, map()} | {:error, Homelab.Behaviours.SignInProvider.problem()}
+  def make_forward_auth(Authentik, %{"address" => address} = access) do
+    domain = Config.base_domain()
+
+    with {:ok, made} <-
+           Authentik.add_forward_auth(access, %{external_host: address, cookie_domain: domain}) do
+      {:ok, %{"address" => asked_at(Authentik, address), "domain" => domain, "made" => made}}
+    end
+  end
+
+  def make_forward_auth(driver, %{"address" => address}),
+    do: {:ok, %{"address" => asked_at(driver, address)}}
+
+  # An app of this HIAB is asked inside Docker, where its certificate and DNS don't matter.
+  defp asked_at(driver, address) do
+    server =
+      case app_at(address) do
+        nil -> address
+        app -> "http://#{SpecBuilder.service_name(app.tenant, app.app_template)}:#{driver.port()}"
+      end
+
+    driver.forward_auth_address(server)
+  end
+
+  defp app_at(address) do
+    app = Deployments.get_deployment_by_hostname(URI.parse(address).host)
+    if app && is_nil(app.network_parent_id) && Access.proxy_mode?(app), do: app
+  end
+
+  @doc "Deletes what `make_forward_auth/2` made at the provider."
+  @spec remove_forward_auth(t()) :: :ok | {:error, Homelab.Behaviours.SignInProvider.problem()}
+  def remove_forward_auth(%{"forward_auth" => %{"made" => made}, "access" => access}),
+    do: Authentik.remove_forward_auth(access, made)
+
+  def remove_forward_auth(_provider), do: :ok
+
+  @doc """
+  Keeps the path Traefik asks at aut.hair off its public address, when it is an app of this
+  HIAB: it is only for Traefik, and aut.hair does not tell who is asking. At another host
+  that is for whoever runs it. Authentik's has to be public, for people sign in through it.
+  """
+  @spec keep_check_private(t() | nil) :: :ok | {:error, term()}
+  def keep_check_private(%{"kind" => "aut_hair", "access" => %{"address" => address}}) do
+    if app_at(address), do: refuse_path(URI.parse(address).host), else: :ok
+  end
+
+  def keep_check_private(_provider), do: :ok
+
+  defp refuse_path(host) do
+    with {:error, reason} <- Infrastructure.ensure_forward_auth_path(host),
+         do: {:error, {:proxy, reason}}
+  end
+
+  @doc "Has HIAB use the provider from now on."
+  @spec use_provider(t()) :: :ok | {:error, Ecto.Changeset.t()}
+  def use_provider(record) do
+    Settings.put_all([
+      setting(@setting, record),
+      {"forward_auth_address", record["forward_auth"]["address"], category: "auth"},
+      {:delete, @unlinked}
+    ])
+  end
+
+  defp setting(key, record), do: {key, Jason.encode!(record), encrypt: true, category: "auth"}
+
+  defp update(changes), do: Settings.put_all([setting(@setting, Map.merge(current(), changes))])
+
+  # -- signing in to HIAB there --
+
+  @doc """
+  Moves HIAB's sign-in to the provider, for the person that just signed in there:
+  `userinfo` is what it says about them, and `user` who they are in HIAB, or nil during
+  setup. Returns the user they are from now on. See
+  `Homelab.Accounts.move_to_provider/2` for who that is, and when it is refused.
+  """
+  @spec confirm(map(), User.t() | nil) :: {:ok, User.t()} | {:error, term()}
+  def confirm(userinfo, user) do
+    %{"client" => client} = provider = pending()
+
+    Repo.transact(fn ->
+      with {:ok, user} <- Accounts.move_to_provider(userinfo, user),
+           :ok <-
+             Settings.put_all([
+               {"oidc_issuer", client["issuer"], category: "auth"},
+               {"oidc_client_id", client["client_id"], category: "auth"},
+               {"oidc_client_secret", client["client_secret"], encrypt: true, category: "auth"},
+               setting(@setting, %{provider | "sign_in" => "active"})
+             ]),
+           do: {:ok, user}
+    end)
+  end
+
+  @doc """
+  Whether the email address somebody signs in with is theirs as far as the provider can
+  tell, asked now: HIAB's clients at Authentik are told that addresses are verified, which
+  stops being so when people are allowed to change their own.
+  """
+  @spec vouches_for_emails?() :: boolean()
+  def vouches_for_emails? do
+    case current() do
+      nil ->
+        true
+
+      provider ->
+        match?({:ok, %{emails_verified?: true}}, driver(provider).status(provider["access"]))
+    end
+  end
+
+  # -- looking after it --
+
+  @doc """
+  Asks the provider whether it answers, and keeps its version. When people were allowed to
+  change their own address there, or no longer are, HIAB's client is changed to say so.
+  """
+  @spec refresh() :: {:ok, t()} | {:error, reason()}
+  def refresh do
+    %{"access" => access, "client" => client} = provider = current()
+    driver = driver(provider)
+
+    with {:ok, %{version: version, emails_verified?: verified?}} <- driver.status(access),
+         {:ok, client} <-
+           if(verified? == provider["emails_verified"],
+             do: {:ok, client},
+             else: driver.change_client(access, client, client_spec(verified?))
+           ),
+         :ok <-
+           update(%{"version" => version, "emails_verified" => verified?, "client" => client}),
+         do: {:ok, current()}
+  end
+
+  @doc "Whether HIAB's client may send people back to the address HIAB has now."
+  @spec redirect_registered?(t()) :: boolean()
+  def redirect_registered?(%{"client" => client}), do: redirect_uri() in client["redirect_uris"]
+
+  @doc "Registers the address HIAB has now at the provider, in place of the one before."
+  @spec register_redirect() :: :ok | {:error, reason()}
+  def register_redirect do
+    %{"access" => access, "client" => client} = provider = current()
+    spec = client_spec(provider["emails_verified"])
+
+    with {:ok, client} <- driver(provider).change_client(access, client, spec),
+         do: update(%{"client" => client})
+  end
+
+  @doc """
+  The password of the admin of an Authentik HIAB installed, until `forget_admin_password/0`.
+  """
+  @spec admin_password(t()) :: String.t() | nil
+  def admin_password(provider), do: provider["admin_password"]
+
+  @doc "Forgets the password, once it was written down."
+  @spec forget_admin_password() :: :ok | {:error, Ecto.Changeset.t()}
+  def forget_admin_password,
+    do: Settings.put_all([setting(@setting, Map.delete(current(), "admin_password"))])
+
+  @doc """
+  Stops using the provider, which goes on running. Its forward auth is removed, and so is a
+  client nobody has signed in with yet. While HIAB signs people in there it goes on doing
+  so, with the client it has.
+
+  `leave: true` removes nothing at the provider, for one that is gone or refuses.
+  """
+  @spec unlink(keyword()) :: :ok | {:error, reason()}
+  def unlink(opts \\ []) do
+    provider = current()
+
+    with :ok <- if(opts[:leave], do: :ok, else: remove_made(provider)),
+         :ok <- open_check(provider) do
+      address = provider["forward_auth"]["address"]
+
+      Settings.put_all(
+        [{:delete, @setting}] ++
+          if(Config.forward_auth_address() == address,
+            do: [{:delete, "forward_auth_address"}],
+            else: []
+          ) ++
+          if(active?(provider), do: [setting(@unlinked, kept(provider))], else: [])
+      )
+    end
+  end
+
+  defp remove_made(%{"access" => access} = provider) do
+    with :ok <- remove_forward_auth(provider),
+         false <- active?(provider),
+         :ok <- driver(provider).delete_client(access, provider["client"]) do
+      if provider["mapping_made"],
+        do: Authentik.delete_email_mapping(access, access["email_mapping"]),
+        else: :ok
+    else
+      true -> :ok
+      {:error, problem} -> {:error, problem}
+    end
+  end
+
+  defp open_check(%{"kind" => "aut_hair", "access" => %{"address" => address}}),
+    do: if(app_at(address), do: refuse_path(nil), else: :ok)
+
+  defp open_check(_provider), do: :ok
+
+  defp kept(provider) do
+    provider
+    |> Map.take(["kind", "client"])
+    |> Map.put("address", provider["access"]["address"])
+  end
+
+  # -- words --
+
+  @doc "Why something was not done at the provider called `name`, as a sentence."
+  @spec describe(reason() | term(), String.t()) :: String.t()
+  def describe(:linked, _name), do: "HIAB has a sign-in provider already. Unlink it first."
+
+  def describe(:invalid_address, _name),
+    do: "The address has to be an https:// one, such as https://auth.example.com."
+
+  def describe({:blank, fields}, _name),
+    do: "Fill in the #{Enum.map_join(fields, ", ", &label/1)}."
+
+  def describe({:missing, missing, left_over}, name) do
+    said = "#{name} does not let this access #{Enum.join(missing, ", ")}."
+
+    if left_over == [],
+      do: said,
+      else:
+        said <>
+          " HIAB could not delete what it made there to find out: #{Enum.join(left_over, ", ")}."
+  end
+
+  def describe({:not_there, what}, name), do: "#{name} does not have that #{what}."
+  def describe(%Ecto.Changeset{} = changeset, _name), do: Settings.describe_refusal(changeset)
+
+  def describe({:proxy, reason}, _name),
+    do: "Traefik did not take the route that keeps the check private: #{inspect(reason)}."
+
+  def describe({:left_over, names, problem}, name) do
+    "#{describe(problem, name)} HIAB could not delete what it had made there by then: " <>
+      "#{Enum.join(names, ", ")}."
+  end
+
+  def describe(problem, name), do: Http.describe(problem, name)
+
+  defp label("address"), do: "address"
+  defp label("token"), do: "API token"
+  defp label("client_id"), do: "client ID"
+  defp label("client_secret"), do: "client secret"
+end

@@ -26,6 +26,7 @@ defmodule Homelab.Deployments do
   alias Homelab.Networking.Hostname
   alias Homelab.Observability.Stacks
   alias Homelab.Services.ActivityLog
+  alias Homelab.SignInProvider
   alias Homelab.Stalwart
 
   @route_move_kind "route_move"
@@ -236,17 +237,42 @@ defmodule Homelab.Deployments do
   defp write_with_env(deployment, attrs, write) do
     case Environment.take_changes(attrs) do
       {:ok, [], attrs} ->
-        deployment |> Deployment.changeset(attrs) |> write.()
+        deployment |> changeset(attrs) |> write.()
 
       {:ok, changes, attrs} ->
-        changeset = Deployment.changeset(deployment, attrs)
+        changeset = changeset(deployment, attrs)
         Repo.transact(fn -> write_both(changeset, changes, write) end)
 
       {:error, {field, message}} ->
         deployment
-        |> Deployment.changeset(Map.drop(attrs, [field, to_string(field)]))
+        |> changeset(Map.drop(attrs, [field, to_string(field)]))
         |> Ecto.Changeset.add_error(field, message)
         |> write.()
+    end
+  end
+
+  defp changeset(deployment, attrs),
+    do: deployment |> Deployment.changeset(attrs) |> refuse_sso_without_provider()
+
+  # Only for a write that makes it so: an app that was on SSO before its provider went can
+  # still be changed, and taken off it.
+  defp refuse_sso_without_provider(changeset) do
+    case sso_refusal(changeset) do
+      nil ->
+        changeset
+
+      why ->
+        if changeset.data.id && sso_refusal(Ecto.Changeset.change(changeset.data)) == why,
+          do: changeset,
+          else: Ecto.Changeset.add_error(changeset, :exposure_mode_override, why)
+    end
+  end
+
+  defp sso_refusal(changeset) do
+    if Netns.effective_exposure_for_changeset(changeset) == "sso_protected" do
+      domain = Ecto.Changeset.get_field(changeset, :domain)
+      others = Ecto.Changeset.get_field(changeset, :additional_domains) || []
+      SignInProvider.sso_refusal([domain | Enum.map(others, & &1["host"])])
     end
   end
 
@@ -755,6 +781,16 @@ defmodule Homelab.Deployments do
     )
     |> preload([:tenant, :app_template, network_children: :app_template])
     |> Repo.all()
+  end
+
+  @doc "Every deployment whose route asks the sign-in provider, by name."
+  @spec list_on_sso() :: [Deployment.t()]
+  def list_on_sso do
+    Enum.filter(
+      list_deployments(),
+      &(own_domain?(&1) and &1.status != :removing and
+          Access.effective_exposure(&1) == :sso_protected)
+    )
   end
 
   @doc """

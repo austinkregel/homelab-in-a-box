@@ -1376,10 +1376,14 @@ defmodule Homelab.Deployments.SpecBuilder do
   defp exposure_middleware_names(_owner, "service"), do: []
   defp exposure_middleware_names(_owner, _public), do: []
 
+  # Never resolves, so Traefik refuses every request. Without an address it would refuse the
+  # middleware instead and serve no route, which reads as an app that isn't there.
+  @no_sign_in_provider "http://no-sign-in-provider.invalid/"
+
   defp exposure_middleware_definitions(router, "sso_protected") do
     %{
       "traefik.http.middlewares.#{router}-auth.forwardauth.address" =>
-        Homelab.Config.forward_auth_address(),
+        Homelab.Config.forward_auth_address() || @no_sign_in_provider,
       "traefik.http.middlewares.#{router}-auth.forwardauth.trustForwardHeader" => "true",
       "traefik.http.middlewares.#{router}-auth.forwardauth.authResponseHeaders" =>
         "X-authentik-username,X-authentik-groups,X-authentik-email"

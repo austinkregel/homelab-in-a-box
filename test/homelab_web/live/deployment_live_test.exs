@@ -2733,7 +2733,7 @@ defmodule HomelabWeb.DeploymentLiveTest do
       render_click(view, "start_settings_edit")
 
       save_settings(view, %{
-        "auth" => "sso_protected",
+        "auth" => "private",
         "memory_mb" => "1024",
         "cpu_shares" => "2048",
         "health" => %{"mode" => "path", "path" => "/healthz"}

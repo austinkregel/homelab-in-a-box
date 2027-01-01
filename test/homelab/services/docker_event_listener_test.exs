@@ -439,6 +439,7 @@ defmodule Homelab.Services.DockerEventListenerTest do
     test "health_status: healthy publishes only a container guarded as its access mode says" do
       pid = start_connected_listener()
       record_routes()
+      Homelab.Settings.set("forward_auth_address", "http://authelia:9091/api/verify")
 
       for mode <- ["sso_protected", "private"] do
         d = insert_deployment(:deploying, :public)

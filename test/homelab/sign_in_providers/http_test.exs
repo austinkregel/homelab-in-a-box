@@ -104,9 +104,6 @@ defmodule Homelab.SignInProviders.HttpTest do
     assert Http.describe({:refused, 400, "Taken."}, "Authentik") ==
              "Authentik answered HTTP 400: Taken."
 
-    assert Http.describe({:left_over, ["a", "b"], {:refused, 500, ""}}, "Authentik") =~
-             "could not delete what it had made there by then: a, b."
-
     assert Http.describe({:may_be_left_over, "HIAB", {:unreachable, "gone"}}, "aut.hair") =~
              ~s(look for "HIAB" there and delete it.)
   end

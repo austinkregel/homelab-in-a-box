@@ -91,11 +91,18 @@ defmodule Homelab.SignInProviders.Authentik do
   @impl true
   def check(access) do
     with {:ok, _me} <- get(access, "/core/users/me/") do
-      views = Map.new(views(), fn {name, path, what} -> {name, {what, get(access, path)}} end)
+      views()
+      |> Enum.reduce_while(%{}, fn {name, path, what}, seen ->
+        result = get(access, path)
 
-      case Enum.find_value(views, fn {_, {_, result}} -> stopped(result) end) do
-        nil -> report(access, views)
-        problem -> {:error, problem}
+        case stopped(result) do
+          nil -> {:cont, Map.put(seen, name, {what, result})}
+          problem -> {:halt, {:error, problem}}
+        end
+      end)
+      |> case do
+        {:error, problem} -> {:error, problem}
+        seen -> report(access, seen)
       end
     end
   end
@@ -198,12 +205,19 @@ defmodule Homelab.SignInProviders.Authentik do
     ]
 
     tried =
-      for {what, path, attrs, rights} <- kinds, do: try_kind(access, what, path, attrs, rights)
+      kinds
+      |> Enum.reduce_while([try_outpost(access, outpost)], fn {what, path, attrs, rights},
+                                                              tried ->
+        if hd(tried).problem,
+          do: {:halt, tried},
+          else: {:cont, [try_kind(access, what, path, attrs, rights) | tried]}
+      end)
+      |> Enum.reverse()
 
-    missing = Enum.flat_map(tried, & &1.missing) ++ outpost_missing(access, outpost)
+    missing = Enum.flat_map(tried, & &1.missing)
     left_over = Enum.flat_map(tried, & &1.left_over)
 
-    case {Enum.find_value(tried, & &1.problem), left_over} do
+    case {List.last(tried).problem, left_over} do
       {nil, _} -> {:ok, missing, left_over}
       {problem, []} -> {:error, problem}
       {problem, left_over} -> {:error, {:left_over, left_over, problem}}
@@ -219,7 +233,7 @@ defmodule Homelab.SignInProviders.Authentik do
 
     case make_trial(access, path, attrs) do
       {:ok, made} ->
-        object = path <> "#{made["slug"] || made["pk"]}/"
+        object = at(path, made)
 
         # A proxy provider is checked as one in the mode "proxy" unless a change names its own.
         same = Map.take(attrs, ["name", "mode"])
@@ -238,10 +252,12 @@ defmodule Homelab.SignInProviders.Authentik do
       {:error, {:refused, 400, _}} when needs_flows? and no_flows? ->
         %{missing: [], left_over: [], problem: nil}
 
-      {:error, _} = refused ->
+      {:error, reason} = refused ->
+        gone? = not Http.answer_lost?(reason) or delete_named(access, path, attrs["name"]) == :ok
+
         %{
           missing: refusals([{"create #{what}", refused}]),
-          left_over: [],
+          left_over: if(gone?, do: [], else: [attrs["name"]]),
           problem: problem(refused)
         }
     end
@@ -259,10 +275,20 @@ defmodule Homelab.SignInProviders.Authentik do
 
   # The list of providers has to be a list, so this changes nothing: 400 with the right to
   # change the outpost, 403 without.
-  defp outpost_missing(_access, nil), do: []
+  defp try_outpost(_access, nil), do: %{missing: [], left_over: [], problem: nil}
 
-  defp outpost_missing(access, %{"pk" => pk}),
-    do: refusals([{"change outposts", patch(access, outpost_path(pk), %{"providers" => "-"})}])
+  defp try_outpost(access, %{"pk" => pk}) do
+    changed =
+      with {:error, {:refused, 400, _}} <-
+             patch(access, outpost_path(pk), %{"providers" => "-"}),
+           do: :ok
+
+    %{
+      missing: refusals([{"change outposts", changed}]),
+      left_over: [],
+      problem: problem(changed)
+    }
+  end
 
   defp refusals(results), do: for({what, {:error, {:refused, 403, _}}} <- results, do: what)
 
@@ -284,9 +310,22 @@ defmodule Homelab.SignInProviders.Authentik do
           {:ok, pk, false}
 
         nil ->
-          with {:ok, %{"pk" => pk}} <- post(access, @mappings, @email_mapping),
-               do: {:ok, pk, true}
+          make_email_mapping(access)
       end
+    end
+  end
+
+  defp make_email_mapping(access) do
+    name = @email_mapping["name"]
+
+    case post(access, @mappings, @email_mapping) do
+      {:ok, %{"pk" => pk}} ->
+        {:ok, pk, true}
+
+      {:error, problem} ->
+        if Http.answer_lost?(problem),
+          do: undo(problem, name, delete_named(access, @mappings, name)),
+          else: {:error, problem}
     end
   end
 
@@ -485,14 +524,17 @@ defmodule Homelab.SignInProviders.Authentik do
 
   defp delete_named(access, path, name) do
     with {:ok, found} <- named(access, path, name) do
-      Enum.reduce_while(found, :ok, fn %{"pk" => pk}, :ok ->
-        case delete(access, path <> "#{pk}/") do
+      Enum.reduce_while(found, :ok, fn object, :ok ->
+        case delete(access, at(path, object)) do
           :ok -> {:cont, :ok}
           refused -> {:halt, refused}
         end
       end)
     end
   end
+
+  # An application is found by its slug, everything else by its id.
+  defp at(path, object), do: path <> "#{object["slug"] || object["pk"]}/"
 
   # Each kind of object has one of the two filters and ignores the other.
   defp named(access, path, name) do

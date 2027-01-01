@@ -7,8 +7,10 @@ defmodule Homelab.Accounts do
   alias Homelab.Repo
   alias Homelab.Accounts.User
   alias Homelab.Settings
+  alias Homelab.SignInProvider
 
   @breakglass_sub_prefix "breakglass:"
+  @former_sub_prefix "former:"
 
   @doc """
   Gets a single user by id.
@@ -71,15 +73,131 @@ defmodule Homelab.Accounts do
       avatar_url: picture
     }
 
-    case get_user_by_sub(sub) do
+    case get_user_by_sub(sub) || from_before(email) do
       nil ->
         provision_from_oidc(oidc_attrs)
+
+      %User{sub: @former_sub_prefix <> _} = user ->
+        if verified_email?(attrs) and SignInProvider.vouches_for_emails?(),
+          do: user |> User.changeset(oidc_attrs) |> Repo.update(),
+          else: {:error, :email_not_verified}
 
       user ->
         user
         |> User.changeset(oidc_attrs)
         |> Repo.update()
     end
+  end
+
+  defp verified_email?(userinfo),
+    do: (Map.get(userinfo, "email_verified") || Map.get(userinfo, :email_verified)) == true
+
+  # The account somebody had before HIAB's sign-in moved to another provider.
+  defp from_before(email) when is_binary(email) do
+    import Ecto.Query
+
+    Repo.one(
+      from u in people(),
+        where:
+          like(u.sub, ^"#{@former_sub_prefix}%") and
+            fragment("lower(?)", u.email) == ^normalize(email)
+    )
+  end
+
+  defp from_before(_email), do: nil
+
+  defp normalize(email), do: email |> String.trim() |> String.downcase()
+
+  @doc """
+  Makes the person `userinfo` is about the administrator who moves HIAB's sign-in to another
+  provider, and returns their account. `user` is who is signed in to HIAB, or nil during
+  setup.
+
+  Another provider calls everybody something else, so their `sub` changes. Whose account it
+  is, is the first of these that applies:
+
+    * the `sub` is known, for the provider calls people what the one before did, and then
+      nobody's changes;
+    * the person signed in to HIAB;
+    * for somebody in through break-glass, or nobody: the person with that email address,
+      if it is verified;
+    * for somebody in through break-glass, or while HIAB has no people: a new one.
+
+  Refused with `{:error, :not_admin}` when that is no administrator, for they would be the
+  only one who can sign in, and with `{:error, :unknown_person}` when it is nobody.
+
+  The others keep their account with a `sub` nobody has, and get it back the first time they
+  sign in with the same address, if it is verified (`get_or_create_from_oidc/1`).
+  """
+  @spec move_to_provider(map(), User.t() | nil) ::
+          {:ok, User.t()} | {:error, :not_admin | :unknown_person | Ecto.Changeset.t()}
+  def move_to_provider(%{"sub" => sub} = userinfo, user) do
+    attrs = %{
+      sub: sub,
+      email: userinfo["email"],
+      name: userinfo["name"],
+      avatar_url: userinfo["picture"]
+    }
+
+    case get_user_by_sub(sub) do
+      nil -> Repo.transact(fn -> move_everybody(userinfo, attrs, user) end)
+      %User{role: :admin} = known -> known |> User.changeset(attrs) |> Repo.update()
+      %User{} -> {:error, :not_admin}
+    end
+  end
+
+  defp move_everybody(userinfo, attrs, user) do
+    with {:ok, mover} <- mover(userinfo, user),
+         {:ok, mover} <- mover |> User.changeset(attrs) |> Repo.insert_or_update() do
+      import Ecto.Query
+
+      Repo.update_all(
+        from(u in people(),
+          where: u.id != ^mover.id and not like(u.sub, ^"#{@former_sub_prefix}%"),
+          update: [
+            set: [sub: fragment("? || ? || ':' || ?", ^@former_sub_prefix, u.id, u.sub)]
+          ]
+        ),
+        []
+      )
+
+      {:ok, mover}
+    end
+  end
+
+  defp mover(userinfo, user) do
+    person? = not is_nil(user) and Repo.exists?(from_id(user.id))
+
+    cond do
+      person? and admin?(user) -> {:ok, user}
+      person? -> {:error, :not_admin}
+      known = person_with_email(userinfo) -> known_admin(known)
+      user || first_person?() -> {:ok, %User{role: :admin}}
+      true -> {:error, :unknown_person}
+    end
+  end
+
+  defp known_admin(user), do: if(admin?(user), do: {:ok, user}, else: {:error, :not_admin})
+
+  defp person_with_email(%{"email" => email} = userinfo) when is_binary(email) do
+    import Ecto.Query
+
+    if verified_email?(userinfo) do
+      Repo.one(from u in people(), where: fragment("lower(?)", u.email) == ^normalize(email))
+    end
+  end
+
+  defp person_with_email(_userinfo), do: nil
+
+  defp from_id(id) do
+    import Ecto.Query
+    from(u in people(), where: u.id == ^id)
+  end
+
+  # Everybody but service accounts and the break-glass admin.
+  defp people do
+    import Ecto.Query
+    from u in User, where: u.role != :service and not like(u.sub, ^"#{@breakglass_sub_prefix}%")
   end
 
   defp provision_from_oidc(oidc_attrs) do
@@ -105,14 +223,7 @@ defmodule Homelab.Accounts do
     end
   end
 
-  defp first_person? do
-    import Ecto.Query
-
-    not Repo.exists?(
-      from u in User,
-        where: u.role != :service and not like(u.sub, ^"#{@breakglass_sub_prefix}%")
-    )
-  end
+  defp first_person?, do: not Repo.exists?(people())
 
   defp provisioning_allowed?(email) do
     Settings.get("oidc_auto_provision") == "true" or email_allowed?(email)

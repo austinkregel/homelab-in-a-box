@@ -13,13 +13,6 @@ defmodule HomelabWeb.SettingsLive.AuthenticationSection do
   attr :forward_auth_address, :string, required: true
 
   def section(assigns) do
-    assigns =
-      assign(
-        assigns,
-        :default_forward_auth_address,
-        Homelab.Config.default_forward_auth_address()
-      )
-
     ~H"""
     <div id="authentication-section" class="hl-settings">
       <.notice
@@ -119,20 +112,16 @@ defmodule HomelabWeb.SettingsLive.AuthenticationSection do
           <.setting_row
             id="setting-forward-auth-address"
             label="Forward auth address"
-            help="Traefik asks this address about each request on a route set to SSO. While it is unreachable, those routes return 502 or 500 instead of serving without sign-in. Blank restores the default."
+            help="Traefik asks this address about each request on a route set to SSO. While it is unreachable, those routes return 502 or 500 instead of serving without sign-in. Blank means no app can be set to SSO."
           >
             <input
               type="text"
               id="forward-auth-address"
               name="forward_auth[forward_auth_address]"
               value={@forward_auth_address}
-              placeholder={@default_forward_auth_address}
               aria-label="Forward auth address"
               class="hl-input hl-mono"
             />
-            <:note :if={@forward_auth_address == @default_forward_auth_address}>
-              <span id="forward-auth-default">Default address</span>
-            </:note>
           </.setting_row>
         </.settings_group>
       </.form>
