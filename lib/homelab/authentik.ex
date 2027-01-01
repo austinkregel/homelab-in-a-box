@@ -21,6 +21,8 @@ defmodule Homelab.Authentik do
 
     * `:linked` - HIAB has a sign-in provider
     * `:installing` - an Authentik is being installed
+    * `:no_dns_token` - HIAB has no Cloudflare token, without which there is no certificate
+      and no Traefik
     * `:no_certificates` - HIAB can't get a certificate for its address yet, and nobody can
       sign in there without one
   """
@@ -30,12 +32,15 @@ defmodule Homelab.Authentik do
     cond do
       SignInProvider.current() -> {:error, :linked}
       installing() -> {:error, :installing}
+      not (Infrastructure.tls_enforced?() or dns_token?()) -> {:error, :no_dns_token}
       not certificates?() -> {:error, :no_certificates}
       true -> CuratedStack.install(Roles, opts)
     end
   end
 
-  @doc "Whether HIAB can get certificates."
+  defp dns_token?, do: Infrastructure.dns_token_source() != nil
+
+  @doc "Whether HIAB has certificates, or has the address and the DNS to ask for them."
   @spec certificates?() :: boolean()
   def certificates?, do: Infrastructure.tls_enforced?() or Infrastructure.acme_ready?()
 

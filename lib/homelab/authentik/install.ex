@@ -97,6 +97,12 @@ defmodule Homelab.Authentik.Install do
   def describe(:linked), do: SignInProvider.describe(:linked, Roles.name())
   def describe(:installing), do: "An Authentik is being installed already."
 
+  def describe(:no_dns_token) do
+    "HIAB has no Cloudflare token, so it can't get a certificate for its address. Set " <>
+      "TRAEFIK_DNS_API_TOKEN in .env and start HIAB again. Once setup is finished, you can " <>
+      "also enter it in Settings, under DNS & Domains."
+  end
+
   def describe(:no_certificates) do
     "HIAB can't get a certificate for its address yet: #{Config.base_domain()} is not in DNS. " <>
       "Add it there, then try again."

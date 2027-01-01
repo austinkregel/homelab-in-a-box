@@ -143,6 +143,7 @@ defmodule HomelabWeb.SetupProviderTest do
     test "asks for the address certificates are registered with when there is none",
          %{conn: conn} do
       Settings.set("tls_enforced", "false")
+      Settings.set("acme_dns_api_token", "cf-token")
       view = step(conn)
       assert has_element?(view, "#install-provider-acme-email")
 
@@ -151,8 +152,20 @@ defmodule HomelabWeb.SetupProviderTest do
       assert Infrastructure.acme_email() == "casey@example.com"
     end
 
+    test "is refused while HIAB can't ask for a certificate", %{conn: conn} do
+      Settings.set("tls_enforced", "false")
+      {:ok, _} = Infrastructure.put_acme_email("casey@example.com")
+
+      view = step(conn)
+      install(view)
+
+      assert has_element?(view, "#install-provider-error", "HIAB has no Cloudflare token")
+      assert Repo.all(Deployment) == []
+    end
+
     test "says why it is refused, and keeps the answers", %{conn: conn} do
       Settings.set("tls_enforced", "false")
+      Settings.set("acme_dns_api_token", "cf-token")
       {:ok, _} = Infrastructure.put_acme_email("casey@example.com")
       StackDaemon.put_env(:dns_readiness_check, false)
 
