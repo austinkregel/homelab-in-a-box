@@ -55,6 +55,9 @@ defmodule Homelab.Deployments.RouteNetworkTest do
     {:ok, %{"Id" => "traefik-id", "NetworkSettings" => %{"Networks" => on}}}
   end
 
+  defp answer("/networks", networks),
+    do: {:ok, Enum.map(networks, fn {net, _names} -> %{"Name" => net} end)}
+
   defp answer("/networks?filters=" <> _, networks),
     do: {:ok, Enum.map(networks, fn {net, _names} -> %{"Name" => net} end)}
 

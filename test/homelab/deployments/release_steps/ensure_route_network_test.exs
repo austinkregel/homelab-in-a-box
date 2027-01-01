@@ -10,16 +10,13 @@ defmodule Homelab.Deployments.ReleaseSteps.EnsureRouteNetworkTest do
   import Mox
 
   alias Homelab.Deployments
-  alias Homelab.Deployments.{ReleaseRunner, Releases}
-  alias Homelab.Docker.Network
+  alias Homelab.Deployments.{ReleaseRunner, Releases, RouteRange}
+  alias Homelab.Docker.{HostRoutesStub, Network}
 
   @moduletag :capture_log
 
   setup :set_mox_global
   setup :verify_on_exit!
-
-  # The answer Docker 27.5.1 gives once its address pools have no subnet left.
-  @exhausted "all predefined address pools have been fully subnetted"
 
   setup do
     Application.put_env(:homelab, :ingress_proxy_ensurer, fn -> {:ok, :already_running} end)
@@ -86,6 +83,9 @@ defmodule Homelab.Deployments.ReleaseSteps.EnsureRouteNetworkTest do
           do: {:ok, %{"Name" => path, "Driver" => "bridge"}},
           else: {:error, {:not_found, %{}}}
 
+      "/networks", _opts ->
+        {:ok, [%{"Name" => "host", "IPAM" => %{"Config" => nil}}]}
+
       _path, _opts ->
         {:error, {:not_found, %{}}}
     end)
@@ -126,16 +126,17 @@ defmodule Homelab.Deployments.ReleaseSteps.EnsureRouteNetworkTest do
     assert [{:create, ^network}, {:traefik, ^connect}, {:deploy, [^network]} | _] = events()
   end
 
-  test "with no address left, the release says so in Docker's words and how to fix it", ctx do
-    daemon(create: {:error, {:http_error, 400, %{"message" => @exhausted}}})
+  test "with no address left, the release says what has them and how to change that", ctx do
+    daemon([])
+    HostRoutesStub.stage("10.192.0.0/10 via 192.168.1.2 dev eth0")
     release = run(ctx.app)
 
     assert release.status == :rolled_back
-    assert release.error_message =~ @exhausted
-    assert release.error_message =~ Network.address_pools_doc()
+    assert release.error_message =~ "10.192.0.0/10 via 192.168.1.2 dev eth0"
+    assert release.error_message =~ RouteRange.doc_url()
 
-    # The app is as it was: nothing was deployed or put on another network.
-    assert events() == [{:create, ctx.network}]
+    # The app is as it was: nothing was made, deployed or put on another network.
+    assert events() == []
     app = Deployments.get_deployment!(ctx.app.id)
     assert {app.external_id, app.status} == {"old", :running}
   end
@@ -153,9 +154,14 @@ defmodule Homelab.Deployments.ReleaseSteps.EnsureRouteNetworkTest do
     assert {app.external_id, app.status} == {"old", :running}
   end
 
-  test "the page it names has that section" do
-    [_url, page, anchor] =
-      Regex.run(~r{/blob/main/(docs/.+\.md)#(.+)$}, Network.address_pools_doc())
+  for {name, url} <- [range: RouteRange.doc_url(), pools: Network.address_pools_doc()] do
+    test "the page the message about the #{name} names has that section" do
+      assert_section(unquote(url))
+    end
+  end
+
+  defp assert_section(url) do
+    [_url, page, anchor] = Regex.run(~r{/blob/main/(docs/.+\.md)#(.+)$}, url)
 
     headings =
       for "#" <> heading <- page |> File.read!() |> String.split("\n") do

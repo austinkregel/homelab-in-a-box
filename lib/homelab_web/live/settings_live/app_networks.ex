@@ -4,7 +4,8 @@ defmodule HomelabWeb.SettingsLive.AppNetworks do
   a network of their own, with what each one waits for, the one that is moving, and the ones
   whose move failed, with the reason (`Homelab.Deployments.RouteMove`).
 
-  It renders nothing while there is nothing to move and nothing moved lately.
+  It renders nothing while there is nothing to move and nothing moved lately. The group
+  after it is the range of addresses those networks get.
   """
   use HomelabWeb, :html
 
@@ -101,6 +102,36 @@ defmodule HomelabWeb.SettingsLive.AppNetworks do
           </span>
         </:col>
       </.table_well>
+    </.settings_group>
+    """
+  end
+
+  attr :range, :string, required: true
+
+  @doc """
+  The range those networks get their addresses from (`Homelab.Deployments.RouteRange`), a
+  field of the settings form. Not for Docker Swarm, where Docker chooses them.
+  """
+  def addresses(assigns) do
+    ~H"""
+    <.settings_group id="infra-app-addresses" title="App network addresses">
+      <.setting_row
+        id="infra-route-range"
+        label="Range"
+        help="Each app with a domain or a TCP route gets 64 addresses of this range, for the network it shares with the reverse proxy. Use a private range that nothing else on your home network or VPN has. HIAB checks it against the networks and routes of this host, and cannot see what is behind your router."
+      >
+        <input
+          type="text"
+          id="app-networks-range"
+          name="app_networks[range]"
+          value={@range}
+          aria-label="App network addresses"
+          class="hl-input hl-mono"
+        />
+        <:note>
+          A new range is for networks made from then on. To give an app addresses in it, stop the app and start it again. For an app behind a VPN container, stop and start the VPN container.
+        </:note>
+      </.setting_row>
     </.settings_group>
     """
   end

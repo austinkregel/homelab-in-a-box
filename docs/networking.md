@@ -111,15 +111,45 @@ HIAB cannot see a name in a file inside a volume, so no message says which app s
 - If the other app has moved before it, the previous container cannot start again either. The notification says that the app is down. Look in its log for the name, change the address in that file, then press **Start**.
 - If the other app has not moved yet, the previous container runs again. The other app moves after it, and the failed one runs only until it is next stopped. Change the address in that file before you press **Move again**.
 
+### Addresses of app networks
+
+The `homelab_route_<number>` networks have a range of their own, `10.201.0.0/16`. Each network gets 64 addresses of it, so there is room for 1,024 apps. You can change the range in **Settings → Infrastructure → App network addresses**.
+
+This matters because the host sends everything for a Docker network's addresses to that network. If your home network or VPN used the same addresses, the host could not answer your devices there.
+
+Before HIAB makes a network, it reads the networks and the routes of the host, including those of a VPN that runs on the host, and skips what is taken. It cannot see everything:
+
+- **Networks behind your router**, such as another VLAN or a VPN that runs on the router. The host has no route for those.
+- **A VPN on the host that is not connected**, or that you connect later.
+
+If one of those uses addresses in `10.201.0.0/16`, choose another range. It has to be a private one (inside `10.0.0.0/8`, `172.16.0.0/12` or `192.168.0.0/16`), a `/24` or larger, and may not overlap a network or route of the host.
+
+A new range is for networks made from then on. An app that has a network keeps its addresses, also when you deploy it again. To give it addresses in the new range, **stop the app and start it again**. For an app behind a VPN container, stop and start the VPN container.
+
+When no addresses are free, or HIAB cannot read the routes, a deploy fails and says what is in the way. The app that was running keeps running. A [move](#apps-from-an-earlier-version) that fails this way leaves the app on the network it was on, and the other moves wait. Choose another range, then press **Move again** or deploy the app.
+
+HIAB reads the routes with a small container on the host's network, `alpine:3.20`, which it removes at once. It keeps what it read for five minutes.
+
+On Docker Swarm, app networks are overlay networks, which add no route to the host. Docker chooses their addresses, and the setting is not shown.
+
+#### Apps that ask for a trusted proxy
+
+Some apps use the visitor's address or name that Traefik passes on only when they are told which addresses to trust. Traefik reaches an app from the app's own network. So trust:
+
+- **On plain Docker**, the range for app networks: `10.201.0.0/16`, unless you changed it.
+- **On Docker Swarm**, the subnet of the app's own network. `docker network inspect homelab_route_<number>` shows it.
+
+Other apps cannot connect from these addresses, because only Traefik shares a network with the app there. Apps in the same space reach it over the space's network, which has other addresses.
+
 ### When Docker runs out of network addresses
 
-Every network takes a range of addresses out of a fixed supply. With Docker's own settings that is enough for about 30 networks, counting the ones that are not HIAB's. When there is none left, a deploy fails and shows Docker's message:
+Every other network takes a range of addresses out of a fixed supply of Docker's: those of spaces, and networks that are not HIAB's. With Docker's own settings that is enough for about 30 networks. App networks [do not count](#addresses-of-app-networks), except on Docker Swarm. When there is none left, the first deploy in a new space fails and shows Docker's message:
 
 ```
 all predefined address pools have been fully subnetted
 ```
 
-The app that was running keeps running. An app that is stopped and has not [moved](#apps-from-an-earlier-version) yet cannot be started either, because starting it moves it. To make room, delete networks you no longer need with `docker network rm`, or give Docker smaller ranges and more of them, in `/etc/docker/daemon.json` on the host:
+To make room, delete networks you no longer need with `docker network rm`, or give Docker smaller ranges and more of them, in `/etc/docker/daemon.json` on the host:
 
 ```json
 {
@@ -129,11 +159,11 @@ The app that was running keeps running. An app that is stopped and has not [move
 }
 ```
 
-This allows 256 networks. Choose a `base` that nothing else on your home network or VPN uses. If the file already has settings, add this one to them.
+This allows 256 networks. Choose a `base` that nothing else on your home network or VPN uses, and that is not the range for app networks. If the file already has settings, add this one to them.
 
-Restart Docker to apply it, with `sudo systemctl restart docker` on most systems. **That stops every running container on the host.** Your apps start again by themselves, except one that you gave [a restart policy](using.md#when-an-app-stops-by-itself) of **Never** or **On failure**. Networks that exist keep their addresses. Then deploy the app again, or press **Move again** if it was a [move](#apps-from-an-earlier-version) that failed. HIAB never changes this file itself.
+Restart Docker to apply it, with `sudo systemctl restart docker` on most systems. **That stops every running container on the host.** Your apps start again by themselves, except one that you gave [a restart policy](using.md#when-an-app-stops-by-itself) of **Never** or **On failure**. Networks that exist keep their addresses. Then deploy the app again. HIAB never changes this file itself.
 
-On Docker Swarm, apps use overlay networks. Those have a supply of their own, which is set when the swarm is made, with [`docker swarm init --default-addr-pool`](https://docs.docker.com/reference/cli/docker/swarm/init/).
+On Docker Swarm, spaces and apps use overlay networks. Those have a supply of their own, which is set when the swarm is made, with [`docker swarm init --default-addr-pool`](https://docs.docker.com/reference/cli/docker/swarm/init/).
 
 ## Domains and DNS
 

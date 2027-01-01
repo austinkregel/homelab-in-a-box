@@ -22,6 +22,7 @@ defmodule Homelab.Docker.Network do
 
   require Logger
 
+  alias Homelab.Deployments.{RouteNetwork, RouteRange}
   alias Homelab.Docker.Client
 
   @bridge %{"Driver" => "bridge"}
@@ -158,9 +159,18 @@ defmodule Homelab.Docker.Network do
   # Two apps deployed into a new space at once both find its network missing, and the
   # daemon refuses the second create. A bridge is refused with a conflict, an overlay
   # with a 500, so a refused create is settled by whether the network is there now.
+  #
+  # A bridge for an app's route gets its addresses from HIAB (`RouteRange`).
   defp create(name) do
-    with {:ok, attrs} <- attrs(),
-         {:error, reason} <- Client.post("/networks/create", Map.put(attrs, "Name", name)),
+    with {:ok, attrs} <- attrs() do
+      if attrs == @bridge and RouteNetwork.route_network?(name),
+        do: RouteRange.create(name),
+        else: create(name, attrs)
+    end
+  end
+
+  defp create(name, attrs) do
+    with {:error, reason} <- Client.post("/networks/create", Map.put(attrs, "Name", name)),
          :not_found <- inspect_network(name) do
       {:error, create_failure(name, reason)}
     else

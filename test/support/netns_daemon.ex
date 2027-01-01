@@ -136,7 +136,7 @@ defmodule Homelab.Test.NetnsDaemon do
      %{
        "Driver" => "bridge",
        "Containers" => %{},
-       "IPAM" => %{"Config" => [%{"Subnet" => "10.#{subnet(daemon, name)}.0.0/16"}]}
+       "IPAM" => %{"Config" => [%{"Subnet" => subnet_of(name, subnet(daemon, name))}]}
      }}
   end
 
@@ -357,8 +357,15 @@ defmodule Homelab.Test.NetnsDaemon do
         Enum.any?(Map.keys(labels), &String.contains?(&1, ".services.#{name}.")),
         network = labels["traefik.docker.network"],
         network in networks,
-        do: "10.#{subnet(daemon, network)}.0.7"
+        do: address_in(network, subnet(daemon, network))
   end
+
+  # In the range for app networks (`RouteRange`), for an app's route network.
+  defp subnet_of("homelab_route_" <> _id, number), do: "10.201.#{number}.0/26"
+  defp subnet_of(_name, number), do: "10.#{number}.0.0/16"
+
+  defp address_in("homelab_route_" <> _id, number), do: "10.201.#{number}.7"
+  defp address_in(_name, number), do: "10.#{number}.0.7"
 
   defp subnet(daemon, name) do
     Agent.get_and_update(daemon, fn s ->

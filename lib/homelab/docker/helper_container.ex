@@ -48,11 +48,11 @@ defmodule Homelab.Docker.HelperContainer do
   end
 
   @doc """
-  Creates a helper for `run/2`, with `mounts` in the Engine API's form and no network.
-  `purpose` is the value of its label.
+  Creates a helper for `run/2`, with `mounts` in the Engine API's form. It has no network
+  unless `network` names one. `purpose` is the value of its label.
   """
-  @spec create([map()], String.t()) :: {:ok, String.t()} | {:error, term()}
-  def create(mounts, purpose) do
+  @spec create([map()], String.t(), String.t()) :: {:ok, String.t()} | {:error, term()}
+  def create(mounts, purpose, network \\ "none") do
     with :ok <- ensure_image() do
       create_from(%{
         "Image" => image(),
@@ -61,7 +61,7 @@ defmodule Homelab.Docker.HelperContainer do
         "Labels" => %{"homelab.helper" => purpose},
         "HostConfig" => %{
           "Mounts" => mounts,
-          "NetworkMode" => "none",
+          "NetworkMode" => network,
           # `run/2` reads its output back through the daemon, which not every log driver
           # the host may default to can do.
           "LogConfig" => %{"Type" => "json-file", "Config" => %{}}

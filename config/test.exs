@@ -111,6 +111,9 @@ config :homelab,
   url_probe: Homelab.Networking.UrlProbeStub,
   # Nor a request to a Traefik, which is asked whether a moved app's route answers.
   traefik_access: Homelab.Infrastructure.TraefikAccessStub,
+  # Nor a helper container on the network of a host, for its routes.
+  host_routes: Homelab.Docker.HostRoutesStub,
+  host_routes_ms: 0,
   route_move_timeout_ms: 50,
   route_record_within_ms: 20,
   verify_route_interval_ms: 5,

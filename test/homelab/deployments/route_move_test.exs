@@ -25,11 +25,11 @@ defmodule Homelab.Deployments.RouteMoveTest do
     Releases,
     RouteMove,
     RouteNetwork,
+    RouteRange,
     SpecBuilder
   }
 
   alias Homelab.Deployments.ReleaseSteps.SetAsideStack
-  alias Homelab.Docker.Network
   alias Homelab.Infrastructure
   alias Homelab.Infrastructure.TraefikAccessStub
   alias Homelab.Notifications.Notification
@@ -1775,7 +1775,7 @@ defmodule Homelab.Deployments.RouteMoveTest do
       assert planned(db)
     end
 
-    test "Docker with no addresses left, until someone asks again", ctx do
+    test "no addresses left, until someone asks again", ctx do
       [first, second] = for slug <- ["gitea", "wiki"], do: app(ctx.tenant, slug)
       for app <- [first, second], do: deployed_before(ctx.daemon, app)
 
@@ -1784,13 +1784,13 @@ defmodule Homelab.Deployments.RouteMoveTest do
 
       {:ok, _} =
         Releases.transition_release(release, :failed, [:planning],
-          error: "Docker has no addresses left. How to add more: #{Network.address_pools_doc()}"
+          error: "The route \"10.0.0.0/8\" covers the range. How: #{RouteRange.doc_url()}"
         )
 
       advance()
       assert planned(second) == nil
       assert {:ok, %{blocked: blocked}} = RouteMove.status()
-      assert blocked =~ Network.address_pools_doc()
+      assert blocked =~ "10.0.0.0/8"
 
       RouteMove.retry_failed()
       advance()

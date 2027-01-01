@@ -30,11 +30,10 @@ defmodule Homelab.Deployments.RouteProbe do
   neither question is asked of it.
   """
 
-  import Bitwise
-
   alias Homelab.Deployments
   alias Homelab.Deployments.{Deployment, Netns, RouteNetwork, SpecBuilder}
   alias Homelab.Docker.Network
+  alias Homelab.Networking.Cidr
   alias Homelab.Repo
 
   @unreached [502, 504]
@@ -249,20 +248,12 @@ defmodule Homelab.Deployments.RouteProbe do
   defp inside_any?(address, subnets), do: Enum.any?(subnets, &inside?(address, &1))
 
   # An address that is no IPv4 address, or a subnet that is no IPv4 one, is outside.
-  defp inside?(address, cidr) do
-    with [network, bits] <- String.split(cidr, "/"),
-         {:ok, network} <- ipv4(network),
-         {:ok, address} <- ipv4(address) do
-      host_bits = 32 - String.to_integer(bits)
-      network >>> host_bits == address >>> host_bits
+  defp inside?(address, subnet) do
+    with {:ok, subnet} <- Cidr.parse(subnet), {:ok, address} <- Cidr.address(address) do
+      Cidr.covers?(subnet, {address, 32})
     else
-      _ -> false
+      :error -> false
     end
-  end
-
-  defp ipv4(text) do
-    with {:ok, {a, b, c, d}} <- :inet.parse_ipv4strict_address(String.to_charlist(text)),
-         do: {:ok, (a <<< 24) + (b <<< 16) + (c <<< 8) + d}
   end
 
   defp access,

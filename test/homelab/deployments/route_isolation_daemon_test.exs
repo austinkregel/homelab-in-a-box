@@ -17,7 +17,10 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
 
   import Homelab.Factory
   import Homelab.LiveApp
-  import Homelab.LiveStack, only: [eventually: 2, eventually: 3, run!: 1, start_container!: 2]
+
+  import Homelab.LiveStack,
+    only: [eventually: 2, eventually: 3, remove_network!: 1, run!: 1, start_container!: 2]
+
   import Mox, only: [set_mox_global: 1]
 
   alias Homelab.Deployments
@@ -29,16 +32,18 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
     RouteMove,
     RouteNetwork,
     RouteProbe,
+    RouteRange,
     SpecBuilder
   }
 
   alias Homelab.{Backups, BackupTarget}
   alias Homelab.Backups.Hold
-  alias Homelab.Docker.{Client, HelperContainer, Network, ReqClient}
+  alias Homelab.Docker.{Client, HelperContainer, HostRoutes, Network, ReqClient}
   alias Homelab.{Infrastructure, LiveTraefik, StackDaemon, SwarmTestDaemon}
   alias Homelab.Notifications.Notification
   alias Homelab.Orchestrators.{DockerEngine, DockerSwarm}
   alias Homelab.Services.{DockerEventListener, GatewayProvisioner, Reconciler}
+  alias Homelab.Networking.Cidr
   alias Homelab.{Settings, Tenants}
 
   @image "python:3-alpine"
@@ -674,6 +679,213 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
   end
 
   # What HIAB tells the operator to use in place of a name of another space.
+  # A bridge gives the host a route, so these addresses matter outside a swarm.
+  describe "the addresses of an app's network" do
+    @describetag daemon: :plain
+    @range "10.201.0.0/16"
+
+    setup do
+      StackDaemon.put_env(:host_routes, HostRoutes)
+      RouteRange.forget_routes()
+
+      on_exit(fn ->
+        RouteRange.forget_routes()
+        Settings.evict(RouteRange.setting())
+      end)
+    end
+
+    test "are in the range for the 21st as for the first, and leave Docker's own alone" do
+      for n <- 1..20,
+          do: assert(:ok = Network.ensure_for_workload("#{RouteNetwork.prefix()}90000#{n}"))
+
+      app = app!("isolationmany")
+      run!(planned_release(app))
+
+      assert eventually(fn -> LiveTraefik.status(app.domain) end, &(&1 == {:ok, 200}))
+      assert subnet(RouteNetwork.name(app)) == "10.201.5.0/26"
+      assert [_] = containers(app)
+
+      # The network of its space is Docker's choice, and the first pools are still free.
+      assert "172." <> _ = subnet("homelab_tenant_isolationmany")
+    end
+
+    test "pass over a route of the host to somewhere else" do
+      host_route!("10.201.0.0/25 via #{beyond_bridge()}")
+      app = app!("isolationbeside")
+      run!(planned_release(app))
+
+      assert eventually(fn -> LiveTraefik.status(app.domain) end, &(&1 == {:ok, 200}))
+      assert subnet(RouteNetwork.name(app)) == "10.201.0.128/26"
+    end
+
+    test "are nobody's while a route covers the range: no app is put on another network" do
+      [moved, tried, waiting, new] =
+        for space <- ~w(isolationmoved isolationtried isolationwaits isolationnew),
+            do: app!(space)
+
+      run!(planned_release(moved))
+      [old, other] = for app <- [tried, waiting], do: deployed_before!(app)
+      host_route!("10.192.0.0/10 via #{beyond_bridge()}")
+      RouteRange.forget_routes()
+
+      release = planned_release(new)
+      assert {:cancel, {:rolled_back, _}} = ReleaseRunner.run(release.id, owner: "t")
+
+      message = Releases.get_release(release.id).error_message
+      assert message =~ ~s(The route "10.192.0.0/10 via)
+      assert message =~ "covers all of #{@range}"
+      assert message =~ "Settings → Infrastructure → App network addresses"
+      assert containers(new) == []
+
+      assert {:cancel, {:rolled_back, _}} =
+               ReleaseRunner.run(planned_move(tried).id, owner: "t")
+
+      # The others are not tried while this lasts.
+      everything_runs!()
+      for _pass <- 1..2, do: :ok = Reconciler.sync_now(60_000)
+      assert Releases.get_active_release(waiting.id) == nil
+
+      assert {:ok, %{failed: [%{reason: reason}], waiting: [_], blocked: blocked}} =
+               RouteMove.status()
+
+      assert reason =~ "10.192.0.0/10 via"
+      assert blocked =~ "10.192.0.0/10 via"
+
+      for {app, container} <- [{tried, old}, {waiting, other}] do
+        assert container!(app) == container
+        assert ingress() in container_networks(container)
+      end
+
+      assert networks_named(RouteNetwork.prefix()) == [RouteNetwork.name(moved)]
+      for app <- [moved, tried, waiting], do: assert(LiveTraefik.status(app.domain) == {:ok, 200})
+    end
+
+    test "change for an app that is stopped and started after the range did" do
+      [first, second] = for space <- ~w(isolationearly isolationlate), do: app!(space)
+      run!(planned_release(first))
+      assert subnet(RouteNetwork.name(first)) == "10.201.0.0/26"
+
+      assert :ok = RouteRange.put("10.60.0.0/16")
+      run!(planned_release(second))
+      assert subnet(RouteNetwork.name(second)) == "10.60.0.0/26"
+
+      # A deploy of an app that runs keeps the network it has.
+      run!(planned_release(first))
+      assert subnet(RouteNetwork.name(first)) == "10.201.0.0/26"
+
+      assert {:ok, _} = Deployments.stop_deployment(reload(first))
+      assert {:ok, start} = Deployments.start_deployment(reload(first))
+      run!(start)
+
+      assert subnet(RouteNetwork.name(first)) == "10.60.0.64/26"
+
+      for app <- [first, second],
+          do: assert(eventually(fn -> LiveTraefik.status(app.domain) end, &(&1 == {:ok, 200})))
+    end
+
+    test "change for an app behind a VPN container when that is stopped and started" do
+      vpn =
+        app!("isolationvpn",
+          slug: "vpn",
+          domain: nil,
+          access: :service,
+          netns_donor_kind: "gluetun",
+          command: ["sleep", "100000"]
+        )
+
+      app = app!("isolationvpn", tenant: vpn.tenant, network_parent_id: vpn.id)
+      assert {:ok, release} = Deployments.redeploy_netns_stack(reload(vpn))
+      run!(release)
+      assert subnet(RouteNetwork.name(vpn)) == "10.201.0.0/26"
+      assert RouteNetwork.name(vpn) in container_networks(container!(vpn))
+
+      assert :ok = RouteRange.put("10.60.0.0/16")
+      assert {:ok, _} = Deployments.stop_deployment(reload(vpn))
+      assert {:ok, start} = Deployments.start_deployment(reload(vpn))
+      run!(start)
+
+      assert subnet(RouteNetwork.name(vpn)) == "10.60.0.0/26"
+      assert eventually(fn -> LiveTraefik.status(app.domain) end, &(&1 == {:ok, 200}))
+
+      # The VPN's firewall lets answers out to the networks this names.
+      assert {:ok, %{"Config" => %{"Env" => env}}} =
+               Client.get("/containers/#{container!(vpn)}/json")
+
+      assert [allowed] = for("FIREWALL_OUTBOUND_SUBNETS=" <> allowed <- env, do: allowed)
+      assert "10.60.0.0/26" in String.split(allowed, ",")
+      refute allowed =~ "10.201."
+    end
+
+    test "come from the range for every app of an older version, with the routes read once" do
+      StackDaemon.put_env(:host_routes_ms, 5 * 60_000)
+      apps = for space <- ~w(isolationa isolationb isolationc), do: app!(space)
+      for app <- apps, do: deployed_before!(app)
+
+      events = everything_runs!()
+      ids = Enum.sort(Enum.map(apps, & &1.id))
+      assert eventually(fn -> Enum.sort(moved_ids()) end, &(&1 == ids), 300)
+
+      {:ok, range} = Cidr.parse(@range)
+
+      subnets =
+        for app <- apps do
+          subnet = subnet(RouteNetwork.name(app))
+          {:ok, block} = Cidr.parse(subnet)
+          assert {subnet, Cidr.covers?(range, block)} == {subnet, true}
+          assert LiveTraefik.status(app.domain) == {:ok, 200}
+          subnet
+        end
+
+      assert subnets == Enum.uniq(subnets)
+
+      helpers =
+        for %{"Action" => "start", "Actor" => %{"Attributes" => %{"homelab.helper" => purpose}}} <-
+              Agent.get(events, & &1),
+            do: purpose
+
+      assert helpers == ["host-routes"]
+    end
+
+    defp subnet(network) do
+      assert {:ok, %{"IPAM" => %{"Config" => [%{"Subnet" => subnet, "Gateway" => gateway}]}}} =
+               Client.get("/networks/#{network}")
+
+      {:ok, {first, _length}} = Cidr.parse(subnet)
+      assert gateway == Cidr.format_address(first + 1)
+      subnet
+    end
+
+    defp networks_named(prefix),
+      do: for(%{"Name" => name} <- named("/networks?", prefix), do: name)
+
+    # An address on the daemon's own bridge, which no container has.
+    defp beyond_bridge do
+      assert {:ok, %{"IPAM" => %{"Config" => [%{"Gateway" => gateway} | _]}}} =
+               Client.get("/networks/bridge")
+
+      {:ok, {address, _length}} = Cidr.parse(gateway)
+      "#{Cidr.format_address(address + 200)} dev docker0"
+    end
+
+    defp host_route!(route) do
+      url = String.replace_prefix(ReqClient.base_url(), "http://", "tcp://")
+      ip_route!(url, "add " <> route)
+      on_exit(fn -> ip_route!(url, "del " <> route) end)
+    end
+
+    defp ip_route!(url, arguments) do
+      {output, status} =
+        System.cmd(
+          "docker",
+          ~w(-H #{url} run --rm --network host --cap-add NET_ADMIN #{HelperContainer.image()}) ++
+            ~w(ip route) ++ String.split(arguments),
+          stderr_to_stdout: true
+        )
+
+      assert status == 0, output
+    end
+  end
+
   describe "the public address of an app" do
     @describetag daemon: :plain
 
@@ -881,11 +1093,12 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
   # -- apps --
 
   defp app!(space, opts \\ []) do
-    tenant = insert(:tenant, name: space, slug: space)
+    tenant = Keyword.get_lazy(opts, :tenant, fn -> insert(:tenant, name: space, slug: space) end)
 
     template =
       insert(:app_template,
-        slug: "web-#{space}",
+        slug: Keyword.get(opts, :slug, "web-#{space}"),
+        netns_donor_kind: opts[:netns_donor_kind],
         image: @image,
         exposure_mode: Keyword.get(opts, :access, :public),
         required_env: [],
@@ -904,7 +1117,7 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
         app_template: template,
         domain: Keyword.get(opts, :domain, "#{space}.example.test"),
         status: :pending
-      ] ++ Keyword.take(opts, [:id, :tcp_routes])
+      ] ++ Keyword.take(opts, [:id, :tcp_routes, :network_parent_id])
     )
     |> reload()
   end
@@ -1069,7 +1282,7 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
     # has gone, and then fails to attach the first container of the next test to it.
     for prefix <- ["homelab_tenant_isolation", RouteNetwork.prefix(), ingress()],
         %{"Name" => name} <- list(url, "networks", prefix),
-        do: remove_network!("#{url}/networks/#{name}", 30)
+        do: remove_network!("#{url}/networks/#{name}")
   end
 
   defp list(url, path, name) do
@@ -1086,14 +1299,5 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
   defp delete!(url) do
     assert {:ok, %{status: status}} = Req.delete(url, retry: false)
     assert status in [200, 204, 404]
-  end
-
-  # A service's tasks let go of its networks a moment after the service is gone.
-  defp remove_network!(url, tries) do
-    case Req.delete(url, retry: false) do
-      {:ok, %{status: status}} when status in [204, 404] -> :ok
-      {:ok, _in_use} when tries > 0 -> Process.sleep(1_000) && remove_network!(url, tries - 1)
-      other -> flunk("#{url} was not removed: #{inspect(other)}")
-    end
   end
 end
