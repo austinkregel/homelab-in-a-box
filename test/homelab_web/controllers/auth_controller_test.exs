@@ -255,6 +255,24 @@ defmodule HomelabWeb.AuthControllerTest do
       assert get_session(conn, :user_id) == nil
     end
 
+    test "a state is good for one answer, also when nobody was signed in", %{
+      conn: conn,
+      bypass: bypass
+    } do
+      Bypass.stub(bypass, "GET", "/.well-known/openid-configuration", fn conn ->
+        Plug.Conn.resp(conn, 500, "Internal Server Error")
+      end)
+
+      capture_log(fn ->
+        conn =
+          conn
+          |> put_session(:oidc_state, "test-state")
+          |> get("/auth/oidc/callback", %{"code" => "auth-code", "state" => "test-state"})
+
+        refute get_session(conn, :oidc_state)
+      end)
+    end
+
     test "redirects with error when discovery fails during callback", %{
       conn: conn,
       bypass: bypass
