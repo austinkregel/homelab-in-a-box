@@ -44,9 +44,13 @@ defmodule Homelab.Docker.HostRoutesReadTest do
   end
 
   # `ends` answers the question when the helper has ended.
+  # One that is there already does not start.
   defp answers(containers, ends) do
+    test = self()
+
     stub(DockerClient, :post, fn
       "/containers/create", %{"Labels" => labels}, _opts ->
+        send(test, :created)
         put(containers, "new", labels)
         {:ok, %{"Id" => "new"}}
 
@@ -55,7 +59,18 @@ defmodule Homelab.Docker.HostRoutesReadTest do
 
       "/containers/new/" <> _stop_or_start, _body, _opts ->
         {:ok, ""}
+
+      "/containers/left/" <> _stop_or_start, _body, _opts ->
+        {:error, {:http_error, 409, %{"message" => "container is marked for removal"}}}
     end)
+  end
+
+  defp created(times \\ 0) do
+    receive do
+      :created -> created(times + 1)
+    after
+      0 -> times
+    end
   end
 
   defp put(containers, id, labels) do
@@ -66,7 +81,9 @@ defmodule Homelab.Docker.HostRoutesReadTest do
   defp listed(containers, filters) do
     %{"label" => wanted} = filters |> URI.decode_www_form() |> Jason.decode!()
 
-    for {id, labels} <- Agent.get(containers, & &1), wanted -- labels == [], do: %{"Id" => id}
+    for {id, labels} <- Agent.get(containers, & &1),
+        wanted -- labels == [],
+        do: %{"Id" => id, "State" => "exited"}
   end
 
   defp ids(containers), do: Agent.get(containers, &Map.keys/1)
@@ -113,6 +130,48 @@ defmodule Homelab.Docker.HostRoutesReadTest do
 
       assert log =~ "device or resource busy"
       assert "left" in ids(ctx.containers)
+    end
+  end
+
+  describe "when Docker does not remove a helper" do
+    # How many helpers each of three reads has made by its end, each of which has the routes.
+    defp made_by_reads(containers) do
+      for _read <- 1..3 do
+        assert {:ok, [_route]} = HostRoutes.read()
+        containers |> ids() |> length()
+      end
+    end
+
+    test "every read has the routes, in the one that is there", %{containers: containers} do
+      busy = {:error, {:http_error, 500, %{"message" => "device or resource busy"}}}
+      stub(DockerClient, :delete, fn "/containers/" <> _, _opts -> busy end)
+
+      assert made_by_reads(containers) == [1, 1, 1]
+      assert created() == 1
+    end
+
+    test "nor answers, every read still has the routes", %{containers: containers} do
+      StackDaemon.put_env(:host_routes_removed_within_ms, 50)
+      stub(DockerClient, :delete, fn _path, _opts -> receive do: (:never -> :ok) end)
+
+      assert made_by_reads(containers) == [1, 1, 1]
+      assert created() == 1
+    end
+
+    test "a new one is made when the one that is there does not run", ctx do
+      put(ctx.containers, "left", HelperContainer.labels("host-routes"))
+      assert {:ok, [_route]} = HostRoutes.read()
+      assert ids(ctx.containers) == []
+      assert created() == 1
+    end
+
+    test "HIAB starts all the same", ctx do
+      StackDaemon.put_env(:host_routes_removed_within_ms, 50)
+      stub(DockerClient, :delete, fn _path, _opts -> receive do: (:never -> :ok) end)
+      put(ctx.containers, "left", HelperContainer.labels("host-routes"))
+
+      log = capture_log(fn -> assert :ok = HostRoutes.remove_left() end)
+      assert log =~ "no_answer_within"
     end
   end
 

@@ -98,12 +98,23 @@ defmodule Homelab.Docker.HelperContainer do
   """
   @spec remove_left(String.t()) :: :ok | {:error, term()}
   def remove_left(purpose) do
+    with {:ok, left} <- list_left(purpose),
+         do: left |> Enum.map(&remove(&1["Id"])) |> Enum.find(:ok, &(&1 != :ok))
+  end
+
+  @doc """
+  The id of a helper as `remove_left/1` finds them that does not run, for `run/2`, or nil.
+  """
+  @spec idle(String.t()) :: {:ok, String.t() | nil} | {:error, term()}
+  def idle(purpose) do
+    with {:ok, left} <- list_left(purpose),
+         do: {:ok, Enum.find_value(left, &(&1["State"] in ["created", "exited"] && &1["Id"]))}
+  end
+
+  defp list_left(purpose) do
     labels = for {name, value} <- labels(purpose), do: "#{name}=#{value}"
     filters = Jason.encode!(%{"label" => labels})
-
-    with {:ok, left} <-
-           Client.get("/containers/json?all=true&filters=#{URI.encode_www_form(filters)}"),
-         do: left |> Enum.map(&remove(&1["Id"])) |> Enum.find(:ok, &(&1 != :ok))
+    Client.get("/containers/json?all=true&filters=#{URI.encode_www_form(filters)}")
   end
 
   @doc "Creates a container from the Engine API `body` and returns its id."

@@ -31,59 +31,80 @@ defmodule Homelab.Docker.HostRoutes do
   # Listing routes takes a moment. This is for the image, 4 MB, the first time.
   @within_ms 30_000
 
+  # Removing one that has ended takes less.
+  @removed_within_ms 10_000
+
   @doc """
   Every route, as `ip route` prints it (`text`) and the block it is for.
 
   `{:error, {:no_answer_within, ms}}` when that takes longer than half a minute. The helper
-  is then removed, as is one that an earlier read left because HIAB was killed.
+  is removed afterwards, as is one that an earlier read left because HIAB was killed.
+
+  One that Docker cannot remove is stopped and does nothing, and the routes are needed all
+  the same: no network can be made without them. So whether it is removed does not change
+  the answer, and the next read uses it again rather than leaving one more.
   """
   @spec read() :: {:ok, [route()]} | {:error, term()}
   def read do
+    result = within(setting(:host_routes_within_ms, @within_ms), &read_in_helper/0)
+    remove_left()
+    result
+  end
+
+  defp read_in_helper do
+    with {:ok, output} <- run_in_helper(), do: parse(output)
+  rescue
+    error -> {:error, error}
+  end
+
+  defp run_in_helper do
+    with {:ok, helper} when helper != nil <- HelperContainer.idle(@purpose),
+         {:ok, output} <- list_in(helper) do
+      {:ok, output}
+    else
+      _none_or_it_does_not_run ->
+        with {:ok, helper} <-
+               HelperContainer.create([], HelperContainer.labels(@purpose), "host"),
+             do: list_in(helper)
+    end
+  end
+
+  defp list_in(helper), do: HelperContainer.run(helper, "ip -4 route show table all")
+
+  @doc """
+  Removes the helpers that reads of this HIAB left, for its start and after each read. It
+  waits ten seconds at most. The next read tries again one that cannot be removed now.
+  """
+  @spec remove_left() :: :ok
+  def remove_left do
+    :host_routes_removed_within_ms
+    |> setting(@removed_within_ms)
+    |> within(fn -> HelperContainer.remove_left(@purpose) end)
+    |> log_not_removed()
+  end
+
+  # What `fun` returns, in a process of its own that is stopped after `ms`.
+  defp within(ms, fun) do
     client = Process.get(:docker_client)
 
     task =
       Task.async(fn ->
         if client, do: Process.put(:docker_client, client)
-        read_in_helper()
+        fun.()
       end)
 
-    case Task.yield(task, within_ms()) || Task.shutdown(task, :brutal_kill) do
-      {:ok, result} ->
-        result
-
-      nil ->
-        remove_left()
-        {:error, {:no_answer_within, within_ms()}}
+    case Task.yield(task, ms) || Task.shutdown(task, :brutal_kill) do
+      {:ok, result} -> result
+      nil -> {:error, {:no_answer_within, ms}}
     end
   end
-
-  # A helper that Docker cannot remove is stopped and does nothing, and the routes are needed
-  # all the same: no network can be made without them.
-  defp read_in_helper do
-    remove_left()
-
-    with {:ok, helper} <- HelperContainer.create([], HelperContainer.labels(@purpose), "host") do
-      result = HelperContainer.run(helper, "ip -4 route show table all")
-      helper |> HelperContainer.remove() |> log_not_removed()
-      with {:ok, output} <- result, do: parse(output)
-    end
-  rescue
-    error -> {:error, error}
-  end
-
-  @doc """
-  Removes the helpers that reads of this HIAB left, for its start and before each read. The
-  next read tries again one that cannot be removed now.
-  """
-  @spec remove_left() :: :ok
-  def remove_left, do: @purpose |> HelperContainer.remove_left() |> log_not_removed()
 
   defp log_not_removed(:ok), do: :ok
 
   defp log_not_removed({:error, reason}),
     do: Logger.warning("[host_routes] a helper is not removed: #{inspect(reason)}")
 
-  defp within_ms, do: Application.get_env(:homelab, :host_routes_within_ms, @within_ms)
+  defp setting(key, default), do: Application.get_env(:homelab, key, default)
 
   @doc """
   The routes in the output of `ip route`. `{:error, {:unreadable_route, line}}` for a line
