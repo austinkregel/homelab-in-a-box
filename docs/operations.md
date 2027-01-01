@@ -80,6 +80,7 @@ HIAB can now [install or link a sign-in provider](sign-in.md). An install that a
 - **HIAB writes down which issuer your provider names** in its discovery document, at the first sign-in after the update. It does not have to be the address in Settings. From then on HIAB refuses to sign anybody in when the document [names another one](#when-the-provider-names-another-issuer).
 - **The issuer in Settings has to be the address the document is at.** HIAB no longer follows a provider that sends it on to another address, for example from `http://` to `https://`. If nobody can sign in after the update for that reason, the page names the address it is sent to: [use a one-time token](#locked-out) and enter that one.
 - **If you go back to the version before,** sign-in and your other apps work. The pages of the three Authentik apps that HIAB installed show an error there. While an Authentik install is under way, that version does not start: wait until the install is finished or has failed.
+- **If you moved HIAB's sign-in to another provider and then go back,** only people who have signed in there since the move can sign in. That version knows people by their number at the provider and not by their address, so it refuses everybody else. With `oidc_allowed_emails` set, they see "email has already been taken". They get in again after you update.
 
 ## Locked out
 

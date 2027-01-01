@@ -179,7 +179,12 @@ defmodule HomelabWeb.SettingsLive.ProviderSection do
 
     ~H"""
     <div :if={@waits?} id="provider-waits" class="flex flex-col gap-3">
-      <Confirm.confirm_card provider={@provider} user={@user} certificate={@certificate} />
+      <Confirm.confirm_card
+        provider={@provider}
+        user={@user}
+        certificate={@certificate}
+        own_address?={@own_address?}
+      />
       <div>
         <Confirm.confirm_button
           provider={@provider}

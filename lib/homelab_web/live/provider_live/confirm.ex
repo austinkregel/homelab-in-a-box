@@ -13,11 +13,13 @@ defmodule HomelabWeb.ProviderLive.Confirm do
   attr :user, :map, required: true, doc: "who is signed in, or nil"
   attr :browser, :string, default: nil, doc: "the id of the browser session in setup"
   attr :certificate, :any, required: true, doc: "the assign `provider_certificate`"
+  attr :own_address?, :boolean, required: true, doc: "what `own_address?/1` says of the page"
 
   def confirm_card(assigns) do
     %{provider: provider, user: user, browser: browser} = assigns
     password = SignInProvider.admin_password(provider)
     shown? = password != nil and SignInProvider.shows_admin_password?(provider, user, browser)
+    signs_in? = Settings.get("oidc_issuer") not in [nil, ""]
 
     assigns =
       assign(assigns,
@@ -26,7 +28,11 @@ defmodule HomelabWeb.ProviderLive.Confirm do
         password: if(shown?, do: password),
         kept_from_here?: password != nil and not shown?,
         address: provider["access"]["address"],
-        signs_in?: Settings.get("oidc_issuer") not in [nil, ""]
+        signs_in?: signs_in?,
+        # A session is for one address, and while nobody can sign in it is the only claim
+        # to the password and to setup.
+        leaves?: not assigns.own_address? and not signs_in? and (shown? or user != nil),
+        url: HomelabWeb.Endpoint.url()
       )
 
     ~H"""
@@ -56,6 +62,20 @@ defmodule HomelabWeb.ProviderLive.Confirm do
         Write the password down, or change it in {@name}. HIAB forgets it when you have signed in.
         Until then only an administrator sees it, and the browser it was installed from.
       </p>
+      <.notice
+        :if={@leaves?}
+        id="provider-confirm-leaves"
+        tone="warning"
+        title={"HIAB won't know this browser at #{@url}"}
+      >
+        <span :if={@password}>
+          Write the first password down before you go on. It isn't shown there.
+        </span>
+        <span :if={@user} id="provider-confirm-leaves-arm">
+          You have to use break-glass there once more, with a new token. Run this on the host for it:
+          <code class="hl-mono break-all select-all">{BreakGlass.arm_command()}</code>
+        </span>
+      </.notice>
       <.notice
         :if={@kept_from_here?}
         id="provider-admin-elsewhere"

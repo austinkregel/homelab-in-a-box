@@ -8,6 +8,7 @@ defmodule HomelabWeb.ProviderLive.Install do
     * `provider_install` - the form while it is open, nil until `open/2`
     * `provider_progress` - the install that runs now, or nil
     * `provider_failure` - why the last one failed, or nil
+    * `provider_email` - the administrator's address one was given that failed on this page
 
   and handles its events and the messages of the release.
   """
@@ -19,7 +20,7 @@ defmodule HomelabWeb.ProviderLive.Install do
   alias Homelab.Authentik.{Install, Roles}
   alias Homelab.Deployments
   alias Homelab.Deployments.{Environment, Releases}
-  alias HomelabWeb.ProviderLive.Certificate
+  alias HomelabWeb.ProviderLive.{Certificate, Link}
 
   @doc """
   Attaches it to a page. `ended` is given the socket when an install has finished or failed,
@@ -28,6 +29,7 @@ defmodule HomelabWeb.ProviderLive.Install do
   def attach(socket, ended) do
     socket
     |> assign(provider_install: nil, provider_progress: nil, provider_failure: nil)
+    |> assign(provider_email: nil)
     |> attach_hook(:provider_install, :handle_event, &event/3)
     |> attach_hook(:provider_install, :handle_async, &async/3)
     |> attach_hook(:provider_install, :handle_info, &info(&1, &2, ended))
@@ -52,8 +54,13 @@ defmodule HomelabWeb.ProviderLive.Install do
     end
   end
 
-  @doc "Shows the form, with `email` as the administrator's."
+  @doc """
+  Shows the form, with `email` as the administrator's, or the one of an install that failed
+  on this page.
+  """
   def open(socket, email) do
+    email = socket.assigns.provider_email || email
+
     assign(socket, :provider_install, %{
       form: form_of(Install.changeset(Install.new(email), %{}, certificate(socket))),
       busy?: false,
@@ -163,8 +170,13 @@ defmodule HomelabWeb.ProviderLive.Install do
 
   defp info(_message, socket, _done), do: {:cont, socket}
 
-  defp ended(socket, failure, done),
-    do: socket |> assign(provider_progress: nil, provider_failure: failure) |> done.()
+  defp ended(socket, failure, done) do
+    email = failure && socket.assigns.provider_progress.email
+
+    socket
+    |> assign(provider_progress: nil, provider_failure: failure, provider_email: email)
+    |> done.()
+  end
 
   @rows [
     {:space, "Space"},
@@ -188,6 +200,7 @@ defmodule HomelabWeb.ProviderLive.Install do
     progress(release, %{
       id: release.deployment_id,
       release: release.id,
+      email: Enum.find_value(apps, &admin_email/1),
       roles: Map.new(apps, fn {id, app} -> {id, app.app_template.source_id} end),
       subs: Map.new(@rows, fn {key, _title} -> {key, sub(key, release, apps)} end)
     })
@@ -293,6 +306,7 @@ defmodule HomelabWeb.ProviderLive.Install do
     assigns =
       assign(assigns,
         form: assigns.install.form,
+        sso: Homelab.SignInProvider.on_sso("authentik"),
         asks_acme_email?: Install.asks_acme_email?(assigns.certificate)
       )
 
@@ -363,13 +377,20 @@ defmodule HomelabWeb.ProviderLive.Install do
           OIDC client <span class="hl-mono">{Homelab.SignInProvider.client_spec(true).slug}</span>
         </.kv_row>
         <.kv_row label="Forward auth">Authentik's embedded outpost</.kv_row>
+        <Link.replaced_address />
         <.kv_row label="Email addresses">HIAB is told they are verified</.kv_row>
         <.kv_row label="Backups">Its volumes, like any app's</.kv_row>
       </.kv_card>
-      <HomelabWeb.ProviderLive.Link.outside
-        sso={Homelab.SignInProvider.on_sso("authentik")}
-        name={Roles.name()}
-      />
+      <.notice
+        :if={@sso.apps != []}
+        id="install-provider-sso"
+        tone="warning"
+        title={"#{Link.apps(length(@sso.apps))} on SSO will ask the new Authentik"}
+      >
+        HIAB restarts them for that as soon as it is installed. Only {Roles.first_admin()} has an
+        account there then. Nobody else can open them until you have given people accounts.
+      </.notice>
+      <Link.outside sso={@sso} name={Roles.name()} />
       <.notice
         id="install-provider-password"
         tone="info"

@@ -292,6 +292,30 @@ defmodule HomelabWeb.SetupProviderTest do
       assert has_element?(step(log_in_user(browser(), breakglass)), "#provider-admin", password)
     end
 
+    test "says what the browser loses at HIAB's own address, before it goes on there", context do
+      tunnel = again(%{context.conn | host: "192.0.2.7"})
+      view = step(tunnel)
+      install(view)
+      ReleaseRunner.run(release!(context.fake).id, owner: "t")
+      view = step(tunnel)
+      leaves = "#provider-confirm-leaves"
+
+      assert has_element?(view, "#provider-admin")
+      assert has_element?(view, "#provider-confirm-elsewhere")
+      assert has_element?(view, leaves, "Write the first password down")
+      refute has_element?(view, "#provider-confirm-leaves-arm")
+
+      # Somebody who came in with break-glass has to do that again there.
+      {:ok, breakglass} = Accounts.get_or_create_breakglass_admin()
+      view = browser() |> log_in_user(breakglass) |> Map.put(:host, "192.0.2.7") |> step()
+      assert has_element?(view, leaves, "Write the first password down")
+      assert has_element?(view, "#provider-confirm-leaves-arm", BreakGlass.arm_command())
+      assert DaisyClasses.find(render(view)) == []
+
+      # At that address nothing is lost.
+      refute has_element?(step(log_in_user(browser(), breakglass)), leaves)
+    end
+
     test "marks each part while it runs, and once it is done", context do
       view = step(context.conn)
       install(view)
@@ -331,6 +355,7 @@ defmodule HomelabWeb.SetupProviderTest do
 
       assert has_element?(view, "#provider-failure", "Authentik answered HTTP 403")
       assert has_element?(view, "#install-provider-form")
+      assert has_element?(view, "#install-provider-email[value='casey@example.com']")
       refute has_element?(view, "#provider-progress")
       assert Repo.all(Deployment) == []
 
@@ -552,6 +577,25 @@ defmodule HomelabWeb.SetupProviderTest do
                view,
                "#provider-confirm-elsewhere[href='#{HomelabWeb.Endpoint.url()}/setup?step=3']"
              )
+
+      refute has_element?(view, "#provider-confirm-leaves")
+    end
+
+    test "another base domain in step 1 says what stops working first", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/setup?step=1")
+      refute has_element?(view, "#setup-domain-warning")
+
+      view
+      |> form("#step1-form", step1: %{base_domain: "home.example.com"})
+      |> render_change()
+
+      assert has_element?(
+               view,
+               "#setup-domain-warning",
+               "Authentik checks the apps on SSO under example.com only."
+             )
+
+      assert DaisyClasses.find(render(view)) == []
     end
 
     test "another one can be used instead", %{conn: conn, fake: fake} do

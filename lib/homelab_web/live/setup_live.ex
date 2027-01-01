@@ -670,6 +670,13 @@ defmodule HomelabWeb.SetupLive do
   end
 
   defp render_step1(assigns) do
+    assigns =
+      assign(
+        assigns,
+        :domain_warning,
+        SignInProvider.base_domain_warning(assigns.step1_form["base_domain"].value)
+      )
+
     ~H"""
     <section class="hl-card">
       <.form
@@ -692,6 +699,14 @@ defmodule HomelabWeb.SetupLive do
           placeholder="lab.example.com"
           class="hl-input hl-mono"
         />
+        <.notice
+          :if={@domain_warning}
+          id="setup-domain-warning"
+          tone="warning"
+          title="The sign-in provider depends on the base domain"
+        >
+          {@domain_warning}
+        </.notice>
       </.form>
     </section>
     """
@@ -710,6 +725,7 @@ defmodule HomelabWeb.SetupLive do
       user={@current_user}
       browser={@setup_browser}
       certificate={@provider_certificate}
+      own_address?={@own_address?}
     />
     <Unlink.unlink_dialog :if={@provider_unlink} unlink={@provider_unlink} />
     """

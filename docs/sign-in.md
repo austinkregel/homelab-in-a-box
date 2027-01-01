@@ -32,7 +32,11 @@ The install needs a certificate, because nobody can sign in at Authentik without
 
 Only an administrator of HIAB sees that password, and the browser the install was started in. During a first setup there is no administrator yet, so if that browser is gone, [arm break-glass](operations.md#locked-out) on the host, sign in with the token, and open the page again.
 
-**If the install fails,** HIAB removes the apps, their volumes, the address and the space it made, and says why. Nothing else has changed.
+**If you opened HIAB at another address than its own,** such as through a tunnel to `localhost`, the page sends you to HIAB's own address to sign in. HIAB doesn't know your browser there. Write the password down first. If you came in with break-glass, you need another token there.
+
+**If apps are on SSO already,** they ask the new Authentik as soon as it is installed, and restart once for that. Nobody but `akadmin` has an account there yet, so nobody else can open those apps until you have made accounts. A forward-auth address you entered yourself is replaced, and not kept. Write it down if you may want to go back to it.
+
+**If the install fails,** HIAB removes the apps, their volumes, the address and the space it made with its network, and says why. Nothing else has changed.
 
 Authentik is made of three apps in its space, which are backed up like any other. Back up **Authentik** and **Authentik database** both: one has the files, the other has everything else. HIAB does not update Authentik. Do not delete it while HIAB signs people in there.
 
@@ -46,7 +50,9 @@ Then choose the flows people sign in and out with, and the key that signs HIAB's
 
 **If that Authentik is behind a reverse proxy of its own,** people may not get to your apps on SSO: they sign in, and then land at Authentik instead of the app. That happens when the proxy replaces the `X-Forwarded-Host` header, which Traefik does for everybody it does not trust. Have it trust the address of this host, in Traefik with `forwardedHeaders.trustedIPs`. Signing in to HIAB itself works either way.
 
-**When apps are on SSO already,** HIAB deploys each of them again so that they ask Authentik from then on. They restart once.
+**When apps are on SSO already,** HIAB deploys each of them again so that they ask Authentik from then on. They restart once. A forward-auth address you entered yourself is replaced.
+
+**When HIAB signs people in there already,** because you unlinked that Authentik before, it goes on with the client it has. Sign-in stays as it is.
 
 ### The rights of the token
 
@@ -134,4 +140,4 @@ At aut.hair, you approve each app there once.
 - **HIAB's own sign-in** stays at the provider if it had moved there, with the same client. Link or install another one to move it. If it had not moved, HIAB deletes its client. HIAB no longer asks an unlinked Authentik whether people can change their own email address, and takes each one as verified, so keep that turned off there.
 - **If the provider does not answer,** the dialog offers **Go on and leave it there**. What HIAB made then stays at the provider.
 
-To change the base domain with Authentik linked, unlink it, change the domain, and link it again.
+**To change the base domain with Authentik linked,** unlink it, change the domain, and link it again. Until you do, Authentik checks apps under the old domain only, and no app at another address can be on SSO. Setup and **Settings → General** say so when you enter another domain.

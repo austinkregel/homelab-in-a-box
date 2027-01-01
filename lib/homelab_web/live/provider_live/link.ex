@@ -19,7 +19,8 @@ defmodule HomelabWeb.ProviderLive.Link do
 
   @typedoc """
     * `params` - the answers of the form
-    * `report` - what the last test found, while the answers are those it was made with
+    * `report` - what the last test found, while the answers are those it was made with. With
+      `signs_in_there?`, as `Homelab.SignInProvider.signs_in_there?/2` says
     * `error` - the title and the text of what went wrong last
     * `busy` - `:check` or `:link` while HIAB is asking the provider
     * `sso` - what `Homelab.SignInProvider.on_sso/1` says for the chosen provider
@@ -80,7 +81,15 @@ defmodule HomelabWeb.ProviderLive.Link do
 
   defp event("check_provider_link", _params, socket) do
     %{params: params} = socket.assigns.provider_link
-    {:halt, ask(socket, :check, fn -> SignInProvider.check(params["kind"], params) end)}
+    kind = params["kind"]
+
+    {:halt,
+     ask(socket, :check, fn ->
+       with {:ok, access, report} <- SignInProvider.check(kind, params) do
+         there? = SignInProvider.signs_in_there?(kind, access)
+         {:ok, access, Map.put(report, :signs_in_there?, there?)}
+       end
+     end)}
   end
 
   defp event("link_provider", _params, %{assigns: %{provider_link: %{report: nil}}} = socket),
@@ -265,7 +274,7 @@ defmodule HomelabWeb.ProviderLive.Link do
         <.choices :if={@kind == "authentik"} form={@form} report={@report} busy?={@busy?} />
         <.consequences name={@name} report={@report} sso={@link.sso} />
         <.outside sso={@link.sso} name={@name} />
-        <.moves name={@name} />
+        <.moves :if={not @report.signs_in_there?} name={@name} />
       </div>
     </.form>
     """
@@ -397,10 +406,14 @@ defmodule HomelabWeb.ProviderLive.Link do
   defp consequences(assigns) do
     ~H"""
     <.kv_card id="link-provider-consequences" title="On link">
-      <.kv_row label="HIAB sign-in">
-        New OIDC client <span class="hl-mono">{SignInProvider.client_spec(true).slug}</span>
+      <.kv_row id="link-provider-sign-in" label="HIAB sign-in">
+        {if @report.signs_in_there?,
+          do: "Stays at #{@name}, with the client it has",
+          else: "New OIDC client"}
+        <span class="hl-mono">{SignInProvider.client_spec(true).slug}</span>
       </.kv_row>
       <.kv_row id="link-provider-forward-auth" label="Forward auth">{forward_auth(@sso)}</.kv_row>
+      <.replaced_address />
       <.kv_row id="link-provider-emails" label="Email addresses">
         {if @report.emails_verified?,
           do: "HIAB is told they're verified",
@@ -418,6 +431,17 @@ defmodule HomelabWeb.ProviderLive.Link do
     if Config.forward_auth_address(),
       do: "#{apps(count)} set to SSO #{are_restarted(count)} to ask it instead",
       else: "#{apps(count)} set to SSO #{are_restarted(count)} and can be opened again"
+  end
+
+  @doc "The forward auth address that is there without a provider, which a provider replaces."
+  def replaced_address(assigns) do
+    assigns = assign(assigns, :address, Config.forward_auth_address())
+
+    ~H"""
+    <.kv_row :if={@address} id="provider-replaces-address" label="Forward auth address">
+      Replaces <span class="hl-mono break-all">{@address}</span>
+    </.kv_row>
+    """
   end
 
   attr :sso, :map, required: true

@@ -32,7 +32,7 @@ defmodule Homelab.SignInProvider do
   alias Homelab.Accounts.User
   alias Homelab.Auth.{KnownIssuer, OidcDiscovery}
   alias Homelab.Deployments.{Access, Deployment, SpecBuilder}
-  alias Homelab.Networking.TlsProbe
+  alias Homelab.Networking.{Hostname, TlsProbe}
   alias Homelab.SignInProviders.{Authentik, Http, StandardRegistration}
 
   @setting "auth_provider"
@@ -236,6 +236,24 @@ defmodule Homelab.SignInProvider do
     %{apps: apps, outside: outside}
   end
 
+  @doc """
+  What stops working with `domain` as the base domain, as a sentence, or nil. Authentik
+  checks the apps under the one there was when it was linked.
+  """
+  @spec base_domain_warning(String.t()) :: String.t() | nil
+  def base_domain_warning(domain) do
+    with %{"forward_auth" => %{"domain" => covered}} = provider <- current(),
+         true <- Hostname.normalize(domain) != covered do
+      name = name(provider)
+
+      "#{name} checks the apps on SSO under #{covered} only. An app at an address under " <>
+        "another base domain can't be on SSO. Unlink #{name} before you change the domain, " <>
+        "and link it again after that."
+    else
+      _covered_or_none -> nil
+    end
+  end
+
   defp hosts(%Deployment{domain: domain, additional_domains: others}),
     do: [domain | for(%{"host" => host} <- others || [], do: host)]
 
@@ -337,6 +355,26 @@ defmodule Homelab.SignInProvider do
   end
 
   defp choose(_driver, access, _attrs, _report), do: {:ok, access}
+
+  @doc """
+  Whether the provider still has the client HIAB signs people in with now, from before it was
+  unlinked. `link/2` goes on with it then, so that sign-in stays where it is. `access` is what
+  `check/2` returned.
+  """
+  @spec signs_in_there?(String.t(), map()) :: boolean()
+  def signs_in_there?(kind, %{"address" => address} = access) do
+    driver = driver(kind)
+
+    with %{"kind" => ^kind, "address" => ^address, "client" => client} <- unlinked(),
+         true <- signs_in_with?(client) do
+      match?(
+        {:ok, _client},
+        guarded(fn -> driver.read_client(marked(driver, access), client) end)
+      )
+    else
+      _another_or_none -> false
+    end
+  end
 
   @doc """
   Links the provider: makes HIAB's client there, and has Traefik ask it about the apps on

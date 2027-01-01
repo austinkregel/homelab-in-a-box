@@ -120,6 +120,57 @@ defmodule HomelabWeb.SettingsProviderTest do
       assert has_element?(view, "#provider-outside", "app.example.org")
     end
 
+    test "says before an install what becomes of apps on SSO and of the address by hand",
+         %{conn: conn} do
+      view = open(conn)
+      view |> element("#open-provider-install") |> render_click()
+      refute has_element?(view, "#install-provider-sso")
+      refute has_element?(view, "#provider-replaces-address")
+      view |> element("#install-provider-cancel") |> render_click()
+
+      Settings.set("forward_auth_address", "http://authelia:9091/api/verify")
+      insert(:deployment, exposure_mode_override: "sso_protected", external_id: "a")
+      view |> element("#open-provider-install") |> render_click()
+
+      assert has_element?(
+               view,
+               "#install-provider-sso",
+               "1 app on SSO will ask the new Authentik"
+             )
+
+      assert has_element?(view, "#install-provider-sso", "Only akadmin has an account there")
+      assert has_element?(view, "#provider-replaces-address", "http://authelia:9091/api/verify")
+    end
+
+    test "says so when HIAB's client is still there, for sign-in stays where it is then",
+         context do
+      link!() |> sign_in!()
+      :ok = SignInProvider.unlink()
+      Settings.set("forward_auth_address", "http://authelia:9091/api/verify")
+
+      tested = fn ->
+        view = open(context.conn)
+        view |> element("#open-provider-link") |> render_click()
+        view |> form("#link-provider-form", provider: @authentik) |> render_change()
+        view |> element("#link-provider-test") |> render_click()
+        render_async(view, 5_000)
+        view
+      end
+
+      view = tested.()
+      assert has_element?(view, "#link-provider-sign-in", "Stays at Authentik")
+      assert has_element?(view, "#provider-replaces-address", "http://authelia:9091/api/verify")
+      refute has_element?(view, "#link-provider-moves")
+
+      # Somebody deleted it there.
+      client = SignInProvider.unlinked()["client"]
+      path = "/providers/oauth2/#{client["provider"]}/"
+      FakeAuthentik.fail(context.fake, "GET", path, 404)
+      view = tested.()
+      assert has_element?(view, "#link-provider-sign-in", "New OIDC client")
+      assert has_element?(view, "#link-provider-moves")
+    end
+
     test "links one, and says that sign-in moves once somebody has signed in there",
          %{conn: conn, user: user} do
       Settings.set("oidc_issuer", "https://login.example.com")
@@ -247,6 +298,27 @@ defmodule HomelabWeb.SettingsProviderTest do
       row = "#unlink-provider-sso"
       assert has_element?(view, row, "asks Authentik until its next deploy")
       assert has_element?(view, row, "After that nobody can open it")
+    end
+
+    test "says what stops working before another base domain is saved", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/settings?section=general")
+      warning = "#general-base-domain-warning"
+      refute has_element?(view, warning)
+
+      change = fn domain ->
+        view |> form("#settings-form", general: %{base_domain: domain}) |> render_change()
+      end
+
+      change.("Lab.example.com ")
+      refute has_element?(view, warning)
+
+      change.("home.example.com")
+      assert has_element?(view, warning, "checks the apps on SSO under lab.example.com only")
+      assert has_element?(view, warning, "Unlink Authentik before you change the domain")
+
+      :ok = SignInProvider.unlink()
+      change.("other.example.com")
+      refute has_element?(view, warning)
     end
 
     test "says how much is bound to what it deletes at Authentik", %{conn: conn, fake: fake} do

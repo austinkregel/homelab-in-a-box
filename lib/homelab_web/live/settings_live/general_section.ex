@@ -14,7 +14,11 @@ defmodule HomelabWeb.SettingsLive.GeneralSection do
   attr :tls_enforced?, :boolean, required: true
 
   def section(assigns) do
-    assigns = assign(assigns, :effective_domain, Homelab.Config.base_domain())
+    assigns =
+      assign(assigns,
+        effective_domain: Homelab.Config.base_domain(),
+        domain_warning: Homelab.SignInProvider.base_domain_warning(assigns.base_domain)
+      )
 
     ~H"""
     <div id="general-section" class="hl-settings">
@@ -50,6 +54,9 @@ defmodule HomelabWeb.SettingsLive.GeneralSection do
             />
             <:note :if={@base_domain_error}>
               <span id="general-base-domain-error" class="hl-ink-error">{@base_domain_error}</span>
+            </:note>
+            <:note :if={@domain_warning}>
+              <.state id="general-base-domain-warning" tone="warning">{@domain_warning}</.state>
             </:note>
           </.setting_row>
           <.setting_row
