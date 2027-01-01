@@ -10,6 +10,7 @@ defmodule Homelab.Infrastructure.TraefikAccess do
 
   alias Homelab.Deployments.SpecBuilder
   alias Homelab.Infrastructure
+  alias Homelab.Infrastructure.ClosedRoutes
   alias Homelab.Networking.UrlProbe
 
   @timeout 5_000
@@ -74,6 +75,18 @@ defmodule Homelab.Infrastructure.TraefikAccess do
 
   defp router(name, opts),
     do: api("/api/http/routers/#{name}@#{SpecBuilder.traefik_provider()}", opts)
+
+  @doc """
+  The rules of the routes Traefik has closed by now (`Homelab.Infrastructure.close_routes/2`).
+  It reads that file again when it changes, at most once every two seconds.
+  """
+  @spec closed_rules(keyword()) :: {:ok, [String.t()]} | {:error, term()}
+  def closed_rules(opts \\ []) do
+    query = URI.encode_query(search: ClosedRoutes.name(), per_page: 10_000)
+
+    with {:ok, routers} <- api("/api/http/routers?#{query}", opts),
+         do: {:ok, for(%{"rule" => rule, "provider" => "file"} <- routers, do: rule)}
+  end
 
   @doc """
   Whether Traefik runs as HIAB would start it now. `{:error, :due_for_replacement}` when the

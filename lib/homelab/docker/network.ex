@@ -271,11 +271,17 @@ defmodule Homelab.Docker.Network do
   every network it is on. `names`, in lower case, are the names it has there; those of
   a container are complete, and `runs_with` is known, once `describe/2` has read it.
   `runs_with` are the values of its environment, its command and its entrypoint.
+
+  `previous_labels` are those a Swarm service had before its latest update, nil for a
+  container and a service without one. While it is `updating?`, Swarm goes back to them by
+  itself when a new task fails.
   """
   @type workload :: %{
           id: String.t(),
           kind: :container | :service,
           labels: map(),
+          previous_labels: map() | nil,
+          updating?: boolean(),
           running?: boolean(),
           on?: boolean(),
           networks: [String.t()],
@@ -326,6 +332,8 @@ defmodule Homelab.Docker.Network do
       id: container["Id"],
       kind: :container,
       labels: container["Labels"] || %{},
+      previous_labels: nil,
+      updating?: false,
       running?: container["State"] == "running",
       on?: network in networks,
       networks: networks,
@@ -334,7 +342,7 @@ defmodule Homelab.Docker.Network do
     }
   end
 
-  defp service_workload(%{"ID" => id, "Spec" => spec}, aliases, network_names) do
+  defp service_workload(%{"ID" => id, "Spec" => spec} = service, aliases, network_names) do
     container = get_in(spec, ["TaskTemplate", "ContainerSpec"]) || %{}
     attached = List.wrap(get_in(spec, ["TaskTemplate", "Networks"]))
 
@@ -342,6 +350,8 @@ defmodule Homelab.Docker.Network do
       id: id,
       kind: :service,
       labels: spec["Labels"] || %{},
+      previous_labels: get_in(service, ["PreviousSpec", "Labels"]),
+      updating?: get_in(service, ["UpdateStatus", "State"]) == "updating",
       running?: true,
       on?: aliases != nil,
       networks: for(%{"Target" => id} <- attached, do: Map.get(network_names, id, id)),

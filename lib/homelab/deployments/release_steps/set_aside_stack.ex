@@ -57,6 +57,7 @@ defmodule Homelab.Deployments.ReleaseSteps.SetAsideStack do
   alias Homelab.Deployments
   alias Homelab.Deployments.{Deployment, Releases, SpecBuilder}
   alias Homelab.Deployments.ReleaseSteps.{DeployContainer, RemovePreviousStack}
+  alias Homelab.Services.Reconciler
 
   # `RemovePreviousStack` has run, so the new stack is final. Its step has no
   # compensation, so a rollback walking past it marks it `:compensated`, and it is
@@ -229,7 +230,11 @@ defmodule Homelab.Deployments.ReleaseSteps.SetAsideStack do
 
   # A container that could not be brought back still exists, set aside or part way back,
   # and its replacement may already be gone. The row names it and says why.
+  #
+  # It can lack a check that its app is to have by now, and its replacement had.
   defp reinstate(%{"deployment_id" => id} = record, rows) do
+    Reconciler.close_before_start(record["id"])
+
     case orchestrator().reinstate(Map.put(record, "created", created(record))) do
       :ok ->
         restore_row(id, rows)

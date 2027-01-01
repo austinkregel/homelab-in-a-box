@@ -11,6 +11,10 @@ defmodule Homelab.Deployments.ReleaseSteps.AwaitHealth do
   container without a healthcheck that stops or restarts after it was seen running fails
   the step at once, with `{:stopped_before_up, id, state}` or `{:restarted_before_up, id}`.
 
+  An app whose previous container lacked its SSO or LAN only check has its route closed. The
+  new one has the check, so the route opens once it is ready, before the steps that ask
+  whether the app answers.
+
   Skipped for a container that a move onto a route network found not up before it began
   (`RecordRoutes.wait_for/2`).
 
@@ -25,6 +29,7 @@ defmodule Homelab.Deployments.ReleaseSteps.AwaitHealth do
   alias Homelab.Deployments.Access
   alias Homelab.Deployments.ReleaseSteps.RecordRoutes
   alias Homelab.Deployments.SpecBuilder
+  alias Homelab.Services.Reconciler
 
   @impl true
   def skip?(step, ctx),
@@ -59,6 +64,7 @@ defmodule Homelab.Deployments.ReleaseSteps.AwaitHealth do
 
     case ready(deployment, declares_hc?, seen) do
       :ready ->
+        Reconciler.open_guarded_routes()
         {:ok, %{"healthy" => true, "deployment_id" => deployment_id}}
 
       {:stopped, state} ->

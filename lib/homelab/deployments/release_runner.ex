@@ -71,7 +71,7 @@ defmodule Homelab.Deployments.ReleaseRunner do
     SpecBuilder
   }
 
-  alias Homelab.Services.{ActivityLog, DockerEventListener}
+  alias Homelab.Services.{ActivityLog, DockerEventListener, Reconciler}
 
   # Step types that bring a workload into existence. Their completion is the saga's
   # equivalent of `do_deploy/1`'s one "<app> deployed" entry, and the only per-step
@@ -1124,8 +1124,12 @@ defmodule Homelab.Deployments.ReleaseRunner do
     # step is compensated, and the runner stands down. Abandoning promises that nothing
     # this release did is undone.
     settled? = fn -> Release.terminal?(Releases.get_release(release_id)) end
+    walked = compensation_walk(release, owner, ctx, settled?)
 
-    case compensation_walk(release, owner, ctx, settled?) do
+    # An app can be back in a container, or on a Swarm spec, without the check it is to have.
+    Reconciler.close_unguarded_routes()
+
+    case walked do
       {:lease_lost, holder, moment} ->
         lost_lease(release_id, owner, holder, moment)
 

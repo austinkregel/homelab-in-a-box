@@ -120,6 +120,25 @@ defmodule Homelab.Infrastructure.TraefikAccessTest do
     end
   end
 
+  # The name of a file's router ends in `@file`, and the search finds a container's too when
+  # its name has the same in it.
+  test "closed_rules/1 reads the rules of HIAB's routers of closed routes" do
+    test = self()
+
+    get = fn path ->
+      send(test, {:asked, path})
+
+      {:ok,
+       [
+         %{"name" => "hiab-closed-0@file", "provider" => "file", "rule" => "Host(`a.test`)"},
+         %{"name" => "hiab-closed@docker", "provider" => "docker", "rule" => "Host(`b.test`)"}
+       ]}
+    end
+
+    assert TraefikAccess.closed_rules(get: get) == {:ok, ["Host(`a.test`)"]}
+    assert_received {:asked, "/api/http/routers?search=hiab-closed&per_page=10000"}
+  end
+
   describe "ready/1" do
     test "asks the API" do
       assert TraefikAccess.ready(api("/api/version", 200, %{Version: "3.6"})) == :ok

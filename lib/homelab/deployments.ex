@@ -110,6 +110,17 @@ defmodule Homelab.Deployments do
     |> Repo.all()
   end
 
+  @doc "The deployments with one of `ids` that are there. Asks nothing for none."
+  @spec list_by_ids([integer()]) :: [Deployment.t()]
+  def list_by_ids([]), do: []
+
+  def list_by_ids(ids) do
+    Deployment
+    |> where([d], d.id in ^ids)
+    |> preload([:tenant, :app_template])
+    |> Repo.all()
+  end
+
   def get_deployment(id) do
     case Repo.get(Deployment, id) |> Repo.preload([:tenant, :app_template]) do
       nil -> {:error, :not_found}

@@ -19,8 +19,9 @@ defmodule Homelab.Deployments.ReleaseSteps.VerifyPublicUrl do
        as a side effect of needing them, and separates "ACME has not issued yet" (Traefik
        serves its default cert) from "the name does not resolve".
     2. **A request reaches the app.** Via `UrlProbe`, which distinguishes the workload's
-       own answer from `HomelabWeb.Plugs.HoldingPage`'s interstitial by the `x-hiab-hold`
-       header. Any status the app produces counts — see `UrlProbe`.
+       own answer from `HomelabWeb.Plugs.HoldingPage`'s interstitial, and from the 503 of a
+       closed route (`Homelab.Infrastructure.ClosedRoutes`), by the `x-hiab-hold` header.
+       Any status the app produces counts — see `UrlProbe`.
 
   ## Advisory: it reports, it does not roll back
 

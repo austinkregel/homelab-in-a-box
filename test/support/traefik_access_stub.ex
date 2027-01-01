@@ -12,6 +12,7 @@ defmodule Homelab.Infrastructure.TraefikAccessStub do
   def backends(protocol, name), do: answer(:backends, [protocol, name])
   def reach(host), do: answer(:reach, [host])
   def hold_open(host), do: answer(:hold_open, [host])
+  def closed_rules, do: answer(:closed_rules, [])
 
   # A Traefik that is up to date and has every router, unless the test says otherwise.
   def up_to_date, do: answer(:up_to_date, [], :ok)

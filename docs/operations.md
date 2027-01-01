@@ -40,6 +40,14 @@ docker run --rm -v homelab-iab-secrets:/secrets:ro -v "$PWD":/out alpine \
 
 `pg_dump` warns about circular foreign keys in three TimescaleDB tables. The dump is still written. The second file holds the keys to everything. Store it like a password.
 
+After you return to the older version, an address that the newer one had [closed for lack of a check](networking.md#access-modes) still answers `503`, because the older version does not know the file that closes it. Deploy the app with the access it is to have, then delete the file:
+
+```bash
+docker exec homelab-traefik rm -f /dynamic/closed.yml
+```
+
+What to expect from the upgrade:
+
 - Apps keep running, and get the same environment as before the next time they are deployed.
 - If a value cannot be moved, HIAB stops before it changes anything, and names the variable and the app. The usual cause is a password that was encrypted with another key. The message says how to encrypt it again, or remove it.
 - The start takes longer than usual, because three tables are written again without the readable values. That needs as much free disk space as those tables take.

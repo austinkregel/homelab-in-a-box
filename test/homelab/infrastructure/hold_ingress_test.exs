@@ -16,6 +16,7 @@ defmodule Homelab.Infrastructure.HoldIngressTest do
 
   import Mox
 
+  alias Homelab.Deployments.SpecBuilder
   alias Homelab.Infrastructure
 
   setup :verify_on_exit!
@@ -230,33 +231,6 @@ defmodule Homelab.Infrastructure.HoldIngressTest do
       end)
     end
 
-    test "closed_routes_yaml/1 has one router for each rule, above any other, with no server" do
-      yaml =
-        Infrastructure.closed_routes_yaml([
-          %{rule: "Host(`b.example.test`)", entry_points: ["web", "websecure"], tls?: true},
-          %{rule: ~S[Host(`a.example.test`) && Path("/x")], entry_points: [], tls?: false}
-        ])
-
-      assert yaml == ~S"""
-             http:
-               routers:
-                 hiab-closed-0:
-                   rule: "Host(`a.example.test`) && Path(\"/x\")"
-                   priority: 1000000000
-                   service: hiab-closed
-                 hiab-closed-1:
-                   rule: "Host(`b.example.test`)"
-                   priority: 1000000000
-                   service: hiab-closed
-                   tls: {}
-                   entryPoints: ["web","websecure"]
-               services:
-                 hiab-closed:
-                   loadBalancer:
-                     servers: []
-             """
-    end
-
     for {writer, file} <- @writers do
       test "is not written again by #{writer}/0 unless its content changed" do
         dynamic_dir()
@@ -273,21 +247,27 @@ defmodule Homelab.Infrastructure.HoldIngressTest do
       end
     end
 
-    test "is written by close_routes/1 only when the closed routes change" do
+    test "is written by close_routes/2 only when the closed routes change" do
       dynamic_dir()
-      route = %{rule: "Host(`app.example.test`)", entry_points: ["websecure"], tls?: true}
 
-      assert :ok = Infrastructure.close_routes([])
+      [route, other] =
+        for name <- ["app", "other"] do
+          labels = %{"traefik.http.routers.#{name}.rule" => "Host(`#{name}.example.test`)"}
+          [router] = SpecBuilder.http_routers(labels)
+          router
+        end
+
+      assert :ok = Infrastructure.close_routes([], [])
       refute_received {:uploaded, _file}
 
-      assert :ok = Infrastructure.close_routes([route])
+      assert :ok = Infrastructure.close_routes([route], [])
       assert_received {:uploaded, "closed.yml"}
-      assert :ok = Infrastructure.close_routes([route, route])
+      assert :ok = Infrastructure.close_routes([route, route], [{"docker", other}])
       refute_received {:uploaded, _file}
 
-      assert :ok = Infrastructure.close_routes([])
+      assert :ok = Infrastructure.close_routes([], [{"docker", other}])
       assert_received {:uploaded, "closed.yml"}
-      assert :ok = Infrastructure.close_routes([])
+      assert :ok = Infrastructure.close_routes([], [])
       refute_received {:uploaded, _file}
     end
 

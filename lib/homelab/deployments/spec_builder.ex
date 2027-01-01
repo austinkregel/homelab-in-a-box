@@ -1445,16 +1445,33 @@ defmodule Homelab.Deployments.SpecBuilder do
   def unguarded_apps(%Deployment{} = deployment, labels),
     do: for({app, _routers} <- unguarded_routes(deployment, labels), do: app)
 
-  @typedoc "An HTTP router of a workload: what it matches, and where it listens."
-  @type route :: %{
-          required(:rule) => String.t(),
-          required(:entry_points) => [String.t()],
-          required(:tls?) => boolean(),
-          optional(atom()) => term()
+  @typedoc """
+  An HTTP router a workload's labels define: what it matches and how it ranks among others
+  that do, where it listens, what it sends to and through, and the id of the deployment it is
+  for, nil on a container from before that was written. `guards` are the checks among its
+  middlewares.
+  """
+  @type router :: %{
+          name: String.t(),
+          rule: String.t(),
+          priority: pos_integer(),
+          entry_points: [String.t()],
+          tls?: boolean(),
+          owner: String.t() | nil,
+          service: String.t(),
+          port: String.t() | nil,
+          middlewares: [String.t()],
+          guards: [:sso_protected | :private]
         }
 
-  @doc "`unguarded_apps/2`, each app with every router the workload has for it."
-  @spec unguarded_routes(Deployment.t(), map()) :: [{Deployment.t(), [route()]}]
+  @doc """
+  `unguarded_apps/2`, each app with the routers that lead to it without its check.
+
+  Those are the routers of the app. On a container from before routers said whose they are
+  they are all of its routers: one that HIAB cannot tell may be the app's too, and a container
+  that lacks a check for one app is taken off Traefik for every app in it.
+  """
+  @spec unguarded_routes(Deployment.t(), map()) :: [{Deployment.t(), [router()]}]
   def unguarded_routes(%Deployment{} = deployment, labels) do
     children = Netns.children(deployment) ++ Netns.not_left_yet(deployment)
     routers = http_routers(labels)
@@ -1467,7 +1484,7 @@ defmodule Homelab.Deployments.SpecBuilder do
             else: routers_before_owners(app, routers, labels, children)
           ),
         unguarded?(Access.effective_exposure(app), own),
-        do: {app, own}
+        do: {app, if(labelled?, do: own, else: routers)}
   end
 
   @doc "Whether a workload whose labels are `labels` has an HTTP route, whoever it is for."
@@ -1486,8 +1503,8 @@ defmodule Homelab.Deployments.SpecBuilder do
   # A container that serves this app alone may have served others that have left its
   # namespace since. What tells is the access mode the app had when the container was
   # created, which has always been a label. Every router of a guarded app had its guard,
-  # except that v0.0.24 to v0.0.34 left it out for a path: such a router counts while the
-  # app still has that path.
+  # except that v0.0.24 to v0.0.34 left it out for a path: such a router counts when it is for
+  # a host that the app has a guarded one for, or the app has it still.
   defp routers_before_owners(app, routers, labels, []) do
     case labels["homelab.exposure"] do
       "public" ->
@@ -1495,7 +1512,8 @@ defmodule Homelab.Deployments.SpecBuilder do
 
       mode when mode in ["sso_protected", "private"] ->
         guard = String.to_existing_atom(mode)
-        Enum.filter(routers, &(guard in &1.guards)) ++ current_routers(app, routers)
+        hosts = for router <- routers, guard in router.guards, do: host_rule(router)
+        Enum.filter(routers, &(host_rule(&1) in hosts)) ++ current_routers(app, routers)
 
       _not_proxied ->
         []
@@ -1513,13 +1531,17 @@ defmodule Homelab.Deployments.SpecBuilder do
     Enum.filter(routers, &({&1.rule, &1.port} in now))
   end
 
-  # The HTTP routers `labels` define, each with the id of the deployment it is for, or nil
-  # on a container from before that was written, where it listens, the port it sends to and the
-  # guards it goes through.
-  #
-  # Releases before v0.0.24 wrote no `.service`. Traefik then takes the workload's only
-  # service, and that had the router's name.
-  defp http_routers(labels) do
+  # The host of a router HIAB wrote, as its rule has it: a path comes after it.
+  defp host_rule(router), do: router.rule |> String.split(" && ") |> hd()
+
+  @doc """
+  The HTTP routers `labels` define.
+
+  Releases before v0.0.24 wrote no `.service`. Traefik then takes the workload's only
+  service, and that had the router's name.
+  """
+  @spec http_routers(map()) :: [router()]
+  def http_routers(labels) do
     for {key, rule} <- labels,
         ["traefik", "http", "routers", name, "rule"] <- [String.split(key, ".")] do
       service = labels["traefik.http.routers.#{name}.service"] || name
@@ -1529,12 +1551,24 @@ defmodule Homelab.Deployments.SpecBuilder do
       %{
         name: name,
         rule: rule,
+        priority: priority(labels["traefik.http.routers.#{name}.priority"], rule),
         entry_points: list_label(labels, "traefik.http.routers.#{name}.entrypoints"),
         tls?: labels["traefik.http.routers.#{name}.tls"] == "true",
         owner: labels[@router_owner <> name],
+        service: service,
         port: labels["traefik.http.services.#{service}.loadbalancer.server.port"],
+        middlewares: middlewares,
         guards: Enum.flat_map(middlewares, &guards(labels, &1))
       }
+    end
+  end
+
+  # HIAB writes none, and a container of someone else can have one. Traefik takes 0, as it
+  # takes none, for the length of the rule.
+  defp priority(text, rule) do
+    case Integer.parse(text || "") do
+      {priority, ""} when priority != 0 -> priority
+      _none -> byte_size(rule)
     end
   end
 

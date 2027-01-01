@@ -13,6 +13,7 @@ defmodule Homelab.Infrastructure do
   alias Homelab.Docker.ContainerReplace
   alias Homelab.Docker.Network
   alias Homelab.Infrastructure.CertResolver
+  alias Homelab.Infrastructure.ClosedRoutes
   alias Homelab.Infrastructure.DialledApps
   alias Homelab.Networking.DnsReadiness
   alias Homelab.Networking.Hostname
@@ -659,15 +660,12 @@ defmodule Homelab.Infrastructure do
   end
 
   @closed_file "closed.yml"
-  @closed_service "hiab-closed"
-
-  # Above the priority of every router of an app, which is the length of its rule.
-  @closed_priority 1_000_000_000
 
   @doc """
   Has Traefik answer 503 for `routes` and no others: those of apps whose running container
   lacks the SSO or LAN only check they are to have
-  (`Homelab.Deployments.SpecBuilder.unguarded_routes/2`).
+  (`Homelab.Deployments.SpecBuilder.unguarded_routes/2`). `others` are the routers of every
+  other app, which are to go on as they do (`Homelab.Infrastructure.ClosedRoutes`).
 
   Such a container is also taken off the network Traefik reaches it on, and that alone is
   not enough everywhere. Traefik falls back to any other network of a container when the one
@@ -679,9 +677,9 @@ defmodule Homelab.Infrastructure do
   directory while Docker replaces it, and then closes none of them until its next reload,
   about two seconds later.
   """
-  @spec close_routes([Homelab.Deployments.SpecBuilder.route()]) :: :ok | {:error, term()}
-  def close_routes(routes) do
-    content = closed_routes_yaml(routes)
+  @spec close_routes([SpecBuilder.router()], [ClosedRoutes.other()]) :: :ok | {:error, term()}
+  def close_routes(routes, others) do
+    content = ClosedRoutes.yaml(routes, others)
 
     case read_dynamic_config(@closed_file) do
       {:ok, ^content} -> :ok
@@ -689,44 +687,6 @@ defmodule Homelab.Infrastructure do
       {:error, reason} -> {:error, reason}
       _missing_or_another -> upload_dynamic_config(@closed_file, content)
     end
-  end
-
-  @doc "Pure Traefik dynamic-config (YAML) for `close_routes/1`. Public for testing."
-  def closed_routes_yaml([]), do: "# No app is closed.\n"
-
-  def closed_routes_yaml(routes) do
-    routers =
-      routes
-      |> Enum.map(&Map.take(&1, [:rule, :entry_points, :tls?]))
-      |> Enum.uniq()
-      |> Enum.sort()
-      |> Enum.with_index()
-      |> Enum.flat_map(fn {route, index} ->
-        # A JSON string is a double-quoted YAML one, with its escapes.
-        [
-          "    #{@closed_service}-#{index}:",
-          "      rule: #{Jason.encode!(route.rule)}",
-          "      priority: #{@closed_priority}",
-          "      service: #{@closed_service}"
-        ] ++
-          if(route.tls?, do: ["      tls: {}"], else: []) ++
-          if(route.entry_points == [],
-            do: [],
-            else: ["      entryPoints: #{Jason.encode!(route.entry_points)}"]
-          )
-      end)
-
-    Enum.join(
-      ["http:", "  routers:"] ++
-        routers ++
-        [
-          "  services:",
-          "    #{@closed_service}:",
-          "      loadBalancer:",
-          "        servers: []"
-        ],
-      "\n"
-    ) <> "\n"
   end
 
   # Writes `filename` into Traefik's dynamic-config dir unless it has this content already.

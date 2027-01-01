@@ -476,6 +476,206 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
     end
   end
 
+  # Behind SSO, Traefik has nobody to ask who is signed in here, and answers 500. So 200 is
+  # the app served without the check.
+  for daemon <- [:plain, :swarm] do
+    describe "a closed route on a daemon in #{daemon} mode" do
+      @describetag daemon: daemon
+
+      test "is the app's own, and another app on its host goes on" do
+        {landing, matrix} = one_host!()
+        start_supervised!({Reconciler, interval: :manual})
+        behind_sso!(landing)
+
+        assert answers!(landing, "/", "503 closed")
+        only_landing_closed!(landing)
+
+        # Traefik reads the file, the containers and the services anew, in no fixed order.
+        LiveTraefik.watch!(landing.domain)
+        assert {:ok, _} = Client.post("/containers/homelab-traefik/restart?t=1")
+        assert eventually(fn -> LiveTraefik.ready() end, &(&1 == :ok))
+        assert answers!(landing, "/ab", "204")
+        only_landing_closed!(landing)
+        refute "200" in LiveTraefik.watched()
+
+        # The container of the router that is repeated for it is gone.
+        {:ok, _} = Deployments.stop_deployment(reload(matrix))
+        assert eventually(fn -> containers(matrix) end, &(&1 == []))
+
+        assert answers!(landing, "/ab", "503 closed")
+
+        # No pass runs.
+        run!(planned_release(landing))
+        for path <- ["/", "/a"], do: assert(answers!(landing, path, "500"))
+      end
+
+      test "is opened by the release that adds the check, before it asks for the address" do
+        for {key, value} <- [
+              url_probe: LiveTraefik,
+              verify_url_timeout_ms: 15_000,
+              verify_url_interval_ms: 500
+            ],
+            do: StackDaemon.put_env(key, value)
+
+        app = app!("isolationa")
+        run!(planned_release(app))
+        assert answers!(app, "/", "200")
+        start_supervised!({Reconciler, interval: :manual})
+        LiveTraefik.watch!(app.domain)
+        assert eventually(fn -> LiveTraefik.watched() end, &(&1 == ["200"]))
+
+        behind_sso!(app)
+        assert eventually(fn -> LiveTraefik.watched() end, &(&1 == ["200", "503 closed"]))
+
+        release = planned_release(app)
+        run!(release)
+        steps = Releases.get_release(release.id).steps
+
+        assert %{status: :completed, resource_handle: %{"verified" => true, "status" => 500}} =
+                 Enum.find(steps, &(&1.type == :verify_public_url))
+
+        assert ["200", "503 closed" | later] = LiveTraefik.watched()
+        assert List.last(later) == "500"
+        refute "200" in later
+      end
+
+      test "is closed again before a move that fails gives the app its old container back" do
+        StackDaemon.put_env(:route_move_timeout_ms, 10_000)
+        app = app!("isolationa")
+        old = deployed_before!(app)
+        start_supervised!({Reconciler, interval: :manual})
+        :ok = Reconciler.sync_now(60_000)
+
+        {:ok, _} =
+          Deployments.update_deployment(reload(app), %{exposure_mode_override: "sso_protected"})
+
+        LiveTraefik.watch!(app.domain)
+        assert eventually(fn -> LiveTraefik.watched() end, &(&1 == ["200"]))
+
+        # It answered 200, and does not once it has the check.
+        release = Releases.get_active_release(app.id) || planned_move(app)
+        assert {:cancel, {:rolled_back, _}} = ReleaseRunner.run(release.id, owner: "t")
+        if unquote(daemon) == :plain, do: assert(container!(app) == old)
+
+        assert answers!(app, "/", "503 closed")
+        assert ["200" | later] = LiveTraefik.watched()
+        assert "500" in later
+        refute "200" in later
+      end
+    end
+  end
+
+  describe "a closed route of a container with more routes than that" do
+    @describetag daemon: :plain
+
+    # Releases v0.0.24 to v0.0.34 wrote no check on the route of a path. None said whose a
+    # route is.
+    test "is closed with those that an older version made and the settings have no more" do
+      app =
+        app!("isolationa",
+          access: :private,
+          command: answering(200),
+          extra_routes: [%{"path_prefix" => "/app", "port" => @port}]
+        )
+
+      deployed_before!(app, fn labels ->
+        labels
+        |> Map.reject(fn {key, _} -> String.starts_with?(key, "homelab-router.") end)
+        |> Map.delete("traefik.http.routers.isolationa-example-test-app.middlewares")
+      end)
+
+      assert answers!(app, "/app", "200")
+      {:ok, _} = Deployments.update_deployment(reload(app), %{extra_routes: []})
+      start_supervised!({Reconciler, interval: :manual})
+      :ok = Reconciler.sync_now(60_000)
+
+      for path <- ["/app", "/"], do: assert(answers!(app, path, "503 closed"))
+    end
+
+    # The container is off Traefik's network meanwhile, and so is the other app in it.
+    test "is that of an app behind a VPN container, until that one is deployed" do
+      vpn =
+        app!("isolationvpn",
+          slug: "vpn",
+          domain: nil,
+          access: :service,
+          netns_donor_kind: "gluetun",
+          command: ["sleep", "100000"]
+        )
+
+      [films, series] =
+        for {slug, port} <- [{"films", 7878}, {"series", 8989}] do
+          app!("isolationvpn",
+            tenant: vpn.tenant,
+            slug: slug,
+            domain: "#{slug}.example.test",
+            network_parent_id: vpn.id,
+            port: port
+          )
+        end
+
+      assert {:ok, release} = Deployments.redeploy_netns_stack(reload(vpn))
+      run!(release)
+      for app <- [films, series], do: assert(answers!(app, "/", "200"))
+
+      start_supervised!({Reconciler, interval: :manual})
+      behind_sso!(films)
+      assert answers!(films, "/", "503 closed")
+      refute "503 closed" in LiveTraefik.answers(series.domain)
+
+      assert {:ok, release} = Deployments.redeploy_netns_stack(reload(vpn))
+      run!(release)
+      assert answers!(films, "/", "500")
+      assert answers!(series, "/", "200")
+    end
+  end
+
+  # An app with a path on the host of another, one character longer than one of that, and a
+  # much longer one.
+  defp one_host! do
+    landing =
+      app!("isolationa",
+        command: answering(200),
+        extra_routes: [%{"path_prefix" => "/a", "port" => @port}]
+      )
+
+    paths = for path <- ["/ab", "/.well-known/matrix"], do: %{"path_prefix" => path}
+
+    matrix =
+      app!("isolationb",
+        command: answering(204),
+        additional_domains: Enum.map(paths, &Map.put(&1, "host", landing.domain))
+      )
+
+    for app <- [landing, matrix], do: run!(planned_release(app))
+    for path <- ["/", "/a"], do: assert(answers!(landing, path, "200"))
+    for path <- ["/ab", "/.well-known/matrix"], do: assert(answers!(landing, path, "204"))
+
+    {landing, matrix}
+  end
+
+  defp only_landing_closed!(landing) do
+    for {path, answer} <- [
+          {"/", "503 closed"},
+          {"/a", "503 closed"},
+          {"/a/b", "503 closed"},
+          {"/ab", "204"},
+          {"/abc", "204"},
+          {"/.well-known/matrix/server", "204"}
+        ],
+        do: assert({path, LiveTraefik.answers(landing.domain, path)} == {path, [answer]})
+  end
+
+  defp behind_sso!(app) do
+    {:ok, _} =
+      Deployments.update_deployment(reload(app), %{exposure_mode_override: "sso_protected"})
+
+    :ok = Reconciler.sync_now(60_000)
+  end
+
+  defp answers!(app, path, answer),
+    do: eventually(fn -> LiveTraefik.answers(app.domain, path, 5) end, &(&1 == [answer]), 30)
+
   describe "an app that answers, but not as before" do
     @describetag daemon: :plain
 
@@ -1161,6 +1361,7 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
 
   defp app!(space, opts \\ []) do
     tenant = Keyword.get_lazy(opts, :tenant, fn -> insert(:tenant, name: space, slug: space) end)
+    port = to_string(Keyword.get(opts, :port, @port))
 
     template =
       insert(:app_template,
@@ -1171,8 +1372,8 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
         required_env: [],
         default_env: Keyword.get(opts, :env, %{}),
         volumes: Keyword.get(opts, :volumes, []),
-        command: Keyword.get(opts, :command, ["python", "-m", "http.server", to_string(@port)]),
-        ports: [%{"internal" => to_string(@port), "role" => "web"}],
+        command: Keyword.get(opts, :command, ["python", "-m", "http.server", port]),
+        ports: [%{"internal" => port, "role" => "web"}],
         health_check: %{},
         resource_limits: %{}
       )
@@ -1184,7 +1385,8 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
         app_template: template,
         domain: Keyword.get(opts, :domain, "#{space}.example.test"),
         status: :pending
-      ] ++ Keyword.take(opts, [:id, :tcp_routes, :network_parent_id])
+      ] ++
+        Keyword.take(opts, ~w(id tcp_routes network_parent_id extra_routes additional_domains)a)
     )
     |> reload()
   end
@@ -1239,15 +1441,16 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
   end
 
   # The app as a release before route networks left it: on the network it shares with HIAB,
-  # which its Traefik label names if it has a route. Returns its container.
-  defp deployed_before!(app) do
+  # which its Traefik label names if it has a route, with its labels as `as` makes them.
+  # Returns its container.
+  defp deployed_before!(app, as \\ & &1) do
     assert {:ok, spec} = SpecBuilder.build(Deployments.with_associations(reload(app)))
     own = RouteNetwork.name(app)
 
     labels =
-      Map.new(spec.labels, fn {key, value} ->
-        {key, if(value == own, do: ingress(), else: value)}
-      end)
+      spec.labels
+      |> Map.new(fn {key, value} -> {key, if(value == own, do: ingress(), else: value)} end)
+      |> as.()
 
     spec =
       if app.domain,
@@ -1338,7 +1541,7 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
         do: delete!("#{url}/#{path}/#{id}?force=true&v=true")
 
     for name <-
-          ~w(homelab-traefik hiabtest-asker hiabtest-writer hiabtest-isolationone
+          ~w(homelab-traefik hiabtest-asker hiabtest-watcher hiabtest-writer hiabtest-isolationone
              hiabtest-isolationthree hiabtest-isolationtrust hiabtest-port443) ++
             [@database],
         do: delete!("#{url}/containers/#{name}?force=true&v=true")

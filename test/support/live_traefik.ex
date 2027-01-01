@@ -10,10 +10,12 @@ defmodule Homelab.LiveTraefik do
   import ExUnit.Assertions
 
   alias Homelab.Deployments.SpecBuilder
+  alias Homelab.Docker.Client
   alias Homelab.{Infrastructure, LiveApp, LiveStack, SwarmTestDaemon}
   alias Homelab.Infrastructure.TraefikAccess
 
   @asker "hiabtest-asker"
+  @watcher "hiabtest-watcher"
   @image "python:3-alpine"
 
   @connect """
@@ -25,18 +27,34 @@ defmodule Homelab.LiveTraefik do
       print("closed:", error)
   """
 
-  # The status of `https://<host>/` at an address, which is asked for the host by name.
-  @status """
-  import http.client, socket, ssl, sys
+  # Asks for `https://<host><path>` at an address, which is asked for the host by name, a
+  # number of times or for ever. Writes each answer that is another than the one before it:
+  # its status, and the page of HIAB's that it is.
+  @ask """
+  import http.client, itertools, socket, ssl, sys
   context = ssl.create_default_context()
   context.check_hostname = False
   context.verify_mode = ssl.CERT_NONE
-  host = sys.argv[1]
-  connection = http.client.HTTPSConnection(host, timeout=5, context=context)
-  raw = socket.create_connection((sys.argv[2], 443), 5)
-  connection.sock = context.wrap_socket(raw, server_hostname=host)
-  connection.request("GET", "/")
-  print(connection.getresponse().status)
+  address, host, path, times = sys.argv[1:]
+
+  def ask():
+      try:
+          connection = http.client.HTTPSConnection(host, timeout=5, context=context)
+          raw = socket.create_connection((address, 443), 5)
+          connection.sock = context.wrap_socket(raw, server_hostname=host)
+          connection.request("GET", path)
+          answer = connection.getresponse()
+          connection.close()
+          return f"{answer.status} {answer.getheader('x-hiab-hold', '')}".strip()
+      except OSError:
+          return "none"
+
+  last = None
+  for _ in itertools.count() if times == "0" else range(int(times)):
+      answer = ask()
+      if answer != last:
+          print(answer, flush=True)
+      last = answer
   """
 
   @api """
@@ -67,11 +85,40 @@ defmodule Homelab.LiveTraefik do
   on none of Traefik's networks.
   """
   def status(host, container \\ @asker, address \\ "homelab-traefik") do
-    case Integer.parse(python(container, @status, [host, address])) do
-      {status, ""} -> {:ok, status}
-      _ -> {:error, :no_answer}
+    case Integer.parse(python(container, @ask, [address, host, "/", "1"])) do
+      {status, _page} -> {:ok, status}
+      :error -> {:error, :no_answer}
     end
   end
+
+  @doc """
+  The different answers to `times` requests for `https://<host><path>`, such as `200`, or
+  `503 closed` for a page of HIAB's (`x-hiab-hold`), and `none`.
+  """
+  def answers(host, path \\ "/", times \\ 50) do
+    @asker
+    |> python(@ask, ["homelab-traefik", host, path, to_string(times)])
+    |> lines()
+    |> Enum.uniq()
+  end
+
+  @doc "Asks for `https://<host>/` without a pause from here on, for `watched/0`."
+  def watch!(host) do
+    LiveStack.start_container!(@watcher, %{
+      "Image" => @image,
+      "Cmd" => ["python", "-c", @ask, "homelab-traefik", host, "/", "0"],
+      "Tty" => true,
+      "HostConfig" => %{"NetworkMode" => Infrastructure.internal_network()}
+    })
+  end
+
+  @doc "What `watch!/1` was answered, each time it changed, as `answers/3` has it."
+  def watched do
+    assert {:ok, log} = Client.get("/containers/#{@watcher}/logs?stdout=true&stderr=true")
+    lines(log)
+  end
+
+  defp lines(output), do: String.split(output, ["\r\n", "\n"], trim: true)
 
   def ready do
     case api("/api/version") do
@@ -100,21 +147,34 @@ defmodule Homelab.LiveTraefik do
     end
   end
 
-  def router?(name) do
-    TraefikAccess.router?(name,
-      get: fn path ->
-        case Jason.decode(python(@asker, @api, [path])) do
-          {:ok, answer} -> {:ok, answer}
-          {:error, _status} -> {:error, {:traefik_api, 404}}
-        end
-      end
-    )
+  def router?(name), do: TraefikAccess.router?(name, get: &get/1)
+  def closed_rules, do: TraefikAccess.closed_rules(get: &get/1)
+
+  defp get(path) do
+    case Jason.decode(python(@asker, @api, [path])) do
+      {:ok, answer} -> {:ok, answer}
+      {:error, _status} -> {:error, {:traefik_api, 404}}
+    end
   end
 
   def up_to_date, do: Infrastructure.traefik_up_to_date()
 
+  @doc "See `Homelab.Networking.UrlProbe.reach/2`, which this can stand in for too."
   def reach(host) do
-    with {:ok, status} <- status(host), do: {:ok, %{served_by: :app, status: status}}
+    case host |> answers("/", 1) |> Enum.map(&String.split/1) do
+      [["none"]] -> {:error, :no_answer}
+      [[status]] -> {:ok, reached(host, status, :app, nil)}
+      [[status, page]] -> {:ok, reached(host, status, :hold, page)}
+    end
+  end
+
+  defp reached(host, status, served_by, page) do
+    %{
+      url: "https://#{host}/",
+      status: String.to_integer(status),
+      served_by: served_by,
+      hold_state: page
+    }
   end
 
   defp api(path) do

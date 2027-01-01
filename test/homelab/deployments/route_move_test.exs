@@ -304,6 +304,41 @@ defmodule Homelab.Deployments.RouteMoveTest do
       assert %DateTime{} = reload(ctx.app).unguarded_at
       assert planned(ctx.app) == nil
     end
+
+    # No pass of the reconciler runs during the move.
+    test "has its route opened before the move asks it, and closed before that container runs",
+         ctx do
+      traefik = Infrastructure.traefik_container()
+      NetnsDaemon.put_container(ctx.daemon, "traefik", traefik, ["homelab-iab-internal"])
+      closed? = fn -> NetnsDaemon.file(ctx.daemon, traefik, "/dynamic/closed.yml") =~ "Host(" end
+      test_pid = self()
+
+      made = :atomics.new(1, [])
+
+      stage(ctx.daemon, fn ->
+        if :atomics.get(made, 1) == 1 do
+          send(test_pid, {:asked, closed?.()})
+          ["gitea.example.com"]
+        else
+          []
+        end
+      end)
+
+      NetnsDaemon.on_create(ctx.daemon, ctx.app.id, fn ->
+        send(test_pid, {:made, closed?.()})
+        :atomics.put(made, 1, 1)
+      end)
+
+      NetnsDaemon.on_start(ctx.daemon, ctx.old, fn -> send(test_pid, {:back, closed?.()}) end)
+      :ok = Reconciler.sync_now()
+
+      assert run(planned(ctx.app)).status == :rolled_back
+      assert_received {:made, true}
+      assert_received {:asked, false}
+      refute_received {:asked, true}
+      assert_received {:back, true}
+      assert closed?.()
+    end
   end
 
   describe "a route that does not answer" do
