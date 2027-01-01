@@ -45,6 +45,9 @@ defmodule Homelab.Authentik.Roles do
   def first_variables,
     do: %{email: @first_email, password: @first_password, token: @first_token}
 
+  @doc "What Authentik calls its first administrator."
+  def first_admin, do: "akadmin"
+
   @doc "The release of Authentik that is installed."
   def version, do: @version
 

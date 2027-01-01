@@ -43,7 +43,11 @@ defmodule Homelab.Authentik do
   @spec installing() :: Release.t() | nil
   def installing, do: CuratedStack.installing(Roles)
 
-  @doc "Why the last install that failed did, or nil."
+  @doc "Why the last install failed, or nil when there is an Authentik."
   @spec last_failure() :: String.t() | nil
-  def last_failure, do: CuratedStack.last_failure(Roles)
+  def last_failure do
+    if SignInProvider.current() || CuratedStack.spaces(Roles) != [],
+      do: nil,
+      else: CuratedStack.last_failure(Roles)
+  end
 end

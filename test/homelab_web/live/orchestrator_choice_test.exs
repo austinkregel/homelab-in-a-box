@@ -119,7 +119,7 @@ defmodule HomelabWeb.OrchestratorChoiceTest do
     test "refuses an orchestrator id that names no driver, and stays on the step",
          %{conn: conn} do
       daemon(:inactive)
-      {:ok, view, _html} = live(conn, ~p"/setup?step=3")
+      {:ok, view, _html} = live(conn, ~p"/setup?step=2")
 
       render_click(view, "select_orchestrator", %{"driver" => "docker"})
       view |> element("#setup-next") |> render_click()
@@ -132,13 +132,13 @@ defmodule HomelabWeb.OrchestratorChoiceTest do
 
     test "records an id that names a driver and moves on", %{conn: conn} do
       daemon(:inactive)
-      {:ok, view, _html} = live(conn, ~p"/setup?step=3")
+      {:ok, view, _html} = live(conn, ~p"/setup?step=2")
 
       view |> element("#orchestrator-docker_swarm-choose") |> render_click()
       view |> element("#setup-next") |> render_click()
 
       assert Settings.get("orchestrator") == "docker_swarm"
-      assert_patch(view, ~p"/setup?step=4")
+      assert_patch(view, ~p"/setup?step=3")
     end
   end
 end

@@ -1,14 +1,15 @@
 defmodule Homelab.Authentik.Install do
   @moduledoc """
   What is asked before Authentik is installed: its space, its address, and the email address
-  of its first administrator.
+  of its first administrator. Also the one certificates are registered with, when HIAB has
+  none: nobody can sign in at Authentik without a certificate.
   """
 
   use Ecto.Schema
 
   import Ecto.Changeset
 
-  alias Homelab.{Authentik, Config, SignInProvider}
+  alias Homelab.{Authentik, Config, Infrastructure, SignInProvider}
   alias Homelab.Authentik.Roles
   alias Homelab.CuratedStack.Answers
   alias Homelab.Networking.AppAddress
@@ -22,16 +23,21 @@ defmodule Homelab.Authentik.Install do
     field :space, :string, default: Answers.new_space()
     field :domain, :string
     field :email, :string
+    field :acme_email, :string
   end
 
   @doc "The install with what HIAB suggests: a new space, a free address, and `email`."
   def new(email \\ nil), do: %__MODULE__{domain: AppAddress.suggest(@host), email: email}
 
+  @doc "Whether it has to ask for the address certificates are registered with."
+  def asks_acme_email?, do: is_nil(Infrastructure.acme_email()) and not Authentik.certificates?()
+
   def changeset(install, attrs) do
+    emails = if asks_acme_email?(), do: [:email, :acme_email], else: [:email]
+
     install
-    |> cast(attrs, [:email])
-    |> update_change(:email, &(&1 && String.trim(&1)))
-    |> validate_required([:email])
+    |> cast(attrs, emails)
+    |> validate_required(emails)
     |> validate_format(:email, ~r/\A[^\s@]+@[^\s@]+\.[^\s@.]+\z/,
       message: "is not an email address"
     )
@@ -54,10 +60,14 @@ defmodule Homelab.Authentik.Install do
 
   @doc """
   Installs Authentik as `attrs` say. Returns what `Homelab.Authentik.install/1` does, or
-  `{:error, changeset}` when an answer is refused.
+  `{:error, changeset}` when an answer is refused. The address for certificates is HIAB's
+  from then on, whatever becomes of the install.
   """
   def run(attrs) do
-    with {:ok, install} <- new() |> changeset(attrs) |> apply_action(:insert) do
+    changeset = changeset(new(), attrs)
+
+    with {:ok, install} <- apply_action(changeset, :insert),
+         :ok <- keep_acme_email(install.acme_email, changeset) do
       Authentik.install(%{
         space: Answers.space(install.space, @space),
         domain: install.domain,
@@ -66,13 +76,30 @@ defmodule Homelab.Authentik.Install do
     end
   end
 
+  defp keep_acme_email(nil, _changeset), do: :ok
+
+  defp keep_acme_email(email, changeset) do
+    case Infrastructure.put_acme_email(email) do
+      {:ok, _email} ->
+        :ok
+
+      {:error, :invalid_email} ->
+        changeset
+        |> add_error(:acme_email, "is not an email address")
+        |> apply_action(:insert)
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
   @doc "Why Authentik was not installed, as a sentence."
   def describe(:linked), do: SignInProvider.describe(:linked, Roles.name())
   def describe(:installing), do: "An Authentik is being installed already."
 
   def describe(:no_certificates) do
-    "HIAB can't get a certificate for its address yet. The base domain has to be in DNS, and " <>
-      "the certificate email has to be set."
+    "HIAB can't get a certificate for its address yet: #{Config.base_domain()} is not in DNS. " <>
+      "Add it there, then try again."
   end
 
   def describe({:volumes_exist, names}) do
@@ -81,5 +108,6 @@ defmodule Homelab.Authentik.Install do
       "is in them: #{Enum.join(names, ", ")}."
   end
 
+  def describe(%Ecto.Changeset{} = refused), do: Homelab.Settings.describe_refusal(refused)
   def describe(reason), do: Answers.describe(reason, Roles)
 end

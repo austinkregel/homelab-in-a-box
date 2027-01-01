@@ -152,6 +152,26 @@ defmodule Homelab.SignInProvider do
   @spec running_apps() :: [Deployment.t()]
   def running_apps, do: Enum.filter(Deployments.list_on_sso(), &is_binary(&1.external_id))
 
+  @doc """
+  What a provider of `kind` would find: the `apps` on SSO that run, and the addresses among
+  theirs that it does not check (`outside`).
+  """
+  @spec on_sso(String.t()) :: %{apps: [Deployment.t()], outside: [String.t()]}
+  def on_sso(kind) do
+    apps = running_apps()
+    domain = Config.base_domain()
+
+    outside =
+      if driver(kind) == Authentik,
+        do: for(app <- apps, host <- hosts(app), not under?(host, domain), do: host),
+        else: []
+
+    %{apps: apps, outside: outside}
+  end
+
+  defp hosts(%Deployment{domain: domain, additional_domains: others}),
+    do: [domain | for(%{"host" => host} <- others || [], do: host)]
+
   # The routes of an app in another's network namespace are on that one's container.
   defp redeploy(%Deployment{network_parent_id: nil} = app),
     do: Deployments.reconverge_release(app)
@@ -466,7 +486,10 @@ defmodule Homelab.SignInProvider do
                {"oidc_issuer", client["issuer"], category: "auth"},
                {"oidc_client_id", client["client_id"], category: "auth"},
                {"oidc_client_secret", client["client_secret"], encrypt: true, category: "auth"},
-               setting(@setting, %{provider | "sign_in" => "active"})
+               setting(
+                 @setting,
+                 provider |> Map.delete("admin_password") |> Map.put("sign_in", "active")
+               )
              ]),
            do: {:ok, user}
     end)
@@ -525,7 +548,8 @@ defmodule Homelab.SignInProvider do
   end
 
   @doc """
-  The password of the admin of an Authentik HIAB installed, until `forget_admin_password/0`.
+  The password of the admin of an Authentik HIAB installed, until somebody has signed in
+  there or `forget_admin_password/0`.
   """
   @spec admin_password(t()) :: String.t() | nil
   def admin_password(provider), do: provider["admin_password"]

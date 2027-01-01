@@ -75,7 +75,7 @@ defmodule HomelabWeb.SetupRefusedWriteTest do
     end
   end
 
-  describe "step 2" do
+  describe "step 3, another OIDC provider" do
     setup do
       bypass = Bypass.open()
       issuer = "http://localhost:#{bypass.port}"
@@ -105,16 +105,16 @@ defmodule HomelabWeb.SetupRefusedWriteTest do
       test "a refused #{key} keeps the wizard on the step and saves none of them",
            %{conn: conn, issuer: issuer} do
         RefusedSettingWrites.refuse!([unquote(key)])
-        {:ok, view, _html} = live(conn, ~p"/setup?step=2")
+        {:ok, view, _html} = live(conn, ~p"/setup?step=3&way=oidc")
 
         view
-        |> form("#step2-form", %{"oidc" => %{"oidc_issuer" => issuer}})
+        |> form("#oidc-form", %{"oidc" => %{"oidc_issuer" => issuer}})
         |> render_change()
 
         render_click(view, "discover_oidc", %{})
 
         view
-        |> form("#step2-form", %{
+        |> form("#oidc-form", %{
           "oidc" => %{
             "oidc_issuer" => issuer,
             "oidc_client_id" => "hiab",
@@ -124,7 +124,7 @@ defmodule HomelabWeb.SetupRefusedWriteTest do
         |> render_submit()
 
         assert_refused(view, unquote(key))
-        assert has_element?(view, "#step2-form")
+        assert has_element?(view, "#oidc-form")
         assert Settings.get("oidc_issuer") == nil
         assert Settings.get("oidc_client_id") == nil
         assert Settings.get("oidc_client_secret") == nil
@@ -132,10 +132,10 @@ defmodule HomelabWeb.SetupRefusedWriteTest do
     end
   end
 
-  describe "step 3" do
+  describe "step 2" do
     test "a refused gateway keeps the wizard on the step", %{conn: conn} do
       RefusedSettingWrites.refuse!(["gateway"])
-      {:ok, view, _html} = live(conn, ~p"/setup?step=3")
+      {:ok, view, _html} = live(conn, ~p"/setup?step=2")
 
       render_click(view, "select_orchestrator", %{"driver" => "docker_engine"})
       render_click(view, "select_gateway", %{"driver" => "traefik"})

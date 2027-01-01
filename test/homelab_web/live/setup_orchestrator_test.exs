@@ -44,7 +44,7 @@ defmodule HomelabWeb.SetupOrchestratorTest do
   test "with nothing recorded, a Swarm manager starts on Docker Swarm", %{conn: conn} do
     daemon(%{"LocalNodeState" => "active", "ControlAvailable" => true})
 
-    {:ok, view, _html} = live(conn, ~p"/setup?step=3")
+    {:ok, view, _html} = live(conn, ~p"/setup?step=2")
 
     assert has_element?(view, "#orchestrator-docker_swarm-selected")
     refute has_element?(view, "#orchestrator-docker_engine-selected")
@@ -55,7 +55,7 @@ defmodule HomelabWeb.SetupOrchestratorTest do
     daemon(%{"LocalNodeState" => "inactive", "ControlAvailable" => false})
     Settings.set("orchestrator", "docker_swarm")
 
-    {:ok, view, _html} = live(conn, ~p"/setup?step=3")
+    {:ok, view, _html} = live(conn, ~p"/setup?step=2")
 
     assert has_element?(view, "#orchestrator-docker_swarm-selected")
     refute has_element?(view, "#orchestrator-docker_engine-selected")
@@ -66,7 +66,7 @@ defmodule HomelabWeb.SetupOrchestratorTest do
       {:error, {:connection_error, :econnrefused}}
     end)
 
-    {:ok, view, _html} = live(conn, ~p"/setup?step=3")
+    {:ok, view, _html} = live(conn, ~p"/setup?step=2")
 
     refute has_element?(view, "#setup-orchestrators .hl-pill")
 

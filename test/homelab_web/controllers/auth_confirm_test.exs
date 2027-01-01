@@ -196,7 +196,7 @@ defmodule HomelabWeb.AuthConfirmTest do
     signs_in(context.new, "new-secret", %{"sub" => "new", "email" => "kim@example.com"})
 
     conn = confirm(context.conn)
-    assert redirected_to(conn) == "/setup"
+    assert redirected_to(conn) == "/setup?step=3"
     assert Accounts.admin?(Accounts.get_user(get_session(conn, :user_id)))
     assert SignInProvider.active?(SignInProvider.current())
   end

@@ -482,6 +482,28 @@ defmodule Homelab.SignInProviderTest do
     assert SignInProvider.current() == provider
   end
 
+  test "the admin's first password is forgotten when somebody has signed in there" do
+    %{provider: provider} = linked()
+    :ok = SignInProvider.use_provider(Map.put(provider, "admin_password", "first"))
+    {:ok, _} = SignInProvider.confirm(%{"sub" => "a", "email" => "kim@example.com"}, nil)
+
+    assert SignInProvider.admin_password(SignInProvider.current()) == nil
+  end
+
+  test "on_sso/1 names the addresses of apps on SSO the provider would not check" do
+    Settings.set("forward_auth_address", "http://auth:9000/check")
+    sso = [exposure_mode_override: "sso_protected", external_id: "a"]
+    insert(:deployment, [domain: "app.example.com"] ++ sso)
+
+    insert(
+      :deployment,
+      [domain: "b.example.com", additional_domains: [%{"host" => "app.example.org"}]] ++ sso
+    )
+
+    assert %{apps: [_, _], outside: ["app.example.org"]} = SignInProvider.on_sso("authentik")
+    assert %{apps: [_, _], outside: []} = SignInProvider.on_sso("aut_hair")
+  end
+
   describe "redeploy_apps/0" do
     setup do
       Settings.set("forward_auth_address", "http://auth:9000/check")

@@ -192,7 +192,9 @@ defmodule HomelabWeb.AuthController do
   # Where the provider is shown: in setup, or in Settings.
   defp back(conn, kind, message) do
     to =
-      if Settings.setup_completed?(), do: ~p"/settings?section=authentication", else: ~p"/setup"
+      if Settings.setup_completed?(),
+        do: ~p"/settings?section=authentication",
+        else: ~p"/setup?step=3"
 
     conn |> put_flash(kind, message) |> redirect(to: to)
   end

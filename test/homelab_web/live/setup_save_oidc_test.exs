@@ -1,6 +1,6 @@
 defmodule HomelabWeb.SetupSaveOidcTest do
   @moduledoc """
-  Setup step 2 saves an issuer only after discovering it and checking it can do the
+  Setup's authentication step saves an issuer only after discovering it and checking it can do the
   authorization code flow, as Settings › Authentication does. Saving one turns sign-in on
   once setup completes, so an issuer that can't work would lock everyone out; it is
   refused with the reason on the field instead.
@@ -62,7 +62,7 @@ defmodule HomelabWeb.SetupSaveOidcTest do
   # issuer can be edited again after that, so the save is submitted with both fields.
   defp save(view, issuer) do
     view
-    |> element("#step2-form")
+    |> element("#oidc-form")
     |> render_submit(%{
       "oidc" => %{
         "oidc_issuer" => issuer,
@@ -82,12 +82,12 @@ defmodule HomelabWeb.SetupSaveOidcTest do
         "response_types_supported" => ["code"]
       })
 
-    {:ok, view, _html} = live(conn, ~p"/setup?step=2")
+    {:ok, view, _html} = live(conn, ~p"/setup?step=3&way=oidc")
     save(view, issuer)
 
     assert has_element?(view, "#oidc_oidc_issuer[aria-invalid=true]")
-    assert has_element?(view, "#step2-form", "does not include authorization_code")
-    assert has_element?(view, "#step2-form")
+    assert has_element?(view, "#oidc-form", "does not include authorization_code")
+    assert has_element?(view, "#oidc-form")
     assert Settings.get("oidc_issuer") == nil
     assert Settings.get("oidc_client_id") == nil
     assert Settings.get("oidc_client_secret") == nil
@@ -100,11 +100,11 @@ defmodule HomelabWeb.SetupSaveOidcTest do
     issuer = "http://localhost:#{bypass.port}"
     Bypass.down(bypass)
 
-    {:ok, view, _html} = live(conn, ~p"/setup?step=2")
+    {:ok, view, _html} = live(conn, ~p"/setup?step=3&way=oidc")
     save(view, issuer)
 
     assert has_element?(view, "#oidc_oidc_issuer[aria-invalid=true]")
-    assert has_element?(view, "#step2-form", "Could not reach #{issuer}")
+    assert has_element?(view, "#oidc-form", "Could not reach #{issuer}")
     assert Settings.get("oidc_issuer") == nil
   end
 
@@ -118,10 +118,10 @@ defmodule HomelabWeb.SetupSaveOidcTest do
         "response_types_supported" => ["code"]
       })
 
-    {:ok, view, _html} = live(conn, ~p"/setup?step=2")
+    {:ok, view, _html} = live(conn, ~p"/setup?step=3&way=oidc")
     save(view, issuer)
 
-    assert_patch(view, ~p"/setup?step=3")
+    assert_patch(view, ~p"/setup?step=4")
     assert Settings.get("oidc_issuer") == issuer
     assert Settings.get("oidc_client_id") == "hiab"
   end

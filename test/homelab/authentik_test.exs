@@ -10,7 +10,8 @@ defmodule Homelab.AuthentikTest do
   import Homelab.Factory
   import Mox
 
-  alias Homelab.{Authentik, Backups, Deployments, Settings, SignInProvider}
+  alias Homelab.{Authentik, Backups, Deployments, Infrastructure, RefusedSettingWrites, Settings}
+  alias Homelab.{SignInProvider, StackDaemon}
   alias Homelab.Authentik.{Install, Roles}
   alias Homelab.Deployments.{Deployment, EnvVar, Release, Releases, SpecBuilder}
   alias Homelab.Mocks.{DockerClient, Orchestrator}
@@ -82,6 +83,40 @@ defmodule Homelab.AuthentikTest do
     end
   end
 
+  describe "the address certificates are registered with" do
+    test "is not asked while HIAB has certificates, or has one" do
+      refute Install.asks_acme_email?()
+
+      Settings.set("tls_enforced", "false")
+      assert Install.asks_acme_email?()
+
+      {:ok, _} = Infrastructure.put_acme_email("casey@example.com")
+      refute Install.asks_acme_email?()
+    end
+
+    test "is HIAB's from the install on" do
+      Settings.set("tls_enforced", "false")
+      assert %{acme_email: ["can't be blank"]} = errors(%{})
+
+      assert {:error, changeset} = Install.run(Map.put(@answers, "acme_email", "casey"))
+      assert errors_on(changeset) == %{acme_email: ["is not an email address"]}
+      assert Repo.all(Deployment) == []
+
+      install!(%{"acme_email" => "casey@example.com"})
+      assert Infrastructure.acme_email() == "casey@example.com"
+    end
+
+    test "says which setting was refused" do
+      Settings.set("tls_enforced", "false")
+      RefusedSettingWrites.refuse!([Infrastructure.acme_email_setting()])
+      answers = Map.put(@answers, "acme_email", "casey@example.com")
+
+      assert {:error, reason} = Install.run(answers)
+      assert Install.describe(reason) =~ "#{Infrastructure.acme_email_setting()} was refused"
+      assert Repo.all(Deployment) == []
+    end
+  end
+
   describe "is refused, with a sentence," do
     defp refused(reason_start) do
       assert {:error, reason} = Install.run(@answers)
@@ -94,9 +129,11 @@ defmodule Homelab.AuthentikTest do
       refused("HIAB has a sign-in provider already")
     end
 
-    test "while HIAB can't get a certificate" do
+    test "while the base domain is not in DNS, so that there is no certificate" do
       Settings.set("tls_enforced", "false")
-      refused("HIAB can't get a certificate for its address yet")
+      {:ok, _} = Infrastructure.put_acme_email("casey@example.com")
+      StackDaemon.put_env(:dns_readiness_check, false)
+      refused("HIAB can't get a certificate for its address yet: example.com is not in DNS.")
     end
 
     test "over the volumes of an earlier one" do
