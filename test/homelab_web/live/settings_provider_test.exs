@@ -249,6 +249,37 @@ defmodule HomelabWeb.SettingsProviderTest do
       assert has_element?(view, row, "After that nobody can open it")
     end
 
+    test "says how much is bound to what it deletes at Authentik", %{conn: conn, fake: fake} do
+      notice = "#unlink-provider-bindings"
+      view = open(conn)
+
+      opened = fn ->
+        view |> element("#open-provider-unlink") |> render_click()
+        render_async(view, 5_000)
+      end
+
+      opened.()
+      refute has_element?(view, notice)
+      view |> element("#unlink-provider-cancel") |> render_click()
+
+      FakeAuthentik.bind(fake, "hiab-forward-auth", 3)
+      FakeAuthentik.bind(fake, "homelab-hiab", 1)
+      opened.()
+      assert has_element?(view, notice, "3 policies, groups or people are bound")
+      assert has_element?(view, notice, "everybody with an account there can open every app")
+      view |> element("#unlink-provider-cancel") |> render_click()
+
+      # A token somebody made need not have the right to see them.
+      without = FakeAuthentik.every_right() -- ["authentik_policies.view_policybinding"]
+      FakeAuthentik.permit(fake, FakeAuthentik.token(), without)
+      opened.()
+      assert has_element?(view, notice, "HIAB could not see whether")
+
+      view |> element("#unlink-provider-confirm") |> render_click()
+      render_async(view, 5_000)
+      assert [%{"pk" => "homelab-hiab-1"}] = FakeAuthentik.all(fake, "policies/bindings")
+    end
+
     test "unlinks it, and goes on signing people in there", %{conn: conn, user: user} do
       issuer = Settings.get("oidc_issuer")
       view = open(conn)
@@ -318,5 +349,9 @@ defmodule HomelabWeb.SettingsProviderTest do
     assert has_element?(view, "#provider", "aut.hair")
     assert has_element?(view, "#provider-emails", "aut.hair says with each sign-in")
     refute has_element?(view, "#provider-emails .hl-pill")
+
+    view |> element("#open-provider-unlink") |> render_click()
+    assert has_element?(view, "#unlink-provider-consequences")
+    refute has_element?(view, "#unlink-provider-bindings")
   end
 end

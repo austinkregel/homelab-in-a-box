@@ -59,6 +59,7 @@ Make a service account in Authentik, give a role these permissions, and create a
 | Outposts | View, change |
 | Flows, certificate-key pairs | View |
 | System settings | View |
+| Policy bindings | View. Not required: with it, HIAB can tell how many of them [unlinking](#unlinking) deletes |
 
 ### Email addresses
 
@@ -106,16 +107,30 @@ HIAB refuses the choice, and says why:
 
 - **when there is no provider** and no forward-auth address
 - **when Authentik does not cover the app's domain.** It checks apps under the base domain only, because its cookie does not reach any other.
+- **when it is the app people sign in at,** such as Authentik itself. Nobody could open it to sign in, so nobody could sign in to HIAB or to any app on SSO.
 
 An app that was on SSO before you unlinked its provider keeps the setting. Until its next deploy it still [asks the old provider](#unlinking). From then on Traefik refuses everybody with HTTP 403, until you link or install a provider, or enter a forward-auth address and deploy the app again.
 
-> **Do not let an app trust these headers as a login yet.** Traefik replaces the ones a visitor sends under the exact names, but lets through variants with underscores, such as `X_authentik_username`. Some servers read both as the same header.
+> **Do not let an app trust these headers as a login yet.** Traefik sets three of them from what the provider says: `X-authentik-username`, `X-authentik-groups` and `X-authentik-email`. Any other `X-authentik-…` header that a visitor sends reaches the app as it was sent, and so do variants with underscores, such as `X_authentik_username`. Some servers read both as the same header.
+
+### Who may open an app on SSO
+
+At Authentik, one application called **HIAB apps** stands for every app on SSO. **Everybody with an account at Authentik can open all of them,** unless you bind a policy, a group or a person to that application. What you bind there counts for every app on SSO. You can't choose per app yet.
+
+Every app on SSO also receives the cookie that Authentik checks visitors by, because it is one cookie for the whole base domain. Whoever controls one of those apps can use it to open the others as its visitor. So put only apps on SSO that you trust.
+
+At aut.hair, you approve each app there once.
+
+### Signing out
+
+**Signing out of HIAB does not sign you out at the provider.** Apps on SSO stay open in that browser, and the next sign-in to HIAB may not ask for a password. On a computer that isn't yours, sign out at the provider too.
 
 ## Unlinking
 
 **Settings → Authentication → Unlink** stops using the provider. The provider keeps running, also one that HIAB installed: delete its apps if you no longer want it.
 
 - **Apps on SSO** go on asking the provider until each is deployed again. aut.hair keeps letting people in until then, and so does an Authentik where you left what HIAB made. Otherwise HIAB deletes its provider for apps at Authentik, which then answers HTTP 404 to everybody. **After its next deploy** nobody can open an app on SSO until there is another provider. So deploy an app again to close it at once, or change its access if people should still get in.
+- **What you bound to the application "HIAB apps" at Authentik is deleted with it.** Those policies, groups and people said [who may open the apps on SSO](#who-may-open-an-app-on-sso). HIAB does not keep them. After you link that Authentik again, everybody with an account there can open every app on SSO, until you bind them again. The dialog says how many there are, if HIAB may see them.
 - **HIAB's own sign-in** stays at the provider if it had moved there, with the same client. Link or install another one to move it. If it had not moved, HIAB deletes its client. HIAB no longer asks an unlinked Authentik whether people can change their own email address, and takes each one as verified, so keep that turned off there.
 - **If the provider does not answer,** the dialog offers **Go on and leave it there**. What HIAB made then stays at the provider.
 

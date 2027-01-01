@@ -35,7 +35,8 @@ defmodule Homelab.Test.FakeAuthentik do
       {"authentik_crypto", "certificatekeypair", "pk", ~w(name), ~w(name)},
     "rbac/roles" => {"authentik_rbac", "role", "pk", ~w(name), ~w(name)},
     "core/users" => {"authentik_core", "user", "pk", ~w(username), ~w(username)},
-    "core/tokens" => {"authentik_core", "token", "identifier", ~w(identifier), ~w(identifier)}
+    "core/tokens" => {"authentik_core", "token", "identifier", ~w(identifier), ~w(identifier)},
+    "policies/bindings" => {"authentik_policies", "policybinding", "pk", [], ~w(target)}
   }
 
   @providers ~w(providers/oauth2 providers/proxy)
@@ -133,6 +134,14 @@ defmodule Homelab.Test.FakeAuthentik do
     end)
   end
 
+  @doc "Binds `count` policies to the application `slug`, as somebody does there."
+  def bind(fake, slug, count) do
+    %{"pk" => target} = Enum.find(all(fake, "core/applications"), &(&1["slug"] == slug))
+
+    for n <- 1..count,
+        do: add(fake, "policies/bindings", %{"pk" => "#{slug}-#{n}", "target" => target})
+  end
+
   def all(fake, path), do: fake |> Agent.get(& &1.objects[path]) |> Map.values()
 
   @doc "The requests so far, oldest first, each as `{method, path}`."
@@ -185,7 +194,8 @@ defmodule Homelab.Test.FakeAuthentik do
       ],
       "rbac/roles" => [],
       "core/users" => [%{"pk" => 1, "username" => "akadmin", "theirs" => true}],
-      "core/tokens" => [%{"identifier" => "authentik-bootstrap-token", "key" => @first_token}]
+      "core/tokens" => [%{"identifier" => "authentik-bootstrap-token", "key" => @first_token}],
+      "policies/bindings" => []
     }
 
     %{
@@ -402,7 +412,9 @@ defmodule Homelab.Test.FakeAuthentik do
         end)
       end)
 
-    {{200, %{"results" => found}}, state}
+    if path == "policies/bindings" and not target?(state, caller.query["target"]),
+      do: {{400, %{"target" => ["Select a valid choice."]}}, state},
+      else: {{200, %{"results" => found, "pagination" => %{"count" => length(found)}}}, state}
   end
 
   defp object("POST", path, nil, body, _caller, state) do
@@ -440,9 +452,15 @@ defmodule Homelab.Test.FakeAuthentik do
 
       {"DELETE", object} ->
         state = %{state | tokens: Map.delete(state.tokens, object["key"])}
-        {{204, nil}, update_in(state.objects[path], &Map.delete(&1, id))}
+        state = update_in(state.objects[path], &Map.delete(&1, id))
+
+        bound = fn {_pk, binding} -> binding["target"] == object["pk"] end
+        {{204, nil}, update_in(state.objects["policies/bindings"], &Map.reject(&1, bound))}
     end
   end
+
+  defp target?(state, target),
+    do: Enum.any?(Map.values(state.objects["core/applications"]), &(&1["pk"] == target))
 
   defp generated("providers/oauth2", next), do: %{"client_secret" => "client-secret-#{next}"}
   defp generated("core/tokens", next), do: %{"key" => "account-token-#{next}"}

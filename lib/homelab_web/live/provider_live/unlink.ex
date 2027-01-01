@@ -31,11 +31,12 @@ defmodule HomelabWeb.ProviderLive.Unlink do
           provider: provider,
           app: provider["deployment_id"] && app(provider["deployment_id"]),
           on_sso: length(SignInProvider.running_apps()),
+          bound: if(provider["forward_auth"]["made"], do: nil, else: 0),
           busy?: false,
           error: nil
         }
 
-    {:halt, assign(socket, :provider_unlink, unlink)}
+    {:halt, socket |> assign(:provider_unlink, unlink) |> ask_bindings(unlink)}
   end
 
   defp event(event, _params, %{assigns: %{provider_unlink: unlink}} = socket)
@@ -63,6 +64,11 @@ defmodule HomelabWeb.ProviderLive.Unlink do
   end
 
   defp event(_event, _params, socket), do: {:cont, socket}
+
+  defp ask_bindings(socket, %{bound: nil, provider: provider}),
+    do: start_async(socket, :provider_bindings, fn -> SignInProvider.bindings(provider) end)
+
+  defp ask_bindings(socket, _nothing_to_ask), do: socket
 
   defp app(id) do
     case Homelab.Deployments.get_deployment(id) do
@@ -94,6 +100,17 @@ defmodule HomelabWeb.ProviderLive.Unlink do
        nil -> nil
        unlink -> %{unlink | busy?: false, error: why(result, unlink.provider)}
      end)}
+  end
+
+  # The dialog may be closed by then. What is not known is said in it.
+  defp async(:provider_bindings, result, socket, _unlinked) do
+    bound =
+      case result do
+        {:ok, {:ok, count}} -> count
+        _not_told -> :unknown
+      end
+
+    {:halt, update(socket, :provider_unlink, &(&1 && %{&1 | bound: bound}))}
   end
 
   defp async(_name, _result, socket, _unlinked), do: {:cont, socket}
@@ -137,6 +154,16 @@ defmodule HomelabWeb.ProviderLive.Unlink do
               else: "Stays as it is. The client HIAB made is deleted"}
           </.kv_row>
         </.kv_card>
+        <.notice
+          :if={@unlink.bound != 0}
+          id="unlink-provider-bindings"
+          tone="warning"
+          title={"#{@name} forgets who may open the apps on SSO"}
+        >
+          {bound(@unlink.bound, @name)} Unlinking deletes that application, and them with it. When
+          you link {@name} again, everybody with an account there can open every app on SSO, until
+          you bind them again.
+        </.notice>
         <.notice
           :if={@password?}
           id="unlink-provider-password"
@@ -196,6 +223,21 @@ defmodule HomelabWeb.ProviderLive.Unlink do
   @doc "That the provider goes on running, and where when it is an app here."
   def keeps_running(name, nil), do: "#{name} keeps running."
   def keeps_running(name, app), do: "#{name} keeps running in #{app.tenant.name}."
+
+  defp bound(nil, name),
+    do: "HIAB is asking #{name} what is bound to its application HIAB apps."
+
+  defp bound(:unknown, name) do
+    "HIAB could not see whether policies, groups or people are bound to the application HIAB " <>
+      "apps at #{name}."
+  end
+
+  defp bound(1, name),
+    do: "1 policy, group or person is bound to the application HIAB apps at #{name}."
+
+  defp bound(count, name) do
+    "#{count} policies, groups or people are bound to the application HIAB apps at #{name}."
+  end
 
   defp on_sso(_name, 0), do: "None"
 

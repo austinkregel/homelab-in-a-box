@@ -593,6 +593,18 @@ defmodule Homelab.SignInProvider do
   def remove_forward_auth(_provider), do: :ok
 
   @doc """
+  How many policies, groups and people somebody bound at Authentik to what checks the apps
+  on SSO. Unlinking deletes them with it. `{:ok, 0}` at aut.hair, which has nothing of the
+  kind, and an error when Authentik doesn't say, such as to a token that may not see it.
+  """
+  @spec bindings(t()) ::
+          {:ok, non_neg_integer()} | {:error, Homelab.Behaviours.SignInProvider.problem()}
+  def bindings(%{"forward_auth" => %{"made" => made}, "access" => access}),
+    do: Authentik.bindings(access, made)
+
+  def bindings(_provider), do: {:ok, 0}
+
+  @doc """
   Keeps the path Traefik asks at aut.hair off every public address of it, when it is an app
   of this HIAB: it is only for Traefik, and aut.hair does not tell who is asking. At another
   host that is for whoever runs it. Authentik's has to be public, for people sign in

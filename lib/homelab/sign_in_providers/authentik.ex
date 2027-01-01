@@ -56,6 +56,7 @@ defmodule Homelab.SignInProviders.Authentik do
                    authentik_flows.view_flow
                    authentik_crypto.view_certificatekeypair
                    authentik_rbac.view_system_settings
+                   authentik_policies.view_policybinding
                  )
 
   @oauth2 "/providers/oauth2/"
@@ -576,6 +577,23 @@ defmodule Homelab.SignInProviders.Authentik do
              else: :ok
            ),
          do: delete_application(access, @proxy, made, &no_proof/1)
+  end
+
+  @doc """
+  How many policies, groups and people are bound to the application of what
+  `add_forward_auth/2` made. They say who may open the apps on SSO, and are deleted with it.
+  """
+  @spec bindings(map(), map()) :: {:ok, non_neg_integer()} | {:error, Http.problem()}
+  def bindings(access, %{"application" => slug}) do
+    with {:ok, %{"pk" => pk}} <- get(access, @applications <> "#{slug}/"),
+         query = URI.encode_query(%{"target" => pk, "page_size" => 1}),
+         {:ok, %{"pagination" => %{"count" => count}}} when is_integer(count) <-
+           get(access, "/policies/bindings/?" <> query) do
+      {:ok, count}
+    else
+      {:ok, _other} -> {:error, {:unexpected, "it does not say how many policies are bound"}}
+      {:error, problem} -> {:error, problem}
+    end
   end
 
   defp embedded_outpost_path,

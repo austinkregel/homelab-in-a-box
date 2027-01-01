@@ -90,6 +90,12 @@ defmodule Homelab.SignInProviders.AuthentikTest do
       end
     end
 
+    # The number of policies bound to the apps on SSO is told where it is known, no more.
+    test "a token that may not see policy bindings lacks nothing" do
+      start(permissions: @linked -- ["authentik_policies.view_policybinding"])
+      assert {:ok, %{missing: []}} = Authentik.check(FakeAuthentik.access())
+    end
+
     test "a token that may not delete names what each check leaves there" do
       fake = start(permissions: @linked -- ["authentik_core.delete_application"])
 
