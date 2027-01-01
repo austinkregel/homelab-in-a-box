@@ -102,6 +102,7 @@ defmodule Homelab.AuthentikTest do
       assert errors_on(changeset) == %{acme_email: ["is not an email address"]}
       assert Repo.all(Deployment) == []
 
+      Settings.set("acme_dns_api_token", "cf-token")
       install!(%{"acme_email" => "casey@example.com"})
       assert Infrastructure.acme_email() == "casey@example.com"
     end
@@ -129,11 +130,18 @@ defmodule Homelab.AuthentikTest do
       refused("HIAB has a sign-in provider already")
     end
 
-    test "while the base domain is not in DNS, so that there is no certificate" do
+    test "without a Cloudflare token, so that there is no certificate" do
       Settings.set("tls_enforced", "false")
       {:ok, _} = Infrastructure.put_acme_email("casey@example.com")
+      refused("HIAB has no Cloudflare token, so it can't get a certificate.")
+    end
+
+    test "while the base domain is not in DNS, so that there is no certificate" do
+      Settings.set("tls_enforced", "false")
+      Settings.set("acme_dns_api_token", "cf-token")
+      {:ok, _} = Infrastructure.put_acme_email("casey@example.com")
       StackDaemon.put_env(:dns_readiness_check, false)
-      refused("HIAB can't get a certificate for its address yet: example.com is not in DNS.")
+      refused("HIAB can't get a certificate yet: example.com is not in DNS.")
     end
 
     test "over the volumes of an earlier one" do
