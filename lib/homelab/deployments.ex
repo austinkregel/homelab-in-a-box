@@ -272,7 +272,7 @@ defmodule Homelab.Deployments do
     if Netns.effective_exposure_for_changeset(changeset) == "sso_protected" do
       domain = Ecto.Changeset.get_field(changeset, :domain)
       others = Ecto.Changeset.get_field(changeset, :additional_domains) || []
-      SignInProvider.sso_refusal([domain | Enum.map(others, & &1["host"])])
+      SignInProvider.sso_refusal([domain | Enum.map(others, & &1["host"])], changeset.data)
     end
   end
 

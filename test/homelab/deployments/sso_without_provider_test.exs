@@ -5,7 +5,7 @@ defmodule Homelab.Deployments.SsoWithoutProviderTest do
   import Homelab.Factory
 
   alias Homelab.{Config, Deployments, Settings, SignInProvider}
-  alias Homelab.Deployments.SpecBuilder
+  alias Homelab.Deployments.{Readiness, SpecBuilder}
   alias Homelab.Test.DeployedLabels
 
   @by_hand "http://authelia:9091/api/verify"
@@ -99,6 +99,104 @@ defmodule Homelab.Deployments.SsoWithoutProviderTest do
       elsewhere = %{attrs("sso_protected") | domain: "app.example.org"}
       assert {:ok, app} = Deployments.create_deployment(elsewhere)
       assert {:ok, _} = Deployments.update_deployment(app, %{domain: "other.example.net"})
+    end
+  end
+
+  # Behind SSO nobody could open it to sign in, to HIAB or to any other app on SSO.
+  describe "the app people sign in at" do
+    defp provider_app(attrs \\ []) do
+      attrs = Keyword.merge([exposure_mode_override: "public", domain: "id.example.com"], attrs)
+      insert(:deployment, attrs)
+    end
+
+    defp auth_gate(app) do
+      app.id
+      |> Deployments.get_deployment!()
+      |> Readiness.checks()
+      |> Enum.find(&(&1.key == :auth))
+    end
+
+    defp assert_refused(app) do
+      change = %{exposure_mode_override: "sso_protected"}
+      assert [why] = refusal(Deployments.update_deployment(app, change))
+      assert why =~ "People sign in at this app. Behind SSO nobody could open it"
+      assert Repo.reload!(app).exposure_mode_override == "public"
+      assert %{status: :pass, detail: "People sign in at this app" <> _} = auth_gate(app)
+    end
+
+    defp used(provider \\ %{}) do
+      :ok =
+        SignInProvider.use_provider(
+          Map.merge(
+            %{
+              "kind" => "authentik",
+              "access" => %{"address" => "https://id.example.com", "token" => "t"},
+              "client" => %{"issuer" => "i", "client_id" => "c", "client_secret" => "s"},
+              "forward_auth" => %{
+                "address" => "http://homelab_x_y:9000/outpost.goauthentik.io/auth/traefik",
+                "domain" => "example.com"
+              }
+            },
+            provider
+          )
+        )
+    end
+
+    test "can't be put on SSO when HIAB installed it, whatever its address is now" do
+      app = provider_app(domain: "moved.example.com")
+      used(%{"deployment_id" => app.id})
+      assert_refused(app)
+    end
+
+    test "can't be put on SSO when it was linked" do
+      used()
+      assert_refused(provider_app())
+      others = [%{"host" => "id.example.com"}]
+      assert_refused(provider_app(domain: "login.example.com", additional_domains: others))
+    end
+
+    test "can't be put on SSO when its issuer was entered by hand" do
+      Settings.set("forward_auth_address", @by_hand)
+      Settings.set("oidc_issuer", "https://ID.example.com/realms/home/")
+      assert_refused(provider_app())
+    end
+
+    test "can't be put on SSO when Traefik asks it, by any name" do
+      app = provider_app(network_aliases_override: ["authelia"])
+      Settings.set("forward_auth_address", @by_hand)
+      assert_refused(app)
+
+      %{tenant: space, app_template: template} = Deployments.get_deployment!(app.id)
+      app = provider_app(domain: "login.example.com", tenant: space, app_template: template)
+      name = SpecBuilder.service_name(space, template)
+      Settings.set("forward_auth_address", "http://#{name}:9000/outpost.goauthentik.io")
+      assert_refused(app)
+
+      Settings.set("forward_auth_address", "https://login.example.com/api/verify")
+      assert_refused(app)
+    end
+
+    test "can't be made on SSO" do
+      used()
+      attrs = %{attrs("sso_protected") | domain: "id.example.com"}
+      assert [_] = refusal(Deployments.create_deployment(attrs))
+    end
+
+    test "is told to come off SSO, when it is on it" do
+      app = provider_app(exposure_mode_override: "sso_protected")
+      used()
+      assert %{status: :gap, detail: detail} = auth_gate(app)
+      assert detail =~ "behind SSO nobody can open it"
+      assert {:ok, _} = Deployments.update_deployment(app, %{env: %{"A" => "b"}})
+      assert {:ok, _} = Deployments.update_deployment(app, %{exposure_mode_override: "public"})
+    end
+
+    test "is no other app" do
+      used()
+      assert {:ok, app} = Deployments.create_deployment(attrs("sso_protected"))
+      assert %{status: :pass, detail: "Protected by SSO."} = auth_gate(app)
+      open = provider_app(domain: "open.example.com")
+      assert %{status: :gap, detail: "No authentication" <> _} = auth_gate(open)
     end
   end
 

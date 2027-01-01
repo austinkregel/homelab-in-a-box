@@ -257,7 +257,7 @@ defmodule HomelabWeb.DeploymentSettings do
         assigns.form
         |> SettingsForm.live_routes()
         |> Enum.map(& &1["host"])
-        |> SignInProvider.sso_refusal()
+        |> SignInProvider.sso_refusal(assigns.deployment)
       )
       |> assign(
         :guarded,

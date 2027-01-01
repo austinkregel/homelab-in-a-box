@@ -128,33 +128,74 @@ defmodule Homelab.SignInProvider do
   # -- SSO --
 
   @doc """
-  Why an app at `hosts` can't be on SSO, as a sentence, or nil when it can.
+  Why an app at `hosts` can't be on SSO, as a sentence, or nil when it can. `app` is its
+  deployment, when it has one.
 
-  At Authentik one provider covers every app under the base domain, and it answers 404 for
-  one that is elsewhere. Nothing is known about a forward auth address set by hand, so that
-  is taken to cover everything.
+  The one people sign in at can't: nobody could open it to sign in, and then neither HIAB
+  nor an app on SSO. At Authentik one provider covers every app under the base domain, and
+  it answers 404 for one that is elsewhere. Nothing is known about a forward auth address
+  set by hand, so that is taken to cover everything.
   """
-  @spec sso_refusal([String.t() | nil]) :: String.t() | nil
-  def sso_refusal(hosts) do
+  @spec sso_refusal([String.t() | nil], Deployment.t() | nil) :: String.t() | nil
+  def sso_refusal(hosts, app \\ nil) do
     address = Config.forward_auth_address()
 
     case current() do
       _provider when is_nil(address) ->
         "There is no sign-in provider. Install or link one in Settings, under Authentication."
 
-      %{"forward_auth" => %{"address" => ^address, "domain" => domain}} = provider ->
-        case Enum.reject(hosts, &(&1 in [nil, ""] or under?(&1, domain))) do
-          [] ->
-            nil
-
-          others ->
-            "#{name(provider)} checks apps under #{domain}, not #{Enum.join(others, ", ")}."
-        end
-
-      _by_hand ->
-        nil
+      provider ->
+        if signs_in_at?(provider, hosts, app),
+          do:
+            "People sign in at this app. Behind SSO nobody could open it to do that, so " <>
+              "nobody could sign in to HIAB or to an app on SSO.",
+          else: not_covered(provider, hosts, address)
     end
   end
+
+  @doc "Whether people sign in at the app: to HIAB, or to the apps on SSO."
+  @spec signs_in_at?(Deployment.t()) :: boolean()
+  def signs_in_at?(app), do: signs_in_at?(current(), hosts(app), app)
+
+  defp signs_in_at?(provider, hosts, app) do
+    places =
+      for address <- [
+            Settings.get("oidc_issuer"),
+            provider["access"]["address"],
+            Config.forward_auth_address()
+          ],
+          is_binary(address),
+          %URI{host: host} when is_binary(host) <- [URI.parse(address)],
+          do: String.downcase(host)
+
+    Enum.any?(places, &(&1 in hosts or &1 in names_in_docker(app))) or
+      (app != nil and app.id != nil and app.id == provider["deployment_id"])
+  end
+
+  # What a forward auth address inside Docker calls it by.
+  defp names_in_docker(%Deployment{id: id} = app) when not is_nil(id) do
+    app = Repo.preload(app, [:tenant, :app_template])
+
+    [
+      SpecBuilder.service_name(app.tenant, app.app_template)
+      | Access.effective_network_aliases(app)
+    ]
+  end
+
+  defp names_in_docker(_new), do: []
+
+  defp not_covered(
+         %{"forward_auth" => %{"address" => address, "domain" => domain}} = provider,
+         hosts,
+         address
+       ) do
+    case Enum.reject(hosts, &(&1 in [nil, ""] or under?(&1, domain))) do
+      [] -> nil
+      others -> "#{name(provider)} checks apps under #{domain}, not #{Enum.join(others, ", ")}."
+    end
+  end
+
+  defp not_covered(_none_or_by_hand, _hosts, _address), do: nil
 
   defp under?(host, domain), do: host == domain or String.ends_with?(host, "." <> domain)
 

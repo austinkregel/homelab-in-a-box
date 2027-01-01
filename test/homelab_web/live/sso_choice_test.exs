@@ -183,6 +183,10 @@ defmodule HomelabWeb.SsoChoiceTest do
       view = editing(conn, "private", "app.example.org")
       assert has_element?(view, "#settings-auth input[value=sso_protected][disabled]")
       assert has_element?(view, "#settings-auth-sso-refusal", "not app.example.org.")
+
+      view = editing(conn, "public", "auth.example.com")
+      assert has_element?(view, "#settings-auth input[value=sso_protected][disabled]")
+      assert has_element?(view, "#settings-auth-sso-refusal", "People sign in at this app.")
     end
   end
 

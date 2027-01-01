@@ -248,6 +248,18 @@ defmodule HomelabWeb.Api.V1.DeploymentControllerTest do
     end
   end
 
+  test "the app HIAB signs in at can't be put on SSO", %{conn: conn, tenant: tenant} do
+    Homelab.Settings.set("oidc_issuer", "https://id.example.com/application/o/hiab/")
+    Homelab.Settings.set("forward_auth_address", "https://id.example.com/api/verify")
+    app = insert(:deployment, tenant: tenant, domain: "id.example.com")
+
+    body =
+      conn |> update(app, %{"exposure_mode_override" => "sso_protected"}) |> json_response(422)
+
+    assert [why] = body["errors"]["exposure_mode_override"]
+    assert why =~ "People sign in at this app."
+  end
+
   describe "DELETE /api/v1/spaces/:space_id/deployments/:id" do
     test "deletes deployment and returns 204", %{conn: conn, tenant: tenant} do
       deployment = insert(:deployment, tenant: tenant, status: :running)
