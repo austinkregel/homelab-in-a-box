@@ -129,7 +129,7 @@ defmodule HomelabWeb.ProviderLive.Unlink do
       <div class="flex flex-col gap-4">
         <.kv_card id="unlink-provider-consequences" title="On unlink">
           <.kv_row id="unlink-provider-sso" label="Apps on SSO">
-            {on_sso(@unlink.provider, @name, @unlink.on_sso)}
+            {on_sso(@name, @unlink.on_sso)}
           </.kv_row>
           <.kv_row id="unlink-provider-sign-in" label="HIAB sign-in">
             {if @active?,
@@ -197,12 +197,11 @@ defmodule HomelabWeb.ProviderLive.Unlink do
   def keeps_running(name, nil), do: "#{name} keeps running."
   def keeps_running(name, app), do: "#{name} keeps running in #{app.tenant.name}."
 
-  defp on_sso(_provider, _name, 0), do: "None"
+  defp on_sso(_name, 0), do: "None"
 
-  # Authentik no longer knows them. aut.hair answers about any app, for as long as it is asked.
-  defp on_sso(%{"kind" => "authentik"}, _name, count),
-    do: "#{apps(count)} can't be opened until another provider is set up"
-
-  defp on_sso(_provider, name, count),
-    do: "#{apps(count)} can't be opened from the next deploy on. Until then #{name} is asked"
+  # A container keeps the address it was deployed with.
+  defp on_sso(name, count) do
+    "#{apps(count)}. Each asks #{name} until its next deploy. After that nobody can open it, " <>
+      "until there is another provider"
+  end
 end

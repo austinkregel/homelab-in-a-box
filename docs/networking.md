@@ -33,7 +33,7 @@ An app behind the reverse proxy also has an **Authentication** setting:
 
 **LAN only** is selected for a new app. To open an app to the internet, choose **SSO** or **None**. An app that you deploy from a compose file starts on **None**.
 
-> **SSO needs a sign-in provider that can check apps.** Install or link one in **Settings → Authentication**, or enter the address of a forward-auth service of your own there. HIAB [refuses SSO](sign-in.md#apps-on-sso) while there is neither. Traefik asks the provider about every request. While nothing answers there, the app returns an error page (500 or 502) instead of opening.
+> **SSO needs a sign-in provider that can check apps.** Install or link one in **Settings → Authentication**, or enter the address of a forward-auth service of your own there. HIAB [refuses SSO](sign-in.md#apps-on-sso) while there is neither. Traefik asks the provider about every request. While nothing answers there, the app returns an error page (500 or 502) instead of opening. An app on SSO that you deploy after its provider is gone refuses everybody (403).
 
 An app behind the proxy can still publish other ports on the host. A git server can serve its web page through Traefik and take `git push` on port 22. The exception is an app with SSO or LAN only: the ports Traefik forwards to are never published, because that would bypass the check.
 

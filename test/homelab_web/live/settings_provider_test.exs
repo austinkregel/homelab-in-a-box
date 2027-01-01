@@ -235,6 +235,19 @@ defmodule HomelabWeb.SettingsProviderTest do
       assert has_element?(view, "#provider-redirect-uri .hl-success", "Registered in Authentik")
     end
 
+    test "says before it is unlinked what becomes of the apps on SSO", %{conn: conn} do
+      view = open(conn)
+      view |> element("#open-provider-unlink") |> render_click()
+      assert has_element?(view, "#unlink-provider-sso", "None")
+      view |> element("#unlink-provider-cancel") |> render_click()
+
+      insert(:deployment, exposure_mode_override: "sso_protected", external_id: "c-1")
+      view |> element("#open-provider-unlink") |> render_click()
+      row = "#unlink-provider-sso"
+      assert has_element?(view, row, "asks Authentik until its next deploy")
+      assert has_element?(view, row, "After that nobody can open it")
+    end
+
     test "unlinks it, and goes on signing people in there", %{conn: conn, user: user} do
       issuer = Settings.get("oidc_issuer")
       view = open(conn)

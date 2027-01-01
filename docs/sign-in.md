@@ -107,7 +107,7 @@ HIAB refuses the choice, and says why:
 - **when there is no provider** and no forward-auth address
 - **when Authentik does not cover the app's domain.** It checks apps under the base domain only, because its cookie does not reach any other.
 
-An app that was on SSO before its provider went away keeps the setting, and can't be opened until there is one.
+An app that was on SSO before you unlinked its provider keeps the setting. Until its next deploy it still [asks the old provider](#unlinking). From then on Traefik refuses everybody with HTTP 403, until you link or install a provider, or enter a forward-auth address and deploy the app again.
 
 > **Do not let an app trust these headers as a login yet.** Traefik replaces the ones a visitor sends under the exact names, but lets through variants with underscores, such as `X_authentik_username`. Some servers read both as the same header.
 
@@ -115,7 +115,7 @@ An app that was on SSO before its provider went away keeps the setting, and can'
 
 **Settings → Authentication → Unlink** stops using the provider. The provider keeps running, also one that HIAB installed: delete its apps if you no longer want it.
 
-- **Apps on SSO** can't be opened until there is another provider. With aut.hair, that is from their next deploy on.
+- **Apps on SSO** go on asking the provider until each is deployed again. aut.hair keeps letting people in until then, and so does an Authentik where you left what HIAB made. Otherwise HIAB deletes its provider for apps at Authentik, which then answers HTTP 404 to everybody. **After its next deploy** nobody can open an app on SSO until there is another provider. So deploy an app again to close it at once, or change its access if people should still get in.
 - **HIAB's own sign-in** stays at the provider if it had moved there, with the same client. Link or install another one to move it. If it had not moved, HIAB deletes its client. HIAB no longer asks an unlinked Authentik whether people can change their own email address, and takes each one as verified, so keep that turned off there.
 - **If the provider does not answer,** the dialog offers **Go on and leave it there**. What HIAB made then stays at the provider.
 

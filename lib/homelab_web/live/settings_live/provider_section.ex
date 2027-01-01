@@ -133,7 +133,8 @@ defmodule HomelabWeb.SettingsLive.ProviderSection do
       {if @by_hand?,
         do:
           "It uses the client and the address below as they were entered. At a provider it is linked to, it looks after both.",
-        else: "Apps set to SSO can't be reached until there is one."}
+        else:
+          "Nobody can open an app set to SSO that is deployed while there is none. One deployed before still asks the provider there was."}
       <span class="hl-row mt-2">
         <button
           id="open-provider-install"
