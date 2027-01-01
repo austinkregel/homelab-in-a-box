@@ -88,6 +88,19 @@ defmodule Homelab.SignInProviderTest do
       assert text =~ "HIAB could not delete what it made there to find out: HIAB access check ("
     end
 
+    test "writes the host as Authentik does, whatever the capitals and the port say" do
+      authentik()
+
+      for {typed, address} <- [
+            {"https://Auth.Example.com:443/", "https://auth.example.com"},
+            {"HTTPS://AUTH.example.com", "https://auth.example.com"},
+            {"https://auth.example.com:8443", "https://auth.example.com:8443"}
+          ] do
+        attrs = %{@authentik | "address" => typed}
+        assert {:ok, %{"address" => ^address}, _} = SignInProvider.check("authentik", attrs)
+      end
+    end
+
     test "sends nothing to an address that is not https" do
       fake = authentik()
 
@@ -392,6 +405,29 @@ defmodule Homelab.SignInProviderTest do
       Settings.set("forward_auth_address", "http://authelia:9091/api/verify")
       assert SignInProvider.sso_refusal(["app.example.org"]) == nil
     end
+  end
+
+  test "of two links at once one is refused, and leaves nothing" do
+    fake = authentik()
+
+    results =
+      for host <- ~w(one two) do
+        attrs = %{@authentik | "address" => "https://#{host}.example.com"}
+        Task.async(fn -> SignInProvider.link("authentik", attrs) end)
+      end
+      |> Task.await_many()
+
+    assert [{:error, :linked}, {:ok, provider}] = Enum.sort(results)
+    assert SignInProvider.current() == provider
+    assert [_] = FakeAuthentik.all(fake, "providers/oauth2")
+    assert [_] = FakeAuthentik.all(fake, "providers/proxy")
+  end
+
+  test "unlinking what somebody else has unlinked by then is done" do
+    linked()
+    assert SignInProvider.unlink() == :ok
+    assert SignInProvider.unlink() == :ok
+    assert SignInProvider.current() == nil
   end
 
   describe "the issuer HIAB's client has" do

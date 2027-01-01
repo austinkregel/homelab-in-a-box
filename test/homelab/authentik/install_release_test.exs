@@ -81,6 +81,10 @@ defmodule Homelab.Authentik.InstallReleaseTest do
 
   defp settings, do: Repo.all(SystemSetting) |> Enum.map(&{&1.key, &1.value}) |> Enum.sort()
 
+  # What the parts made, which goes once HIAB uses it or the install is undone.
+  defp kept_for_the_install?,
+    do: Enum.any?(settings(), fn {key, _} -> key =~ "auth_provider_install" end)
+
   # Runs the release, which has to fail, and returns what the operator is told.
   defp fails!(release, context) do
     Phoenix.PubSub.subscribe(Homelab.PubSub, Releases.topic(release.deployment_id))
@@ -127,7 +131,7 @@ defmodule Homelab.Authentik.InstallReleaseTest do
       assert is_binary(SignInProvider.admin_password(provider))
 
       assert Settings.get("oidc_issuer") == "https://before.example.com"
-      assert Settings.get("auth_provider_install") == nil
+      refute kept_for_the_install?()
     end
 
     test "knows its client by the issuer Authentik names", context do
@@ -322,7 +326,68 @@ defmodule Homelab.Authentik.InstallReleaseTest do
       assert reason =~ "HIAB has a sign-in provider already"
       assert SignInProvider.current() == Map.put(other, "sign_in", "pending")
       assert NetnsDaemon.containers(context.daemon) == []
-      assert Settings.get("auth_provider_install") == nil
+      refute kept_for_the_install?()
+    end
+  end
+
+  describe "two at once" do
+    @other %{
+      space: %{name: "Login", slug: "login"},
+      domain: "login.example.com",
+      email: "casey@example.com"
+    }
+
+    # Both have seen that none is being installed. The first is at the daemon when the second
+    # one starts its release.
+    test "the second to start its release is refused, and leaves nothing" do
+      test = self()
+
+      stub(Homelab.Mocks.DockerClient, :get, fn
+        "/info", _opts ->
+          {:ok, %{"Swarm" => %{"LocalNodeState" => "inactive"}}}
+
+        "/networks/" <> _, _opts ->
+          {:ok, %{"Driver" => "bridge"}}
+
+        "/volumes", _opts ->
+          unless Process.put(:asked_before, true),
+            do: send(test, {:other, Authentik.install(@other)})
+
+          {:ok, %{"Volumes" => []}}
+
+        path, _opts ->
+          {:error, {:not_found, path}}
+      end)
+
+      assert Authentik.install(@opts) == {:error, :installing}
+      assert_received {:other, {:ok, %{release: other}}}
+
+      assert [%Release{id: id}] = Repo.all(Release)
+      assert id == other.id
+      assert length(Repo.all(Deployment)) == 3
+      assert Tenants.get_tenant_by_slug("identity") == {:error, :not_found}
+      assert {:ok, _} = Tenants.get_tenant_by_slug("login")
+    end
+
+    test "one that is rolled back leaves what the other has made", context do
+      {release, apps} = install!(context.fake)
+      ctx = %{release: release, deployment: apps.server, lease_owner: nil}
+
+      step = fn part ->
+        Enum.find(release.steps, &(&1.resource_handle["part"] == part))
+      end
+
+      for part <- ~w(address access), do: assert({:ok, _} = SetUp.run(step.(part), ctx))
+
+      other = insert(:deployment, domain: "login.example.com")
+      assert SetUp.compensate(step.("access"), %{ctx | deployment: other}) == :ok
+
+      for part <- ~w(first_token client forward_auth use),
+          do: assert({:ok, _} = SetUp.run(step.(part), ctx))
+
+      assert SetUp.compensate(step.("use"), %{ctx | deployment: other}) == :ok
+      assert SignInProvider.current()["deployment_id"] == apps.server.id
+      refute kept_for_the_install?()
     end
   end
 

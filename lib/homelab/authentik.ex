@@ -42,7 +42,19 @@ defmodule Homelab.Authentik do
 
       true ->
         with {:ok, _there_or_coming} <- SignInProvider.certificates(),
-             do: CuratedStack.install(Roles, Map.put(opts, :plan, plan(opts[:browser])))
+             do: start(Map.put(opts, :plan, plan(opts[:browser])))
+    end
+  end
+
+  # Another install can have started since the question above, so the database lets only one
+  # have a release at a time.
+  defp start(opts) do
+    case CuratedStack.install(Roles, opts) do
+      {:error, %Ecto.Changeset{data: %Release{}, errors: [plan: _taken]}} ->
+        {:error, :installing}
+
+      result ->
+        result
     end
   end
 

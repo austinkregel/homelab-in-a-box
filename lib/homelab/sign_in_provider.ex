@@ -264,7 +264,8 @@ defmodule Homelab.SignInProvider do
     case URI.new(String.trim_trailing(text, "/")) do
       {:ok, %URI{scheme: "https", host: host, userinfo: nil, query: nil, fragment: nil} = uri}
       when is_binary(host) and host != "" ->
-        {:ok, URI.to_string(uri)}
+        # As the provider writes it in what it says about itself.
+        {:ok, URI.to_string(%{uri | host: String.downcase(host)})}
 
       _ ->
         {:error, :invalid_address}
@@ -303,7 +304,16 @@ defmodule Homelab.SignInProvider do
   caller to deploy again (`redeploy_apps/0`).
   """
   @spec link(String.t(), map()) :: {:ok, t()} | {:error, reason()}
-  def link(kind, attrs) do
+  def link(kind, attrs), do: alone(fn -> make_link(kind, attrs) end)
+
+  @doc """
+  Runs `fun` while nobody else changes which provider there is. Who does looks first which
+  one that is and may ask a provider in between, so two at once would both find none.
+  """
+  @spec alone((-> result)) :: result when result: var
+  def alone(fun), do: :global.trans({__MODULE__, self()}, fun, [node()])
+
+  defp make_link(kind, attrs) do
     driver = driver(kind)
 
     with nil <- current(),
@@ -557,7 +567,7 @@ defmodule Homelab.SignInProvider do
          do: {:error, {:proxy, reason}}
   end
 
-  @doc "Has HIAB use the provider from now on."
+  @doc "Has HIAB use the provider from now on. For a caller that is `alone/1`."
   @spec use_provider(t()) :: :ok | {:error, Ecto.Changeset.t()}
   def use_provider(%{"client" => client} = record) do
     known = if signs_in_with?(client), do: [issuer_setting(client)], else: []
@@ -621,13 +631,15 @@ defmodule Homelab.SignInProvider do
   @spec confirm(map(), User.t() | nil, Homelab.Behaviours.SignInProvider.client()) ::
           {:ok, User.t()} | {:error, term()}
   def confirm(userinfo, user, %{"issuer" => issuer, "client_id" => id}) do
-    case pending() do
-      %{"client" => %{"issuer" => ^issuer, "client_id" => ^id}} = provider ->
-        move(provider, userinfo, user)
+    alone(fn ->
+      case pending() do
+        %{"client" => %{"issuer" => ^issuer, "client_id" => ^id}} = provider ->
+          move(provider, userinfo, user)
 
-      _none_or_another ->
-        {:error, :not_pending}
-    end
+        _none_or_another ->
+          {:error, :not_pending}
+      end
+    end)
   end
 
   defp move(%{"client" => client} = provider, userinfo, user) do
@@ -671,7 +683,7 @@ defmodule Homelab.SignInProvider do
   longer are, the client is changed to say so.
   """
   @spec refresh() :: {:ok, t()} | {:error, reason()}
-  def refresh, do: guarded(fn -> refresh(current()) end)
+  def refresh, do: alone(fn -> guarded(fn -> refresh(current()) end) end)
 
   defp refresh(%{"access" => access} = provider) do
     with {:ok, %{version: version, emails_verified?: verified?}} <-
@@ -695,7 +707,9 @@ defmodule Homelab.SignInProvider do
 
   @doc "Registers the address HIAB has now at the provider, in place of the one before."
   @spec register_redirect() :: :ok | {:error, reason()}
-  def register_redirect do
+  def register_redirect, do: alone(&change_redirect/0)
+
+  defp change_redirect do
     %{"access" => access, "client" => client} = provider = current()
     spec = client_spec(provider["emails_verified"])
 
@@ -736,9 +750,12 @@ defmodule Homelab.SignInProvider do
   `leave: true` removes nothing at the provider, for one that is gone or refuses.
   """
   @spec unlink(keyword()) :: :ok | {:error, reason()}
-  def unlink(opts \\ []) do
-    provider = current()
+  def unlink(opts \\ []), do: alone(fn -> unlink(current(), opts) end)
 
+  # Somebody else was first.
+  defp unlink(nil, _opts), do: :ok
+
+  defp unlink(provider, opts) do
     remove = if opts[:leave], do: fn -> :ok end, else: fn -> remove_made(provider) end
 
     with :ok <- guarded(remove),

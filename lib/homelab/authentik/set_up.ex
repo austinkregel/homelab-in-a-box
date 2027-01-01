@@ -28,8 +28,6 @@ defmodule Homelab.Authentik.SetUp do
   alias Homelab.Deployments.ReleaseSteps.{DeployContainer, VerifyPublicUrl}
   alias Homelab.SignInProviders.{Authentik, Http}
 
-  @setting "auth_provider_install"
-
   # An empty database takes Authentik minutes to fill on a slow disk, and a certificate for a
   # name that is new to DNS takes as long as that name takes to spread.
   @await_health_ms 600_000
@@ -98,7 +96,7 @@ defmodule Homelab.Authentik.SetUp do
                "email_mapping" => mapping
              }),
            {:ok, status} <- Authentik.status(access) do
-        keep(%{
+        keep(ctx, %{
           "access" => access,
           "version" => status.version,
           "emails_verified" => status.emails_verified?,
@@ -114,31 +112,31 @@ defmodule Homelab.Authentik.SetUp do
     DeployContainer.run(step, ctx)
   end
 
-  defp part("first_token", _step, _ctx) do
-    %{"access" => access, "first_token" => token} = made()
+  defp part("first_token", _step, ctx) do
+    %{"access" => access, "first_token" => token} = made(ctx)
     first = %{"address" => access["address"], "token" => token}
     patiently(fn -> Authentik.delete_first_token(first) end)
   end
 
-  defp part("client", _step, _ctx) do
+  defp part("client", _step, ctx) do
     create = fn access ->
-      Authentik.create_client(access, SignInProvider.client_spec(made()["emails_verified"]))
+      Authentik.create_client(access, SignInProvider.client_spec(made(ctx)["emails_verified"]))
     end
 
-    with :ok <- make("client", create) do
+    with :ok <- make(ctx, "client", create) do
       patiently(fn ->
-        with {:ok, client} <- SignInProvider.name_issuer(made()["client"]),
-             do: keep(Map.put(made(), "client", client))
+        with {:ok, client} <- SignInProvider.name_issuer(made(ctx)["client"]),
+             do: keep(ctx, Map.put(made(ctx), "client", client))
       end)
     end
   end
 
-  defp part("forward_auth", _step, _ctx),
-    do: make("forward_auth", &SignInProvider.make_forward_auth(Authentik, &1))
+  defp part("forward_auth", _step, ctx),
+    do: make(ctx, "forward_auth", &SignInProvider.make_forward_auth(Authentik, &1))
 
   defp part("use", _step, ctx) do
-    with :ok <- use_it(SignInProvider.current(), ctx),
-         :ok <- forget() do
+    with :ok <- SignInProvider.alone(fn -> use_it(SignInProvider.current(), ctx) end),
+         :ok <- forget(ctx) do
       {count, refused} = SignInProvider.redeploy_apps()
       {:ok, %{"redeployed" => count, "not_redeployed" => Enum.map(refused, &elem(&1, 0).id)}}
     else
@@ -147,7 +145,8 @@ defmodule Homelab.Authentik.SetUp do
   end
 
   defp use_it(nil, ctx) do
-    made()
+    ctx
+    |> made()
     |> Map.take(~w(access version emails_verified admin_password client forward_auth))
     |> Map.merge(%{
       "kind" => Authentik.driver_id(),
@@ -162,14 +161,14 @@ defmodule Homelab.Authentik.SetUp do
   defp use_it(_another, _ctx), do: {:error, :linked}
 
   # An attempt before this one may have made it already.
-  defp make(what, fun) do
-    made = made()
+  defp make(ctx, what, fun) do
+    made = made(ctx)
 
-    if made[what], do: :ok, else: patiently(fn -> make_and_keep(made, what, fun) end)
+    if made[what], do: :ok, else: patiently(fn -> make_and_keep(ctx, made, what, fun) end)
   end
 
-  defp make_and_keep(made, what, fun) do
-    with {:ok, object} <- fun.(made["access"]), do: keep(Map.put(made, what, object))
+  defp make_and_keep(ctx, made, what, fun) do
+    with {:ok, object} <- fun.(made["access"]), do: keep(ctx, Map.put(made, what, object))
   end
 
   # Authentik answers 502 to 504 for moments after it started, and its worker is still busy.
@@ -194,15 +193,18 @@ defmodule Homelab.Authentik.SetUp do
 
   # -- what the parts made so far --
 
-  defp made, do: @setting |> Settings.get() |> Jason.decode!()
+  defp made(ctx), do: ctx |> setting() |> Settings.get() |> Jason.decode!()
 
-  defp keep(made),
-    do: Settings.put_all([{@setting, Jason.encode!(made), encrypt: true, category: "auth"}])
+  defp keep(ctx, made),
+    do: Settings.put_all([{setting(ctx), Jason.encode!(made), encrypt: true, category: "auth"}])
 
-  defp forget, do: Settings.put_all([{:delete, @setting}])
+  defp forget(ctx), do: Settings.put_all([{:delete, setting(ctx)}])
+
+  # Of this install only, for what another one made is another Authentik's.
+  defp setting(%{deployment: %{id: id}}), do: "auth_provider_install:#{id}"
 
   @impl true
-  def compensate(%{resource_handle: %{"part" => "access"}}, _ctx), do: forget()
+  def compensate(%{resource_handle: %{"part" => "access"}}, ctx), do: forget(ctx)
 
   def compensate(
         %{resource_handle: %{"part" => "worker", "external_id" => id, "deployment_id" => worker}},
@@ -216,21 +218,18 @@ defmodule Homelab.Authentik.SetUp do
          do: :ok
   end
 
-  def compensate(%{resource_handle: %{"part" => "use"}}, ctx) do
-    id = ctx.deployment.id
-
-    case SignInProvider.current() do
-      %{"deployment_id" => ^id} = provider ->
-        if SignInProvider.active?(provider),
-          do: {:error, "HIAB signs people in at this Authentik, so it was not removed"},
-          else: SignInProvider.unlink(leave: true)
-
-      _another ->
-        :ok
-    end
-  end
+  def compensate(%{resource_handle: %{"part" => "use"}}, ctx),
+    do: SignInProvider.alone(fn -> stop_using(SignInProvider.current(), ctx.deployment.id) end)
 
   def compensate(_step, _ctx), do: :ok
+
+  defp stop_using(%{"deployment_id" => id} = provider, id) do
+    if SignInProvider.active?(provider),
+      do: {:error, "HIAB signs people in at this Authentik, so it was not removed"},
+      else: SignInProvider.unlink(leave: true)
+  end
+
+  defp stop_using(_none_or_another, _id), do: :ok
 
   # -- words --
 

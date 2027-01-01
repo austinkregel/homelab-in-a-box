@@ -67,6 +67,7 @@ defmodule Homelab.Deployments.Release do
     |> foreign_key_constraint(:app_template_id)
     |> foreign_key_constraint(:deployment_id)
     |> unique_constraint(:deployment_id, name: :releases_one_active_per_deployment)
+    |> unique_constraint(:plan, name: :releases_one_active_authentik_install)
   end
 
   def status_changeset(release, status, opts \\ []) do
