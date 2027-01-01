@@ -1993,6 +1993,7 @@ defmodule Homelab.Orchestrators.DockerEngineTest do
           "State" => "running",
           "Status" => "Up 2 minutes (healthy)",
           "NetworkSettings" => %{"Networks" => %{"apps" => %{}, "traefik" => %{}}},
+          "HostConfig" => %{"NetworkMode" => "apps"},
           "Image" => "nginx",
           "Labels" => %{"homelab.managed" => "true"}
         },
@@ -2001,6 +2002,7 @@ defmodule Homelab.Orchestrators.DockerEngineTest do
           "Names" => ["/api"],
           "State" => "running",
           "Status" => "Up 5 minutes (unhealthy)",
+          "HostConfig" => %{"NetworkMode" => "container:id-run"},
           "Image" => "api",
           "Labels" => %{}
         },
@@ -2049,6 +2051,8 @@ defmodule Homelab.Orchestrators.DockerEngineTest do
       assert by_id["id-run"].replicas == 1
       assert Enum.sort(by_id["id-run"].networks) == ["apps", "traefik"]
       assert by_id["id-exit"].networks == []
+      assert by_id["id-run"].network_of == nil
+      assert by_id["id-unhealthy"].network_of == "id-run"
       assert by_id["id-run"].image == "nginx"
       assert by_id["id-run"].labels == %{"homelab.managed" => "true"}
 

@@ -412,6 +412,16 @@ defmodule Homelab.Deployments.NetnsTest do
 
       refute Netns.stale?(child, ctx.donor)
     end
+
+    test "a container created on its own is no longer recorded in the donor's network", ctx do
+      in_donor = %{netns_child: true, network: "container:gluetun-container-2"}
+      assert :ok = Deployments.record_netns_parent(ctx.child, in_donor)
+      child = Deployments.get_deployment!(ctx.child.id)
+      assert child.netns_parent_external_id == "gluetun-container-2"
+
+      assert :ok = Deployments.record_netns_parent(child, %{network: "homelab_tenant_media"})
+      assert Deployments.get_deployment!(child.id).netns_parent_external_id == nil
+    end
   end
 
   # Each of these guards was written, documented, and then reached past by the code that

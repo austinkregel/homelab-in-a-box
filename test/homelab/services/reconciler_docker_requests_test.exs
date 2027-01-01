@@ -8,7 +8,8 @@ defmodule Homelab.Services.ReconcilerDockerRequestsTest do
   import Homelab.Factory
   import Mox
 
-  alias Homelab.Deployments.RouteNetwork
+  alias Homelab.Deployments
+  alias Homelab.Deployments.{Releases, RouteNetwork}
   alias Homelab.Infrastructure
   alias Homelab.Orchestrators.DockerEngine
   alias Homelab.Services.Reconciler
@@ -16,6 +17,8 @@ defmodule Homelab.Services.ReconcilerDockerRequestsTest do
   alias Homelab.Test.{DeployedLabels, NetnsDaemon}
 
   @moduletag :capture_log
+
+  @closed "/dynamic/closed.yml"
 
   setup :set_mox_global
 
@@ -57,6 +60,8 @@ defmodule Homelab.Services.ReconcilerDockerRequestsTest do
   defp networks(daemon, id),
     do: Enum.find(NetnsDaemon.containers(daemon), &(&1.id == id)).networks
 
+  defp closed(daemon), do: NetnsDaemon.file(daemon, Infrastructure.traefik_container(), @closed)
+
   defp requests_of_a_pass(daemon) do
     _before = NetnsDaemon.requests(daemon)
     :ok = Reconciler.sync_now()
@@ -92,12 +97,51 @@ defmodule Homelab.Services.ReconcilerDockerRequestsTest do
 
   test "take an app without its guard off it, once", ctx do
     app = app(ctx, "one")
-    {:ok, _} = Homelab.Deployments.update_deployment(app, %{exposure_mode_override: "private"})
+    {:ok, _} = Deployments.update_deployment(app, %{exposure_mode_override: "private"})
 
     start_supervised!({Reconciler, interval: :manual})
     :ok = Reconciler.sync_now()
     assert networks(ctx.daemon, "c-one") == ["homelab_tenant_media"]
+    assert closed(ctx.daemon) =~ "Host(`one.example.com`)"
 
-    refute Enum.any?(requests_of_a_pass(ctx.daemon), &match?({:post, _path}, &1))
+    assert Enum.all?(requests_of_a_pass(ctx.daemon), &match?({:get, _path}, &1))
+  end
+
+  # Traefik may be on the space's network too, where the app still is.
+  describe "have Traefik close the route of an app without its guard" do
+    setup ctx do
+      [one, other] = for slug <- ["one", "other"], do: app(ctx, slug)
+      {:ok, one} = Deployments.update_deployment(one, %{exposure_mode_override: "sso_protected"})
+      start_supervised!({Reconciler, interval: :manual})
+      :ok = Reconciler.sync_now()
+      %{one: one, other: other}
+    end
+
+    test "and of no other, until its container has the guard", ctx do
+      assert closed(ctx.daemon) =~ "Host(`one.example.com`)"
+      refute closed(ctx.daemon) =~ "other.example.com"
+
+      NetnsDaemon.put_labels(ctx.daemon, "c-one", DeployedLabels.of(ctx.one))
+      :ok = Reconciler.sync_now()
+
+      assert RouteNetwork.name(ctx.one) in networks(ctx.daemon, "c-one")
+      refute closed(ctx.daemon) =~ "Host("
+    end
+
+    test "while a release has the app, as long as that container is the one it has", ctx do
+      {:ok, _} = Releases.plan_release(ctx.one, [%{type: :app_container}])
+      :ok = Reconciler.sync_now()
+      assert closed(ctx.daemon) =~ "Host(`one.example.com`)"
+
+      NetnsDaemon.put_labels(ctx.daemon, "c-one", DeployedLabels.of(ctx.one))
+      :ok = Reconciler.sync_now()
+      refute closed(ctx.daemon) =~ "Host("
+    end
+
+    test "again when the file is gone", ctx do
+      NetnsDaemon.delete_file(ctx.daemon, Infrastructure.traefik_container(), @closed)
+      :ok = Reconciler.sync_now()
+      assert closed(ctx.daemon) =~ "Host(`one.example.com`)"
+    end
   end
 end

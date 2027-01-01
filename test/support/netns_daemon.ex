@@ -53,6 +53,7 @@ defmodule Homelab.Test.NetnsDaemon do
         removed_volumes: [],
         failing_volumes: %{},
         subnets: %{},
+        files: %{},
         requests: []
       }
     end)
@@ -74,6 +75,13 @@ defmodule Homelab.Test.NetnsDaemon do
       post(daemon, String.split(path, ["/", "?"], trim: true), body)
     end)
 
+    stub(Homelab.Mocks.DockerClient, :upload_archive, fn container, dir, tar ->
+      asked(daemon, {:put, Path.join("/containers/#{container}/archive", dir)})
+      {:ok, [name]} = :erl_tar.table({:binary, tar})
+      path = Path.join(dir, to_string(name))
+      Agent.update(daemon, &put_in(&1.files[{container, path}], tar))
+    end)
+
     stub(Homelab.Mocks.DockerClient, :delete, fn
       "/containers/" <> rest, _opts ->
         [ref | _] = String.split(rest, "?")
@@ -93,9 +101,23 @@ defmodule Homelab.Test.NetnsDaemon do
   defp asked(daemon, request),
     do: Agent.update(daemon, &%{&1 | requests: [request | &1.requests]})
 
-  @doc "The GETs and POSTs since the last call of this, in order, as `{:get, path}`."
+  @doc """
+  The GETs, POSTs and uploads since the last call of this, in order: `{:get, path}`,
+  `{:post, path}` and `{:put, path}`.
+  """
   def requests(daemon),
     do: Agent.get_and_update(daemon, &{Enum.reverse(&1.requests), %{&1 | requests: []}})
+
+  @doc "The file uploaded to `path` in `container`, or nil."
+  def file(daemon, container, path) do
+    with tar when tar != nil <- Agent.get(daemon, & &1.files[{container, path}]) do
+      {:ok, [{_name, content}]} = :erl_tar.extract({:binary, tar}, [:memory])
+      content
+    end
+  end
+
+  def delete_file(daemon, container, path),
+    do: Agent.update(daemon, &%{&1 | files: Map.delete(&1.files, {container, path})})
 
   @doc "What the daemon answers a GET of `path` with."
   def get(daemon, path)
@@ -125,11 +147,22 @@ defmodule Homelab.Test.NetnsDaemon do
   def get(daemon, "/containers/json?all=true&filters=" <> filters),
     do: list_containers(daemon, filters |> URI.decode_www_form() |> Jason.decode!())
 
-  def get(daemon, "/containers/" <> rest),
-    do: inspect_container(daemon, String.trim_trailing(rest, "/json"))
+  def get(daemon, "/containers/" <> rest) do
+    case String.split(rest, "/archive?path=") do
+      [container, path] -> get_file(daemon, container, URI.decode_www_form(path))
+      [_inspect] -> inspect_container(daemon, String.trim_trailing(rest, "/json"))
+    end
+  end
 
   def get(daemon, "/images/" <> rest),
     do: inspect_image(daemon, rest |> String.trim_trailing("/json") |> URI.decode())
+
+  defp get_file(daemon, container, path) do
+    case Agent.get(daemon, & &1.files[{container, path}]) do
+      nil -> {:error, {:not_found, %{"message" => "Could not find the file #{path}"}}}
+      tar -> {:ok, tar}
+    end
+  end
 
   defp post(daemon, ["containers", "create", "name=" <> name], body),
     do: run_hook_then_create(daemon, name, body)
@@ -458,6 +491,7 @@ defmodule Homelab.Test.NetnsDaemon do
          "Status" => "",
          "Image" => c.image,
          "Labels" => c.labels,
+         "HostConfig" => %{"NetworkMode" => c.network_mode},
          "NetworkSettings" => %{"Networks" => Map.new(c.networks, &{&1, %{}})}
        }
      end}

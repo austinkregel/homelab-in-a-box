@@ -658,6 +658,77 @@ defmodule Homelab.Infrastructure do
     end
   end
 
+  @closed_file "closed.yml"
+  @closed_service "hiab-closed"
+
+  # Above the priority of every router of an app, which is the length of its rule.
+  @closed_priority 1_000_000_000
+
+  @doc """
+  Has Traefik answer 503 for `routes` and no others: those of apps whose running container
+  lacks the SSO or LAN only check they are to have
+  (`Homelab.Deployments.SpecBuilder.unguarded_routes/2`).
+
+  Such a container is also taken off the network Traefik reaches it on, and that alone is
+  not enough everywhere. Traefik falls back to any other network of a container when the one
+  its labels name is missing, and it is on the space's network in a few spaces
+  (`sync_traefik_tenant_networks/0`), which an app cannot be taken off: it needs its
+  database.
+
+  The file is only written when the routes are others than before. Traefik can read the
+  directory while Docker replaces it, and then closes none of them until its next reload,
+  about two seconds later.
+  """
+  @spec close_routes([Homelab.Deployments.SpecBuilder.route()]) :: :ok | {:error, term()}
+  def close_routes(routes) do
+    content = closed_routes_yaml(routes)
+
+    case read_dynamic_config(@closed_file) do
+      {:ok, ^content} -> :ok
+      :missing when routes == [] -> :ok
+      {:error, reason} -> {:error, reason}
+      _missing_or_another -> upload_dynamic_config(@closed_file, content)
+    end
+  end
+
+  @doc "Pure Traefik dynamic-config (YAML) for `close_routes/1`. Public for testing."
+  def closed_routes_yaml([]), do: "# No app is closed.\n"
+
+  def closed_routes_yaml(routes) do
+    routers =
+      routes
+      |> Enum.map(&Map.take(&1, [:rule, :entry_points, :tls?]))
+      |> Enum.uniq()
+      |> Enum.sort()
+      |> Enum.with_index()
+      |> Enum.flat_map(fn {route, index} ->
+        # A JSON string is a double-quoted YAML one, with its escapes.
+        [
+          "    #{@closed_service}-#{index}:",
+          "      rule: #{Jason.encode!(route.rule)}",
+          "      priority: #{@closed_priority}",
+          "      service: #{@closed_service}"
+        ] ++
+          if(route.tls?, do: ["      tls: {}"], else: []) ++
+          if(route.entry_points == [],
+            do: [],
+            else: ["      entryPoints: #{Jason.encode!(route.entry_points)}"]
+          )
+      end)
+
+    Enum.join(
+      ["http:", "  routers:"] ++
+        routers ++
+        [
+          "  services:",
+          "    #{@closed_service}:",
+          "      loadBalancer:",
+          "        servers: []"
+        ],
+      "\n"
+    ) <> "\n"
+  end
+
   # Writes `filename` into Traefik's dynamic-config dir unless it has this content already.
   #
   # Docker unpacks an archive over a file by deleting it and creating it again, and Traefik
@@ -666,16 +737,22 @@ defmodule Homelab.Infrastructure do
   # answers 404 until Traefik's next reload about two seconds later. HIAB makes sure of these
   # files every few minutes, so writing one that has not changed would do that all day.
   defp put_dynamic_config(filename, content) do
+    case read_dynamic_config(filename) do
+      {:ok, ^content} -> :unchanged
+      {:error, reason} -> {:error, reason}
+      _missing_or_another -> upload_dynamic_config(filename, content)
+    end
+  end
+
+  defp read_dynamic_config(filename) do
     path = URI.encode_www_form(Path.join(@traefik_dynamic_dir, filename))
 
     case Client.get("/containers/homelab-traefik/archive?path=#{path}") do
       {:ok, tar} when is_binary(tar) ->
-        if untar_one(tar) == {:ok, content},
-          do: :unchanged,
-          else: upload_dynamic_config(filename, content)
+        with {:error, _not_one_file} <- untar_one(tar), do: :unreadable
 
       {:error, {:not_found, _body}} ->
-        upload_dynamic_config(filename, content)
+        :missing
 
       {:ok, other} ->
         {:error, {:dynamic_config_unreadable, filename, other}}

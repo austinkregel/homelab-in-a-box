@@ -149,7 +149,9 @@ defmodule Homelab.Services.Reconciler do
       # first found down.
       settled: %{},
       # Containers known not to be on the restart policy that used to be the default.
-      policy_checked: MapSet.new()
+      policy_checked: MapSet.new(),
+      # The routes Traefik was last told to close, `:unknown` when it may have others.
+      closed_routes: :unknown
     }
 
     if is_integer(interval), do: schedule_tick(interval)
@@ -250,7 +252,7 @@ defmodule Homelab.Services.Reconciler do
             sweep_deploying_timeouts(leased)
             sweep_stale_netns(leased)
             reach_dialled_apps()
-            enforce_ingress_invariant(actual_by_id, leased)
+            state = enforce_ingress_invariant(state, actual_by_id, leased)
             RouteMove.advance(actual_by_id, leased)
 
             state
@@ -787,31 +789,69 @@ defmodule Homelab.Services.Reconciler do
   # holds no lease until it is resumed: that container is stopped, and is to come back as
   # it was.
   #
-  # One whose workload is not on this host has no endpoint to attach or detach.
-  # Neither has a netns child: its routes, and their guards, are in its donor's labels.
+  # One whose workload is not on this host has no endpoint to attach or detach. Neither has a
+  # container in another's network: its routes, and their guards, are in the labels of that
+  # one, which answers for it.
+  #
+  # Traefik is told first to close every route without its guard, held by a release or not.
+  # A release whose new container has the guard has its route open at the next pass.
   #
   # Afterwards the apps found without their guard are the ones recorded so. One that was
   # not looked at keeps what was recorded of it.
   #
   # What is on which network is read once, and Docker is asked about an app only when
   # something is not where it belongs.
-  defp enforce_ingress_invariant(actual_by_id, leased) do
+  defp enforce_ingress_invariant(state, actual_by_id, leased) do
     placed = placed()
     named = Deployments.list_ingress_deployments()
 
-    (named ++ still_routed(actual_by_id, named))
-    |> Enum.reject(&Netns.child?/1)
-    |> Enum.flat_map(fn deployment ->
-      workload = Map.get(actual_by_id, deployment.external_id)
+    judged =
+      for deployment <- named ++ still_routed(actual_by_id, named),
+          workload <- [actual_by_id[deployment.external_id]],
+          not Netns.shares_network?(deployment, workload),
+          do: {deployment, workload, unguarded_routes(deployment, workload)}
 
+    unguarded = for {_, _, apps} <- judged, {_app, routes} <- apps, route <- routes, do: route
+    state = close_routes(state, unguarded, placed)
+
+    judged
+    |> Enum.flat_map(fn {deployment, workload, unguarded} ->
       if workload == nil or MapSet.member?(leased, deployment.id) or
-           Deployments.held_by_release?(deployment.id),
-         do: [deployment | Netns.children(deployment)],
-         else: enforce_route(deployment, workload, placed)
+           Deployments.held_by_release?(deployment.id) do
+        [deployment | Netns.children(deployment) ++ Netns.not_left_yet(deployment)]
+      else
+        unguarded = for {app, _routes} <- unguarded, do: app
+        enforce_route(deployment, workload, unguarded, placed)
+        unguarded
+      end
     end)
     |> Enum.map(& &1.id)
     |> Deployments.clear_unguarded_except()
     |> Enum.each(&broadcast(&1.id, &1.status))
+
+    state
+  end
+
+  defp unguarded_routes(_deployment, nil), do: []
+
+  defp unguarded_routes(deployment, workload),
+    do: SpecBuilder.unguarded_routes(deployment, workload.labels)
+
+  # What is closed is looked at again on every pass while anything is. Once nothing is, and
+  # that is written, it is left alone.
+  defp close_routes(state, _routes, %{traefik: nil}), do: %{state | closed_routes: :unknown}
+  defp close_routes(state, [], %{traefik: :unknown}), do: state
+  defp close_routes(%{closed_routes: []} = state, [], _placed), do: state
+
+  defp close_routes(state, routes, _placed) do
+    case Infrastructure.close_routes(routes) do
+      :ok ->
+        %{state | closed_routes: routes}
+
+      {:error, reason} ->
+        Logger.error("[Reconciler] unguarded routes not closed: #{inspect(reason)}")
+        %{state | closed_routes: :unknown}
+    end
   end
 
   # Deployments whose workload has routes though no name is left to route: the domain was
@@ -827,7 +867,8 @@ defmodule Homelab.Services.Reconciler do
     end)
   end
 
-  # The networks of every workload by its id, and of Traefik, nil without one.
+  # The networks of every workload by its id, and those of Traefik: nil without one, and
+  # `:unknown` when Docker does not say.
   defp placed do
     case Network.survey(Infrastructure.internal_network()) do
       {:ok, workloads} ->
@@ -840,24 +881,21 @@ defmodule Homelab.Services.Reconciler do
             "what is on which network: #{inspect(reason)}"
         )
 
-        %{by_id: %{}, traefik: []}
+        %{by_id: %{}, traefik: :unknown}
     end
   end
 
-  # Returns the apps the workload would serve without their guard.
-  #
   # A container waiting to be started again is never attached: the daemon would give it an
   # endpoint with no run behind it, which outlives the container and keeps the network from
   # being removed. That is also why one known to be attached is not asked for again: it may
   # have exited since it was listed.
-  defp enforce_route(deployment, workload, placed) do
-    unguarded = SpecBuilder.unguarded_apps(deployment, workload.labels)
+  defp enforce_route(deployment, workload, unguarded, placed) do
     network = RouteNetwork.of_labels(workload.labels) || RouteNetwork.name(deployment)
     attached? = attached?(workload, network, placed)
 
     cond do
       unguarded != [] ->
-        case take_off(deployment, workload, attached?) do
+        case take_off(workload, network, attached?) do
           :ok ->
             report_unguarded(deployment, unguarded)
 
@@ -869,7 +907,7 @@ defmodule Homelab.Services.Reconciler do
         end
 
       not ingress_desired?(deployment) ->
-        deployment |> take_off(workload, attached?) |> log_not_enforced(deployment)
+        workload |> take_off(network, attached?) |> log_not_enforced(deployment)
 
       attached? == true ->
         network |> reach_from_traefik(placed) |> log_not_enforced(deployment)
@@ -882,8 +920,6 @@ defmodule Homelab.Services.Reconciler do
         |> Deployments.ensure_ingress_membership(workload.labels)
         |> log_not_enforced(deployment)
     end
-
-    unguarded
   end
 
   defp log_not_enforced({:error, reason}, deployment) do
@@ -927,14 +963,16 @@ defmodule Homelab.Services.Reconciler do
     end
   end
 
-  defp take_off(_deployment, _workload, false), do: :ok
+  defp take_off(_workload, _network, false), do: :ok
 
-  defp take_off(deployment, workload, _attached_or_unknown),
-    do: Deployments.unpublish_deployment(deployment, workload.labels)
+  defp take_off(workload, network, _attached_or_unknown),
+    do: Deployments.sever_route(workload.id, workload.labels, network)
 
   # Without a Traefik container there is nothing to connect.
+  defp reach_from_traefik(_network, %{traefik: nil}), do: :ok
+
   defp reach_from_traefik(network, %{traefik: traefik}) do
-    if traefik == nil or network in traefik or not RouteNetwork.route_network?(network),
+    if (is_list(traefik) and network in traefik) or not RouteNetwork.route_network?(network),
       do: :ok,
       else: RouteNetwork.prepare(network)
   end
@@ -948,7 +986,7 @@ defmodule Homelab.Services.Reconciler do
   # On Docker Swarm a service has its route only while it is `:running`.
   #
   # A donor's endpoint serves its children, so it stays whatever the donor's own route does.
-  # One that would serve any of them without its guard never gets here (`enforce_route/2`):
+  # One that would serve any of them without its guard never gets here (`enforce_route/4`):
   # the labels of a running container cannot be changed, so the only way to stop serving one
   # of them is to stop serving them all.
   defp ingress_desired?(deployment) do

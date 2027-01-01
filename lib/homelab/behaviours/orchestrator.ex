@@ -86,6 +86,9 @@ defmodule Homelab.Behaviours.Orchestrator do
           # Docker Engine, from `list_services/0`: the names of the networks the container is
           # attached to, or will be once it is started.
           optional(:networks) => [String.t()],
+          # Docker Engine: the id of the container whose network this one was created to use,
+          # or nil for one with a network of its own.
+          optional(:network_of) => String.t() | nil,
           # Docker Engine: what a container that is not running exited with.
           optional(:exit_code) => non_neg_integer() | nil,
           # Docker Engine, from `get_service/1`: how often the restart policy has started

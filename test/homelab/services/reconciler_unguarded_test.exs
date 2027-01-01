@@ -403,6 +403,89 @@ defmodule Homelab.Services.ReconcilerUnguardedTest do
       assert body =~ "still has the route of its previous access mode"
     end
 
+    # Its container is replaced by the deploy, which failed.
+    test "it is taken off for one that left and whose container is still in there", ctx do
+      runs_in(ctx, ctx.changed, "vpn", "vpn")
+      leave!(ctx.changed, :sso_protected)
+
+      sync!()
+      assert Deployments.ensure_ingress_membership(row(ctx.donor)) == :unguarded
+
+      assert_received {:unpublished, "vpn"}
+      refute_received {:published, _}
+      assert %DateTime{} = row(ctx.changed).unguarded_at
+      assert [{"Taken off Traefik", body}] = alerts()
+      assert body =~ "films.example.test: The running version has no SSO check"
+
+      # A release that holds the VPN container keeps what was found.
+      {:ok, _} = Releases.plan_release(ctx.donor, [%{type: :app_container}])
+      sync!()
+      assert %DateTime{} = row(ctx.changed).unguarded_at
+    end
+
+    test "it stays once the container of one that left is out of there", ctx do
+      runs_in(ctx, ctx.changed, nil, "vpn")
+      leave!(ctx.changed, :sso_protected)
+
+      sync!()
+
+      assert_received {:published, "vpn"}
+      refute_received {:unpublished, "vpn"}
+      assert row(ctx.changed).unguarded_at == nil
+    end
+
+    test "it is taken off when Docker does not say where that container is", ctx do
+      runs_in(ctx, ctx.changed, "vpn", "vpn")
+      leave!(ctx.changed, :sso_protected)
+      get_service = fn _id -> {:error, {:connection_error, :down}} end
+      stub(Homelab.Mocks.Orchestrator, :get_service, get_service)
+
+      sync!()
+
+      assert_received {:unpublished, "vpn"}
+    end
+
+    # It is reached through its own container until it is deployed into the network.
+    test "one that joined and was not deployed since is taken off on its own", ctx do
+      template = insert(:app_template, name: "books", ports: [%{"internal" => 8787}])
+      app = app!("books", :public, tenant: ctx.donor.tenant, app_template: template)
+      deploy!(ctx.containers, app)
+      runs_in(ctx, app, nil, nil)
+
+      {:ok, _} =
+        Deployments.update_deployment(app, %{
+          network_parent_id: ctx.donor.id,
+          exposure_mode_override: "private"
+        })
+
+      sync!()
+
+      assert_received {:unpublished, "books"}
+      assert_received {:published, "vpn"}
+      assert %DateTime{} = row(app).unguarded_at
+    end
+
+    # Has the container of `app` use the network of the container `id`, or one of its own,
+    # while its row says it was created in that of `recorded`.
+    defp runs_in(ctx, app, id, recorded) do
+      Agent.update(ctx.containers, &put_in(&1[app.external_id][:network_of], id))
+
+      {:ok, _} =
+        app.id
+        |> Deployments.get_deployment!()
+        |> Deployments.update_deployment(%{netns_parent_external_id: recorded})
+    end
+
+    defp leave!(app, mode) do
+      {:ok, _} =
+        app.id
+        |> Deployments.get_deployment!()
+        |> Deployments.update_deployment(%{
+          network_parent_id: nil,
+          exposure_mode_override: to_string(mode)
+        })
+    end
+
     test "it is put back once it is deployed with the guard", ctx do
       set_access!(ctx.changed, :sso_protected)
       sync!()

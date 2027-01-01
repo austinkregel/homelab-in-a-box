@@ -90,6 +90,43 @@ defmodule Homelab.Deployments.Netns do
     |> Repo.all()
   end
 
+  @doc """
+  The deployments that are to leave this one's namespace, or have their own back, and whose
+  container still lives in it: it was created there, and no deploy has replaced it since.
+  With their templates.
+
+  A row that an earlier version wrote can name this container after its app was deployed on
+  its own, so Docker is asked. When it does not answer, the row counts.
+  """
+  @spec not_left_yet(Deployment.t()) :: [Deployment.t()]
+  def not_left_yet(%Deployment{external_id: nil}), do: []
+
+  def not_left_yet(%Deployment{id: id, external_id: container}) do
+    Deployment
+    |> where([d], d.netns_parent_external_id == ^container and not is_nil(d.external_id))
+    |> where([d], is_nil(d.network_parent_id) or d.network_parent_id != ^id)
+    |> order_by([d], asc: d.id)
+    |> preload([:app_template, :tenant])
+    |> Repo.all()
+    |> Enum.filter(&uses_network_of?(&1, container))
+  end
+
+  defp uses_network_of?(%Deployment{external_id: id}, container) do
+    case Homelab.Config.orchestrator().get_service(id) do
+      {:ok, workload} -> workload[:network_of] == container
+      {:error, :not_found} -> false
+      {:error, _unanswered} -> true
+    end
+  end
+
+  @doc """
+  Whether the container `workload` of `deployment` lives in another container's namespace,
+  which is not what `child?/1` says while a change of it waits for a deploy.
+  """
+  @spec shares_network?(Deployment.t(), map() | nil) :: boolean()
+  def shares_network?(_deployment, %{network_of: container}), do: container != nil
+  def shares_network?(deployment, _none_or_unsaid), do: child?(deployment)
+
   @doc "The deployment whose namespace this one lives in, or nil."
   def donor(%Deployment{network_parent_id: nil}), do: nil
 

@@ -1322,8 +1322,16 @@ defmodule Homelab.Orchestrators.DockerEngine do
       image: container["Image"] || "",
       labels: labels,
       networks: Map.keys(get_in(container, ["NetworkSettings", "Networks"]) || %{}),
+      network_of: network_of(container),
       exit_code: parse_exit_code(container["Status"])
     }
+  end
+
+  defp network_of(container) do
+    case get_in(container, ["HostConfig", "NetworkMode"]) do
+      "container:" <> id -> id
+      _own_or_unsaid -> nil
+    end
   end
 
   # `/containers/json` has the exit code only in the Status string: "Restarting (3) 5
@@ -1352,6 +1360,7 @@ defmodule Homelab.Orchestrators.DockerEngine do
          replicas: if(state["Running"], do: 1, else: 0),
          image: config["Image"] || "",
          labels: config["Labels"] || %{},
+         network_of: network_of(container),
          started_at: started_at,
          restarts: container["RestartCount"] || 0,
          # The daemon reports 0 while a run is going.

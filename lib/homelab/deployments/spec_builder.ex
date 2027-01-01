@@ -1419,7 +1419,8 @@ defmodule Homelab.Deployments.SpecBuilder do
   @doc """
   The apps a workload whose labels are `labels` would serve with less protection than
   their access mode asks for, of `deployment` and the deployments in its network
-  namespace, whose routes it carries.
+  namespace, whose routes it carries. A deployment that is to leave the namespace is in it
+  until its container is replaced (`Netns.not_left_yet/1`).
 
   Every router of an app has to go through the forward-auth check for `:sso_protected`
   and through the IP allowlist for `:private`. An app that is not to be proxied may have
@@ -1428,15 +1429,28 @@ defmodule Homelab.Deployments.SpecBuilder do
   A container keeps the labels it was created with. When the access mode was changed and
   no deploy has applied it, the container runs on with the guard of the previous mode, or
   none. The routers it has for an app are the ones labelled as that deployment's, whatever
-  name, path and port they have. Those of a deployment that was deleted or left the
-  namespace are nobody's: nothing listens there any more. A container created before
-  routers had that label is read as `routers_before_owners/4` says.
+  name, path and port they have. Those of a deployment that was deleted, or whose container
+  is not in the namespace any more, are nobody's: nothing listens there. A container created
+  before routers had that label is read as `routers_before_owners/4` says.
 
   An app with no container is not served, so it lacks nothing.
   """
   @spec unguarded_apps(Deployment.t(), map()) :: [Deployment.t()]
-  def unguarded_apps(%Deployment{} = deployment, labels) do
-    children = Netns.children(deployment)
+  def unguarded_apps(%Deployment{} = deployment, labels),
+    do: for({app, _routers} <- unguarded_routes(deployment, labels), do: app)
+
+  @typedoc "An HTTP router of a workload: what it matches, and where it listens."
+  @type route :: %{
+          required(:rule) => String.t(),
+          required(:entry_points) => [String.t()],
+          required(:tls?) => boolean(),
+          optional(atom()) => term()
+        }
+
+  @doc "`unguarded_apps/2`, each app with every router the workload has for it."
+  @spec unguarded_routes(Deployment.t(), map()) :: [{Deployment.t(), [route()]}]
+  def unguarded_routes(%Deployment{} = deployment, labels) do
+    children = Netns.children(deployment) ++ Netns.not_left_yet(deployment)
     routers = http_routers(labels)
     labelled? = Enum.any?(routers, & &1.owner)
 
@@ -1447,7 +1461,7 @@ defmodule Homelab.Deployments.SpecBuilder do
             else: routers_before_owners(app, routers, labels, children)
           ),
         unguarded?(Access.effective_exposure(app), own),
-        do: app
+        do: {app, own}
   end
 
   @doc "Whether a workload whose labels are `labels` has an HTTP route, whoever it is for."
@@ -1494,8 +1508,8 @@ defmodule Homelab.Deployments.SpecBuilder do
   end
 
   # The HTTP routers `labels` define, each with the id of the deployment it is for, or nil
-  # on a container from before that was written, the port it sends to and the guards it goes
-  # through.
+  # on a container from before that was written, where it listens, the port it sends to and the
+  # guards it goes through.
   #
   # Releases before v0.0.24 wrote no `.service`. Traefik then takes the workload's only
   # service, and that had the router's name.
@@ -1504,18 +1518,21 @@ defmodule Homelab.Deployments.SpecBuilder do
         ["traefik", "http", "routers", name, "rule"] <- [String.split(key, ".")] do
       service = labels["traefik.http.routers.#{name}.service"] || name
 
-      middlewares =
-        String.split(labels["traefik.http.routers.#{name}.middlewares"] || "", ",", trim: true)
+      middlewares = list_label(labels, "traefik.http.routers.#{name}.middlewares")
 
       %{
         name: name,
         rule: rule,
+        entry_points: list_label(labels, "traefik.http.routers.#{name}.entrypoints"),
+        tls?: labels["traefik.http.routers.#{name}.tls"] == "true",
         owner: labels[@router_owner <> name],
         port: labels["traefik.http.services.#{service}.loadbalancer.server.port"],
         guards: Enum.flat_map(middlewares, &guards(labels, &1))
       }
     end
   end
+
+  defp list_label(labels, key), do: String.split(labels[key] || "", ",", trim: true)
 
   defp guards(labels, middleware) do
     for {guard, option} <- [

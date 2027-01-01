@@ -412,12 +412,15 @@ defmodule Homelab.Deployments do
   it was deployed with. The child's create payload embeds that id, so once the donor is
   re-created the child cannot be started again; recording it is what lets
   `Netns.stale?/2` notice, since nothing else about the child's row changes when the
-  donor moves. A no-op for any other spec.
+  donor moves. Any other spec clears it: the container has a network of its own.
   """
-  def record_netns_parent(%Deployment{id: id}, %{
-        netns_child: true,
-        network: "container:" <> parent_id
-      }) do
+  def record_netns_parent(deployment, %{netns_child: true, network: "container:" <> parent_id}),
+    do: put_netns_parent(deployment, parent_id)
+
+  def record_netns_parent(%Deployment{netns_parent_external_id: nil}, _spec), do: :ok
+  def record_netns_parent(deployment, _spec), do: put_netns_parent(deployment, nil)
+
+  defp put_netns_parent(%Deployment{id: id}, parent_id) do
     {1, _} =
       Deployment
       |> where([d], d.id == ^id)
@@ -425,8 +428,6 @@ defmodule Homelab.Deployments do
 
     :ok
   end
-
-  def record_netns_parent(_deployment, _spec), do: :ok
 
   @doc """
   True when a deployment *should* carry a public Traefik route: it's in a reverse-
