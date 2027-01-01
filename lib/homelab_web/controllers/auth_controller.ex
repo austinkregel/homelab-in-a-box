@@ -156,10 +156,13 @@ defmodule HomelabWeb.AuthController do
       {:error, {:discovery, problem}} -> oidc_unavailable(conn, problem)
       {:error, {:exchange, code, said}} -> not_exchanged(conn, code, said)
       {:error, reason} when is_atom(reason) -> no_account(conn, reason)
-      {:error, %Ecto.Changeset{}} -> failed(conn, "Failed to create or update user.")
+      {:error, %Ecto.Changeset{} = changeset} -> failed(conn, not_saved(changeset))
       {:error, message} -> failed(conn, message)
     end
   end
+
+  defp not_saved(changeset),
+    do: "Failed to create or update user. #{Homelab.ChangesetErrors.to_sentence(changeset)}."
 
   defp failed(conn, message), do: conn |> put_flash(:error, message) |> redirect(to: "/")
 

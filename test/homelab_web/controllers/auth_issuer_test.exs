@@ -241,6 +241,26 @@ defmodule HomelabWeb.AuthIssuerTest do
       assert flash(sign_in()) =~ "did not say who signed in"
     end
 
+    for {claim, field} <- [
+          {"sub", "sub"},
+          {"email", "email"},
+          {"name", "name"},
+          {"picture", "avatar url"}
+        ] do
+      test "a #{claim} that is longer than HIAB keeps", c do
+        serve(c, "/", c.at)
+        Homelab.Settings.set("oidc_auto_provision", "true")
+        kim = %{"sub" => "kim", "email" => "kim@example.com", "email_verified" => true}
+        long = "https://auth.example.com/" <> String.duplicate("k", 300)
+        unless unquote(claim) == "sub", do: insert(:user, sub: "kim", email: "kim@example.com")
+        signs_in(c, Map.put(kim, unquote(claim), long))
+        conn = sign_in()
+
+        assert String.downcase(flash(conn)) =~ unquote(field) <> " should be at most 255"
+        refute get_session(conn, :user_id)
+      end
+    end
+
     test "a person that is no object", c do
       serve(c, "/", c.at)
       signs_in(c, ["kim"])

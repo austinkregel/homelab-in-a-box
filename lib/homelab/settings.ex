@@ -14,6 +14,10 @@ defmodule Homelab.Settings do
   @cache_table :homelab_settings_cache
   @pubsub_topic "settings:invalidate"
 
+  # What the cache has for a key that is not in the database. Pages ask for some of those at
+  # every render.
+  @missing :missing
+
   # --- Cache lifecycle ---
 
   def init_cache do
@@ -61,6 +65,7 @@ defmodule Homelab.Settings do
     init_cache()
 
     case :ets.lookup(@cache_table, key) do
+      [{^key, @missing}] -> default
       [{^key, value}] -> value
       [] -> fetch_and_cache(key, default)
     end
@@ -82,6 +87,7 @@ defmodule Homelab.Settings do
     init_cache()
 
     case :ets.lookup(@cache_table, key) do
+      [{^key, @missing}] -> default
       [{^key, value}] -> value
       [] -> default
     end
@@ -252,14 +258,16 @@ defmodule Homelab.Settings do
     broadcast_invalidation(key)
   end
 
+  # `insert_new`, for a write that was made since the read has put its own value in the cache.
   defp fetch_and_cache(key, default) do
     case Repo.get_by(SystemSetting, key: key) do
       nil ->
+        :ets.insert_new(@cache_table, {key, @missing})
         default
 
       setting ->
         value = decode_value(setting)
-        :ets.insert(@cache_table, {key, value})
+        :ets.insert_new(@cache_table, {key, value})
         value
     end
   end

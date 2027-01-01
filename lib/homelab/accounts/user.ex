@@ -24,11 +24,22 @@ defmodule Homelab.Accounts.User do
     timestamps()
   end
 
+  # What the columns take. An issuer can say more.
+  @longest 255
+
+  @doc "How many characters a `sub` has at most."
+  @spec longest() :: pos_integer()
+  def longest, do: @longest
+
   @doc false
   def changeset(user, attrs) do
     user
     |> cast(attrs, [:sub, :email, :name, :avatar_url, :role])
     |> validate_required([:sub, :email])
+    |> validate_length(:sub, max: @longest)
+    |> validate_length(:email, max: @longest)
+    |> validate_length(:name, max: @longest)
+    |> validate_length(:avatar_url, max: @longest)
     |> unique_constraint(:sub)
     |> unique_constraint(:email)
     |> validate_inclusion(:role, [:admin, :member, :service])

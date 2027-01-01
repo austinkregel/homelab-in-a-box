@@ -185,14 +185,26 @@ defmodule Homelab.Accounts do
 
   defp set_subs_aside(_mover, true = _same_issuer?), do: :ok
 
-  # Before the mover gets theirs, which somebody else may have at the issuer before.
+  # Before the mover gets theirs, which somebody else may have at the issuer before. The id of
+  # the account is what makes it nobody's, so a long one may lose its end.
   defp set_subs_aside(mover, false = _same_issuer?) do
     import Ecto.Query
 
     Repo.update_all(
       from(u in people(),
         where: u.id != ^(mover.id || 0) and not like(u.sub, ^"#{@former_sub_prefix}%"),
-        update: [set: [sub: fragment("? || ? || ':' || ?", ^@former_sub_prefix, u.id, u.sub)]]
+        update: [
+          set: [
+            sub:
+              fragment(
+                "left(? || ? || ':' || ?, ?)",
+                ^@former_sub_prefix,
+                u.id,
+                u.sub,
+                ^User.longest()
+              )
+          ]
+        ]
       ),
       []
     )

@@ -49,6 +49,19 @@ defmodule Homelab.AccountsMoveToProviderTest do
       assert %User{email: "lee@example.com", sub: "former:" <> _} = Repo.reload!(lee)
     end
 
+    test "moves it also when somebody else has an ID as long as one can be" do
+      kim = insert(:user, sub: "old", email: "kim@example.com")
+      lee = insert(:user, sub: String.duplicate("é", 255), email: "lee@example.com")
+
+      assert {:ok, %User{sub: "new"}} = move(userinfo("new", "kim@example.com"), kim)
+      assert %User{sub: "former:" <> _ = former} = Repo.reload!(lee)
+      assert String.length(former) == 255
+
+      # Who gets it back by their address.
+      assert {:ok, back} = Accounts.get_or_create_from_oidc(verified("lee", "lee@example.com"))
+      assert back.id == lee.id
+    end
+
     test "at the same issuer, can't be somebody else who has an account" do
       kim = insert(:user, sub: "1", email: "kim@example.com")
       lee = insert(:user, sub: "2", email: "lee@example.com")
