@@ -1473,19 +1473,37 @@ defmodule Homelab.Deployments.SpecBuilder do
   """
   @spec unguarded_routes(Deployment.t(), map()) :: [{Deployment.t(), [router()]}]
   def unguarded_routes(%Deployment{} = deployment, labels) do
-    children = Netns.children(deployment) ++ Netns.not_left_yet(deployment)
     routers = http_routers(labels)
-    labelled? = Enum.any?(routers, & &1.owner)
+    labelled? = labelled?(routers)
 
-    for %{external_id: container} = app when is_binary(container) <- [deployment | children],
-        own =
-          if(labelled?,
-            do: Enum.filter(routers, &(&1.owner == to_string(app.id))),
-            else: routers_before_owners(app, routers, labels, children)
-          ),
+    for {app, own} <- own_routes(deployment, labels, routers),
         unguarded?(Access.effective_exposure(app), own),
         do: {app, if(labelled?, do: own, else: routers)}
   end
+
+  @doc """
+  The routers a workload whose labels are `labels` has for each app it serves, of
+  `deployment` and those in its network namespace (`unguarded_apps/2`).
+  """
+  @spec own_routes(Deployment.t(), map()) :: [{Deployment.t(), [router()]}]
+  def own_routes(%Deployment{} = deployment, labels),
+    do: own_routes(deployment, labels, http_routers(labels))
+
+  defp own_routes(deployment, labels, routers) do
+    children = Netns.children(deployment) ++ Netns.not_left_yet(deployment)
+    labelled? = labelled?(routers)
+
+    for %{external_id: container} = app when is_binary(container) <- [deployment | children] do
+      own =
+        if labelled?,
+          do: Enum.filter(routers, &(&1.owner == to_string(app.id))),
+          else: routers_before_owners(app, routers, labels, [deployment | children] -- [app])
+
+      {app, own}
+    end
+  end
+
+  defp labelled?(routers), do: Enum.any?(routers, & &1.owner)
 
   @doc "Whether a workload whose labels are `labels` has an HTTP route, whoever it is for."
   @spec carries_http_routes?(map()) :: boolean()
@@ -1521,8 +1539,17 @@ defmodule Homelab.Deployments.SpecBuilder do
   end
 
   # On a shared one, an app that is guarded must not be taken off for a router that may be
-  # another's, so only those count that the app has exactly so now.
-  defp routers_before_owners(app, routers, _labels, _children), do: current_routers(app, routers)
+  # another's, so only those count that the app has exactly so now. One that is not to be
+  # proxied has none now: those count that it had with the domain it still has, unless
+  # another app has them.
+  defp routers_before_owners(app, routers, _labels, others) do
+    if Access.proxy_mode?(app) do
+      current_routers(app, routers)
+    else
+      current_routers(%{app | exposure_mode_override: "public"}, routers) --
+        Enum.flat_map(others, &current_routers(&1, routers))
+    end
+  end
 
   defp current_routers(app, routers) do
     now =
@@ -1535,31 +1562,72 @@ defmodule Homelab.Deployments.SpecBuilder do
   defp host_rule(router), do: router.rule |> String.split(" && ") |> hd()
 
   @doc """
-  The HTTP routers `labels` define.
+  The HTTP routers `labels` define, read as Traefik reads them: a container that HIAB did
+  not make can have them in any case, with blanks in a list, and with TLS switched on by any
+  of its options.
 
   Releases before v0.0.24 wrote no `.service`. Traefik then takes the workload's only
-  service, and that had the router's name.
+  service.
   """
   @spec http_routers(map()) :: [router()]
   def http_routers(labels) do
-    for {key, rule} <- labels,
-        ["traefik", "http", "routers", name, "rule"] <- [String.split(key, ".")] do
-      service = labels["traefik.http.routers.#{name}.service"] || name
+    traefik =
+      for {"traefik." <> _ = key, value} <- labels,
+          into: %{},
+          do: {String.downcase(key), value}
 
-      middlewares = list_label(labels, "traefik.http.routers.#{name}.middlewares")
+    only_service = only_service(labels)
+
+    for {key, rule} <- labels, name <- router_named(key) do
+      router = "traefik.http.routers.#{String.downcase(name)}."
+      service = traefik[router <> "service"] || only_service || name
+      middlewares = list_label(traefik, router <> "middlewares")
 
       %{
         name: name,
         rule: rule,
-        priority: priority(labels["traefik.http.routers.#{name}.priority"], rule),
-        entry_points: list_label(labels, "traefik.http.routers.#{name}.entrypoints"),
-        tls?: labels["traefik.http.routers.#{name}.tls"] == "true",
+        priority: priority(traefik[router <> "priority"], rule),
+        entry_points: list_label(traefik, router <> "entrypoints"),
+        tls?: tls?(traefik, router <> "tls"),
         owner: labels[@router_owner <> name],
         service: service,
-        port: labels["traefik.http.services.#{service}.loadbalancer.server.port"],
+        port:
+          traefik["traefik.http.services.#{String.downcase(service)}.loadbalancer.server.port"],
         middlewares: middlewares,
-        guards: Enum.flat_map(middlewares, &guards(labels, &1))
+        guards: Enum.flat_map(middlewares, &guards(traefik, &1))
       }
+    end
+  end
+
+  # The router whose rule the label `key` is, if it is one.
+  defp router_named(key) do
+    with ["traefik", http, routers, name, rule] <- String.split(key, "."),
+         ["http", "routers", "rule"] <- Enum.map([http, routers, rule], &String.downcase/1) do
+      [name]
+    else
+      _another_label -> []
+    end
+  end
+
+  # The name of the one service `labels` define, nil when they define none or several.
+  defp only_service(labels) do
+    names =
+      for {key, _value} <- labels,
+          ["traefik", http, services, name | _option] <- [String.split(key, ".")],
+          String.downcase(http) == "http" and String.downcase(services) == "services",
+          do: name
+
+    case Enum.uniq_by(names, &String.downcase/1) do
+      [name] -> name
+      _none_or_several -> nil
+    end
+  end
+
+  # The values Go takes for true.
+  defp tls?(traefik, key) do
+    case traefik[key] do
+      nil -> Enum.any?(traefik, fn {other, _value} -> String.starts_with?(other, key <> ".") end)
+      value -> value in ~w(1 t T TRUE true True)
     end
   end
 
@@ -1572,14 +1640,21 @@ defmodule Homelab.Deployments.SpecBuilder do
     end
   end
 
-  defp list_label(labels, key), do: String.split(labels[key] || "", ",", trim: true)
+  defp list_label(traefik, key) do
+    for item <- String.split(traefik[key] || "", ","),
+        item = String.trim(item),
+        item != "",
+        do: item
+  end
 
-  defp guards(labels, middleware) do
+  defp guards(traefik, middleware) do
+    middleware = String.downcase(middleware)
+
     for {guard, option} <- [
           sso_protected: "forwardauth.address",
           private: "ipallowlist.sourcerange"
         ],
-        Map.has_key?(labels, "traefik.http.middlewares.#{middleware}.#{option}"),
+        Map.has_key?(traefik, "traefik.http.middlewares.#{middleware}.#{option}"),
         do: guard
   end
 

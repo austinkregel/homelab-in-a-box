@@ -125,6 +125,43 @@ defmodule Homelab.Infrastructure.ClosedRoutesTest do
              """
     end
 
+    # As Traefik reads them, which HIAB writes in one way only.
+    test "is repeated as it is on a container HIAB did not make" do
+      foreign = %{
+        "traefik.http.routers.Forum.rule" => @ab,
+        "traefik.http.routers.Forum.entryPoints" => "web, websecure",
+        "traefik.http.routers.forum.tls.certResolver" => "letsencrypt",
+        "traefik.http.routers.Forum.middlewares" => "auth, compress@file",
+        "traefik.http.services.Discourse.loadBalancer.server.port" => "80"
+      }
+
+      assert [%{port: "80"}] = others = SpecBuilder.http_routers(foreign)
+
+      assert ClosedRoutes.yaml(routers(%{"landing-a" => @a}), docker(others)) =~ """
+                 hiab-kept-0:
+                   rule: "#{@ab}"
+                   priority: #{byte_size(@ab) + 1}
+                   service: "Discourse@docker"
+                   middlewares: ["auth@docker","compress@file"]
+                   tls: {}
+                   entryPoints: ["web","websecure"]
+             """
+    end
+
+    test "is repeated with TLS only when it has it" do
+      for {labels, tls?} <- [
+            {%{}, false},
+            {%{"tls" => "false"}, false},
+            {%{"tls" => "true"}, true},
+            {%{"tls" => "1"}, true},
+            {%{"TLS.options" => "modern@file"}, true}
+          ] do
+        labels = Map.new(labels, fn {key, value} -> {"traefik.http.routers.f." <> key, value} end)
+        labels = Map.put(labels, "traefik.http.routers.f.rule", @ab)
+        assert {labels, Enum.map(SpecBuilder.http_routers(labels), & &1.tls?)} == {labels, [tls?]}
+      end
+    end
+
     test "is repeated for a Swarm service from that provider" do
       others = Enum.map(routers(%{"other-ab" => @ab}), &{"swarm", &1})
 
