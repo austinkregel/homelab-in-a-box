@@ -219,9 +219,26 @@ defmodule Homelab.Docker.Network do
         :none
 
       {:error, reason} ->
-        {names, "Docker does not say whether it is part of a swarm: #{inspect(reason)}"}
+        {names, swarm_unknown(reason)}
     end
   end
+
+  @doc """
+  Has the range that `HOMELAB_NETWORK_RANGE` names saved (`NetworkRange.settle/1`), without
+  waiting for the host's routes. Nothing is done where Docker chooses the addresses.
+  """
+  @spec settle_range() :: :ok | {:error, String.t()}
+  def settle_range do
+    with true <- NetworkRange.pending?(), {:ok, @bridge} <- attrs() do
+      NetworkRange.settle(:known)
+    else
+      {:error, reason} -> {:error, swarm_unknown(reason)}
+      _settled_or_overlay -> :ok
+    end
+  end
+
+  defp swarm_unknown(reason),
+    do: "Docker does not say whether it is part of a swarm: #{inspect(reason)}"
 
   @doc "The page that says how to give Docker more addresses."
   @spec address_pools_doc() :: String.t()

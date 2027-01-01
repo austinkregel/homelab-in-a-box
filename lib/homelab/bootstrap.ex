@@ -138,7 +138,8 @@ defmodule Homelab.Bootstrap do
     {"HOMELAB_OIDC_CLIENT_ID", "oidc_client_id", []},
     {"HOMELAB_OIDC_CLIENT_SECRET", "oidc_client_secret", [encrypt: true]},
     {"HOMELAB_ORCHESTRATOR", "orchestrator", []},
-    {"HOMELAB_GATEWAY", "gateway", []}
+    {"HOMELAB_GATEWAY", "gateway", []},
+    {"HOMELAB_NETWORK_RANGE", "network_range", []}
   ]
 
   @doc """
@@ -184,6 +185,14 @@ defmodule Homelab.Bootstrap do
 
   defp seed_setting("orchestrator", value, _opts) do
     with {:ok, _module} <- Homelab.Config.put_orchestrator(value), do: :ok
+  end
+
+  # A range has to be checked against the host before it is saved, which
+  # `Homelab.Deployments.NetworkRange.settle/1` does while none is.
+  defp seed_setting("network_range" = key, value, _opts) do
+    if Homelab.Settings.get(key) == String.trim(value),
+      do: :ok,
+      else: Homelab.Settings.delete(key)
   end
 
   defp seed_setting(key, value, opts) do

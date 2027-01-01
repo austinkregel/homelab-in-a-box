@@ -8,7 +8,7 @@ defmodule HomelabWeb.SettingsInfrastructureTest do
   import Phoenix.LiveViewTest
   import Mox
 
-  alias Homelab.Docker.HostRoutesStub
+  alias Homelab.Docker.{HostRoutesStub, Network}
   alias Homelab.Services.Reconciler
   alias Homelab.Settings
   alias HomelabWeb.DaisyClasses
@@ -502,7 +502,7 @@ defmodule HomelabWeb.SettingsInfrastructureTest do
       stub_engine(engine_info())
       view = open(conn)
 
-      assert has_element?(view, @range <> "[value='10.201.0.0/16']")
+      assert has_element?(view, @range <> "[value='172.16.0.0/16']")
       assert has_element?(view, "#infra-network-addresses", "stop the app and start it again")
       assert has_element?(view, "#infra-network-addresses", "A space keeps the addresses it has")
     end
@@ -511,9 +511,9 @@ defmodule HomelabWeb.SettingsInfrastructureTest do
          %{conn: conn} do
       stub_engine(engine_info())
       view = open(conn)
-      assert has_element?(view, "#infra-network-range-apps", "10.201.0.0/17")
+      assert has_element?(view, "#infra-network-range-apps", "172.16.0.0/17")
       assert has_element?(view, "#infra-network-range-apps", "512 apps")
-      assert has_element?(view, "#infra-network-range-spaces", "10.201.128.0/17")
+      assert has_element?(view, "#infra-network-range-spaces", "172.16.128.0/17")
       assert has_element?(view, "#infra-network-range-spaces", "128 spaces")
 
       typed = fn range ->
@@ -562,6 +562,23 @@ defmodule HomelabWeb.SettingsInfrastructureTest do
       assert has_element?(view, @range <> "[value='10.60.0.0/16']")
       assert has_element?(view, "#settings-savebar", "Network addresses")
       assert Settings.get("network_range") == nil
+    end
+
+    test "say why the range of .env is refused, until another one is saved", %{conn: conn} do
+      stub_engine(engine_info())
+      System.put_env("HOMELAB_NETWORK_RANGE", "10.60.0.0")
+      on_exit(fn -> System.delete_env("HOMELAB_NETWORK_RANGE") end)
+      ExUnit.CaptureLog.capture_log(&Network.settle_range/0)
+      view = open(conn)
+
+      assert has_element?(view, @range <> "[value='10.60.0.0']")
+      assert has_element?(view, "#network-range-refused[role=alert]", "HOMELAB_NETWORK_RANGE")
+      assert has_element?(view, "#network-range-refused", "no range of IPv4 addresses")
+      refute has_element?(view, "#network-range-error")
+
+      save_range(view, "10.70.0.0/16")
+      assert has_element?(view, @range <> "[value='10.70.0.0/16']")
+      refute has_element?(view, "#network-range-refused")
     end
 
     test "is not there on Docker Swarm, where Docker chooses them", %{conn: conn} do

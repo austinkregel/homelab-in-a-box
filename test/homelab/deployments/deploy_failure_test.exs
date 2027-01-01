@@ -51,7 +51,7 @@ defmodule Homelab.Deployments.DeployFailureTest do
   end
 
   test "the text the orchestrator gave, as it is", %{web: web} do
-    message = ~s(The route "10.0.0.0/8 dev eth0" covers all of 10.201.0.0/17.)
+    message = ~s(The route "172.16.0.0/12 dev eth0" covers all of 172.16.0.0/17.)
     assert DeployFailure.describe({:deploy_failed, web.id, message}) == message
     assert DeployFailure.describe({:adopt_deploy_failed, web.id, message}) == message
 

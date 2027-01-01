@@ -400,7 +400,7 @@ defmodule Homelab.Test.NetnsDaemon do
   defp made_subnet(daemon, "homelab_route_" <> _id = name) do
     case Agent.get(daemon, & &1.made_networks) do
       # In the half of the range for apps (`NetworkRange`).
-      nil -> "10.201.#{number(daemon, name)}.0/26"
+      nil -> "172.16.#{number(daemon, name)}.0/26"
       made -> Map.get(made, name, :missing)
     end
   end

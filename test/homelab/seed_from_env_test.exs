@@ -9,6 +9,7 @@ defmodule Homelab.SeedFromEnvTest do
   import Mox
 
   alias Homelab.Config
+  alias Homelab.Deployments.NetworkRange
   alias Homelab.MigrationRunner
   alias Homelab.Settings
 
@@ -50,6 +51,7 @@ defmodule Homelab.SeedFromEnvTest do
 
     put_env_for_test("HOMELAB_SEED_SETUP", "true")
     for {env, _key, _value} <- @seeded, do: put_env_for_test(env, nil)
+    put_env_for_test("HOMELAB_NETWORK_RANGE", nil)
 
     :ok
   end
@@ -122,6 +124,40 @@ defmodule Homelab.SeedFromEnvTest do
 
       assert MigrationRunner.start_link([]) == :ignore
       assert Settings.get("instance_name") == "Lab South"
+    end
+
+    test "has the network range .env sets looked at, in place of the one that was saved" do
+      {:ok, _} = Settings.set("network_range", "10.60.0.0/16")
+      boot_env_from_compose!(operator_env())
+      assert MigrationRunner.start_link([]) == :ignore
+      assert NetworkRange.get() == "10.60.0.0/16"
+
+      boot_env_from_compose!([{"HOMELAB_NETWORK_RANGE", "10.70.0.0/16"} | operator_env()])
+      assert MigrationRunner.start_link([]) == :ignore
+      assert {NetworkRange.pending?(), NetworkRange.get()} == {true, "10.70.0.0/16"}
+
+      # Checked and saved, it stays.
+      {:ok, _} = Settings.set("network_range", "10.70.0.0/16")
+      assert MigrationRunner.start_link([]) == :ignore
+      refute NetworkRange.pending?()
+    end
+
+    test "keeps the network range that is saved once setup is finished" do
+      {:ok, _} = Settings.set("network_range", "10.60.0.0/16")
+      {:ok, _} = Settings.mark_setup_completed()
+      boot_env_from_compose!([{"HOMELAB_NETWORK_RANGE", "10.70.0.0/16"} | operator_env()])
+
+      assert MigrationRunner.start_link([]) == :ignore
+      assert {NetworkRange.pending?(), NetworkRange.get()} == {false, "10.60.0.0/16"}
+    end
+
+    # An upgrade: setup is finished, and no range was ever saved.
+    test "has the network range .env sets looked at after setup too, while none is saved" do
+      {:ok, _} = Settings.mark_setup_completed()
+      boot_env_from_compose!([{"HOMELAB_NETWORK_RANGE", "10.70.0.0/16"} | operator_env()])
+
+      assert MigrationRunner.start_link([]) == :ignore
+      assert {NetworkRange.pending?(), NetworkRange.get()} == {true, "10.70.0.0/16"}
     end
   end
 

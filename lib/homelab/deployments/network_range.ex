@@ -35,6 +35,16 @@ defmodule Homelab.Deployments.NetworkRange do
   A deploy has them read again before it fails. What cannot wait for that is given what is
   known, and a read goes on in the background for the next time.
 
+  ## Which range
+
+  The one saved in Settings. While none is saved it is the one `HOMELAB_NETWORK_RANGE` names,
+  for an operator who has to choose before HIAB makes or moves anything, and without that
+  172.16.0.0/16. That is in 172.16.0.0/12, which many apps trust as Docker's, and in none of
+  Docker's own pools, so Docker gives it to no other network.
+
+  The variable is checked against the host as a range from Settings is, and saved
+  (`settle/1`). Until then no network gets addresses.
+
   ## Changing it
 
   A network keeps its addresses for as long as it is there, and that of a space is never
@@ -47,8 +57,11 @@ defmodule Homelab.Deployments.NetworkRange do
   alias Homelab.Networking.Cidr
   alias Homelab.Settings
 
+  require Logger
+
   @setting "network_range"
-  @default "10.201.0.0/16"
+  @variable "HOMELAB_NETWORK_RANGE"
+  @default "172.16.0.0/16"
 
   # Beside the gateway: Traefik and one app, or everything in a space.
   @block_length %{apps: 26, spaces: 24}
@@ -69,12 +82,12 @@ defmodule Homelab.Deployments.NetworkRange do
   def setting, do: @setting
 
   @doc """
-  The range in use, as it is saved. What is in the database may be no range to use, so a
-  caller has to look at it with `halves/1` or `validate/1`.
+  The range in use, as it is saved or `HOMELAB_NETWORK_RANGE` has it. That may be no range to
+  use, so a caller has to look at it with `halves/1` or `validate/1`.
   """
   @spec get() :: String.t()
   # An empty text is saved as no value.
-  def get, do: Settings.get(@setting, @default) || ""
+  def get, do: Settings.get(@setting, variable() || @default) || ""
 
   @doc "The page that says how the range is used and changed."
   @spec doc_url() :: String.t()
@@ -118,9 +131,16 @@ defmodule Homelab.Deployments.NetworkRange do
   @spec put(String.t()) :: :ok | {:error, String.t()}
   def put(text) do
     with {:ok, range} <- validate(text),
-         :ok <- clear_of_others(range),
+         {:ok, networks} <- not_saved_unless(networks()),
+         {:ok, routes} <- not_saved_unless(KnownRoutes.read_since(KnownRoutes.now())),
+         :ok <- clear_of_others(range, networks, routes),
          do: save(Cidr.to_string(range))
   end
+
+  defp not_saved_unless({:error, reason}),
+    do: {:error, "The range was not saved. " <> unreadable(reason)}
+
+  defp not_saved_unless(read), do: read
 
   defp save(range) do
     case Settings.set(@setting, range, category: "infrastructure") do
@@ -166,20 +186,91 @@ defmodule Homelab.Deployments.NetworkRange do
     end)
   end
 
-  defp clear_of_others(range) do
-    with {:ok, networks} <- networks(),
-         {:ok, routes} <- KnownRoutes.read_since(KnownRoutes.now()) do
-      case in_the_way(range, range, networks, routes) do
-        [] ->
-          :ok
+  defp clear_of_others(range, networks, routes) do
+    case in_the_way(range, range, networks, routes) do
+      [] ->
+        :ok
 
-        others ->
-          {:error,
-           "#{Cidr.to_string(range)} overlaps what this host already has: " <>
-             "#{describe_all(others)}. Choose another range."}
-      end
+      others ->
+        {:error,
+         "#{Cidr.to_string(range)} overlaps what this host already has: " <>
+           "#{describe_all(others)}. Choose another range."}
+    end
+  end
+
+  # -- the range of the environment --
+
+  defp variable do
+    case @variable |> System.get_env("") |> String.trim() do
+      "" -> nil
+      text -> text
+    end
+  end
+
+  @doc "Whether `HOMELAB_NETWORK_RANGE` names the range, and is not checked and saved yet."
+  @spec pending?() :: boolean()
+  def pending?, do: pending() != nil
+
+  defp pending do
+    text = variable()
+    if text && Settings.get(@setting, :none) == :none, do: text
+  end
+
+  @doc """
+  Saves the range `HOMELAB_NETWORK_RANGE` names as the one in use, unless one is saved.
+  `{:error, message}` when it is no range to use or overlaps what this host has, which is
+  logged once, and while that cannot be told.
+
+  With `:known` it does not wait for the host's routes to be read.
+  """
+  @spec settle(KnownRoutes.reading()) :: :ok | {:error, String.t()}
+  def settle(reading) do
+    case pending() do
+      nil -> :ok
+      text -> settle(text, reading)
+    end
+  end
+
+  defp settle(text, reading) do
+    with {:ok, range} <- validate(text),
+         {:read, {:ok, networks}} <- {:read, listed_networks()},
+         {:read, {:ok, routes}} <- {:read, readable(routes_now(reading))},
+         :ok <- clear_of_others(range, networks, routes) do
+      # One can have been saved in Settings while the routes were read.
+      if pending?(), do: save(Cidr.to_string(range)), else: :ok
     else
-      {:error, reason} -> {:error, "The range was not saved. " <> unreadable(reason)}
+      {:read, {:error, message}} -> {:error, message}
+      {:error, message} -> refuse(text, message)
+    end
+  end
+
+  defp routes_now(:wait), do: KnownRoutes.read_since(KnownRoutes.now())
+  defp routes_now(:known), do: KnownRoutes.get(:known)
+
+  defp refuse(text, why) do
+    message =
+      "#{@variable} cannot be used. #{why} Correct it in .env and start HIAB again, or " <>
+        "choose a range under #{@where}. How: #{@doc_url}"
+
+    if refusal() != {text, message} do
+      :persistent_term.put(__MODULE__, {text, message})
+      Logger.error("No network is made and no app is moved. " <> message)
+    end
+
+    {:error, message}
+  end
+
+  @doc """
+  What `HOMELAB_NETWORK_RANGE` names and why `settle/1` last refused it, or nil when it did
+  not or another range was saved since.
+  """
+  @spec refusal() :: {String.t(), String.t()} | nil
+  def refusal do
+    with text when is_binary(text) <- pending(),
+         {^text, _message} = refusal <- :persistent_term.get(__MODULE__, nil) do
+      refusal
+    else
+      _none_or_of_another -> nil
     end
   end
 
@@ -261,7 +352,7 @@ defmodule Homelab.Deployments.NetworkRange do
   defp to_renew(name) do
     with {:ok, %{"Driver" => "bridge"} = network} <- inspect_network(name),
          [_ | _] = blocks <- blocks_of(network),
-         {:ok, range} <- usable_range(),
+         {:ok, range} <- usable_range(:wait),
          false <- in_half?(blocks, range),
          {:ok, []} <- apps_on(name) do
       :renew
@@ -286,7 +377,7 @@ defmodule Homelab.Deployments.NetworkRange do
   """
   @spec without_room([String.t()]) :: :none | {[String.t()], String.t()}
   def without_room(names) do
-    with {:ok, range} <- usable_range(), {:ok, networks} <- listed_networks() do
+    with {:ok, range} <- usable_range(:known), {:ok, networks} <- listed_networks() do
       case names -- in_range(networks, range) do
         [] -> :none
         missing -> without_block(missing)
@@ -314,7 +405,7 @@ defmodule Homelab.Deployments.NetworkRange do
   defp with_routes(reading, fun) do
     asked = KnownRoutes.now()
 
-    with {:ok, range} <- usable_range(),
+    with {:ok, range} <- usable_range(reading),
          {:ok, routes} <- readable(KnownRoutes.get(reading)),
          {:error, {:none_free, message}} <- alone(fn -> fun.(range, routes) end),
          {:ok, routes} <- look_again(reading, asked, message),
@@ -348,7 +439,11 @@ defmodule Homelab.Deployments.NetworkRange do
     end
   end
 
-  defp usable_range do
+  defp usable_range(reading) do
+    with :ok <- settle(reading), do: saved_range()
+  end
+
+  defp saved_range do
     with {:error, message} <- validate(get()) do
       {:error,
        "The range that is saved for networks cannot be used. #{message} Choose another " <>

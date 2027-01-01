@@ -10,6 +10,7 @@ defmodule HomelabWeb.SettingsLive.NetworkAddresses do
   alias Homelab.Deployments.NetworkRange
 
   attr :range, :string, required: true, doc: "the range in use, or what was typed"
+  attr :refusal, :any, required: true, doc: "`NetworkRange.refusal/0`'s result"
 
   def group(assigns) do
     assigns = assign(assigns, :halves, NetworkRange.halves(assigns.range))
@@ -20,6 +21,15 @@ defmodule HomelabWeb.SettingsLive.NetworkAddresses do
       title="Network addresses"
       description="HIAB gives each space and each app with a domain or a TCP route a Docker network of its own, with addresses from this range. A new range is for networks made from then on. A space keeps the addresses it has. To give an app new ones, stop the app and start it again. For an app behind a VPN container, stop and start the VPN container."
     >
+      <div :if={@refusal} class="px-6 py-4">
+        <.notice
+          id="network-range-refused"
+          tone="error"
+          title="No network is made and no app is moved for now."
+        >
+          <span class="break-words">{elem(@refusal, 1)}</span>
+        </.notice>
+      </div>
       <.setting_row
         id="infra-network-range"
         label="Range"
@@ -53,7 +63,8 @@ defmodule HomelabWeb.SettingsLive.NetworkAddresses do
             <:note>Room for {spaces.room} spaces</:note>
           </.setting_row>
         <% {:error, message} -> %>
-          <div class="px-6 py-4">
+          <%!-- The refusal says it of the range it is about. --%>
+          <div :if={@refusal == nil or elem(@refusal, 0) != @range} class="px-6 py-4">
             <.notice id="network-range-error" tone="warning" title="This range cannot be used.">
               {message}
             </.notice>

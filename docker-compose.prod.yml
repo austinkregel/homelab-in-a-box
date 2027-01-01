@@ -49,6 +49,9 @@ services:
       # manager, Docker Engine otherwise. Set, it is recorded as your choice.
       HOMELAB_ORCHESTRATOR: ${HOMELAB_ORCHESTRATOR:-}
       HOMELAB_GATEWAY: ${HOMELAB_GATEWAY:-traefik}
+      # The addresses for the networks of apps and spaces. After setup too, it counts for as
+      # long as no range is saved in Settings. See docs/networking.md, "Network addresses".
+      HOMELAB_NETWORK_RANGE: ${HOMELAB_NETWORK_RANGE:-}
       # Public URL used to build absolute links/redirects (fixes localhost:4000).
       PHX_HOST: ${PHX_HOST:?set PHX_HOST in .env, e.g. homelab.example.com}
       PHX_SCHEME: ${PHX_SCHEME:-https}

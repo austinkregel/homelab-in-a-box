@@ -162,12 +162,12 @@ defmodule HomelabWeb.SettingsAppNetworksTest do
     for key <- [:host_routes_ms, :host_routes_again_ms], do: StackDaemon.put_env(key, 60_000)
     KnownRoutes.forget()
     on_exit(&KnownRoutes.forget/0)
-    HostRoutesStub.stage("10.192.0.0/10 via 192.168.1.2 dev eth0")
+    HostRoutesStub.stage("172.16.0.0/14 via 192.168.1.2 dev eth0")
     app = app(tenant, "blog")
     on_networks([{app, "homelab-iab-internal"}])
     view = open(conn)
 
-    assert has_element?(view, "#app-networks-blocked", "10.192.0.0/10 via")
+    assert has_element?(view, "#app-networks-blocked", "172.16.0.0/14 via")
     assert has_element?(view, state(app), "Waiting")
     HostRoutesStub.stage("")
 
@@ -183,11 +183,11 @@ defmodule HomelabWeb.SettingsAppNetworksTest do
     for key <- [:host_routes_ms, :host_routes_again_ms], do: StackDaemon.put_env(key, 60_000)
     KnownRoutes.forget()
     on_exit(&KnownRoutes.forget/0)
-    HostRoutesStub.stage("10.192.0.0/10 via 192.168.1.2 dev eth0")
+    HostRoutesStub.stage("172.16.0.0/14 via 192.168.1.2 dev eth0")
     app = app(tenant, "blog")
     on_networks([{app, "homelab-iab-internal"}])
     view = open(conn)
-    assert has_element?(view, "#app-networks-blocked", "10.192.0.0/10 via")
+    assert has_element?(view, "#app-networks-blocked", "172.16.0.0/14 via")
 
     view
     |> form("#settings-form", %{"network_addresses" => %{"range" => "172.29.0.0/16"}})

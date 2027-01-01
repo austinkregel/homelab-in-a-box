@@ -1867,10 +1867,10 @@ defmodule Homelab.Deployments.RouteMoveTest do
     # The route appears after the move was planned: otherwise none is.
     defp move_without_addresses(app) do
       advance()
-      HostRoutesStub.stage("10.192.0.0/10 via 192.168.1.2 dev eth0")
+      HostRoutesStub.stage("172.16.0.0/14 via 192.168.1.2 dev eth0")
       release = run(planned(app))
       assert release.status == :rolled_back
-      assert release.error_message =~ "10.192.0.0/10 via 192.168.1.2"
+      assert release.error_message =~ "172.16.0.0/14 via 192.168.1.2"
     end
 
     defp a_minute_later(app) do
@@ -1891,7 +1891,41 @@ defmodule Homelab.Deployments.RouteMoveTest do
 
       assert planned_of(ctx.apps) == []
       assert {:ok, %{failed: [], waiting: [_, _, _], blocked: blocked}} = RouteMove.status()
-      assert blocked =~ "10.192.0.0/10 via 192.168.1.2"
+      assert blocked =~ "172.16.0.0/14 via 192.168.1.2"
+    end
+
+    defp range_in_env(range) do
+      System.put_env("HOMELAB_NETWORK_RANGE", range)
+      on_exit(fn -> System.delete_env("HOMELAB_NETWORK_RANGE") end)
+    end
+
+    test "the range of .env is saved before the first move, and its networks are in it", ctx do
+      range_in_env("10.60.0.0/16")
+      assert move(hd(ctx.apps)).status == :running
+      assert Settings.get(NetworkRange.setting()) == "10.60.0.0/16"
+      assert [{_name, "10.60.0." <> _}] = Enum.to_list(NetnsDaemon.made_networks(ctx.daemon))
+    end
+
+    # An app without a domain needs no addresses, and is otherwise moved without them.
+    test "nothing is moved while the range of .env cannot be used, and the variable is named",
+         ctx do
+      db = app(ctx.tenant, "db", domain: nil, exposure_mode_override: "service")
+      shared_without_route(ctx.daemon, db)
+      HostRoutesStub.stage("10.60.4.0/24 dev wg0")
+
+      for range <- ["garbage", "10.60.0.0/16"] do
+        range_in_env(range)
+        for _pass <- 1..2, do: advance()
+        assert planned_of([db | ctx.apps]) == []
+        assert {:ok, %{failed: [], blocked: blocked}} = RouteMove.status()
+        assert blocked =~ "HOMELAB_NETWORK_RANGE cannot be used."
+      end
+
+      assert NetnsDaemon.made_networks(ctx.daemon) == %{}
+
+      range_in_env("10.70.0.0/16")
+      advance()
+      assert planned(db)
     end
 
     test "another range lets them all move, with nobody asking for it", ctx do

@@ -99,6 +99,7 @@ services:
       HOMELAB_OIDC_CLIENT_SECRET: ${HOMELAB_OIDC_CLIENT_SECRET:-}
       HOMELAB_ORCHESTRATOR: ${HOMELAB_ORCHESTRATOR:-}
       HOMELAB_GATEWAY: ${HOMELAB_GATEWAY:-traefik}
+      HOMELAB_NETWORK_RANGE: ${HOMELAB_NETWORK_RANGE:-}
       HOMELAB_BREAKGLASS_USER: ${HOMELAB_BREAKGLASS_USER:-breakglass}
     volumes:
       # The Docker daemon the app manages containers through; without it the boot stops

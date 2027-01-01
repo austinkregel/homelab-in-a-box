@@ -89,7 +89,7 @@ HIAB deletes an app's route network when it deletes the app or the app no longer
 
 ### Apps from an earlier version
 
-Before route networks, every app with a domain was on `homelab-iab-internal`, together with the apps of other spaces and HIAB's databases. So was an app without a domain, if an early version deployed it and it was not deployed again since. After an update HIAB moves those apps by itself, one at a time. **Each one restarts once.** An app and the VPN container it runs behind move together. An app that is stopped stays stopped, and moves when you start or deploy it again. An app without a domain gets no network of its own: it is on its space's network only.
+Before route networks, every app with a domain was on `homelab-iab-internal`, together with the apps of other spaces and HIAB's databases. So was an app without a domain, if an early version deployed it and it was not deployed again since. After an update HIAB moves those apps by itself, one at a time. It starts right away, so [choose the range for their networks](#choosing-the-range-before-hiab-starts) before the update if the default does not suit your network. **Each one restarts once.** An app and the VPN container it runs behind move together. An app that is stopped stays stopped, and moves when you start or deploy it again. An app without a domain gets no network of its own: it is on its space's network only.
 
 A move deploys the app with its settings as they are now. One you saved and did not deploy yet takes effect with it. The container is a new one, so files the app wrote outside its volumes are gone, as after any deploy.
 
@@ -132,23 +132,25 @@ An app that runs on its previous container can also go down later, when Docker o
 
 ### Network addresses
 
-HIAB gives each space and each app with a domain or a TCP route a Docker network of its own. Those networks get their addresses from one range, `10.201.0.0/16`, in two halves:
+HIAB gives each space and each app with a domain or a TCP route a Docker network of its own. Those networks get their addresses from one range, `172.16.0.0/16`, in two halves:
 
 | For | Addresses | Each network gets | Room for |
 |---|---|---|---|
-| Apps (`homelab_route_<number>`) | `10.201.0.0/17` | 64 | 512 apps |
-| Spaces (`homelab_tenant_<space>`) | `10.201.128.0/17` | 256 | 128 spaces |
+| Apps (`homelab_route_<number>`) | `172.16.0.0/17` | 64 | 512 apps |
+| Spaces (`homelab_tenant_<space>`) | `172.16.128.0/17` | 256 | 128 spaces |
 
-You can change the range in **Settings → Infrastructure → Network addresses**, which shows both halves.
+Docker takes its own addresses from `172.17.0.0` up, so it does not use this range by itself. Many apps trust a proxy in `172.16.0.0/12`, where Docker's networks usually are, and this range is in it. So [those apps](#apps-that-ask-for-a-trusted-proxy) keep working.
+
+You can change the range in **Settings → Infrastructure → Network addresses**, which shows both halves, or [before HIAB starts](#choosing-the-range-before-hiab-starts).
 
 This matters because the host sends everything for a Docker network's addresses to that network. If your home network or VPN used the same addresses, the host could not answer your devices there.
 
-Before HIAB makes a network, it reads the networks and the routes of the host, including those of a VPN that runs on the host, and skips what is taken. It cannot see everything:
+Before HIAB makes a network, it reads the networks and the routes of the host, including those of a VPN that runs on the host, and skips what is taken. A VPN that is connected on the host is seen that way. HIAB cannot see everything:
 
 - **Networks behind your router**, such as another VLAN or a VPN that runs on the router. The host has no route for those.
 - **A VPN on the host that is not connected**, or that you connect later.
 
-If one of those uses addresses in `10.201.0.0/16`, choose another range. It has to be a private one (inside `10.0.0.0/8`, `172.16.0.0/12` or `192.168.0.0/16`), a `/20` or larger, and may not overlap a network or route of the host. A `/20` has room for 32 apps and 8 spaces.
+If one of those uses addresses in `172.16.0.0/16`, choose another range. It has to be a private one (inside `10.0.0.0/8`, `172.16.0.0/12` or `192.168.0.0/16`), a `/20` or larger, and may not overlap a network or route of the host. A `/20` has room for 32 apps and 8 spaces. For a range outside `172.16.0.0/12`, first check which proxies [your apps trust](#apps-that-ask-for-a-trusted-proxy).
 
 A new range is for networks made from then on:
 
@@ -161,16 +163,32 @@ HIAB reads the routes with a small container on the host's network, `alpine:3.20
 
 On Docker Swarm these are overlay networks, which add no route to the host. Docker chooses their addresses, and the setting is not shown.
 
+#### Choosing the range before HIAB starts
+
+After an upgrade HIAB [moves apps from an earlier version](#apps-from-an-earlier-version) before you can open Settings. To choose the range before that, set it in `.env` before the upgrade. On a new install you can do the same before the first start:
+
+```bash
+HOMELAB_NETWORK_RANGE=10.60.0.0/16
+```
+
+Do this when a VLAN or VPN behind your router uses addresses in `172.16.0.0/16`, or a VPN on the host that is not connected at that moment. To see what the host knows of, run `ip route` on it. Each line starts with the addresses it is for. What is listed there is skipped without this.
+
+HIAB checks the range against the networks and routes of the host, as it does in Settings, and then saves it there. Once setup is finished, the range that is saved counts, and the variable no longer does: change it in Settings from then on.
+
+When the range cannot be used, or overlaps something the host has, HIAB makes no network for an app or a space and moves no app. Your apps keep running on the network they were on, and deploying one with a domain or a TCP route fails with the reason. **Settings → Infrastructure → Network addresses** and `docker logs homelab` say what is wrong. Correct it in `.env` and run `docker compose -f docker-compose.prod.yml up -d` again, or save a range in Settings.
+
 #### Apps that ask for a trusted proxy
 
 Some apps use the visitor's address or name that Traefik passes on only when they are told which addresses to trust. Traefik reaches an app from the app's own network. So trust:
 
-- **On plain Docker**, the half of the range for apps: `10.201.0.0/17`, unless you changed the range. Settings shows it next to **For apps**, and **New Deployment** suggests it for settings such as `TRUSTED_PROXIES` and `REAL_IP_FROM`.
+- **On plain Docker**, the half of the range for apps: `172.16.0.0/17`, unless you changed the range. Settings shows it next to **For apps**, and **New Deployment** suggests it for settings such as `TRUSTED_PROXIES` and `REAL_IP_FROM`.
 - **On Docker Swarm**, the subnet of the app's own network. `docker network inspect homelab_route_<number>` shows it.
 
 Don't trust the whole range. Other containers in the app's space reach it from the other half, and could then pass themselves off as Traefik.
 
-HIAB does not change what an app already has. Look at these settings of apps from an earlier version, where **New Deployment** suggested `172.16.0.0/12` for some of them. On plain Docker, Traefik does not come from there once the app [has moved](#apps-from-an-earlier-version), and the app then takes Traefik for the visitor. Change the value and deploy the app. Do the same when you give an app addresses in a new range.
+HIAB does not change what an app already has. An app that trusts `172.16.0.0/12`, which **New Deployment** suggested for some apps in an earlier version, keeps working in the default range. To keep other containers in its space from passing as Traefik, change the value to the half for apps and deploy the app.
+
+**With a range outside `172.16.0.0/12`,** such an app no longer trusts Traefik, and takes it for the visitor. An app that asks no password of visitors from a private address then asks none of anybody. So before you choose such a range, look at what your apps trust, and add the half for apps there. HIAB cannot see it when an app keeps that in its own settings, as qBittorrent does.
 
 ### When Docker runs out of network addresses
 

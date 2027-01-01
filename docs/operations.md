@@ -12,6 +12,8 @@
 
 ## Upgrades
 
+> **Before the first update to a release that gives each app a network of its own,** check that nothing of yours uses `172.16.0.0/16`. HIAB starts moving your apps onto networks in that range at the first start, before you can change it in Settings. Run `ip route` on the host: what is listed there, such as a VPN that is connected, HIAB sees and skips. It cannot see a VLAN or a VPN behind your router, or a VPN on the host that is not connected at that moment. If one of those uses the range, [set another one in `.env`](networking.md#choosing-the-range-before-hiab-starts) first.
+
 Set `HOMELAB_IMAGE_TAG` in `.env` to the new release, without the `v`, then:
 
 ```bash

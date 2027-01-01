@@ -42,6 +42,9 @@ defmodule Homelab.Deployments.RouteMove do
   app makes sure of Traefik first, and a replacement that fails cuts every app's traffic
   while it is tried.
 
+  Nothing is moved either while the range that `HOMELAB_NETWORK_RANGE` names is not checked
+  against the host, or cannot be used (`Network.settle_range/0`).
+
   No app with a route is moved while there are no addresses for its network in HIAB's range,
   or that cannot be told (`Network.without_room/1`). That is asked on every pass, so the moves
   go on by themselves once there are. A move that failed for it touched nothing of its app
@@ -142,6 +145,9 @@ defmodule Homelab.Deployments.RouteMove do
   """
   @spec advance(%{String.t() => map()}, MapSet.t()) :: :ok
   def advance(workloads, held) do
+    # With nothing to move too: the page and the log are to say at once when it is refused.
+    Network.settle_range()
+
     case Network.workloads_on(Infrastructure.internal_network()) do
       {:ok, shared} ->
         advance(workloads, shared, held)
@@ -174,7 +180,7 @@ defmodule Homelab.Deployments.RouteMove do
       waiting == [] -> :ok
       Enum.any?(Map.values(moves), &in_progress?/1) -> :ok
       # `status/0` shows the reason, for as long as it lasts.
-      reason = settling() || docker_without_addresses(failed) -> not_moving(reason)
+      reason = not_yet() || docker_without_addresses(failed) -> not_moving(reason)
       true -> plan_next(waiting, CrossSpaceNames.links(Infrastructure.internal_network()))
     end
   end
@@ -469,7 +475,7 @@ defmodule Homelab.Deployments.RouteMove do
   defp blocked([], _failed), do: nil
 
   defp blocked(waiting, failed) do
-    settling() || docker_without_addresses(failed) ||
+    not_yet() || docker_without_addresses(failed) ||
       if(Enum.all?(waiting, &SpecBuilder.carries_route?/1),
         do: traefik_not_ready() || room_for_none(waiting)
       )
@@ -482,9 +488,18 @@ defmodule Homelab.Deployments.RouteMove do
     end
   end
 
-  defp settling do
-    if not GatewayProvisioner.settled?(),
-      do: "HIAB has just started and looks after its Traefik first."
+  # Why no app at all is moved, not even one that needs no addresses.
+  defp not_yet do
+    if GatewayProvisioner.settled?(),
+      do: range_not_settled(),
+      else: "HIAB has just started and looks after its Traefik first."
+  end
+
+  defp range_not_settled do
+    case Network.settle_range() do
+      :ok -> nil
+      {:error, message} -> message
+    end
   end
 
   defp docker_without_addresses(failed),

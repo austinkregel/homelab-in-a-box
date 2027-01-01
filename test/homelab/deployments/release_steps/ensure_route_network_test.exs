@@ -128,11 +128,11 @@ defmodule Homelab.Deployments.ReleaseSteps.EnsureRouteNetworkTest do
 
   test "with no address left, the release says what has them and how to change that", ctx do
     daemon([])
-    HostRoutesStub.stage("10.192.0.0/10 via 192.168.1.2 dev eth0")
+    HostRoutesStub.stage("172.16.0.0/14 via 192.168.1.2 dev eth0")
     release = run(ctx.app)
 
     assert release.status == :rolled_back
-    assert release.error_message =~ "10.192.0.0/10 via 192.168.1.2 dev eth0"
+    assert release.error_message =~ "172.16.0.0/14 via 192.168.1.2 dev eth0"
     assert release.error_message =~ NetworkRange.doc_url()
 
     # The app is as it was: nothing was made, deployed or put on another network.
@@ -149,7 +149,7 @@ defmodule Homelab.Deployments.ReleaseSteps.EnsureRouteNetworkTest do
 
   # `RouteMove` decides by it whether the other apps can be moved.
   test "the step records whether it failed for want of addresses, and whose they are", ctx do
-    HostRoutesStub.stage("10.192.0.0/10 via 192.168.1.2 dev eth0")
+    HostRoutesStub.stage("172.16.0.0/14 via 192.168.1.2 dev eth0")
     daemon([])
     assert failure(run(ctx.app)) == "range"
 

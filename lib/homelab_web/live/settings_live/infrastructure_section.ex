@@ -45,6 +45,7 @@ defmodule HomelabWeb.SettingsLive.InfrastructureSection do
 
   attr :route_move, :any, required: true, doc: "`RouteMove.status/0`'s result"
   attr :network_range, :string, required: true, doc: "`NetworkRange.get/0`, or what was typed"
+  attr :network_range_refusal, :any, required: true, doc: "`NetworkRange.refusal/0`'s result"
   attr :sweep_mode, :string, required: true
   attr :orphans, :list, required: true
 
@@ -83,7 +84,11 @@ defmodule HomelabWeb.SettingsLive.InfrastructureSection do
         </.settings_group>
 
         <AppNetworks.group route_move={@route_move} />
-        <NetworkAddresses.group :if={not @swarm_mode?} range={@network_range} />
+        <NetworkAddresses.group
+          :if={not @swarm_mode?}
+          range={@network_range}
+          refusal={@network_range_refusal}
+        />
 
         {if @swarm_mode?, do: render_swarm_cluster(assigns), else: render_engine_daemon(assigns)}
 

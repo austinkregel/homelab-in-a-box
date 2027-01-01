@@ -1824,6 +1824,7 @@ defmodule HomelabWeb.SettingsLive do
       |> assign(:swarm_fields, SwarmSettings.fields())
       |> assign(:route_move, RouteMove.status())
       |> assign(:network_range, NetworkRange.get())
+      |> assign(:network_range_refusal, NetworkRange.refusal())
       |> assign(:sweep_mode, Settings.get("reconciler_sweep_mode", "sever_only"))
       |> assign(:orphans, Reconciler.list_orphans())
 
@@ -2286,6 +2287,7 @@ defmodule HomelabWeb.SettingsLive do
       swarm_values={Map.merge(@swarm_values, Map.get(@settings_params, "swarm", %{}))}
       route_move={@route_move}
       network_range={shown(@settings_params, "network_addresses", "range", @network_range)}
+      network_range_refusal={@network_range_refusal}
       sweep_mode={@sweep_mode}
       orphans={@orphans}
     />
@@ -2310,6 +2312,7 @@ defmodule HomelabWeb.SettingsLive do
       daemon_facts={@daemon_facts}
       route_move={@route_move}
       network_range={shown(@settings_params, "network_addresses", "range", @network_range)}
+      network_range_refusal={@network_range_refusal}
       sweep_mode={@sweep_mode}
       orphans={@orphans}
     />

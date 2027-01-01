@@ -914,8 +914,8 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
   # A bridge gives the host a route, so these addresses matter outside a swarm.
   describe "the addresses of networks" do
     @describetag daemon: :plain
-    @for_apps "10.201.0.0/17"
-    @for_spaces "10.201.128.0/17"
+    @for_apps "172.16.0.0/17"
+    @for_spaces "172.16.128.0/17"
 
     setup do
       StackDaemon.put_env(:host_routes, HostRoutes)
@@ -935,10 +935,10 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
       run!(planned_release(app))
 
       assert eventually(fn -> LiveTraefik.status(app.domain) end, &(&1 == {:ok, 200}))
-      assert subnet(RouteNetwork.name(app)) == "10.201.5.0/26"
+      assert subnet(RouteNetwork.name(app)) == "172.16.5.0/26"
       assert [_] = containers(app)
 
-      assert subnet("homelab_tenant_isolationmany") == "10.201.128.0/24"
+      assert subnet("homelab_tenant_isolationmany") == "172.16.128.0/24"
     end
 
     # What an app is told to trust (`NetworkRange.halves/1`) is where Traefik comes from,
@@ -974,7 +974,7 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
                Client.post("/networks/create", %{"Name" => network, "Driver" => "bridge"})
 
       before = subnet(network)
-      refute inside?(before, "10.201.0.0/16")
+      refute inside?(before, "172.16.0.0/16")
 
       # Nothing is free for spaces, and this one needs nothing.
       host_route!("#{@for_spaces} via #{beyond_bridge()}")
@@ -999,12 +999,12 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
     end
 
     test "pass over a route of the host to somewhere else" do
-      host_route!("10.201.0.0/25 via #{beyond_bridge()}")
+      host_route!("172.16.0.0/25 via #{beyond_bridge()}")
       app = app!("isolationbeside")
       run!(planned_release(app))
 
       assert eventually(fn -> LiveTraefik.status(app.domain) end, &(&1 == {:ok, 200}))
-      assert subnet(RouteNetwork.name(app)) == "10.201.0.128/26"
+      assert subnet(RouteNetwork.name(app)) == "172.16.0.128/26"
     end
 
     test "are nobody's while a route covers the range: no app is put on another network" do
@@ -1016,14 +1016,14 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
       [old, other] = for app <- [tried, waiting], do: deployed_before!(app)
       # Before the route appears: none is planned while it is there.
       move = planned_move(tried)
-      host_route!("10.192.0.0/10 via #{beyond_bridge()}")
+      host_route!("172.16.0.0/16 via #{beyond_bridge()}")
       KnownRoutes.forget()
 
       release = planned_release(new)
       assert {:cancel, {:rolled_back, _}} = ReleaseRunner.run(release.id, owner: "t")
 
       message = Releases.get_release(release.id).error_message
-      assert message =~ ~s(The route "10.192.0.0/10 via)
+      assert message =~ ~s(The route "172.16.0.0/16 via)
       assert message =~ "covers all of #{@for_apps}"
       assert message =~ "Settings → Infrastructure → Network addresses"
       assert containers(new) == []
@@ -1034,8 +1034,8 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
       everything_runs!()
       for _pass <- 1..2, do: :ok = Reconciler.sync_now(60_000)
       for app <- [tried, waiting], do: assert(Releases.get_active_release(app.id) == nil)
-      assert {:ok, %{failed: [], waiting: [_, _], blocked: blocked}} = RouteMove.status()
-      assert blocked =~ "10.192.0.0/10 via"
+      assert {:ok, %{failed: [], waiting: [_, _]}} = RouteMove.status()
+      blocked_by!("172.16.0.0/16 via")
 
       for {app, container} <- [{tried, old}, {waiting, other}] do
         assert container!(app) == container
@@ -1049,7 +1049,7 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
     test "change for an app that is stopped and started after the range did" do
       [first, second] = for space <- ~w(isolationearly isolationlate), do: app!(space)
       run!(planned_release(first))
-      assert subnet(RouteNetwork.name(first)) == "10.201.0.0/26"
+      assert subnet(RouteNetwork.name(first)) == "172.16.0.0/26"
 
       assert :ok = NetworkRange.put("10.60.0.0/16")
       run!(planned_release(second))
@@ -1057,7 +1057,7 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
 
       # A deploy of an app that runs keeps the network it has.
       run!(planned_release(first))
-      assert subnet(RouteNetwork.name(first)) == "10.201.0.0/26"
+      assert subnet(RouteNetwork.name(first)) == "172.16.0.0/26"
 
       assert {:ok, _} = Deployments.stop_deployment(reload(first))
       assert {:ok, start} = Deployments.start_deployment(reload(first))
@@ -1082,7 +1082,7 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
       app = app!("isolationvpn", tenant: vpn.tenant, network_parent_id: vpn.id)
       assert {:ok, release} = Deployments.redeploy_netns_stack(reload(vpn))
       run!(release)
-      assert subnet(RouteNetwork.name(vpn)) == "10.201.0.0/26"
+      assert subnet(RouteNetwork.name(vpn)) == "172.16.0.0/26"
       assert RouteNetwork.name(vpn) in container_networks(container!(vpn))
 
       assert :ok = NetworkRange.put("10.60.0.0/16")
@@ -1100,7 +1100,7 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
       assert [allowed] = for("FIREWALL_OUTBOUND_SUBNETS=" <> allowed <- env, do: allowed)
 
       # The space keeps the network it has.
-      assert Enum.sort(String.split(allowed, ",")) == ["10.201.128.0/24", "10.60.0.0/26"]
+      assert Enum.sort(String.split(allowed, ",")) == ["10.60.0.0/26", "172.16.128.0/24"]
     end
 
     test "come from the range for every app of an older version, with the routes read once" do
@@ -1130,6 +1130,41 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
             do: purpose
 
       assert helpers == ["host-routes"]
+    end
+
+    # The range is in .env before the version that moves apps starts for the first time.
+    test "are in the range .env names from the first move on, and none moves for one in use" do
+      app = app!("isolationa")
+      old = deployed_before!(app)
+      on_exit(fn -> System.delete_env("HOMELAB_NETWORK_RANGE") end)
+      System.put_env("HOMELAB_NETWORK_RANGE", "10.60.0.0/16")
+      host_route!("10.60.4.0/24 via #{beyond_bridge()}")
+      KnownRoutes.forget()
+
+      everything_runs!()
+      for _pass <- 1..3, do: :ok = Reconciler.sync_now(60_000)
+      blocked_by!(~r{HOMELAB_NETWORK_RANGE cannot be used\. .* the route "10\.60\.4\.0/24 via})
+      assert {:ok, %{waiting: [_], failed: []}} = RouteMove.status()
+      assert container!(app) == old
+      assert networks_named(RouteNetwork.prefix()) == []
+      assert LiveTraefik.status(app.domain) == {:ok, 200}
+
+      System.put_env("HOMELAB_NETWORK_RANGE", "10.70.0.0/16")
+      assert eventually(fn -> moved_ids() end, &(&1 == [app.id]), 120)
+      assert subnet(RouteNetwork.name(app)) == "10.70.0.0/26"
+      assert NetworkRange.get() == "10.70.0.0/16"
+      refute NetworkRange.pending?()
+      assert LiveTraefik.status(app.domain) == {:ok, 200}
+    end
+
+    # While a pass of the reconciler reads the routes, the reason is that they are being read.
+    defp blocked_by!(what) do
+      reason = fn ->
+        {:ok, %{blocked: blocked}} = RouteMove.status()
+        to_string(blocked)
+      end
+
+      assert eventually(reason, &(&1 =~ what), 30)
     end
 
     defp subnet(network) do
