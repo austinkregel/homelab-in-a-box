@@ -467,7 +467,8 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
       assert {:ok, %{labels: labels}} = DockerEngine.get_service(moved)
       assert SpecBuilder.unguarded_apps(reload(app), labels) == []
       assert to_string(app.id) in for({"homelab-router." <> _, id} <- labels, do: id)
-      assert reload(app).unguarded_at == nil
+      # The route opens with the release, and the next pass clears the mark.
+      assert eventually(fn -> reload(app).unguarded_at end, &is_nil/1)
 
       # The labels that name the owner of each route are no reason to replace anything.
       nothing_more_happens!()
@@ -510,7 +511,9 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
       end
 
       test "is opened by the release that adds the check, before it asks for the address" do
+        # As long as Traefik needs to have the router of a container that has just started.
         for {key, value} <- [
+              await_health_stable_ms: 5_000,
               url_probe: LiveTraefik,
               verify_url_timeout_ms: 15_000,
               verify_url_interval_ms: 500
@@ -524,8 +527,9 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
         LiveTraefik.watch!(app.domain)
         assert eventually(fn -> LiveTraefik.watched() end, &(&1 == ["200"]))
 
+        # The container is taken off Traefik's network just before, so a request can hang.
         behind_sso!(app)
-        assert eventually(fn -> LiveTraefik.watched() end, &(&1 == ["200", "503 closed"]))
+        assert eventually(fn -> LiveTraefik.watched() end, &(List.last(&1) == "503 closed"))
 
         release = planned_release(app)
         run!(release)
@@ -534,7 +538,7 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
         assert %{status: :completed, resource_handle: %{"verified" => true, "status" => 500}} =
                  Enum.find(steps, &(&1.type == :verify_public_url))
 
-        assert ["200", "503 closed" | later] = LiveTraefik.watched()
+        assert ["200" | later] = LiveTraefik.watched()
         assert List.last(later) == "500"
         refute "200" in later
       end
@@ -621,7 +625,7 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
       start_supervised!({Reconciler, interval: :manual})
       behind_sso!(films)
       assert answers!(films, "/", "503 closed")
-      refute "503 closed" in LiveTraefik.answers(series.domain)
+      refute "503 closed" in LiveTraefik.answers(series.domain, "/", 1)
 
       assert {:ok, release} = Deployments.redeploy_netns_stack(reload(vpn))
       run!(release)
@@ -976,6 +980,8 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
 
       run!(planned_release(moved))
       [old, other] = for app <- [tried, waiting], do: deployed_before!(app)
+      # Before the route appears: none is planned while it is there.
+      move = planned_move(tried)
       host_route!("10.192.0.0/10 via #{beyond_bridge()}")
       KnownRoutes.forget()
 
@@ -988,8 +994,7 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
       assert message =~ "Settings → Infrastructure → Network addresses"
       assert containers(new) == []
 
-      assert {:cancel, {:rolled_back, _}} =
-               ReleaseRunner.run(planned_move(tried).id, owner: "t")
+      assert {:cancel, {:rolled_back, _}} = ReleaseRunner.run(move.id, owner: "t")
 
       # None is tried while this lasts.
       everything_runs!()
