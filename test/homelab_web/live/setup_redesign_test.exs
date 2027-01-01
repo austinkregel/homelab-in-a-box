@@ -275,7 +275,7 @@ defmodule HomelabWeb.SetupRedesignTest do
                "Failed to discover OIDC configuration"
              )
 
-      assert text(view, "#setup-oidc-discovery-failed p") == "Check the issuer URL."
+      assert text(view, "#setup-oidc-discovery-failed p") =~ "Could not reach"
       refute has_element?(view, "#oidc-form input[name='oidc[oidc_client_id]']")
     end
 
@@ -299,6 +299,21 @@ defmodule HomelabWeb.SetupRedesignTest do
                "#setup-oidc-test-result.hl-notice.hl-success[role=status] strong",
                "Connection successful"
              )
+    end
+
+    test "Test connection does not follow the provider to another address", %{conn: conn} do
+      bypass = Bypass.open()
+
+      # A second request, to where this sends it, fails the test.
+      Bypass.expect_once(bypass, "GET", "/", fn conn ->
+        conn |> Plug.Conn.put_resp_header("location", "/login") |> Plug.Conn.resp(302, "")
+      end)
+
+      {:ok, view, _html} = live(conn, ~p"/setup?step=3&way=oidc")
+      issuer = "http://localhost:#{bypass.port}"
+      view |> form("#oidc-form", %{"oidc" => %{"oidc_issuer" => issuer}}) |> render_change()
+      view |> element("#setup-test-oidc") |> render_click()
+      assert has_element?(view, "#setup-oidc-test-result", "Connection successful")
     end
 
     test "Test connection reports a failure", %{conn: conn} do

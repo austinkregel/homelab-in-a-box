@@ -45,6 +45,7 @@ defmodule HomelabWeb.SetupSaveOidcTest do
             "issuer" => issuer,
             "authorization_endpoint" => "#{issuer}/authorize",
             "token_endpoint" => "#{issuer}/token",
+            "userinfo_endpoint" => "#{issuer}/userinfo",
             "jwks_uri" => "#{issuer}/jwks"
           },
           fields

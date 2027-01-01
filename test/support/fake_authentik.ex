@@ -7,11 +7,13 @@ defmodule Homelab.Test.FakeAuthentik do
       fake = FakeAuthentik.start()
       FakeAuthentik.fail(fake, "POST", "/core/applications/", 500)
 
-  Every request `Homelab.SignInProviders.Http` makes goes to it, whatever the host, and no
-  request leaves the test. An endpoint that is not here fails the request.
+  Every request `Homelab.SignInProviders.Http` makes goes to it, whatever the host, except
+  one to a server of the test itself on `localhost`, and no request leaves the test. An
+  endpoint that is not here fails the request.
   """
 
   alias Homelab.SignInProviders.Authentik
+  alias Homelab.Test.PassOn
 
   @first_token "first-token"
   @token "hiab-token"
@@ -40,7 +42,8 @@ defmodule Homelab.Test.FakeAuthentik do
 
   @doc """
   Starts one and sends HIAB's requests to it until the test ends. `:permissions` are those
-  of the token "#{@token}", HIAB's own by default.
+  of the token "#{@token}", HIAB's own by default. `issuer_mode: "global"` has every client
+  name Authentik's root as its issuer, in place of one of its own.
   """
   def start(opts \\ []) do
     {:ok, fake} =
@@ -105,6 +108,9 @@ defmodule Homelab.Test.FakeAuthentik do
   @doc "Changes the system settings, such as whether people may change their own address."
   def put_settings(fake, settings),
     do: Agent.update(fake, &%{&1 | settings: Map.merge(&1.settings, settings)})
+
+  @doc "Changes which issuer every client names, see `start/1`."
+  def put_issuer_mode(fake, mode), do: Agent.update(fake, &%{&1 | issuer_mode: mode})
 
   def permit(fake, token, permissions),
     do: Agent.update(fake, &put_in(&1.tokens[token], permissions))
@@ -188,6 +194,7 @@ defmodule Homelab.Test.FakeAuthentik do
         @token => Keyword.get(opts, :permissions, Authentik.permissions())
       },
       settings: %{"default_user_change_email" => false},
+      issuer_mode: Keyword.get(opts, :issuer_mode, "per_provider"),
       objects:
         Map.new(objects, fn {path, list} -> {path, Map.new(list, &{&1[key(path)], &1})} end),
       faults: [],
@@ -201,8 +208,10 @@ defmodule Homelab.Test.FakeAuthentik do
 
   # -- requests --
 
+  defp answer(%{host: "localhost"} = conn, _fake), do: PassOn.answer(conn)
+
   defp answer(conn, fake) do
-    "/api/v3" <> path = conn.request_path
+    path = String.replace_prefix(conn.request_path, "/api/v3", "")
     request = {conn.method, path}
 
     outcome =
@@ -255,6 +264,18 @@ defmodule Homelab.Test.FakeAuthentik do
     |> Plug.Conn.send_resp(status, Jason.encode!(body))
   end
 
+  # A client's discovery document is for everybody.
+  defp carry_out(conn, fake, "/application/o/" <> rest) do
+    {"GET", [slug, ".well-known/openid-configuration"]} =
+      {conn.method, String.split(rest, "/", parts: 2)}
+
+    Agent.get(fake, fn state ->
+      if is_map_key(state.objects["core/applications"], slug),
+        do: {200, document("https://#{conn.host}", slug, state.issuer_mode)},
+        else: not_found()
+    end)
+  end
+
   defp carry_out(conn, fake, path) do
     conn = Plug.Conn.fetch_query_params(conn)
     body = Req.Test.raw_body(conn)
@@ -271,6 +292,19 @@ defmodule Homelab.Test.FakeAuthentik do
           {{403, %{"detail" => "Token invalid/expired"}}, state}
       end
     end)
+  end
+
+  defp document(at, slug, issuer_mode) do
+    issuers = %{"per_provider" => "#{at}/application/o/#{slug}/", "global" => "#{at}/"}
+
+    %{
+      "issuer" => Map.fetch!(issuers, issuer_mode),
+      "authorization_endpoint" => "#{at}/application/o/authorize/",
+      "token_endpoint" => "#{at}/application/o/token/",
+      "userinfo_endpoint" => "#{at}/application/o/userinfo/",
+      "grant_types_supported" => ["authorization_code"],
+      "response_types_supported" => ["code"]
+    }
   end
 
   defp handle("GET", ["core", "users", "me"], _body, _caller, state),

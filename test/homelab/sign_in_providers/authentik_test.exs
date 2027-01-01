@@ -182,6 +182,13 @@ defmodule Homelab.SignInProviders.AuthentikTest do
     assert {:error, {:unreachable, _}} = Authentik.status(FakeAuthentik.access())
   end
 
+  test "settings that are no object are a problem, and vouch for no address" do
+    fake = start()
+    FakeAuthentik.answer(fake, "GET", "/admin/settings/", [])
+    assert {:error, {:unexpected, _}} = Authentik.status(FakeAuthentik.access())
+    assert {:ok, %{emails_verified?: false}} = Authentik.check(FakeAuthentik.access())
+  end
+
   test "a version that is no text is none" do
     fake = start()
     FakeAuthentik.answer(fake, "GET", "/admin/version/", %{"version_current" => %{"a" => 1}})

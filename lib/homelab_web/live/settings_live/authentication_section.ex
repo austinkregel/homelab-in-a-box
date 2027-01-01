@@ -26,7 +26,13 @@ defmodule HomelabWeb.SettingsLive.AuthenticationSection do
   attr :oidc_client_id, :string, required: true
   attr :oidc_client_secret_placeholder, :string, required: true
   attr :oidc_redirect_uri, :string, required: true
-  attr :oidc_check, :map, required: true, doc: "`%{ok?: boolean, message: string}` or nil"
+
+  attr :oidc_check, :map,
+    required: true,
+    doc:
+      "`%{ok?: boolean, message: string}` or nil, with as `accept` the issuer the provider " <>
+        "names when HIAB knows it as another"
+
   attr :forward_auth_address, :string, required: true
 
   def section(assigns) do
@@ -148,6 +154,15 @@ defmodule HomelabWeb.SettingsLive.AuthenticationSection do
               <.state id="oidc-check-result" tone={if(@oidc_check.ok?, do: "success", else: "error")}>
                 {@oidc_check.message}
               </.state>
+              <button
+                :if={@oidc_check[:accept]}
+                type="button"
+                id="accept-oidc-issuer"
+                phx-click="accept_oidc_issuer"
+                class="hl-btn hl-btn-sm hl-btn-secondary mt-2"
+              >
+                Use this issuer
+              </button>
             </:note>
           </.setting_row>
         </.settings_group>

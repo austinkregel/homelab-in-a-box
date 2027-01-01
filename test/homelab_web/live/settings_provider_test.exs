@@ -40,8 +40,9 @@ defmodule HomelabWeb.SettingsProviderTest do
     %{provider: provider}
   end
 
-  defp sign_in!(_context) do
-    {:ok, _} = SignInProvider.confirm(%{"sub" => "a", "email" => "kim@example.com"}, admin())
+  defp sign_in!(%{provider: %{"client" => client}}) do
+    kim = %{"sub" => "a", "email" => "kim@example.com"}
+    {:ok, _} = SignInProvider.confirm(kim, admin(), client)
     :ok
   end
 

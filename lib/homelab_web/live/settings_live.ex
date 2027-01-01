@@ -4,7 +4,7 @@ defmodule HomelabWeb.SettingsLive do
   alias Homelab.Tenants
   alias Homelab.Settings
   alias Homelab.Accounts
-  alias Homelab.Auth.OidcDiscovery
+  alias Homelab.Auth.{KnownIssuer, OidcDiscovery}
   alias Homelab.Docker.Client, as: DockerClient
   alias Homelab.Infrastructure.DaemonFacts
   alias Homelab.Networking.Hostname
@@ -413,6 +413,22 @@ defmodule HomelabWeb.SettingsLive do
       |> String.trim()
 
     {:noreply, assign(socket, :oidc_check, oidc_check(issuer))}
+  end
+
+  # The provider is asked again, for the operator agreed to the issuer on screen only.
+  def handle_event("accept_oidc_issuer", _params, socket) do
+    issuer = Settings.get("oidc_issuer", "")
+
+    case {oidc_check(issuer), socket.assigns.oidc_check} do
+      {%{accept: named}, %{accept: named}} ->
+        case put_group([KnownIssuer.change(issuer, named)], socket) do
+          :ok -> {:noreply, assign(socket, :oidc_check, oidc_check(issuer))}
+          {:error, socket} -> {:noreply, socket}
+        end
+
+      {check, _shown} ->
+        {:noreply, assign(socket, :oidc_check, check)}
+    end
   end
 
   def handle_event("enable_registry", _params, socket) do
@@ -1357,13 +1373,13 @@ defmodule HomelabWeb.SettingsLive do
     secret = params["client_secret"] || ""
 
     case verify_issuer(issuer) do
-      {:error, message} ->
+      {:error, check} ->
         {:error,
          socket
-         |> assign(:oidc_check, %{ok?: false, message: message})
+         |> assign(:oidc_check, check)
          |> put_flash(:error, "Not saved — the provider could not be verified.")}
 
-      :ok ->
+      {:ok, named} ->
         # Blank means "keep the existing one" -- the form never renders the stored secret
         # back, so an empty field is the normal state of an edit that isn't rotating it.
         secret =
@@ -1371,10 +1387,13 @@ defmodule HomelabWeb.SettingsLive do
             do: [],
             else: [{"oidc_client_secret", secret, category: "auth", encrypt: true}]
 
-        changes = [
-          {"oidc_issuer", issuer, category: "auth"},
-          {"oidc_client_id", client_id, category: "auth"} | secret
-        ]
+        known = if named, do: [KnownIssuer.change(issuer, named)], else: []
+
+        changes =
+          [
+            {"oidc_issuer", issuer, category: "auth"},
+            {"oidc_client_id", client_id, category: "auth"}
+          ] ++ known ++ secret
 
         with :ok <- put_group(changes, socket) do
           {:ok,
@@ -2759,19 +2778,48 @@ defmodule HomelabWeb.SettingsLive do
 
   defp oidc_check(issuer) do
     case verify_issuer(issuer) do
-      :ok -> %{ok?: true, message: "Discovery succeeded — the provider is reachable."}
-      {:error, message} -> %{ok?: false, message: message}
+      {:ok, _named} ->
+        %{ok?: true, message: "Discovery succeeded — the provider is reachable."}
+
+      {:error, check} ->
+        check
     end
   end
 
+  # Returns the issuer the provider's document names, or the failed check to show.
+  #
   # Clearing the issuer turns enforcement OFF, which is a legitimate thing to do -- it is
-  # how you get back to no-auth -- so an empty issuer passes.
-  defp verify_issuer(""), do: :ok
-  defp verify_issuer(nil), do: :ok
+  # how you get back to no-auth -- so an empty issuer passes. Nothing names one then.
+  defp verify_issuer(""), do: {:ok, nil}
 
   # Sign-in is the authorization code flow, so an issuer whose document rules it out
   # fails here as if discovery had.
-  defp verify_issuer(issuer), do: OidcDiscovery.verify_code_flow(issuer)
+  defp verify_issuer(issuer) do
+    with {:ok, named} <- OidcDiscovery.verify_code_flow(issuer),
+         :ok <- as_known(issuer, named) do
+      {:ok, named}
+    else
+      {:error, message} -> {:error, %{ok?: false, message: message}}
+      {:another_issuer, check} -> {:error, check}
+    end
+  end
+
+  # At the address people sign in at now. One that is only typed is not known yet.
+  defp as_known(issuer, named) do
+    saved = Settings.get("oidc_issuer", "")
+    known = if OidcDiscovery.same_issuer?(issuer, saved), do: KnownIssuer.named(saved)
+
+    if is_nil(known) or OidcDiscovery.same_issuer?(named, known) do
+      :ok
+    else
+      message =
+        "The provider names the issuer #{named} now, and HIAB knows it as #{known}, so " <>
+          "nobody can sign in. Use the new one only if you know why it changed: whoever " <>
+          "answers there decides who gets in."
+
+      {:another_issuer, %{ok?: false, message: message, accept: named}}
+    end
+  end
 
   # Which of the discovered containers already have an adopted deployment, and where.
   #

@@ -16,21 +16,20 @@ defmodule Homelab.Auth.MachineToken do
 
   alias Homelab.Accounts
   alias Homelab.Audit
-  alias Homelab.Auth.OidcDiscovery
+  alias Homelab.Auth.{KnownIssuer, OidcDiscovery}
   alias Homelab.Settings
+  alias Homelab.SignInProviders.Http
 
   @cache_table :homelab_oidc_discovery_cache
   @discovery_ttl_ms :timer.minutes(10)
   @default_scope "homelab"
-  @timeout 10_000
 
   @type failure ::
           :not_configured
           | :no_machine_info_endpoint
           | :invalid_token
           | :insufficient_scope
-          | {:http_error, pos_integer()}
-          | {:connection_error, term()}
+          | KnownIssuer.problem()
           | :missing_client_id
 
   @doc "Authenticates a bearer token, returning the machine's row and the issuer's scopes."
@@ -94,7 +93,7 @@ defmodule Homelab.Auth.MachineToken do
         {:ok, discovery}
 
       _ ->
-        case OidcDiscovery.discover(issuer) do
+        case KnownIssuer.discover(issuer) do
           {:ok, discovery} ->
             :ets.insert(@cache_table, {issuer, discovery, now + @discovery_ttl_ms})
             {:ok, discovery}
@@ -127,28 +126,23 @@ defmodule Homelab.Auth.MachineToken do
   end
 
   defp fetch_machine_info(endpoint, token) do
-    case Req.get(endpoint,
-           headers: [{"authorization", "Bearer #{token}"}],
-           retry: false,
-           receive_timeout: @timeout
-         ) do
-      {:ok, %Req.Response{status: 200, body: body}} when is_map(body) ->
+    case Http.request(:get, endpoint, auth: {:bearer, token}, explain: &Http.oauth_error/1) do
+      {:ok, %{} = body} ->
         {:ok, body}
 
+      {:ok, _other} ->
+        {:error, {:unexpected, "machine-info did not say whose token it is"}}
+
       # machine-info itself requires the `openid` scope; 403 is not a bad token.
-      {:ok, %Req.Response{status: 403}} ->
+      {:error, {:refused, 403, _}} ->
         {:error, :insufficient_scope}
 
-      {:ok, %Req.Response{status: status}} when status in [400, 401] ->
+      {:error, {:refused, status, _}} when status in [400, 401] ->
         {:error, :invalid_token}
 
-      {:ok, %Req.Response{status: status}} ->
-        Logger.warning("machine-info returned #{status}")
-        {:error, {:http_error, status}}
-
-      {:error, reason} ->
-        Logger.error("machine-info connection error: #{inspect(reason)}")
-        {:error, {:connection_error, reason}}
+      {:error, problem} ->
+        Logger.error(Http.describe(problem, "machine-info"))
+        {:error, problem}
     end
   end
 

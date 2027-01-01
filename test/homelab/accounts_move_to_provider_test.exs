@@ -178,13 +178,13 @@ defmodule Homelab.AccountsMoveToProviderTest do
       Settings.set("base_domain", "example.com")
       fake = FakeAuthentik.start(permissions: FakeAuthentik.every_right())
 
-      {:ok, _} =
+      {:ok, %{"client" => client}} =
         SignInProvider.link("authentik", %{
           "address" => "https://auth.example.com",
           "token" => FakeAuthentik.token()
         })
 
-      {:ok, _} = SignInProvider.confirm(userinfo("new", "kim@example.com"), context.admin)
+      {:ok, _} = SignInProvider.confirm(userinfo("new", "kim@example.com"), context.admin, client)
       FakeAuthentik.put_settings(fake, %{"default_user_change_email" => true})
 
       # HIAB's client is told that addresses are verified until the next time HIAB looks.

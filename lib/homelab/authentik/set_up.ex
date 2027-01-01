@@ -10,10 +10,10 @@ defmodule Homelab.Authentik.SetUp do
     * `worker` - starts the worker again without the variables of the first token, which it
       would otherwise make again
     * `first_token` - deletes the first token
-    * `client` - makes HIAB's own client
+    * `client` - makes HIAB's own client, and reads which issuer its document names
     * `forward_auth` - makes the provider that checks the apps on SSO
     * `use` - has HIAB use this Authentik. HIAB's sign-in moves once somebody has signed in
-      there, see `Homelab.SignInProvider.confirm/2`
+      there, see `Homelab.SignInProvider.confirm/3`
 
   Until the last one, what the parts made is an encrypted setting of its own, and HIAB uses
   nothing of it. An install that fails is deleted whole, so only that setting, what `use` did
@@ -121,9 +121,16 @@ defmodule Homelab.Authentik.SetUp do
   end
 
   defp part("client", _step, _ctx) do
-    make("client", fn access ->
+    create = fn access ->
       Authentik.create_client(access, SignInProvider.client_spec(made()["emails_verified"]))
-    end)
+    end
+
+    with :ok <- make("client", create) do
+      patiently(fn ->
+        with {:ok, client} <- SignInProvider.name_issuer(made()["client"]),
+             do: keep(Map.put(made(), "client", client))
+      end)
+    end
   end
 
   defp part("forward_auth", _step, _ctx),

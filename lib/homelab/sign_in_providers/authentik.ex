@@ -159,13 +159,21 @@ defmodule Homelab.SignInProviders.Authentik do
 
   @impl true
   def status(access) do
-    with {:ok, _} = settings <- get(access, "/admin/settings/"),
-         do: {:ok, %{version: version(access), emails_verified?: verified?(settings)}}
+    case get(access, "/admin/settings/") do
+      {:ok, %{}} = settings ->
+        {:ok, %{version: version(access), emails_verified?: verified?(settings)}}
+
+      {:ok, _other} ->
+        {:error, {:unexpected, "its system settings are no object"}}
+
+      {:error, problem} ->
+        {:error, problem}
+    end
   end
 
   # People can't change their own address, as far as the token can see.
-  defp verified?({:ok, settings}), do: settings["default_user_change_email"] == false
-  defp verified?({:error, _problem}), do: false
+  defp verified?({:ok, %{"default_user_change_email" => false}}), do: true
+  defp verified?(_seen_or_not), do: false
 
   defp views do
     [

@@ -130,6 +130,16 @@ defmodule Homelab.Authentik.InstallReleaseTest do
       assert Settings.get("auth_provider_install") == nil
     end
 
+    test "knows its client by the issuer Authentik names", context do
+      FakeAuthentik.put_issuer_mode(context.fake, "global")
+      {release, _apps} = install!(context.fake)
+      run(release)
+
+      %{"client" => client} = SignInProvider.current()
+      assert client["issuer"] == "https://id.example.com/application/o/homelab-hiab/"
+      assert SignInProvider.named_issuer(client) == "https://id.example.com/"
+    end
+
     test "has Traefik ask it inside Docker about every app under the base domain", context do
       {release, _apps} = install!(context.fake)
       run(release)
@@ -199,6 +209,7 @@ defmodule Homelab.Authentik.InstallReleaseTest do
             {"GET", "/flows/instances/", :timeout},
             {"DELETE", "/core/tokens/authentik-bootstrap-token/", :econnrefused},
             {"POST", "/providers/oauth2/", 502},
+            {"GET", "/.well-known/openid-configuration", 503},
             {"PATCH", "/outposts/instances/outpost/", 504}
           ],
           do: FakeAuthentik.fail(context.fake, method, path, outcome, times: 2)
@@ -279,6 +290,7 @@ defmodule Homelab.Authentik.InstallReleaseTest do
           {"deletes the first token", "DELETE", "/core/tokens/authentik-bootstrap-token/"},
           {"makes HIAB's client", "POST", "/providers/oauth2/"},
           {"makes the client's application", "POST", "/core/applications/"},
+          {"is asked which issuer the client has", "GET", "/.well-known/openid-configuration"},
           {"makes the forward-auth provider", "POST", "/providers/proxy/"},
           {"puts it on the outpost", "PATCH", "/outposts/instances/outpost/"}
         ],

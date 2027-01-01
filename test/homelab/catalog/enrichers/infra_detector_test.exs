@@ -154,7 +154,7 @@ defmodule Homelab.Catalog.Enrichers.InfraDetectorTest do
 
       oidc =
         env
-        |> InfraDetector.detect(oidc_discovery: {:error, {:http_error, 404}})
+        |> InfraDetector.detect(oidc_discovery: {:error, {:refused, 404, ""}})
         |> Enum.find(&(&1.id == :oidc))
 
       assert oidc.all_fills == %{"OIDC_ISSUER" => "https://auth.example.com"}

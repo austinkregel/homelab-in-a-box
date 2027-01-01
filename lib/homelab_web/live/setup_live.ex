@@ -5,7 +5,7 @@ defmodule HomelabWeb.SetupLive do
   use HomelabWeb, :live_view
 
   alias Homelab.Settings
-  alias Homelab.Auth.OidcDiscovery
+  alias Homelab.Auth.{KnownIssuer, OidcDiscovery}
   alias Homelab.Docker.Client, as: DockerClient
   alias Homelab.Networking.Hostname
   alias Homelab.SignInProvider
@@ -267,8 +267,11 @@ defmodule HomelabWeb.SetupLive do
     result =
       if url != "" do
         with {:ok, discovery} <- OidcDiscovery.discover(url),
-             :ok <- OidcDiscovery.check_code_flow(discovery),
-             do: {:ok, discovery}
+             :ok <- OidcDiscovery.check_code_flow(discovery) do
+          {:ok, discovery}
+        else
+          {:error, problem} -> {:error, OidcDiscovery.describe(problem, url)}
+        end
       else
         nil
       end
@@ -284,8 +287,13 @@ defmodule HomelabWeb.SetupLive do
 
     result =
       if url != "" do
-        case Req.get(String.trim_trailing(url, "/"), retry: false, receive_timeout: 5_000) do
-          {:ok, %Req.Response{status: status}} when status in 200..299 ->
+        # Sent on to a page of its own, a provider answers, and HIAB does not go there.
+        case Req.get(String.trim_trailing(url, "/"),
+               retry: false,
+               redirect: false,
+               receive_timeout: 5_000
+             ) do
+          {:ok, %Req.Response{status: status}} when status in 200..399 ->
             {:ok, "Connection successful"}
 
           {:ok, %Req.Response{status: status}} ->
@@ -317,8 +325,8 @@ defmodule HomelabWeb.SetupLive do
     if issuer == "" or client_id == "" do
       {:noreply, put_flash(socket, :error, "Issuer URL and Client ID are required.")}
     else
-      with :ok <- OidcDiscovery.verify_code_flow(issuer),
-           :ok <- store_oidc(issuer, client_id, secret) do
+      with {:ok, named} <- OidcDiscovery.verify_code_flow(issuer),
+           :ok <- store_oidc(issuer, named, client_id, secret) do
         {:noreply, push_patch(socket, to: ~p"/setup?step=4")}
       else
         {:error, %Ecto.Changeset{} = changeset} ->
@@ -436,9 +444,14 @@ defmodule HomelabWeb.SetupLive do
 
   # A blank secret is not written: the field is never rendered back, so blank means the
   # stored one stays.
-  defp store_oidc(issuer, client_id, secret) do
+  defp store_oidc(issuer, named, client_id, secret) do
     secret = if secret == "", do: [], else: [{"oidc_client_secret", secret, encrypt: true}]
-    Settings.put_all([{"oidc_issuer", issuer}, {"oidc_client_id", client_id} | secret])
+
+    Settings.put_all([
+      {"oidc_issuer", issuer},
+      KnownIssuer.change(issuer, named),
+      {"oidc_client_id", client_id} | secret
+    ])
   end
 
   defp put_refusal(socket, changeset),
@@ -823,7 +836,7 @@ defmodule HomelabWeb.SetupLive do
                 tone="error"
                 title="Failed to discover OIDC configuration"
               >
-                {discovery_failure(reason)}
+                {reason}
               </.notice>
             <% nil -> %>
               <p class="hl-help">
@@ -847,9 +860,6 @@ defmodule HomelabWeb.SetupLive do
     </section>
     """
   end
-
-  defp discovery_failure({:code_flow_unsupported, reason}), do: reason
-  defp discovery_failure(_reason), do: "Check the issuer URL."
 
   # Names the capabilities discovery found, and the ones it did not, as one or two sentences:
   # "Authorization code, device code and refresh token are supported."

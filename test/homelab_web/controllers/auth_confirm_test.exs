@@ -21,22 +21,24 @@ defmodule HomelabWeb.AuthConfirmTest do
     Settings.set("oidc_client_id", "old-client")
     Settings.set("oidc_client_secret", "old-secret")
 
-    :ok =
-      SignInProvider.use_provider(%{
-        "kind" => "authentik",
-        "access" => %{"address" => "https://auth.example.com", "token" => "t"},
-        "emails_verified" => true,
-        "client" => %{
-          "issuer" => at(new),
-          "client_id" => "homelab-hiab",
-          "client_secret" => "new-secret",
-          "redirect_uris" => []
-        },
-        "forward_auth" => %{"address" => "http://auth:9000/", "domain" => "example.com"},
-        "sign_in" => "pending"
-      })
-
+    :ok = SignInProvider.use_provider(provider(at(new)))
     {:ok, old: old, new: new, admin: insert(:user, sub: "old", email: "kim@example.com")}
+  end
+
+  defp provider(issuer) do
+    %{
+      "kind" => "authentik",
+      "access" => %{"address" => "https://auth.example.com", "token" => "t"},
+      "emails_verified" => true,
+      "client" => %{
+        "issuer" => issuer,
+        "client_id" => "homelab-hiab",
+        "client_secret" => "new-secret",
+        "redirect_uris" => []
+      },
+      "forward_auth" => %{"address" => "http://auth:9000/", "domain" => "example.com"},
+      "sign_in" => "pending"
+    }
   end
 
   defp at(bypass), do: "http://localhost:#{bypass.port}"
@@ -299,6 +301,68 @@ defmodule HomelabWeb.AuthConfirmTest do
     conn = conn |> recycle() |> post("/auth/oidc/confirm")
     assert redirected_to(conn) == @settings
     assert flash(conn, :error) =~ "no sign-in provider that waits"
+  end
+
+  describe "while the provider is asked who signed in" do
+    # `meanwhile` happens between the question and the answer.
+    setup context do
+      kim = %{"sub" => "new", "email" => "kim@example.com"}
+      signs_in(context.new, "new-secret", kim)
+
+      confirm = fn meanwhile ->
+        Bypass.stub(context.new, "GET", "/userinfo", fn conn ->
+          meanwhile.()
+          json(conn, 200, kim)
+        end)
+
+        context.conn |> as(context.admin) |> confirm()
+      end
+
+      %{confirm: confirm, kim: kim}
+    end
+
+    test "somebody else can confirm it", context do
+      %{"client" => client} = SignInProvider.pending()
+
+      conn =
+        context.confirm.(fn ->
+          {:ok, _} = SignInProvider.confirm(context.kim, context.admin, client)
+        end)
+
+      assert redirected_to(conn) == @settings
+      assert flash(conn, :error) =~ "no longer waits for a first sign-in"
+      assert Settings.get("oidc_issuer") == at(context.new)
+      assert SignInProvider.active?(SignInProvider.current())
+    end
+
+    test "another provider can take its place, and is not taken for it", context do
+      third = "https://third.example.com"
+      conn = context.confirm.(fn -> :ok = SignInProvider.use_provider(provider(third)) end)
+
+      assert flash(conn, :error) =~ "no longer waits for a first sign-in"
+      assert Settings.get("oidc_issuer") == at(context.old)
+      assert Repo.reload!(context.admin).sub == "old"
+      assert %{"client" => %{"issuer" => ^third}} = SignInProvider.pending()
+    end
+
+    test "it can be unlinked", context do
+      conn = context.confirm.(fn -> :ok = SignInProvider.unlink(leave: true) end)
+      assert flash(conn, :error) =~ "no longer waits for a first sign-in"
+      assert Settings.get("oidc_issuer") == at(context.old)
+    end
+  end
+
+  test "a former person is refused, not failed, while Authentik makes no sense", context do
+    insert(:user, sub: "former:9:lee", email: "lee@example.com", role: :member)
+    provider = Map.put(provider(at(context.new)), "access", FakeAuthentik.access())
+    :ok = SignInProvider.use_provider(provider)
+    FakeAuthentik.answer(FakeAuthentik.start(), "GET", "/admin/settings/", [])
+
+    lee = %{"sub" => "lee", "email" => "lee@example.com", "email_verified" => true}
+    signs_in(context.old, "old-secret", lee)
+    conn = get(build_conn(), "/auth/oidc")
+    params = %{"code" => "code", "state" => state(conn)}
+    assert conn |> recycle() |> get("/auth/oidc/callback", params) |> response(403)
   end
 
   test "a code is redeemed with the secret of the browser session it was asked in", context do

@@ -11,6 +11,7 @@ defmodule Homelab.Auth.OidcDiscoveryCodeFlowTest do
     "issuer" => "https://auth.example.com",
     "authorization_endpoint" => "https://auth.example.com/authorize",
     "token_endpoint" => "https://auth.example.com/token",
+    "userinfo_endpoint" => "https://auth.example.com/userinfo",
     "jwks_uri" => "https://auth.example.com/jwks",
     "grant_types_supported" => ["authorization_code", "refresh_token"],
     "response_types_supported" => ["code", "id_token"]

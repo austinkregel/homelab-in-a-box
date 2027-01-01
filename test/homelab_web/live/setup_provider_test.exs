@@ -478,7 +478,9 @@ defmodule HomelabWeb.SetupProviderTest do
     end
 
     test "goes on to the first space when somebody has", %{conn: conn} do
-      {:ok, kim} = SignInProvider.confirm(%{"sub" => "a", "email" => "kim@example.com"}, nil)
+      %{"client" => client} = SignInProvider.pending()
+      kim = %{"sub" => "a", "email" => "kim@example.com"}
+      {:ok, kim} = SignInProvider.confirm(kim, nil, client)
       view = conn |> log_in_user(kim) |> step()
 
       assert has_element?(view, "#setup-provider", "HIAB signs people in at Authentik")

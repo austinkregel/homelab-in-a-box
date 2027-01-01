@@ -110,7 +110,7 @@ defmodule HomelabWeb.AuthControllerTest do
 
       conn = get(conn, "/auth/oidc")
       assert conn.status == 503
-      assert conn.resp_body =~ "break-glass is not configured"
+      assert conn.resp_body =~ "break-glass is not armed"
     end
 
     test "fails open to break-glass when discovery fails and break-glass is enabled", %{
@@ -292,11 +292,11 @@ defmodule HomelabWeb.AuthControllerTest do
 
           # Break-glass disabled by default in tests → fail closed with a 503.
           assert conn.status == 503
-          assert conn.resp_body =~ "break-glass is not configured"
+          assert conn.resp_body =~ "break-glass is not armed"
         end)
 
       assert log =~
-               "OIDC discovery failed for http://localhost:#{bypass.port}: {:http_error, 500}"
+               "OIDC discovery failed for http://localhost:#{bypass.port}: {:refused, 500, \"\"}"
     end
 
     test "redirects with error when token exchange returns non-200", %{
@@ -331,9 +331,9 @@ defmodule HomelabWeb.AuthControllerTest do
           assert Phoenix.Flash.get(conn.assigns.flash, :error) =~ "invalid_grant"
         end)
 
-      assert log =~ "OIDC token endpoint returned 400:"
-      assert log =~ "invalid_grant"
-      assert log =~ "OIDC token exchange failed: {:token_error, 400,"
+      assert log =~ "OIDC token endpoint said:"
+      assert log =~ "Code has expired"
+      assert log =~ ~s(OIDC token exchange failed: {:refused, 400, "invalid_grant"})
     end
 
     test "redirects with error when token exchange returns non-200 with plain body", %{
@@ -361,8 +361,8 @@ defmodule HomelabWeb.AuthControllerTest do
           assert Phoenix.Flash.get(conn.assigns.flash, :error) =~ "Failed to exchange code"
         end)
 
-      assert log =~ "OIDC token endpoint returned 500:"
-      assert log =~ "OIDC token exchange failed: {:token_error, 500,"
+      assert log =~ ~s(OIDC token endpoint said: "Something went wrong")
+      assert log =~ "OIDC token exchange failed: {:refused, 500,"
     end
 
     test "redirects with error when token exchange returns non-200 with error key only", %{
@@ -390,9 +390,8 @@ defmodule HomelabWeb.AuthControllerTest do
           assert Phoenix.Flash.get(conn.assigns.flash, :error) =~ "unauthorized_client"
         end)
 
-      assert log =~ "OIDC token endpoint returned 401:"
-      assert log =~ "unauthorized_client"
-      assert log =~ "OIDC token exchange failed: {:token_error, 401,"
+      assert log =~ "OIDC token endpoint said:"
+      assert log =~ ~s(OIDC token exchange failed: {:refused, 401, "unauthorized_client"})
     end
 
     test "redirects with error when userinfo fetch fails", %{
@@ -430,7 +429,7 @@ defmodule HomelabWeb.AuthControllerTest do
           assert Phoenix.Flash.get(conn.assigns.flash, :error) =~ "Failed to fetch user info"
         end)
 
-      assert log =~ "OIDC userinfo fetch failed: {:http_error, 401}"
+      assert log =~ "OIDC userinfo fetch failed: {:refused, 401,"
     end
   end
 

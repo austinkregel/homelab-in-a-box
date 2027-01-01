@@ -12,14 +12,15 @@ defmodule Homelab.SignInProvider do
     * `version` - the provider's, when it says
     * `deployment_id` - its app, when HIAB installed it
     * `emails_verified` - whether HIAB's clients are told that addresses are verified
-    * `client` - HIAB's own client, as the driver returned it
+    * `client` - HIAB's own client, as the driver returned it, with as `named_issuer` the
+      issuer its discovery document names when that is not its `issuer`
     * `mapping_made` - whether HIAB may delete its property mapping at Authentik
     * `forward_auth` - the `address` Traefik asks, and at Authentik the `domain` it covers
       and what was `made` there for it
     * `admin_password` - the first password of an Authentik HIAB installed, and as
       `installed_by` the browser it may be shown in, until the first sign-in
 
-  HIAB signs in with the `oidc_*` settings, which `confirm/2` moves to the client, and
+  HIAB signs in with the `oidc_*` settings, which `confirm/3` moves to the client, and
   Traefik asks the setting `forward_auth_address`. An operator can change both by hand, so
   `current/0` adds as `sign_in` what is so now: `"active"` when those settings are of the
   client, else `"pending"`, and then HIAB signs people in as it did before.
@@ -29,7 +30,7 @@ defmodule Homelab.SignInProvider do
 
   alias Homelab.{Accounts, Config, Deployments, Infrastructure, Repo, Settings}
   alias Homelab.Accounts.User
-  alias Homelab.Auth.OidcDiscovery
+  alias Homelab.Auth.{KnownIssuer, OidcDiscovery}
   alias Homelab.Deployments.{Access, Deployment, SpecBuilder}
   alias Homelab.SignInProviders.{Authentik, Http, StandardRegistration}
 
@@ -298,7 +299,7 @@ defmodule Homelab.SignInProvider do
   Links the provider: makes HIAB's client there, and has Traefik ask it about the apps on
   SSO. When a step fails, what the steps before it made is deleted again.
 
-  HIAB goes on signing people in as it does until `confirm/2`. The apps on SSO are for the
+  HIAB goes on signing people in as it does until `confirm/3`. The apps on SSO are for the
   caller to deploy again (`redeploy_apps/0`).
   """
   @spec link(String.t(), map()) :: {:ok, t()} | {:error, reason()}
@@ -341,7 +342,14 @@ defmodule Homelab.SignInProvider do
   # Everything a link needs, or nothing.
   defp make_all(draft) do
     Enum.reduce_while(
-      [&add_mapping/1, &add_client/1, &add_forward_auth/1, &close_check/1, &save/1],
+      [
+        &add_mapping/1,
+        &add_client/1,
+        &add_named_issuer/1,
+        &add_forward_auth/1,
+        &close_check/1,
+        &save/1
+      ],
       {:ok, draft},
       fn step, {:ok, draft} -> take(step, draft) end
     )
@@ -414,6 +422,10 @@ defmodule Homelab.SignInProvider do
     end
   end
 
+  defp add_named_issuer(%{record: %{"client" => client}} = draft) do
+    with {:ok, client} <- name_issuer(client), do: {:ok, put_in(draft.record["client"], client)}
+  end
+
   defp add_forward_auth(%{driver: driver, record: %{"access" => access}} = draft) do
     with {:ok, forward_auth} <- make_forward_auth(driver, access) do
       record = Map.put(draft.record, "forward_auth", forward_auth)
@@ -459,6 +471,25 @@ defmodule Homelab.SignInProvider do
       verified_emails?: verified_emails?
     }
   end
+
+  @doc """
+  Reads which issuer the client's discovery document names, and returns the client with it.
+  An Authentik with one issuer for all its providers names its own address.
+  """
+  @spec name_issuer(Homelab.Behaviours.SignInProvider.client()) ::
+          {:ok, Homelab.Behaviours.SignInProvider.client()} | {:error, Http.problem()}
+  def name_issuer(%{"issuer" => issuer} = client) do
+    with {:ok, %{issuer: named}} <- OidcDiscovery.discover(issuer) do
+      if OidcDiscovery.same_issuer?(named, issuer),
+        do: {:ok, Map.delete(client, "named_issuer")},
+        else: {:ok, Map.put(client, "named_issuer", named)}
+    end
+  end
+
+  @doc "The issuer the discovery document of HIAB's client has to name."
+  @spec named_issuer(Homelab.Behaviours.SignInProvider.client()) :: String.t()
+  def named_issuer(%{"named_issuer" => named}), do: named
+  def named_issuer(%{"issuer" => issuer}), do: issuer
 
   @doc "The address a sign-in to HIAB comes back to."
   @spec redirect_uri() :: String.t()
@@ -528,13 +559,17 @@ defmodule Homelab.SignInProvider do
 
   @doc "Has HIAB use the provider from now on."
   @spec use_provider(t()) :: :ok | {:error, Ecto.Changeset.t()}
-  def use_provider(record) do
+  def use_provider(%{"client" => client} = record) do
+    known = if signs_in_with?(client), do: [issuer_setting(client)], else: []
+
     Settings.put_all([
       setting(@setting, record),
       {"forward_auth_address", record["forward_auth"]["address"], category: "auth"},
-      {:delete, @unlinked}
+      {:delete, @unlinked} | known
     ])
   end
+
+  defp issuer_setting(client), do: KnownIssuer.change(client["issuer"], named_issuer(client))
 
   # The provider may have given the client another secret, and HIAB has to sign in with that
   # one when it signs in with the client.
@@ -575,14 +610,27 @@ defmodule Homelab.SignInProvider do
   end
 
   @doc """
-  Moves HIAB's sign-in to the provider, for the person that just signed in there:
-  `userinfo` is what it says about them, and `user` who they are in HIAB, or nil while it has
-  no people. Returns the user they are from now on. See
+  Moves HIAB's sign-in to the provider, for the person that just signed in there with
+  `client`: `userinfo` is what it says about them, and `user` who they are in HIAB, or nil
+  while it has no people. Returns the user they are from now on. See
   `Homelab.Accounts.move_to_provider/3` for who that is, and when it is refused.
+
+  It is `:not_pending` when the provider with that client no longer waits for it: another
+  was linked, or somebody else confirmed it, while the provider was asked who signed in.
   """
-  @spec confirm(map(), User.t() | nil) :: {:ok, User.t()} | {:error, term()}
-  def confirm(userinfo, user) do
-    %{"client" => client} = provider = pending()
+  @spec confirm(map(), User.t() | nil, Homelab.Behaviours.SignInProvider.client()) ::
+          {:ok, User.t()} | {:error, term()}
+  def confirm(userinfo, user, %{"issuer" => issuer, "client_id" => id}) do
+    case pending() do
+      %{"client" => %{"issuer" => ^issuer, "client_id" => ^id}} = provider ->
+        move(provider, userinfo, user)
+
+      _none_or_another ->
+        {:error, :not_pending}
+    end
+  end
+
+  defp move(%{"client" => client} = provider, userinfo, user) do
     same_issuer? = OidcDiscovery.same_issuer?(Settings.get("oidc_issuer"), client["issuer"])
 
     Repo.transact(fn ->
@@ -592,6 +640,7 @@ defmodule Homelab.SignInProvider do
                {"oidc_issuer", client["issuer"], category: "auth"},
                {"oidc_client_id", client["client_id"], category: "auth"},
                secret_setting(client),
+               issuer_setting(client),
                setting(@setting, Map.drop(provider, ["admin_password", "installed_by"]))
              ]),
            do: {:ok, user}

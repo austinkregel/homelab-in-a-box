@@ -46,13 +46,15 @@ defmodule Homelab.Auth.OidcDiscoveryTest do
       assert {:ok, %{issuer: ^at}} = OidcDiscovery.discover(at <> "/")
     end
 
-    test "refuses the document of another issuer" do
+    test "returns the issuer the document names, whatever its address" do
       at = serve("https://other.example.com")
-      assert {:error, {:another_issuer, why}} = OidcDiscovery.discover(at)
+      assert {:ok, discovery} = OidcDiscovery.discover(at)
+      assert discovery.issuer == "https://other.example.com"
+      assert {:error, {:another_issuer, why}} = OidcDiscovery.check_issuer(discovery, at)
       assert why == "the discovery document at #{at} is for the issuer https://other.example.com"
 
-      assert {:error, said} = OidcDiscovery.verify_code_flow(serve("https://other.example.com"))
-      assert said =~ "Enter the one the provider has."
+      assert OidcDiscovery.verify_code_flow(serve("https://other.example.com")) ==
+               {:ok, "https://other.example.com"}
     end
 
     test "returns error for non-200 status" do
@@ -62,12 +64,12 @@ defmodule Homelab.Auth.OidcDiscoveryTest do
         Plug.Conn.resp(conn, 404, "Not Found")
       end)
 
-      assert {:error, {:http_error, 404}} =
+      assert {:error, {:refused, 404, ""}} =
                OidcDiscovery.discover("http://localhost:#{bypass.port}")
     end
 
     test "returns error for connection failures" do
-      assert {:error, {:connection_error, _}} = OidcDiscovery.discover("http://localhost:1")
+      assert {:error, {:unreachable, _}} = OidcDiscovery.discover("http://localhost:1")
     end
   end
 

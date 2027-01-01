@@ -45,7 +45,7 @@ defmodule HomelabWeb.Router do
     post "/oidc/confirm", AuthController, :confirm
     get "/logout", AuthController, :logout
 
-    # Emergency, non-OIDC admin login. 404s unless HOMELAB_BREAKGLASS_TOKEN is set
+    # Emergency, non-OIDC admin login. 404s unless it is armed from the host
     # (see Homelab.Auth.BreakGlass). The way back in when the OIDC provider — which
     # may itself be hosted here — is down.
     get "/break-glass", BreakGlassController, :new

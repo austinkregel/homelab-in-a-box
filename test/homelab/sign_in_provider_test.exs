@@ -6,6 +6,7 @@ defmodule Homelab.SignInProviderTest do
   import Mox
 
   alias Homelab.{Accounts, Config, Deployments, RefusedSettingWrites, Settings, SignInProvider}
+  alias Homelab.Auth.KnownIssuer
   alias Homelab.SignInProviders.Authentik
   alias Homelab.Test.{FakeAutHair, FakeAuthentik}
 
@@ -31,6 +32,10 @@ defmodule Homelab.SignInProviderTest do
     {:ok, provider} = SignInProvider.link("authentik", @authentik)
     %{fake: fake, provider: provider}
   end
+
+  # Somebody signed in at the provider that waits for it.
+  defp confirm(userinfo, user),
+    do: SignInProvider.confirm(userinfo, user, SignInProvider.pending()["client"])
 
   defp mappings(fake), do: length(FakeAuthentik.all(fake, "propertymappings/provider/scope"))
 
@@ -389,7 +394,56 @@ defmodule Homelab.SignInProviderTest do
     end
   end
 
-  describe "confirm/2" do
+  describe "the issuer HIAB's client has" do
+    @client "https://auth.example.com/application/o/homelab-hiab/"
+
+    test "is Authentik's root when that is the one of all its clients" do
+      authentik(issuer_mode: "global")
+      {:ok, %{"client" => client}} = SignInProvider.link("authentik", @authentik)
+
+      assert client["issuer"] == @client
+      assert SignInProvider.named_issuer(client) == "https://auth.example.com/"
+
+      {:ok, _} = confirm(%{"sub" => "a", "email" => "kim@example.com"}, nil)
+      assert Settings.get("oidc_issuer") == @client
+      assert KnownIssuer.named(@client) == "https://auth.example.com/"
+      assert {:ok, _} = KnownIssuer.discover(@client)
+    end
+
+    test "is the one of the client otherwise" do
+      authentik()
+      {:ok, %{"client" => client}} = SignInProvider.link("authentik", @authentik)
+      assert SignInProvider.named_issuer(client) == @client
+      refute is_map_key(client, "named_issuer")
+    end
+
+    test "is read again when it is linked again, for the client people sign in with" do
+      fake = authentik()
+      {:ok, _} = SignInProvider.link("authentik", @authentik)
+      {:ok, _} = confirm(%{"sub" => "a", "email" => "kim@example.com"}, nil)
+      assert KnownIssuer.named(@client) == @client
+
+      FakeAuthentik.put_issuer_mode(fake, "global")
+      assert {:error, {:another_issuer, _}} = KnownIssuer.discover(@client)
+
+      :ok = SignInProvider.unlink()
+      {:ok, provider} = SignInProvider.link("authentik", @authentik)
+      assert SignInProvider.active?(provider)
+      assert KnownIssuer.named(@client) == "https://auth.example.com/"
+      assert {:ok, _} = KnownIssuer.discover(@client)
+    end
+
+    test "has to be readable, or nothing is linked" do
+      fake = authentik()
+      FakeAuthentik.fail(fake, "GET", "/.well-known/openid-configuration", 502)
+
+      assert {:error, {:refused, 502, _}} = SignInProvider.link("authentik", @authentik)
+      assert SignInProvider.current() == nil
+      assert clean?(fake)
+    end
+  end
+
+  describe "confirm/3" do
     setup :linked
 
     test "moves HIAB's sign-in to the provider", %{provider: provider} do
@@ -397,7 +451,7 @@ defmodule Homelab.SignInProviderTest do
       admin = insert(:user, sub: "old", email: "kim@example.com")
 
       assert {:ok, user} =
-               SignInProvider.confirm(%{"sub" => "new", "email" => "kim@example.com"}, admin)
+               confirm(%{"sub" => "new", "email" => "kim@example.com"}, admin)
 
       assert user.id == admin.id
       assert user.sub == "new"
@@ -414,7 +468,7 @@ defmodule Homelab.SignInProviderTest do
       lee = insert(:user, sub: "2", email: "lee@example.com")
 
       # Both number their people from 1.
-      {:ok, moved} = SignInProvider.confirm(%{"sub" => "1", "email" => "kim@example.com"}, kim)
+      {:ok, moved} = confirm(%{"sub" => "1", "email" => "kim@example.com"}, kim)
       assert moved.id == kim.id
 
       assert Accounts.get_or_create_from_oidc(%{"sub" => "2", "email" => "max@example.net"}) ==
@@ -429,14 +483,14 @@ defmodule Homelab.SignInProviderTest do
       kim = insert(:user, sub: "1", email: "kim@example.com")
       lee = insert(:user, sub: "2", email: "lee@example.com")
 
-      {:ok, _} = SignInProvider.confirm(%{"sub" => "1", "email" => "kim@example.com"}, kim)
+      {:ok, _} = confirm(%{"sub" => "1", "email" => "kim@example.com"}, kim)
       assert Repo.reload!(lee).sub == "2"
     end
 
     test "moves nothing when the person is refused" do
       member = insert(:user, role: :member)
 
-      assert SignInProvider.confirm(%{"sub" => "new", "email" => "x@example.com"}, member) ==
+      assert confirm(%{"sub" => "new", "email" => "x@example.com"}, member) ==
                {:error, :not_admin}
 
       assert Settings.get("oidc_issuer") == nil
@@ -448,7 +502,7 @@ defmodule Homelab.SignInProviderTest do
       admin = insert(:user, sub: "old", email: "kim@example.com")
 
       assert {:error, %Ecto.Changeset{}} =
-               SignInProvider.confirm(%{"sub" => "new", "email" => "kim@example.com"}, admin)
+               confirm(%{"sub" => "new", "email" => "kim@example.com"}, admin)
 
       assert Repo.reload!(admin).sub == "old"
       assert SignInProvider.pending()
@@ -476,7 +530,7 @@ defmodule Homelab.SignInProviderTest do
     end
 
     test "while HIAB signs people in there, goes on doing so", %{fake: fake} do
-      {:ok, _} = SignInProvider.confirm(%{"sub" => "a", "email" => "kim@example.com"}, nil)
+      {:ok, _} = confirm(%{"sub" => "a", "email" => "kim@example.com"}, nil)
       issuer = Settings.get("oidc_issuer")
 
       assert SignInProvider.unlink() == :ok
@@ -492,7 +546,7 @@ defmodule Homelab.SignInProviderTest do
     end
 
     test "a client that is gone by then is made again", %{fake: fake, provider: provider} do
-      {:ok, _} = SignInProvider.confirm(%{"sub" => "a", "email" => "kim@example.com"}, nil)
+      {:ok, _} = confirm(%{"sub" => "a", "email" => "kim@example.com"}, nil)
       :ok = SignInProvider.unlink()
 
       :ok = Authentik.delete_client(provider["access"], provider["client"])
@@ -503,7 +557,7 @@ defmodule Homelab.SignInProviderTest do
     end
 
     test "linked again after the sign-in was changed by hand, it waits for a sign-in" do
-      {:ok, _} = SignInProvider.confirm(%{"sub" => "a", "email" => "kim@example.com"}, nil)
+      {:ok, _} = confirm(%{"sub" => "a", "email" => "kim@example.com"}, nil)
       :ok = SignInProvider.unlink()
 
       Settings.set("oidc_issuer", "https://keycloak.example.com")
@@ -516,7 +570,7 @@ defmodule Homelab.SignInProviderTest do
     end
 
     test "linked again at an Authentik that was set up again, leaves what is there alone" do
-      {:ok, _} = SignInProvider.confirm(%{"sub" => "a", "email" => "kim@example.com"}, nil)
+      {:ok, _} = confirm(%{"sub" => "a", "email" => "kim@example.com"}, nil)
       %{"provider" => pk} = SignInProvider.current()["client"]
       :ok = SignInProvider.unlink()
 
@@ -579,7 +633,7 @@ defmodule Homelab.SignInProviderTest do
     end
 
     test "signs in with the client's secret it has there now", %{fake: fake} do
-      {:ok, _} = SignInProvider.confirm(%{"sub" => "a", "email" => "kim@example.com"}, nil)
+      {:ok, _} = confirm(%{"sub" => "a", "email" => "kim@example.com"}, nil)
       [client] = FakeAuthentik.all(fake, "providers/oauth2")
       FakeAuthentik.add(fake, "providers/oauth2", %{client | "client_secret" => "rotated"})
 
@@ -632,7 +686,7 @@ defmodule Homelab.SignInProviderTest do
   test "a client secret that an update changed is the one HIAB signs in with" do
     fake = FakeAutHair.start()
     {:ok, %{"client" => client}} = SignInProvider.link("aut_hair", @aut_hair)
-    {:ok, _} = SignInProvider.confirm(%{"sub" => "1", "email" => "kim@example.com"}, nil)
+    {:ok, _} = confirm(%{"sub" => "1", "email" => "kim@example.com"}, nil)
 
     FakeAutHair.fail(
       fake,
@@ -663,7 +717,7 @@ defmodule Homelab.SignInProviderTest do
 
     test "is kept until somebody has signed in there", %{provider: provider} do
       assert SignInProvider.admin_password(provider) == "first"
-      {:ok, _} = SignInProvider.confirm(%{"sub" => "a", "email" => "kim@example.com"}, nil)
+      {:ok, _} = confirm(%{"sub" => "a", "email" => "kim@example.com"}, nil)
       assert SignInProvider.admin_password(SignInProvider.current()) == nil
       refute is_map_key(SignInProvider.current(), "installed_by")
     end
