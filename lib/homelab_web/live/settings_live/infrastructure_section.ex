@@ -46,7 +46,10 @@ defmodule HomelabWeb.SettingsLive.InfrastructureSection do
   attr :route_move, :any, required: true, doc: "`RouteMove.status/0`'s result"
   attr :network_range, :string, required: true, doc: "`NetworkRange.get/0`, or what was typed"
   attr :network_range_refusal, :any, required: true, doc: "`NetworkRange.refusal/0`'s result"
-  attr :network_range_untrusted, :any, required: true, doc: "`NetworkRange.untrusted/0`'s result"
+
+  attr :network_range_untrusted, :any,
+    doc: "`NetworkRange.untrusted/0`'s result; only loaded, and only read, without `swarm_mode?`"
+
   attr :sweep_mode, :string, required: true
   attr :orphans, :list, required: true
 
