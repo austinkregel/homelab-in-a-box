@@ -141,6 +141,13 @@ defmodule Homelab.Services.Reconciler do
     end)
   end
 
+  @doc """
+  Says that the containers `ids`, which `close_before_start/1` was told of, have been started
+  or will not be.
+  """
+  @spec done_starting([String.t()]) :: :ok
+  def done_starting(ids), do: GenServer.cast(__MODULE__, {:done_starting, ids})
+
   # Only the reconciler says which routes are closed, one look at a time. It answers after a
   # pass that is running. A release goes on without an answer: the next pass does the same,
   # and its container must not stay down for it.
@@ -256,6 +263,9 @@ defmodule Homelab.Services.Reconciler do
 
   @impl true
   def handle_cast(:request_sync, state), do: {:noreply, reconcile(state)}
+
+  def handle_cast({:done_starting, ids}, state),
+    do: {:noreply, update_in(state.starting, &MapSet.difference(&1, MapSet.new(ids)))}
 
   @impl true
   def handle_call(:sync, _from, state) do
@@ -982,6 +992,12 @@ defmodule Homelab.Services.Reconciler do
   #
   # A container that is down can come up again, so its routes are closed too, except for an
   # address that another app has now, with its check in place: that one is served.
+  #
+  # A path of that address stays closed. Docker can start the container before HIAB looks
+  # again, with its daemon for example. Where Traefik reaches it on its space's network, the
+  # path would be served without its check until then. The address itself is not, when the two
+  # apps differ in their check: the router of both has the same name, and Traefik leaves out
+  # one that two containers define differently.
   defp unguarded_apps(judged, workloads, starting) do
     by_id = Map.new(workloads, &{&1.id, &1})
     lacking = for {_, %{}, [_ | _]} = entry <- judged, do: entry
@@ -1060,8 +1076,9 @@ defmodule Homelab.Services.Reconciler do
         do: unguarded
   end
 
-  # A container that runs is found as such, and one that is gone never will be. A service
-  # counts as going back for as long as the release that said so.
+  # A container that runs is found as such, and one that is gone never will be. The release
+  # says when it is done with the others (`done_starting/1`). A service counts as going back
+  # for as long as the release that said so.
   defp forget_started(%{starting: starting} = state, workloads) do
     if workloads == [] or MapSet.size(starting) == 0 do
       state
@@ -1267,18 +1284,31 @@ defmodule Homelab.Services.Reconciler do
   defp closed_for_others(_judged, []), do: %{}
 
   defp closed_for_others(judged, unguarded) do
-    closing = for {app, routes} <- unguarded, route <- routes, do: {route.rule, app}
+    closing = for {app, routes} <- unguarded, route <- routes, do: {route, app}
 
     for {deployment, %{labels: labels}, []} <- judged,
         {app, routes} <- SpecBuilder.own_routes(deployment, labels),
-        not Enum.any?(closing, fn {_rule, by} -> by.id == app.id end),
-        by = closed_by(routes, closing),
+        not Enum.any?(closing, fn {_route, by} -> by.id == app.id end),
+        by = closed_by(MapSet.new(routes, & &1.rule), closing),
         into: %{},
         do: {app.id, {app, by}}
   end
 
-  defp closed_by(routes, closing) do
-    Enum.find_value(closing, fn {rule, by} -> if Enum.any?(routes, &(&1.rule == rule)), do: by end)
+  # A closed path of a host is one of the app that has the whole host, unless it is there for
+  # the other app.
+  defp closed_by(rules, closing) do
+    Enum.find_value(closing, fn {route, by} ->
+      host = SpecBuilder.host_rule(route)
+
+      if route.rule in rules or (host in rules and not path_on_other_host?(by, route, host)),
+        do: by
+    end)
+  end
+
+  # Whether the settings of `app` give it that path and not the host.
+  defp path_on_other_host?(app, route, host) do
+    rules = SpecBuilder.current_rules(app)
+    route.rule in rules and host not in rules
   end
 
   # Whether the workload is on `network`, or `:unknown` when nothing says what it is on.

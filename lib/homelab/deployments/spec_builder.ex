@@ -1552,14 +1552,25 @@ defmodule Homelab.Deployments.SpecBuilder do
   end
 
   defp current_routers(app, routers) do
-    now =
-      for router <- http_routers(build_routing_labels(app, nil)), do: {router.rule, router.port}
-
+    now = for router <- current_routers(app), do: {router.rule, router.port}
     Enum.filter(routers, &({&1.rule, &1.port} in now))
   end
 
-  # The host of a router HIAB wrote, as its rule has it: a path comes after it.
-  defp host_rule(router), do: router.rule |> String.split(" && ") |> hd()
+  defp current_routers(app), do: http_routers(build_routing_labels(app, nil))
+
+  @doc """
+  The rules of the HTTP routers that the settings of `app` give it, whatever its container
+  has.
+  """
+  @spec current_rules(Deployment.t()) :: [String.t()]
+  def current_rules(%Deployment{} = app), do: Enum.map(current_routers(app), & &1.rule)
+
+  @doc """
+  The rule for the whole host of a router HIAB wrote, which is that of the router unless it
+  is for a path: the path comes after the host.
+  """
+  @spec host_rule(router()) :: String.t()
+  def host_rule(router), do: router.rule |> String.split(" && ") |> hd()
 
   @doc """
   The HTTP routers `labels` define, read as Traefik reads them: a container that HIAB did

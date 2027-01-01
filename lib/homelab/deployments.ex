@@ -600,10 +600,22 @@ defmodule Homelab.Deployments do
 
   @doc """
   Records that an address of `deployment` is closed for `by`, whose container has a route for
-  it without its check. `:recorded` when that was not known, also of another app.
+  it without its check. `:recorded` when that was not known, also of another app. `:deleted`
+  when `by` is gone, and with it the reason.
   """
-  @spec record_closed_by(Deployment.t(), Deployment.t()) :: :recorded | :already
+  @spec record_closed_by(Deployment.t(), Deployment.t()) :: :recorded | :already | :deleted
   def record_closed_by(%Deployment{id: id}, %Deployment{id: by}) do
+    {:ok, recorded} =
+      Repo.transaction(fn ->
+        # Held until the other row names it, so that it is not deleted in between.
+        there? = Deployment |> where([d], d.id == ^by) |> lock("FOR KEY SHARE") |> Repo.exists?()
+        if there?, do: set_closed_by(id, by), else: :deleted
+      end)
+
+    recorded
+  end
+
+  defp set_closed_by(id, by) do
     {count, _} =
       Deployment
       |> where([d], d.id == ^id and (is_nil(d.closed_by_id) or d.closed_by_id != ^by))
@@ -633,10 +645,12 @@ defmodule Homelab.Deployments do
     case get_deployment(id) do
       {:ok, by} ->
         app = RouteHold.in_space(by)
+        # Only an app that runs has a Stop.
+        solve = if by.status == :running, do: "Deploy, stop or delete", else: "Deploy or delete"
 
-        "The container of #{app} still has a route for the same address, without the access " <>
-          "that its settings ask for. Neither app can be reached there. Deploy, stop or " <>
-          "delete #{app}."
+        "The container of #{app} still has a route for the same address or a path of it, " <>
+          "without the access that its settings ask for. Neither app can be reached there. " <>
+          "#{solve} #{app}."
 
       {:error, :not_found} ->
         "The address was closed for an app that is deleted now. HIAB opens it at its next check."

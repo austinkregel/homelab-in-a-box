@@ -58,6 +58,8 @@ Give each app its own address. HIAB does not refuse one that another app has, bu
 
 This also happens when you move an address from one app to another, and the first one was not deployed after you took the address away. Its old container still has the route. While that container runs, the address answers `503`, and the page of the second app says **Address closed** and names the first. Deploy, stop or delete the first app to solve it.
 
+When that container is down, the second app is served. If the first one had an extra route for a path of the address, that path alone keeps answering `503`, because Docker can start the container again before HIAB notices. The page of the second app says so too. Deploy or delete the first app to solve it.
+
 ## What an app can reach
 
 | Docker network | Who is on it |

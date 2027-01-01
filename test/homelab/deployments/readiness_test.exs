@@ -55,7 +55,8 @@ defmodule Homelab.Deployments.ReadinessTest do
 
     test "gaps while another app's container keeps its address closed" do
       home = insert(:tenant, name: "Home")
-      wiki = insert(:deployment, tenant: home, app_template: build(:app_template, name: "Wiki"))
+      template = build(:app_template, name: "Wiki")
+      wiki = insert(:deployment, tenant: home, app_template: template, status: :running)
 
       d =
         insert(:deployment,

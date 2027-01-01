@@ -13,6 +13,7 @@ defmodule Homelab.Services.ReconcilerClosedRoutesTest do
   alias Homelab.Backups.Hold
   alias Homelab.Deployments
   alias Homelab.Deployments.Releases
+  alias Homelab.Deployments.ReleaseSteps.SetAsideStack
   alias Homelab.Docker.Client
   alias Homelab.Infrastructure
   alias Homelab.Infrastructure.TraefikAccessStub
@@ -364,6 +365,124 @@ defmodule Homelab.Services.ReconcilerClosedRoutesTest do
       release |> Ecto.Changeset.change(status: :rolled_back) |> Repo.update!()
       :ok = Reconciler.sync_now()
       assert closed_by(ctx.new) == ctx.old.id
+    end
+  end
+
+  # A path of the old app outranks the whole host the other one has.
+  describe "a path of an app without a check, on a host another app has now" do
+    setup ctx do
+      insert(:user, role: :admin)
+      path = [%{"path_prefix" => "/api", "port" => 81}]
+      old = app!(ctx, "wiki", "public", extra_routes: path)
+      run!(ctx, old)
+      new = app!(ctx, "newwiki", "sso_protected", domain: "wiki.example.com")
+      run!(ctx, new)
+      NetnsDaemon.stop_container(ctx.daemon, "c-wiki")
+      %{old: old, new: new}
+    end
+
+    @api "Host(`wiki.example.com`) && PathPrefix(`/api`)"
+
+    test "stays closed while that app is down, and the other one says by which", ctx do
+      save!(ctx.old, %{exposure_mode_override: "service", domain: nil})
+      for _pass <- 1..2, do: assert(closed_after_pass(ctx) == [@api])
+
+      assert closed_by(ctx.new) == ctx.old.id
+      assert [body] = told()
+      assert body =~ "#{ctx.old.app_template.name} in #{ctx.tenant.name}"
+      assert body =~ "a path"
+
+      # It is down, so there is nothing to stop.
+      refute body =~ "stop"
+    end
+
+    test "is told of too when both apps have the address in their settings", ctx do
+      save!(ctx.old, %{exposure_mode_override: "private"})
+      assert closed_after_pass(ctx) == [@api]
+      assert closed_by(ctx.new) == ctx.old.id
+    end
+
+    # It is not the other app's: its settings give the first one that path and no more.
+    test "is not told of when it is the app's own path on the other's host", ctx do
+      save!(ctx.old, %{
+        exposure_mode_override: "private",
+        domain: "old.example.com",
+        extra_routes: [],
+        additional_domains: [
+          %{"host" => "wiki.example.com", "path_prefix" => "/api", "port" => 81}
+        ]
+      })
+
+      assert closed_after_pass(ctx) == [@api]
+      assert {closed_by(ctx.new), told()} == {nil, []}
+    end
+  end
+
+  # Deleted by an operator while the pass goes on.
+  test "an app that is deleted while its routes are closed does not stop the pass", ctx do
+    # The pass the reconciler starts with reads the file too.
+    assert closed_after_pass(ctx) == []
+    insert(:user, role: :admin)
+    old = app!(ctx, "wiki", "public")
+    run!(ctx, old)
+    save!(old, %{exposure_mode_override: "service", domain: nil})
+    new = app!(ctx, "newwiki", "sso_protected", domain: "wiki.example.com")
+    run!(ctx, new)
+    reconciler = Process.whereis(Reconciler)
+
+    stub(Homelab.Mocks.DockerClient, :get, fn path, _opts ->
+      if path =~ "closed.yml",
+        do: Repo.delete_all(from(d in Deployments.Deployment, where: d.id == ^old.id))
+
+      NetnsDaemon.get(ctx.daemon, path)
+    end)
+
+    assert closed_after_pass(ctx) == [host("wiki")]
+    assert Process.whereis(Reconciler) == reconciler
+    assert {closed_by(new), told()} == {nil, []}
+  end
+
+  # The wiki's container lacks its check, and another app has its address.
+  describe "once a failed release has given a stack back" do
+    setup ctx do
+      old = app!(ctx, "wiki", "public")
+      run!(ctx, old)
+      old = save!(old, %{exposure_mode_override: "service", domain: nil})
+      new = app!(ctx, "newwiki", "sso_protected", domain: "wiki.example.com")
+      run!(ctx, new)
+      %{old: old}
+    end
+
+    defp give_back!(ctx, running?) do
+      {:ok, record} = DockerEngine.set_aside_record("c-wiki")
+      NetnsDaemon.stop_container(ctx.daemon, "c-wiki")
+      {:ok, release} = Releases.plan_release(ctx.old, [%{type: :set_aside_stack}])
+      record = Map.merge(record, %{"deployment_id" => ctx.old.id, "running" => running?})
+
+      row = %{
+        "deployment_id" => ctx.old.id,
+        "external_id" => "c-wiki",
+        "status" => "stopped",
+        "error_message" => nil,
+        "netns_parent_external_id" => nil
+      }
+
+      handle = %{"deployment_ids" => [ctx.old.id], "rows" => [row], "set_aside" => [record]}
+
+      assert :ok = SetAsideStack.compensate(%{resource_handle: handle}, %{release: release})
+      release |> Ecto.Changeset.change(status: :rolled_back) |> Repo.update!()
+    end
+
+    test "a container that was stopped before is not about to start", ctx do
+      give_back!(ctx, false)
+      assert closed_after_pass(ctx) == []
+    end
+
+    test "one that runs is closed, and is not about to start after it went down", ctx do
+      give_back!(ctx, true)
+      assert closed(ctx) == [host("wiki")]
+      NetnsDaemon.stop_container(ctx.daemon, "c-wiki")
+      assert closed_after_pass(ctx) == []
     end
   end
 

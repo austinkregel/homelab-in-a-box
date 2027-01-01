@@ -197,8 +197,26 @@ defmodule Homelab.Deployments.ReleaseSteps.SetAsideStack do
   # back is reported.
   #
   # Any of them can lack a check that its app is to have by now, and its replacement had.
-  defp give_back(%{"set_aside" => records, "rows" => rows, "deployment_ids" => [donor_id | _]}) do
-    if records != [], do: Reconciler.close_before_start(Enum.map(records, & &1["id"]))
+  # A container that was stopped when it was set aside is not started.
+  defp give_back(%{"set_aside" => records} = handle) do
+    case Enum.reject(records, &(&1["running"] == false)) do
+      [] ->
+        reinstate_stack(handle)
+
+      starting ->
+        Reconciler.close_before_start(Enum.map(starting, & &1["id"]))
+        given_back = reinstate_stack(handle)
+        # The record of a Swarm service does not say whether it ran, and Swarm can still be
+        # putting its previous spec back. The reconciler waits for the release to end.
+        Reconciler.done_starting(for %{"running" => true, "id" => id} <- starting, do: id)
+        given_back
+    end
+  end
+
+  defp give_back(_handle), do: :ok
+
+  defp reinstate_stack(handle) do
+    %{"set_aside" => records, "rows" => rows, "deployment_ids" => [donor_id | _]} = handle
     {donor_records, child_records} = Enum.split_with(records, &(&1["deployment_id"] == donor_id))
 
     with :ok <- reinstate_all(donor_records, rows) do
@@ -212,8 +230,6 @@ defmodule Homelab.Deployments.ReleaseSteps.SetAsideStack do
       end
     end
   end
-
-  defp give_back(_handle), do: :ok
 
   defp reinstate_failures(record, rows) do
     case reinstate(record, rows) do
