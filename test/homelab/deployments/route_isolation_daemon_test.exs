@@ -634,6 +634,40 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
     end
   end
 
+  describe "an address that another app has now" do
+    @describetag daemon: :plain
+
+    # The old app answers 200 and the new one 204.
+    test "is closed while the old container runs, and the new app's once that is down" do
+      old = app!("isolationa", command: answering(200))
+      run!(planned_release(old))
+      assert answers!(old, "/", "200")
+
+      {:ok, _} =
+        Deployments.update_deployment(reload(old), %{
+          domain: nil,
+          exposure_mode_override: "service"
+        })
+
+      start_supervised!({Reconciler, interval: :manual})
+      :ok = Reconciler.sync_now(60_000)
+      assert answers!(old, "/", "503 closed")
+
+      new = app!("isolationb", domain: old.domain, access: :private, command: answering(204))
+      LiveTraefik.watch!(old.domain)
+      run!(planned_release(new))
+      :ok = Reconciler.sync_now(60_000)
+      assert answers!(new, "/", "503 closed")
+      assert reload(new).closed_by_id == old.id
+
+      assert {:ok, _} = Client.post("/containers/#{container!(old)}/stop?t=1")
+      :ok = Reconciler.sync_now(60_000)
+      assert answers!(new, "/", "204")
+      assert reload(new).closed_by_id == nil
+      refute "200" in LiveTraefik.watched()
+    end
+  end
+
   # An app with a path on the host of another, one character longer than one of that, and a
   # much longer one.
   defp one_host! do

@@ -57,15 +57,17 @@ defmodule Homelab.Deployments.Readiness do
       Access.proxy_mode?(deployment) and is_binary(deployment.domain) and deployment.domain != ""
 
     guarded? = is_nil(deployment.unguarded_at)
+    open? = is_nil(deployment.closed_by_id)
 
     detail =
       cond do
         not guarded? -> Deployments.unguarded_reason(deployment)
+        not open? -> Deployments.closed_by_reason(deployment.closed_by_id)
         routed? -> "Reverse-proxied over HTTPS at #{deployment.domain}."
         true -> "Not reachable at a domain — use reverse-proxy access and set a domain."
       end
 
-    check(:ingress, "Reverse proxy + TLS", routed? and guarded?, detail, "settings")
+    check(:ingress, "Reverse proxy + TLS", routed? and guarded? and open?, detail, "settings")
   end
 
   defp auth_check(deployment) do

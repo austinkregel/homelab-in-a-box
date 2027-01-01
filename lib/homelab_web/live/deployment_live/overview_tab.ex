@@ -167,6 +167,15 @@ defmodule HomelabWeb.DeploymentLive.OverviewTab do
         {Deployments.unguarded_reason(@deployment)}
       </.notice>
 
+      <.notice
+        :if={@deployment.closed_by_id}
+        id="deployment-address-closed"
+        tone="error"
+        title="Address closed"
+      >
+        {Deployments.closed_by_reason(@deployment.closed_by_id)}
+      </.notice>
+
       <%!-- A donor that is not stopped offers no Start; this child's own Start runs it in
             the donor's network as it is now. --%>
       <.notice :if={@donor_stop_reason} id="donor-stopped" tone="info" title={@donor_stop_reason}>

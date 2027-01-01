@@ -51,7 +51,7 @@ defmodule Homelab.Services.Reconciler do
   alias Homelab.Accounts
   alias Homelab.Backups.Hold
   alias Homelab.Deployments
-  alias Homelab.Deployments.{Access, Netns, ReleaseRunner, Releases}
+  alias Homelab.Deployments.{Access, Netns, OperatorAction, ReleaseRunner, Releases}
   alias Homelab.Deployments.{RouteMove, RouteMoveFailure, RouteNetwork, SpecBuilder}
   alias Homelab.Docker.Network
   alias Homelab.Infrastructure
@@ -125,15 +125,19 @@ defmodule Homelab.Services.Reconciler do
   def close_unguarded_routes, do: ask_about_routes({:close_unguarded_routes, MapSet.new()})
 
   @doc """
-  `close_unguarded_routes/0` with the container `id`, which is stopped and about to be
-  started, or the Swarm service, which is about to go back to its previous spec. Returns once
-  Traefik has its routes closed.
+  `close_unguarded_routes/0` with the containers `ids`, which are stopped and about to be
+  started, or the Swarm services, which are about to go back to their previous spec. Returns
+  once Traefik has their routes closed, and after half a minute all the same. They are down
+  meanwhile, so what is started together is to be asked about together.
   """
-  @spec close_before_start(String.t()) :: :ok
-  def close_before_start(id) do
-    ask_about_routes({:close_unguarded_routes, MapSet.new([id])}, fn closed ->
+  @spec close_before_start([String.t()]) :: :ok
+  def close_before_start(ids) do
+    answer_by = System.monotonic_time(:millisecond) + @routes_timeout_ms
+
+    ask_about_routes({:close_unguarded_routes, MapSet.new(ids)}, fn closed ->
       rules = MapSet.new(closed, & &1.rule)
-      await_closed(rules, System.monotonic_time(:millisecond) + @closed_within_ms)
+      closed_by = System.monotonic_time(:millisecond) + @closed_within_ms
+      await_closed(rules, min(closed_by, answer_by))
     end)
   end
 
@@ -317,7 +321,15 @@ defmodule Homelab.Services.Reconciler do
   defp look_at_routes(state) do
     with orchestrator when orchestrator != nil <- Homelab.Config.orchestrator(),
          {:ok, services} <- orchestrator.list_services() do
-      close_unguarded_routes(state, services |> managed() |> by_id() |> judge(), placed())
+      placed = placed()
+      state = forget_started(state, placed.workloads)
+      judged = services |> managed() |> by_id() |> judge()
+
+      close_unguarded_routes(
+        state,
+        unguarded_apps(judged, placed.workloads, state.starting),
+        placed
+      )
     else
       nil -> {state, :ok}
       {:error, reason} -> {state, {:error, reason}}
@@ -926,7 +938,9 @@ defmodule Homelab.Services.Reconciler do
   defp enforce_ingress_invariant(state, actual_by_id, leased) do
     placed = placed()
     judged = judge(actual_by_id)
-    {state, _closed} = close_unguarded_routes(state, judged, placed)
+    state = forget_started(state, placed.workloads)
+    unguarded = unguarded_apps(judged, placed.workloads, state.starting)
+    {state, _closed} = close_unguarded_routes(state, unguarded, placed)
 
     judged
     |> Enum.flat_map(&enforce_judged(&1, leased, placed))
@@ -934,6 +948,7 @@ defmodule Homelab.Services.Reconciler do
     |> Deployments.clear_unguarded_except()
     |> Enum.each(&broadcast(&1.id, &1.status))
 
+    if placed.traefik != :unknown, do: report_closed_by(judged, unguarded)
     state
   end
 
@@ -948,17 +963,69 @@ defmodule Homelab.Services.Reconciler do
         do: {deployment, workload, unguarded_routes(deployment, workload)}
   end
 
-  # Closes the routes of the apps `judged` without their check, and of those in any other
-  # container of an app that runs or is about to. Opens every other.
-  defp close_unguarded_routes(state, judged, placed) do
-    state = forget_started(state, placed.workloads)
-    beside = judge_beside(judged, placed.workloads, state.starting)
-    unguarded = Enum.flat_map(judged, fn {_, _, apps} -> apps end) ++ beside
+  # Closes the routes of the apps `unguarded`, and opens every other.
+  #
+  # Without the list of what is there nothing is opened or closed: a container beside the one
+  # a row names would be missed, and what is closed for it would open.
+  defp close_unguarded_routes(state, _unguarded, %{traefik: :unknown, unread: reason}),
+    do: {state, {:error, reason}}
+
+  defp close_unguarded_routes(state, unguarded, placed) do
     routes = for {_app, routes} <- unguarded, route <- routes, do: route
     apps = MapSet.new(unguarded, fn {app, _routes} -> to_string(app.id) end)
 
     close_routes(state, routes, {placed, others(placed.workloads, apps)})
   end
+
+  # The apps `judged` without their check, and those in any other container of an app that
+  # runs or is about to, each with the routes that are to be closed for it.
+  #
+  # A container that is down can come up again, so its routes are closed too, except for an
+  # address that another app has now, with its check in place: that one is served.
+  defp unguarded_apps(judged, workloads, starting) do
+    by_id = Map.new(workloads, &{&1.id, &1})
+    lacking = for {_, %{}, [_ | _]} = entry <- judged, do: entry
+
+    {down, up} =
+      Enum.split_with(lacking, fn {deployment, %{id: id}, _apps} ->
+        stays_down?(deployment, by_id[id], starting)
+      end)
+
+    apps = &Enum.flat_map(&1, fn {_deployment, _workload, apps} -> apps end)
+
+    apps.(up) ++
+      without_served(apps.(down), judged, by_id) ++ judge_beside(judged, workloads, starting)
+  end
+
+  defp without_served([], _judged, _by_id), do: []
+
+  defp without_served(apps, judged, by_id) do
+    served = served_rules(judged, by_id)
+
+    for {app, routes} <- apps,
+        routes = Enum.reject(routes, &(&1.rule in served)),
+        routes != [],
+        do: {app, routes}
+  end
+
+  # What the apps in running containers are served at, where none lacks its check.
+  defp served_rules(judged, by_id) do
+    for {deployment, %{id: id, labels: labels}, []} <- judged,
+        match?(%{running?: true}, by_id[id]),
+        {_app, routes} <- SpecBuilder.own_routes(deployment, labels),
+        route <- routes,
+        into: MapSet.new(),
+        do: route.rule
+  end
+
+  # A release, a backup and an operator's restart start a container again that they stopped.
+  defp stays_down?(%{id: deployment_id}, %{down?: true, id: id}, starting) do
+    id not in starting and not Hold.held?(deployment_id) and
+      not OperatorAction.running?(deployment_id) and
+      is_nil(Releases.active_release_driving(deployment_id))
+  end
+
+  defp stays_down?(_deployment, _up_or_unknown, _starting), do: false
 
   # A row names one container, and its app can have another: the previous one while a deploy
   # replaces it, from the moment that fails and it runs again, or one that could not be
@@ -1050,7 +1117,6 @@ defmodule Homelab.Services.Reconciler do
   defp close_routes(state, _routes, {%{traefik: nil}, _others}),
     do: {%{state | closed_routes: :unknown}, :ok}
 
-  defp close_routes(state, [], {%{traefik: :unknown}, _others}), do: {state, :ok}
   defp close_routes(%{closed_routes: []} = state, [], _placed), do: {state, :ok}
 
   defp close_routes(state, routes, {_placed, others}) do
@@ -1092,11 +1158,11 @@ defmodule Homelab.Services.Reconciler do
 
       {:error, reason} ->
         Logger.warning(
-          "[Reconciler] every route is checked on its own, because Docker does not list " <>
-            "what is on which network: #{inspect(reason)}"
+          "[Reconciler] every route is checked on its own, and no address is closed or " <>
+            "opened, because Docker does not list what is on which network: #{inspect(reason)}"
         )
 
-        %{workloads: [], by_id: %{}, traefik: :unknown}
+        %{workloads: [], by_id: %{}, traefik: :unknown, unread: reason}
     end
   end
 
@@ -1168,6 +1234,51 @@ defmodule Homelab.Services.Reconciler do
         app.id
       )
     end
+  end
+
+  # An app at an address that is closed for another one, whose container has a route for it
+  # without its check. Told once for each app, and not while a release is about to replace the
+  # container of either. What lacks a check in the app's own container is told by
+  # `report_unguarded/2`.
+  defp report_closed_by(judged, unguarded) do
+    closed = closed_for_others(judged, unguarded)
+
+    for {_id, {app, by}} <- closed,
+        is_nil(Releases.active_release_driving(app.id)),
+        is_nil(Releases.active_release_driving(by.id)),
+        Deployments.record_closed_by(app, by) == :recorded do
+      broadcast(app.id, app.status)
+
+      alert(
+        :warning,
+        "Address closed",
+        "#{label(app)}: #{Deployments.closed_by_reason(by.id)}",
+        app.id
+      )
+    end
+
+    closed
+    |> Map.keys()
+    |> Deployments.clear_closed_by_except()
+    |> Enum.each(&broadcast(&1.id, &1.status))
+  end
+
+  # Each such app, by its id, with the one it is closed for.
+  defp closed_for_others(_judged, []), do: %{}
+
+  defp closed_for_others(judged, unguarded) do
+    closing = for {app, routes} <- unguarded, route <- routes, do: {route.rule, app}
+
+    for {deployment, %{labels: labels}, []} <- judged,
+        {app, routes} <- SpecBuilder.own_routes(deployment, labels),
+        not Enum.any?(closing, fn {_rule, by} -> by.id == app.id end),
+        by = closed_by(routes, closing),
+        into: %{},
+        do: {app.id, {app, by}}
+  end
+
+  defp closed_by(routes, closing) do
+    Enum.find_value(closing, fn {rule, by} -> if Enum.any?(routes, &(&1.rule == rule)), do: by end)
   end
 
   # Whether the workload is on `network`, or `:unknown` when nothing says what it is on.

@@ -39,11 +39,24 @@ An app behind the proxy can still publish other ports on the host. A git server 
 
 An app can also have extra routes: another path to a second port, or a second hostname.
 
-A container gets its check when it is deployed. If you change an app to **SSO** or **LAN only** and that deployment fails, or the change was saved without one (through the API, for example), the old container keeps running without the check. HIAB then closes it within 20 seconds, and sends you a notification: every address of the app answers `503` until a deployment succeeds. The same goes for the old route of an app you change to **Internal only**. Another app that has a path on the same hostname goes on as before.
+A container gets its check when it is deployed. If you change an app to **SSO** or **LAN only** and that deployment fails, or the change was saved without one (through the API, for example), the old container keeps running without the check. HIAB then closes the app at its next check, and sends you a notification: every address of the app answers `503` until a deployment succeeds. The same goes for the old route of an app you change to **Internal only**. Another app that has a path on the same hostname goes on as before.
+
+HIAB checks about every 20 seconds. It takes longer while a check is still busy, for example because Docker answers slowly. Nothing is closed or opened while HIAB is not running or Docker does not answer it.
 
 A deployment that adds the check opens the app again as soon as the new container is up. Until then, the app answers `503` during that deployment too.
 
 Behind a VPN container, this takes away the route of every app that uses its network, because Traefik reaches them all through that one container.
+
+Two things are not closed:
+
+- **TCP routes.** SSO and LAN only do not apply to those. A TCP route you remove or change stays as it was until the app is deployed again. If the app has a domain too, and that is closed, its TCP routes stop working until then as well.
+- **An app behind a VPN container that an earlier version deployed**, if you changed its hostname or port as well, or removed its hostname. HIAB cannot tell then that the old route belongs to that app, and it stays open without the check. Deploy the VPN container once to solve that.
+
+### Two apps with the same address
+
+Give each app its own address. HIAB does not refuse one that another app has, but when the two have different authentication, Traefik serves neither and answers `404`.
+
+This also happens when you move an address from one app to another, and the first one was not deployed after you took the address away. Its old container still has the route. While that container runs, the address answers `503`, and the page of the second app says **Address closed** and names the first. Deploy, stop or delete the first app to solve it.
 
 ## What an app can reach
 
@@ -55,7 +68,7 @@ Behind a VPN container, this takes away the route of every app that uses its net
 
 So an app reaches the other apps in its space, and nothing in another space except through that app's public address. It cannot connect to HIAB's databases. An app that shares another container's network, such as one behind a VPN container, uses that container's route network.
 
-HIAB and Traefik join a space's network too when one of HIAB's own settings names an app there by its container's name, such as `http://homelab_network_pihole` as the Pi-hole URL. That takes up to 20 seconds after you save the setting.
+HIAB and Traefik join a space's network too when one of HIAB's own settings names an app there by its container's name, such as `http://homelab_network_pihole` as the Pi-hole URL. That happens at HIAB's next check after you save the setting, usually within 20 seconds.
 
 | Setting | Who joins |
 |---|---|

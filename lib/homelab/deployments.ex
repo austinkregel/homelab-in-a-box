@@ -17,6 +17,7 @@ defmodule Homelab.Deployments do
   alias Homelab.Deployments.Environment
   alias Homelab.Deployments.Netns
   alias Homelab.Deployments.OperatorAction
+  alias Homelab.Deployments.RouteHold
   alias Homelab.Deployments.RouteNetwork
   alias Homelab.Deployments.SpecBuilder
   alias Homelab.Deployments.ReleaseSteps.SetAsideStack
@@ -594,6 +595,51 @@ defmodule Homelab.Deployments do
       _not_proxied ->
         "The running version still has the route of its previous access mode, so it was " <>
           "taken off Traefik. Deploy the app again to remove the route."
+    end
+  end
+
+  @doc """
+  Records that an address of `deployment` is closed for `by`, whose container has a route for
+  it without its check. `:recorded` when that was not known, also of another app.
+  """
+  @spec record_closed_by(Deployment.t(), Deployment.t()) :: :recorded | :already
+  def record_closed_by(%Deployment{id: id}, %Deployment{id: by}) do
+    {count, _} =
+      Deployment
+      |> where([d], d.id == ^id and (is_nil(d.closed_by_id) or d.closed_by_id != ^by))
+      |> Repo.update_all(set: [closed_by_id: by])
+
+    if count == 1, do: :recorded, else: :already
+  end
+
+  @doc "Clears `record_closed_by/2` for every deployment but `ids`, and returns those cleared."
+  @spec clear_closed_by_except([integer()]) :: [Deployment.t()]
+  def clear_closed_by_except(ids) do
+    {_count, cleared} =
+      Deployment
+      |> where([d], not is_nil(d.closed_by_id) and d.id not in ^ids)
+      |> select([d], d)
+      |> Repo.update_all(set: [closed_by_id: nil])
+
+    cleared
+  end
+
+  @doc """
+  Why an address recorded by `record_closed_by/2` cannot be reached, and what to do. `id` is
+  the app it is closed for.
+  """
+  @spec closed_by_reason(integer()) :: String.t()
+  def closed_by_reason(id) do
+    case get_deployment(id) do
+      {:ok, by} ->
+        app = RouteHold.in_space(by)
+
+        "The container of #{app} still has a route for the same address, without the access " <>
+          "that its settings ask for. Neither app can be reached there. Deploy, stop or " <>
+          "delete #{app}."
+
+      {:error, :not_found} ->
+        "The address was closed for an app that is deleted now. HIAB opens it at its next check."
     end
   end
 

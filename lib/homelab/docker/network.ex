@@ -275,6 +275,9 @@ defmodule Homelab.Docker.Network do
   `previous_labels` are those a Swarm service had before its latest update, nil for a
   container and a service without one. While it is `updating?`, Swarm goes back to them by
   itself when a new task fails.
+
+  A container that is not `running?` is `down?` unless it comes up again by itself: Docker is
+  restarting it, or it is paused.
   """
   @type workload :: %{
           id: String.t(),
@@ -283,6 +286,7 @@ defmodule Homelab.Docker.Network do
           previous_labels: map() | nil,
           updating?: boolean(),
           running?: boolean(),
+          down?: boolean(),
           on?: boolean(),
           networks: [String.t()],
           names: [String.t()],
@@ -335,6 +339,7 @@ defmodule Homelab.Docker.Network do
       previous_labels: nil,
       updating?: false,
       running?: container["State"] == "running",
+      down?: container["State"] in ["created", "exited", "dead"],
       on?: network in networks,
       networks: networks,
       names: downcased([container_name(container)]),
@@ -353,6 +358,7 @@ defmodule Homelab.Docker.Network do
       previous_labels: get_in(service, ["PreviousSpec", "Labels"]),
       updating?: get_in(service, ["UpdateStatus", "State"]) == "updating",
       running?: true,
+      down?: false,
       on?: aliases != nil,
       networks: for(%{"Target" => id} <- attached, do: Map.get(network_names, id, id)),
       names: downcased([spec["Name"] | List.wrap(aliases)]),

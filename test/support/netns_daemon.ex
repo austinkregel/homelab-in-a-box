@@ -422,6 +422,10 @@ defmodule Homelab.Test.NetnsDaemon do
   @doc "Stops a container, as `docker stop` would."
   def stop_container(daemon, id), do: stop(daemon, id)
 
+  @doc "Has container `id` in `state`, such as `\"restarting\"` between two exits."
+  def put_state(daemon, id, state),
+    do: Agent.update(daemon, &put_in(&1.containers[id].state, state))
+
   @doc """
   Every container, as `%{id, name, state, network_mode, deployment_id, restart_policy,
   networks, image}`.

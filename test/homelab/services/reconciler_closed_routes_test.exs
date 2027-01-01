@@ -6,14 +6,17 @@ defmodule Homelab.Services.ReconcilerClosedRoutesTest do
   """
   use Homelab.DataCase, async: false
 
+  import ExUnit.CaptureLog
   import Homelab.Factory
   import Mox
 
+  alias Homelab.Backups.Hold
   alias Homelab.Deployments
   alias Homelab.Deployments.Releases
   alias Homelab.Docker.Client
   alias Homelab.Infrastructure
   alias Homelab.Infrastructure.TraefikAccessStub
+  alias Homelab.Notifications.Notification
   alias Homelab.Orchestrators.{DockerEngine, DockerSwarm}
   alias Homelab.Repo
   alias Homelab.Services.Reconciler
@@ -165,7 +168,7 @@ defmodule Homelab.Services.ReconcilerClosedRoutesTest do
       NetnsDaemon.stop_container(ctx.daemon, "previous")
       assert closed_after_pass(ctx) == []
 
-      assert :ok = Reconciler.close_before_start("previous")
+      assert :ok = Reconciler.close_before_start(["previous"])
       assert closed(ctx) == [host("wiki")]
       # The release has not started it yet.
       assert closed_after_pass(ctx) == [host("wiki")]
@@ -190,7 +193,7 @@ defmodule Homelab.Services.ReconcilerClosedRoutesTest do
         end
       })
 
-      assert :ok = Reconciler.close_before_start("previous")
+      assert :ok = Reconciler.close_before_start(["previous"])
       assert :counters.get(asked, 1) == 3
     end
   end
@@ -232,7 +235,7 @@ defmodule Homelab.Services.ReconcilerClosedRoutesTest do
 
   test "a release goes on when no reconciler runs, or Docker does not answer", ctx do
     stub(Homelab.Mocks.DockerClient, :get, fn _path, _opts -> {:error, :timeout} end)
-    assert :ok = Reconciler.close_before_start("previous")
+    assert :ok = Reconciler.close_before_start(["previous"])
 
     stop_supervised!(Reconciler)
     NetnsDaemon.stub!(ctx.daemon)
@@ -281,6 +284,130 @@ defmodule Homelab.Services.ReconcilerClosedRoutesTest do
     end
   end
 
+  # The wiki was made internal without a deploy, and another app was given its domain.
+  describe "an app without a check whose address another app has now" do
+    setup ctx do
+      insert(:user, role: :admin)
+      old = app!(ctx, "wiki", "public", additional_domains: [%{"host" => "docs.example.com"}])
+      run!(ctx, old)
+      old = save!(old, %{exposure_mode_override: "service", domain: nil, additional_domains: []})
+      new = app!(ctx, "newwiki", "sso_protected", domain: "wiki.example.com")
+      run!(ctx, new)
+      %{old: old, new: new}
+    end
+
+    defp closed_by(app), do: Deployments.get_deployment!(app.id).closed_by_id
+
+    defp told,
+      do: for(%{title: "Address closed", body: body} <- Repo.all(Notification), do: body)
+
+    test "has it closed while it runs, and the other app says by which", ctx do
+      for _pass <- 1..2, do: assert(closed_after_pass(ctx) == [host("docs"), host("wiki")])
+
+      assert closed_by(ctx.new) == ctx.old.id
+      assert closed_by(ctx.old) == nil
+      assert [body] = told()
+      assert body =~ "wiki.example.com"
+      assert body =~ "#{ctx.old.app_template.name} in #{ctx.tenant.name}"
+
+      # Deployed again it has no route.
+      NetnsDaemon.put_labels(ctx.daemon, "c-wiki", DeployedLabels.of(ctx.old))
+      assert closed_after_pass(ctx) == []
+      assert closed_by(ctx.new) == nil
+    end
+
+    test "does not have it closed once it is down, and keeps what nobody else has", ctx do
+      assert closed_after_pass(ctx) == [host("docs"), host("wiki")]
+      NetnsDaemon.stop_container(ctx.daemon, "c-wiki")
+
+      assert closed_after_pass(ctx) == [host("docs")]
+      assert closed_by(ctx.new) == nil
+    end
+
+    test "has it closed while it is about to come up", ctx do
+      both = [host("docs"), host("wiki")]
+      NetnsDaemon.put_state(ctx.daemon, "c-wiki", "restarting")
+      assert closed_after_pass(ctx) == both
+
+      NetnsDaemon.put_state(ctx.daemon, "c-wiki", "exited")
+      hold = Repo.insert!(%Hold{kind: :backup, deployment_ids: [ctx.old.id]})
+      assert closed_after_pass(ctx) == both
+      Repo.delete!(hold)
+      assert closed_after_pass(ctx) == [host("docs")]
+
+      {:ok, release} = Releases.plan_release(ctx.old, [%{type: :app_container}])
+      assert closed_after_pass(ctx) == both
+      release |> Ecto.Changeset.change(status: :rolled_back) |> Repo.update!()
+      assert closed_after_pass(ctx) == [host("docs")]
+
+      assert :ok = Reconciler.close_before_start(["c-wiki"])
+      assert closed(ctx) == both
+    end
+
+    test "has it closed while the other app is down or lacks its own check", ctx do
+      both = [host("docs"), host("wiki")]
+      NetnsDaemon.stop_container(ctx.daemon, "c-wiki")
+      NetnsDaemon.stop_container(ctx.daemon, "c-newwiki")
+      assert closed_after_pass(ctx) == both
+
+      run!(ctx, ctx.new)
+      assert closed_after_pass(ctx) == [host("docs")]
+      save!(ctx.new, %{exposure_mode_override: "private"})
+      assert closed_after_pass(ctx) == both
+    end
+
+    test "says nothing while a release is about to take the route away", ctx do
+      {:ok, release} = Releases.plan_release(ctx.old, [%{type: :app_container}])
+      assert closed_after_pass(ctx) == [host("docs"), host("wiki")]
+      assert {closed_by(ctx.new), told()} == {nil, []}
+
+      release |> Ecto.Changeset.change(status: :rolled_back) |> Repo.update!()
+      :ok = Reconciler.sync_now()
+      assert closed_by(ctx.new) == ctx.old.id
+    end
+  end
+
+  describe "when Docker does not list what is there" do
+    setup ctx do
+      wiki = app!(ctx, "wiki", "public")
+      run!(ctx, wiki, "previous")
+      wiki = save!(wiki, %{exposure_mode_override: "private"})
+      run!(ctx, wiki)
+      other = app!(ctx, "other", "public")
+      run!(ctx, other)
+      save!(other, %{exposure_mode_override: "private"})
+      :ok
+    end
+
+    defp list_fails(ctx) do
+      stub(Homelab.Mocks.DockerClient, :get, fn
+        "/containers/json?all=true", _opts -> {:error, :timeout}
+        path, _opts -> NetnsDaemon.get(ctx.daemon, path)
+      end)
+    end
+
+    test "what was closed stays, also that of a container no row names", ctx do
+      both = [host("other"), host("wiki")]
+      assert closed_after_pass(ctx) == both
+      list_fails(ctx)
+      assert closed_after_pass(ctx) == both
+    end
+
+    test "a release that is about to start one logs that its routes are not closed", ctx do
+      NetnsDaemon.stop_container(ctx.daemon, "previous")
+      assert closed_after_pass(ctx) == [host("other")]
+      list_fails(ctx)
+
+      log = capture_log(fn -> assert :ok = Reconciler.close_before_start(["previous"]) end)
+      assert log =~ "a release goes on with routes as they are"
+      assert log =~ "timeout"
+
+      # And it is closed as soon as Docker lists it again.
+      NetnsDaemon.stub!(ctx.daemon)
+      assert closed_after_pass(ctx) == [host("other"), host("wiki")]
+    end
+  end
+
   describe "behind a VPN container" do
     setup ctx do
       vpn = app!(ctx, "vpn", "service", domain: nil)
@@ -304,6 +431,13 @@ defmodule Homelab.Services.ReconcilerClosedRoutesTest do
       assert closed_after_pass(ctx) == []
 
       save!(ctx.films, %{exposure_mode_override: "sso_protected"})
+      assert closed_after_pass(ctx) == [host("films"), host("series")]
+      assert Deployments.get_deployment!(ctx.series.id).closed_by_id == nil
+    end
+
+    test "every route on such a container when an app on it was made internal", ctx do
+      before_owners!(ctx, ctx.vpn)
+      save!(ctx.films, %{exposure_mode_override: "service"})
       assert closed_after_pass(ctx) == [host("films"), host("series")]
     end
 
@@ -382,7 +516,7 @@ defmodule Homelab.Services.ReconcilerClosedRoutesTest do
       service!(ctx, "completed", ctx.with, ctx.without)
       assert closed_after_pass(ctx) == []
 
-      assert :ok = Reconciler.close_before_start("c-wiki")
+      assert :ok = Reconciler.close_before_start(["c-wiki"])
       assert closed(ctx) == [host("wiki")]
       assert closed_after_pass(ctx) == [host("wiki")]
 

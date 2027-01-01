@@ -17,6 +17,7 @@ defmodule Homelab.Deployments.FailedDeployKeepsOldTest do
   alias Homelab.Deployments
   alias Homelab.Deployments.{ReleaseRunner, Releases, ReleaseStep}
   alias Homelab.Deployments.ReleaseSteps.{AdoptContainer, DeployContainer}
+  alias Homelab.Services.Reconciler
   alias Homelab.Test.PulledImage
 
   setup :set_mox_global
@@ -85,6 +86,25 @@ defmodule Homelab.Deployments.FailedDeployKeepsOldTest do
     after
       0 -> Enum.reverse(acc)
     end
+  end
+
+  # In the reconciler's place, and tells `test_pid` which containers it is asked about.
+  defp answer_about_routes(test_pid) do
+    Process.register(self(), Reconciler)
+    send(test_pid, :answering)
+    answer_each(test_pid)
+  end
+
+  defp answer_each(test_pid) do
+    receive do
+      {:"$gen_call", from, {:close_unguarded_routes, starting}} ->
+        if MapSet.size(starting) > 0,
+          do: send(test_pid, {:stack, {:closed_before_start, Enum.sort(starting)}})
+
+        GenServer.reply(from, {:ok, []})
+    end
+
+    answer_each(test_pid)
   end
 
   describe "rolling back a redeploy" do
@@ -280,12 +300,17 @@ defmodule Homelab.Deployments.FailedDeployKeepsOldTest do
         :ok
       end)
 
+      start_supervised!({Task, fn -> answer_about_routes(test_pid) end})
+      assert_receive :answering
+
       assert {:ok, release} = Deployments.redeploy_netns_stack(donor)
       assert {:cancel, {:rolled_back, _}} = ReleaseRunner.run(release.id, owner: "t")
 
+      # Once for the whole stack: each answer can take half a minute, and it is down meanwhile.
       assert stack_calls() == [
                {:set_aside, "sonarr-old"},
                {:set_aside, "vpn-old"},
+               {:closed_before_start, ["sonarr-old", "vpn-old"]},
                {:reinstated, "vpn-old"},
                {:reinstated, "sonarr-old"}
              ]

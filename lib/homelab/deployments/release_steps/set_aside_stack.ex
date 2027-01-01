@@ -195,7 +195,10 @@ defmodule Homelab.Deployments.ReleaseSteps.SetAsideStack do
   # names is running. If the donor cannot be brought back, no child can be, so the
   # failure stops there. Each child is tried, and every one that could not be brought
   # back is reported.
+  #
+  # Any of them can lack a check that its app is to have by now, and its replacement had.
   defp give_back(%{"set_aside" => records, "rows" => rows, "deployment_ids" => [donor_id | _]}) do
+    if records != [], do: Reconciler.close_before_start(Enum.map(records, & &1["id"]))
     {donor_records, child_records} = Enum.split_with(records, &(&1["deployment_id"] == donor_id))
 
     with :ok <- reinstate_all(donor_records, rows) do
@@ -230,11 +233,7 @@ defmodule Homelab.Deployments.ReleaseSteps.SetAsideStack do
 
   # A container that could not be brought back still exists, set aside or part way back,
   # and its replacement may already be gone. The row names it and says why.
-  #
-  # It can lack a check that its app is to have by now, and its replacement had.
   defp reinstate(%{"deployment_id" => id} = record, rows) do
-    Reconciler.close_before_start(record["id"])
-
     case orchestrator().reinstate(Map.put(record, "created", created(record))) do
       :ok ->
         restore_row(id, rows)

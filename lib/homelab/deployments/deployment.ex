@@ -102,6 +102,10 @@ defmodule Homelab.Deployments.Deployment do
     # mode asks for (`SpecBuilder.unguarded_apps/2`), and nil once it no longer is.
     field :unguarded_at, :utc_datetime_usec
 
+    # The app whose running container still has a route for an address of this one without
+    # the check it is to have there, which keeps the address closed for both. Nil otherwise.
+    belongs_to :closed_by, __MODULE__
+
     belongs_to :tenant, Homelab.Tenants.Tenant
     belongs_to :app_template, Homelab.Catalog.AppTemplate
 
