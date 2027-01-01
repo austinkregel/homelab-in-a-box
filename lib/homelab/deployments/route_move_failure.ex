@@ -21,8 +21,9 @@ defmodule Homelab.Deployments.RouteMoveFailure do
 
   alias Homelab.Config
   alias Homelab.Deployments
-  alias Homelab.Deployments.{CrossSpaceNames, Deployment, Release, RouteHold}
+  alias Homelab.Deployments.{CrossSpaceNames, Deployment, Netns, Release, RouteHold}
   alias Homelab.Deployments.ReleaseSteps.AwaitHealth
+  alias Homelab.Docker.Network
   alias Homelab.Infrastructure
   alias Homelab.Repo
 
@@ -84,15 +85,15 @@ defmodule Homelab.Deployments.RouteMoveFailure do
   end
 
   # The settings of the app this release is of, and of those that run behind it.
-  defp named(release) do
-    case CrossSpaceNames.links(Infrastructure.internal_network(), [release.deployment_id]) do
+  defp named(deployment_id) do
+    case CrossSpaceNames.links(Infrastructure.internal_network(), [deployment_id]) do
       {:ok, links} ->
-        named_apps(links[release.deployment_id])
+        named_apps(links[deployment_id])
 
       {:error, reason} ->
         Logger.warning(
-          "[route_move] whether deployment ##{release.deployment_id} names an app of another " <>
-            "space is not known: #{inspect(reason)}"
+          "[route_move] whether deployment ##{deployment_id} names an app of another space " <>
+            "is not known: #{inspect(reason)}"
         )
 
         []
@@ -114,25 +115,70 @@ defmodule Homelab.Deployments.RouteMoveFailure do
     text =
       "#{names} #{is} down now. The move to a network of its own failed, and #{its} previous " <>
         "container did not stay up when HIAB put it back. " <>
-        "#{advice(release, moved(release, :before, named(release)), it)} The move failed " <>
+        "#{advice(release, moved_before(release), it)} The move failed " <>
         "with: #{why}"
 
     label = label(Deployments.get_deployment!(release.deployment_id))
     %{title: title(label), reason: text, notice: text}
   end
 
+  @in_a_file "An app in another space can no longer be reached by name once it has moved: if a " <>
+               "file that HIAB does not see has such a name in it, use the public address of " <>
+               "that app there."
+
   defp advice(release, [], it) do
     if other_spaces?(release),
-      do:
-        "Look in the log for the cause. An app in another space can no longer be reached by " <>
-          "name once it has moved: if a file that HIAB does not see has such a name in it, use " <>
-          "the public address of that app there. Then start #{it}.",
+      do: "Look in the log for the cause. #{@in_a_file} Then start #{it}.",
       else: "Look in the log for the cause, then start #{it}."
   end
 
-  defp advice(_release, moved, it) do
+  defp advice(_release, moved, it), do: "#{no_longer_named(moved)} Then start #{it}."
+
+  defp no_longer_named(moved) do
     "#{named_and_moved(moved)} The name does not work any more: use the public address of " <>
-      "that app in its place. Then start #{it}."
+      "that app in its place."
+  end
+
+  defp moved_before(release), do: moved(release, :before, named(release.deployment_id))
+
+  @doc """
+  What may keep the container of `deployment` from staying up, when it is still on the
+  network the apps shared and apps of other spaces are off it: the app reached them by name
+  there. A container that was up when they moved can need the name only once it is started
+  again. `nil` for an app on a network of its own, where no such name ever worked.
+  """
+  @spec crashed(Deployment.t()) :: String.t() | nil
+  def crashed(deployment) do
+    container = (Netns.donor(deployment) || deployment).external_id
+
+    with [_ | _] = others <- routed_elsewhere(deployment),
+         {:ok, shared} <- Network.workloads_on(Infrastructure.internal_network()),
+         true <- container in shared,
+         [_ | _] = moved <- Enum.reject(others, &(&1.external_id in shared)) do
+      named = named(deployment.id)
+
+      case Enum.filter(moved, &(&1.id in named)) do
+        [] -> @in_a_file
+        named -> no_longer_named(named)
+      end
+    else
+      {:error, reason} ->
+        Logger.warning(
+          "[route_move] what deployment ##{deployment.id} shares a network with is not " <>
+            "known: #{inspect(reason)}"
+        )
+
+        nil
+
+      _nothing_moved ->
+        nil
+    end
+  end
+
+  defp routed_elsewhere(%{tenant_id: space}) do
+    for app <- Deployments.list_route_carriers(),
+        app.tenant_id != space and app.external_id != nil,
+        do: app
   end
 
   @doc """

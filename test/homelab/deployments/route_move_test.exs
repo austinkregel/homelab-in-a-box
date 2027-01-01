@@ -27,6 +27,7 @@ defmodule Homelab.Deployments.RouteMoveTest do
     ReleaseRunner,
     Releases,
     RouteMove,
+    RouteMoveFailure,
     RouteNetwork,
     SpecBuilder
   }
@@ -1621,6 +1622,39 @@ defmodule Homelab.Deployments.RouteMoveTest do
       assert failed =~ "An app that its settings name has moved: Web in #{ctx.tenant.name}."
       assert failed =~ "Change that before you press Move again."
       refute failed =~ "Wiki"
+    end
+
+    test "is told so when it keeps exiting later on, from when the other one moved", ctx do
+      stays_behind(ctx.daemon, ctx.naming)
+      assert RouteMoveFailure.crashed(reload(ctx.naming)) == nil
+      assert move(ctx.named).status == :running
+
+      assert RouteMoveFailure.crashed(reload(ctx.naming)) =~
+               "if a file that HIAB does not see has such a name in it"
+
+      :ok = Environment.apply(ctx.naming, [{:put, "UPSTREAM", "homelab_media_web", []}])
+
+      assert RouteMoveFailure.crashed(reload(ctx.naming)) =~
+               "An app that its settings name has moved: Web in #{ctx.tenant.name}."
+    end
+
+    test "is not told so for an app of its own space, or on a network of its own", ctx do
+      neighbour = app(ctx.tenant, "wiki")
+      deployed_before(ctx.daemon, neighbour)
+      stays_behind(ctx.daemon, ctx.naming)
+      assert move(ctx.named).status == :running
+      assert RouteMoveFailure.crashed(reload(neighbour)) == nil
+
+      {:ok, release} = Deployments.redeploy(reload(ctx.naming))
+      assert run(release).status == :running
+      assert RouteMoveFailure.crashed(reload(ctx.naming)) == nil
+      assert RouteMoveFailure.crashed(reload(neighbour)) =~ "another space"
+    end
+
+    # Its move fails, and it runs on its previous container.
+    defp stays_behind(daemon, app) do
+      NetnsDaemon.plan(daemon, app.id, %{exits_after_ms: 0})
+      assert move(app).status == :rolled_back
     end
 
     test "is told nothing of the sort when its move failed before it was started", ctx do

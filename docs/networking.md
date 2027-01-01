@@ -63,11 +63,13 @@ HIAB and Traefik join a space's network too when one of HIAB's own settings name
 | The [`OTEL_EXPORTER_OTLP_…`](configuration.md#hiabs-own-metrics-logs-and-traces) addresses | HIAB |
 | The forward-auth address | Traefik |
 
+Traefik is on one more space's network: that of the [Observability](stacks.md#observability) stack, which reads Traefik's metrics.
+
 This does not hold for an app on **Host network**, which is on none of these. Neither does it hold for ports published on the host: any app can reach those at the host's address.
 
 Two things stay open to other apps:
 
-- **Traefik's own API**, to every app that has a route, on port 8080 of the network it shares with Traefik. Whoever gets into such an app can read which domains and apps there are. The API changes nothing, and is not published on the host.
+- **Traefik's own API**, on port 8080, to every app that shares a network with Traefik. Those are the apps that have a route, and every app in a space whose network Traefik is on, with a route or without: the space of the forward-auth app and that of the Observability stack. Whoever gets into such an app can read which domains and apps there are. The API changes nothing, and is not published on the host.
 - **Apps on LAN only**, to every app. A request that comes from another container has a private address, so Traefik takes it for one from your home network and lets it in.
 
 HIAB deletes an app's route network when it deletes the app or the app no longer has a route.
@@ -112,6 +114,8 @@ HIAB cannot see a name in a file inside a volume, so no message says which app s
 
 - If the other app has moved before it, the previous container cannot start again either. The notification says that the app is down. Look in its log for the name, change the address in that file, then press **Start**.
 - If the other app has not moved yet, the previous container runs again. The other app moves after it, and the failed one runs only until it is next stopped. Change the address in that file before you press **Move again**.
+
+An app that runs on its previous container can also go down later, when Docker or the host restarts and the other app has moved in the meantime. HIAB then reports that its container keeps exiting, and says that such a name may be the cause.
 
 ### Network addresses
 

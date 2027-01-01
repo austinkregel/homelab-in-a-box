@@ -52,7 +52,7 @@ defmodule Homelab.Services.Reconciler do
   alias Homelab.Backups.Hold
   alias Homelab.Deployments
   alias Homelab.Deployments.{Access, Netns, ReleaseRunner, Releases}
-  alias Homelab.Deployments.{RouteMove, RouteNetwork, SpecBuilder}
+  alias Homelab.Deployments.{RouteMove, RouteMoveFailure, RouteNetwork, SpecBuilder}
   alias Homelab.Docker.Network
   alias Homelab.Infrastructure
   alias Homelab.Infrastructure.DialledApps
@@ -635,16 +635,21 @@ defmodule Homelab.Services.Reconciler do
     code = Map.get(service, :exit_code)
 
     cond do
+      keeps_exiting?(deployment) and code == nil ->
+        :ok
+
       keeps_exiting?(deployment) ->
-        if code != nil and deployment.error_message != keeps_exiting(code),
-          do: fail_for_exits(deployment, code)
+        text = keeps_exiting(deployment, code)
+        if deployment.error_message != text, do: fail_for_exits(deployment, text)
 
       restarts > @restarts_tolerated and not failed_otherwise?(deployment) ->
-        if fail_for_exits(deployment, code) == :ok and not told? do
+        text = keeps_exiting(deployment, code)
+
+        if fail_for_exits(deployment, text) == :ok and not told? do
           alert(
             :error,
             "Container keeps exiting",
-            "#{label(deployment)}: #{keeps_exiting(code)}",
+            "#{label(deployment)}: #{text}",
             deployment.id
           )
         end
@@ -659,13 +664,13 @@ defmodule Homelab.Services.Reconciler do
       not DockerEventListener.exit_error?(deployment.error_message)
   end
 
-  defp fail_for_exits(deployment, code) do
+  defp fail_for_exits(deployment, text) do
     with {:ok, _} <-
            Deployments.transition_status(
              deployment,
              :failed,
              [:pending, :deploying, :running, :stopped, :failed],
-             error: keeps_exiting(code),
+             error: text,
              container: deployment.external_id
            ),
          do: broadcast(deployment.id, :failed)
@@ -675,6 +680,14 @@ defmodule Homelab.Services.Reconciler do
 
   defp keeps_exiting?(%{status: :failed, error_message: @keeps_exiting <> _}), do: true
   defp keeps_exiting?(_deployment), do: false
+
+  # With what may have changed around the app since it last came up.
+  defp keeps_exiting(deployment, code) do
+    case RouteMoveFailure.crashed(deployment) do
+      nil -> keeps_exiting(code)
+      cause -> "#{keeps_exiting(code)} #{cause}"
+    end
+  end
 
   # Nil for a container that is running between two exits.
   defp keeps_exiting(code) when code in [nil, 0] do

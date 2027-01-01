@@ -178,6 +178,26 @@ defmodule HomelabWeb.SettingsAppNetworksTest do
     refute has_element?(view, "#app-networks-retry")
   end
 
+  test "shows that the moves go on once another range is saved", %{conn: conn, tenant: tenant} do
+    on_exit(fn -> Settings.evict("network_range") end)
+    for key <- [:host_routes_ms, :host_routes_again_ms], do: StackDaemon.put_env(key, 60_000)
+    KnownRoutes.forget()
+    on_exit(&KnownRoutes.forget/0)
+    HostRoutesStub.stage("10.192.0.0/10 via 192.168.1.2 dev eth0")
+    app = app(tenant, "blog")
+    on_networks([{app, "homelab-iab-internal"}])
+    view = open(conn)
+    assert has_element?(view, "#app-networks-blocked", "10.192.0.0/10 via")
+
+    view
+    |> form("#settings-form", %{"network_addresses" => %{"range" => "172.29.0.0/16"}})
+    |> render_submit()
+
+    assert has_element?(view, "#flash-info", "new range")
+    refute has_element?(view, "#app-networks-blocked")
+    assert has_element?(view, reason(app), "It moves by itself when its turn comes.")
+  end
+
   test "asking again puts the failed apps back in line", %{conn: conn, tenant: tenant} do
     app = app(tenant, "wiki")
     moved(app, :rolled_back, "Traefik gets no answer from wiki.example.com (502).")
