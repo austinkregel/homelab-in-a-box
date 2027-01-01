@@ -12,7 +12,7 @@ defmodule HomelabWeb.ProviderLive.Confirm do
   attr :provider, :map, required: true, doc: "the provider that waits for it"
   attr :user, :map, required: true, doc: "who is signed in, or nil"
   attr :browser, :string, default: nil, doc: "the id of the browser session in setup"
-  attr :url, :string, default: nil, doc: "HIAB's own address, when not the endpoint's"
+  attr :certificate, :any, required: true, doc: "the assign `provider_certificate`"
 
   def confirm_card(assigns) do
     %{provider: provider, user: user, browser: browser} = assigns
@@ -21,7 +21,7 @@ defmodule HomelabWeb.ProviderLive.Confirm do
 
     assigns =
       assign(assigns,
-        no_certificate: no_certificate(assigns.url || HomelabWeb.Endpoint.url()),
+        no_certificate: no_certificate(assigns.certificate, HomelabWeb.Endpoint.url()),
         name: SignInProvider.name(provider),
         password: if(shown?, do: password),
         kept_from_here?: password != nil and not shown?,
@@ -73,20 +73,14 @@ defmodule HomelabWeb.ProviderLive.Confirm do
     """
   end
 
-  defp no_certificate("https://" <> _ = url) do
-    case SignInProvider.certificates() do
-      {:ok, :there} ->
-        nil
+  defp no_certificate({:ok, :coming}, "https://" <> _ = url),
+    do: "It asks for one within five minutes. Sign in once #{url} opens without a warning."
 
-      {:ok, :coming} ->
-        "It asks for one within five minutes. Sign in once #{url} opens without a warning."
+  defp no_certificate({:error, reason}, "https://" <> _),
+    do: SignInProvider.describe(reason, nil)
 
-      {:error, reason} ->
-        SignInProvider.describe(reason, nil)
-    end
-  end
-
-  defp no_certificate(_plain_http), do: nil
+  # There is one, that is not known yet, or HIAB is at a plain http:// address.
+  defp no_certificate(_certificate, _url), do: nil
 
   @doc "Whether the page at `uri` was opened at the address HIAB is known by."
   def own_address?(uri), do: URI.parse(uri).host == HomelabWeb.Endpoint.host()

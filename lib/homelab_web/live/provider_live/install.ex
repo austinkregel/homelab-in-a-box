@@ -19,6 +19,7 @@ defmodule HomelabWeb.ProviderLive.Install do
   alias Homelab.Authentik.{Install, Roles}
   alias Homelab.Deployments
   alias Homelab.Deployments.{Environment, Releases}
+  alias HomelabWeb.ProviderLive.Certificate
 
   @doc """
   Attaches it to a page. `ended` is given the socket when an install has finished or failed,
@@ -53,16 +54,18 @@ defmodule HomelabWeb.ProviderLive.Install do
 
   @doc "Shows the form, with `email` as the administrator's."
   def open(socket, email) do
-    install = Install.new(email)
-
     assign(socket, :provider_install, %{
-      form: form_of(Install.changeset(install, %{})),
+      form: form_of(Install.changeset(Install.new(email), %{}, certificate(socket))),
       busy?: false,
       error: nil
     })
   end
 
-  defp answered(params), do: Install.new() |> Install.changeset(params) |> form_of()
+  defp answered(socket, params),
+    do: Install.new() |> Install.changeset(params, certificate(socket)) |> form_of()
+
+  defp certificate(socket), do: socket.assigns.provider_certificate
+
   defp form_of(changeset), do: to_form(changeset, as: :install, action: :validate)
 
   # -- events --
@@ -81,7 +84,7 @@ defmodule HomelabWeb.ProviderLive.Install do
     do: {:halt, assign(socket, :provider_install, nil)}
 
   defp event("change_provider_install", %{"install" => params}, socket) do
-    {:halt, update(socket, :provider_install, &%{&1 | form: answered(params)})}
+    {:halt, update(socket, :provider_install, &%{&1 | form: answered(socket, params)})}
   end
 
   # It outlives the page: stopped halfway, it would leave apps nothing deploys.
@@ -90,7 +93,10 @@ defmodule HomelabWeb.ProviderLive.Install do
 
     {:halt,
      socket
-     |> update(:provider_install, &%{&1 | form: answered(params), busy?: true, error: nil})
+     |> update(
+       :provider_install,
+       &%{&1 | form: answered(socket, params), busy?: true, error: nil}
+     )
      |> start_async(:provider_install, fn ->
        Homelab.Workers.TaskSupervisor
        |> Task.Supervisor.async_nolink(fn -> Install.run(params, browser) end)
@@ -104,8 +110,13 @@ defmodule HomelabWeb.ProviderLive.Install do
 
   defp async(:provider_install, {:ok, {:ok, _installing}}, socket), do: {:halt, follow(socket)}
 
-  defp async(:provider_install, {:ok, {:error, %Ecto.Changeset{data: %Install{}} = refused}}, s),
-    do: {:halt, update(s, :provider_install, &%{&1 | busy?: false, form: form_of(refused)})}
+  # There may be no certificate any more, and then the form has to ask one thing more.
+  defp async(:provider_install, {:ok, {:error, %Ecto.Changeset{data: %Install{}} = refused}}, s) do
+    {:halt,
+     s
+     |> update(:provider_install, &%{&1 | busy?: false, form: form_of(refused)})
+     |> Certificate.ask()}
+  end
 
   defp async(:provider_install, {:ok, {:error, reason}}, socket),
     do: {:halt, refused(socket, Install.describe(reason))}
@@ -276,10 +287,14 @@ defmodule HomelabWeb.ProviderLive.Install do
   # -- what it asks --
 
   attr :install, :map, required: true, doc: "the assign `provider_install`"
+  attr :certificate, :any, required: true, doc: "the assign `provider_certificate`"
 
   def install_form(assigns) do
     assigns =
-      assign(assigns, form: assigns.install.form, asks_acme_email?: Install.asks_acme_email?())
+      assign(assigns,
+        form: assigns.install.form,
+        asks_acme_email?: Install.asks_acme_email?(assigns.certificate)
+      )
 
     ~H"""
     <.form
@@ -384,6 +399,7 @@ defmodule HomelabWeb.ProviderLive.Install do
   end
 
   attr :install, :map, required: true
+  attr :certificate, :any, required: true
 
   def install_dialog(assigns) do
     ~H"""
@@ -395,7 +411,7 @@ defmodule HomelabWeb.ProviderLive.Install do
       size="xl"
       on_cancel="close_provider_install"
     >
-      <.install_form install={@install} />
+      <.install_form install={@install} certificate={@certificate} />
       <:actions>
         <button
           id="install-provider-cancel"

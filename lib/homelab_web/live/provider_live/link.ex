@@ -112,10 +112,11 @@ defmodule HomelabWeb.ProviderLive.Link do
 
   # Setup ends with a sign-in, which comes back to an address that needs a certificate, and
   # Settings can't be opened before.
-  defp asks_acme_email?, do: not Settings.setup_completed?() and Install.asks_acme_email?()
+  defp asks_acme_email?(certificate),
+    do: not Settings.setup_completed?() and Install.asks_acme_email?(certificate)
 
   defp keep_acme_email(params) do
-    if asks_acme_email?() do
+    if asks_acme_email?(SignInProvider.certificates()) do
       with {:ok, _email} <- Infrastructure.put_acme_email(params["acme_email"] || ""), do: :ok
     else
       :ok
@@ -188,6 +189,7 @@ defmodule HomelabWeb.ProviderLive.Link do
   # -- the form --
 
   attr :link, :map, required: true, doc: "the assign `provider_link`"
+  attr :certificate, :any, required: true, doc: "the assign `provider_certificate`"
 
   def link_form(assigns) do
     kind = assigns.link.params["kind"]
@@ -199,7 +201,7 @@ defmodule HomelabWeb.ProviderLive.Link do
         name: SignInProvider.name(kind),
         busy?: assigns.link.busy != nil,
         report: assigns.link.report,
-        asks_acme_email?: asks_acme_email?()
+        asks_acme_email?: asks_acme_email?(assigns.certificate)
       )
 
     ~H"""
@@ -489,6 +491,7 @@ defmodule HomelabWeb.ProviderLive.Link do
   end
 
   attr :link, :map, required: true
+  attr :certificate, :any, required: true
 
   def link_dialog(assigns) do
     ~H"""
@@ -500,7 +503,7 @@ defmodule HomelabWeb.ProviderLive.Link do
       size="xl"
       on_cancel="close_provider_link"
     >
-      <.link_form link={@link} />
+      <.link_form link={@link} certificate={@certificate} />
       <:actions>
         <button
           id="link-provider-cancel"

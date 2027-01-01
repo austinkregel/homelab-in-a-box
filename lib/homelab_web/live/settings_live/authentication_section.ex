@@ -17,6 +17,7 @@ defmodule HomelabWeb.SettingsLive.AuthenticationSection do
   attr :own_address?, :boolean, required: true, doc: "whether HIAB is open at its own address"
   attr :provider, :map, required: true
   attr :provider_check, :any, required: true
+  attr :provider_certificate, :any, required: true
   attr :provider_install, :map, required: true
   attr :provider_progress, :map, required: true
   attr :provider_failure, :string, required: true
@@ -48,6 +49,7 @@ defmodule HomelabWeb.SettingsLive.AuthenticationSection do
         :if={@provider}
         provider={@provider}
         check={@provider_check}
+        certificate={@provider_certificate}
         user={@current_user}
         own_address?={@own_address?}
       />
@@ -195,8 +197,16 @@ defmodule HomelabWeb.SettingsLive.AuthenticationSection do
 
       <ProviderSection.danger :if={@provider} provider={@provider} />
 
-      <Install.install_dialog :if={@provider_install} install={@provider_install} />
-      <Link.link_dialog :if={@provider_link} link={@provider_link} />
+      <Install.install_dialog
+        :if={@provider_install}
+        install={@provider_install}
+        certificate={@provider_certificate}
+      />
+      <Link.link_dialog
+        :if={@provider_link}
+        link={@provider_link}
+        certificate={@provider_certificate}
+      />
       <Unlink.unlink_dialog :if={@provider_unlink} unlink={@provider_unlink} />
     </div>
     """

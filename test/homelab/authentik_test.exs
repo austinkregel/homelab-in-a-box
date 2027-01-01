@@ -47,6 +47,10 @@ defmodule Homelab.AuthentikTest do
     {apps, Releases.get_release(release.id), space}
   end
 
+  # HTTPS stays enforced from the certificate of the domain before.
+  defp without_certificate,
+    do: StackDaemon.put_env(:tls_probe_result, %{"example.com" => :self_signed})
+
   defp spec(app) do
     assert {:ok, spec} =
              app.id |> Deployments.get_deployment!() |> SpecBuilder.build(acme_ready?: false)
@@ -56,7 +60,13 @@ defmodule Homelab.AuthentikTest do
 
   describe "what is asked" do
     defp errors(answers) do
-      changeset = Install.changeset(Install.new(), Map.merge(@answers, answers))
+      changeset =
+        Install.changeset(
+          Install.new(),
+          Map.merge(@answers, answers),
+          SignInProvider.certificates()
+        )
+
       assert changeset.valid? == (errors_on(changeset) == %{})
       errors_on(changeset)
     end
@@ -85,17 +95,24 @@ defmodule Homelab.AuthentikTest do
 
   describe "the address certificates are registered with" do
     test "is not asked while HIAB has certificates, or has one" do
-      refute Install.asks_acme_email?()
+      refute Install.asks_acme_email?(SignInProvider.certificates())
 
-      Settings.set("tls_enforced", "false")
-      assert Install.asks_acme_email?()
+      without_certificate()
+      assert Install.asks_acme_email?(SignInProvider.certificates())
 
       {:ok, _} = Infrastructure.put_acme_email("casey@example.com")
-      refute Install.asks_acme_email?()
+      refute Install.asks_acme_email?(SignInProvider.certificates())
+    end
+
+    test "is not asked before HTTPS is enforced, when there is a certificate already" do
+      Settings.set("tls_enforced", "false")
+      assert SignInProvider.certificates() == {:ok, :there}
+      {apps, _, _} = install!()
+      assert apps.server
     end
 
     test "is HIAB's from the install on" do
-      Settings.set("tls_enforced", "false")
+      without_certificate()
       assert %{acme_email: ["can't be blank"]} = errors(%{})
 
       assert {:error, changeset} = Install.run(Map.put(@answers, "acme_email", "casey"))
@@ -108,7 +125,7 @@ defmodule Homelab.AuthentikTest do
     end
 
     test "says which setting was refused" do
-      Settings.set("tls_enforced", "false")
+      without_certificate()
       RefusedSettingWrites.refuse!([Infrastructure.acme_email_setting()])
       answers = Map.put(@answers, "acme_email", "casey@example.com")
 
@@ -139,13 +156,13 @@ defmodule Homelab.AuthentikTest do
     end
 
     test "without a Cloudflare token, so that there is no certificate" do
-      Settings.set("tls_enforced", "false")
+      without_certificate()
       {:ok, _} = Infrastructure.put_acme_email("casey@example.com")
       refused("HIAB has no Cloudflare token, so it can't get a certificate.")
     end
 
     test "while the base domain is not in DNS, so that there is no certificate" do
-      Settings.set("tls_enforced", "false")
+      without_certificate()
       Settings.set("acme_dns_api_token", "cf-token")
       {:ok, _} = Infrastructure.put_acme_email("casey@example.com")
       StackDaemon.put_env(:dns_readiness_check, false)

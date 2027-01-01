@@ -267,7 +267,7 @@ defmodule Homelab.Authentik.InstallReleaseTest do
     test "its address never gets a certificate", context do
       StackDaemon.put_env(:set_up_authentik_address_ms, 1)
       StackDaemon.put_env(:verify_url_interval_ms, 1)
-      StackDaemon.put_env(:tls_probe_result, {:error, :econnrefused})
+      StackDaemon.put_env(:tls_probe_result, %{"id.example.com" => {:error, :econnrefused}})
       {release, _apps} = install!(context.fake)
 
       assert fails!(release, context) =~

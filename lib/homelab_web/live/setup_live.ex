@@ -11,7 +11,7 @@ defmodule HomelabWeb.SetupLive do
   alias Homelab.SignInProvider
   alias Homelab.Tenants
   alias Homelab.Tenants.Tenant
-  alias HomelabWeb.ProviderLive.{Confirm, Install, Link, Unlink}
+  alias HomelabWeb.ProviderLive.{Certificate, Confirm, Install, Link, Unlink}
 
   @authentication 3
 
@@ -25,6 +25,7 @@ defmodule HomelabWeb.SetupLive do
 
     socket =
       socket
+      |> Certificate.attach(&(&1.assigns.step == @authentication))
       |> Install.attach(&load_provider/1)
       |> Link.attach(fn socket, said -> socket |> put_flash(:info, said) |> load_provider() end)
       |> Unlink.attach(fn socket, said -> socket |> put_flash(:info, said) |> load_provider() end)
@@ -130,7 +131,7 @@ defmodule HomelabWeb.SetupLive do
           |> preselect_orchestrator()
 
         step == @authentication ->
-          choose_way(socket, params["way"])
+          socket |> Certificate.ask() |> choose_way(params["way"])
 
         step == 5 ->
           mark_setup_completed(socket)
@@ -704,7 +705,12 @@ defmodule HomelabWeb.SetupLive do
 
   defp render_authentication(%{provider: %{"sign_in" => "pending"}} = assigns) do
     ~H"""
-    <Confirm.confirm_card provider={@provider} user={@current_user} browser={@setup_browser} />
+    <Confirm.confirm_card
+      provider={@provider}
+      user={@current_user}
+      browser={@setup_browser}
+      certificate={@provider_certificate}
+    />
     <Unlink.unlink_dialog :if={@provider_unlink} unlink={@provider_unlink} />
     """
   end
@@ -748,10 +754,14 @@ defmodule HomelabWeb.SetupLive do
     </div>
 
     <section :if={@way == "install"} class="hl-card">
-      <div class="hl-auth-body"><Install.install_form install={@provider_install} /></div>
+      <div class="hl-auth-body">
+        <Install.install_form install={@provider_install} certificate={@provider_certificate} />
+      </div>
     </section>
     <section :if={@way == "link"} class="hl-card">
-      <div class="hl-auth-body"><Link.link_form link={@provider_link} /></div>
+      <div class="hl-auth-body">
+        <Link.link_form link={@provider_link} certificate={@provider_certificate} />
+      </div>
     </section>
     <%= if @way == "oidc" do %>
       {render_oidc(assigns)}

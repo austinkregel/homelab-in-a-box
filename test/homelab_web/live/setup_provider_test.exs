@@ -28,7 +28,6 @@ defmodule HomelabWeb.SetupProviderTest do
   alias Homelab.Deployments.{Deployment, Environment, ReleaseRunner, Releases}
   alias Homelab.Test.{FakeAutHair, FakeAuthentik, NetnsDaemon}
   alias HomelabWeb.DaisyClasses
-  alias HomelabWeb.ProviderLive.Confirm
 
   setup :set_mox_global
   setup :verify_on_exit!
@@ -75,7 +74,27 @@ defmodule HomelabWeb.SetupProviderTest do
   defp step(conn, way \\ nil) do
     path = if way, do: ~p"/setup?step=3&way=#{way}", else: ~p"/setup?step=3"
     {:ok, view, _html} = live(conn, path)
+    render_async(view)
     view
+  end
+
+  # Traefik serves its own, while the apps' names have one.
+  defp without_certificate,
+    do: StackDaemon.put_env(:tls_probe_result, %{"example.com" => :self_signed})
+
+  # What the page does by itself after a while.
+  defp asked_again(view) do
+    send(view.pid, :ask_certificate)
+    render_async(view)
+  end
+
+  # HIAB is known by an https:// address.
+  defp at_https do
+    config = Application.fetch_env!(:homelab, HomelabWeb.Endpoint)
+    url = Keyword.merge(config[:url], scheme: "https", port: 443)
+    change = &HomelabWeb.Endpoint.config_change([{HomelabWeb.Endpoint, &1}], [])
+    change.(Keyword.put(config, :url, url))
+    on_exit(fn -> change.(config) end)
   end
 
   defp install(view, answers \\ %{}) do
@@ -161,7 +180,7 @@ defmodule HomelabWeb.SetupProviderTest do
 
     test "asks for the address certificates are registered with when there is none",
          %{conn: conn} do
-      Settings.set("tls_enforced", "false")
+      without_certificate()
       Settings.set("acme_dns_api_token", "cf-token")
       view = step(conn)
       assert has_element?(view, "#install-provider-acme-email")
@@ -171,8 +190,19 @@ defmodule HomelabWeb.SetupProviderTest do
       assert Infrastructure.acme_email() == "casey@example.com"
     end
 
+    test "asks for it also when the certificate is gone by then", %{conn: conn} do
+      view = step(conn)
+      refute has_element?(view, "#install-provider-acme-email")
+
+      without_certificate()
+      install(view)
+      render_async(view)
+      assert has_element?(view, "#install-provider-acme-email")
+      assert Repo.all(Deployment) == []
+    end
+
     test "is refused while HIAB can't ask for a certificate", %{conn: conn} do
-      Settings.set("tls_enforced", "false")
+      without_certificate()
       {:ok, _} = Infrastructure.put_acme_email("casey@example.com")
 
       view = step(conn)
@@ -183,7 +213,7 @@ defmodule HomelabWeb.SetupProviderTest do
     end
 
     test "says why it is refused, and keeps the answers", %{conn: conn} do
-      Settings.set("tls_enforced", "false")
+      without_certificate()
       Settings.set("acme_dns_api_token", "cf-token")
       {:ok, _} = Infrastructure.put_acme_email("casey@example.com")
       StackDaemon.put_env(:dns_readiness_check, false)
@@ -383,7 +413,7 @@ defmodule HomelabWeb.SetupProviderTest do
 
     test "asks for the address certificates are registered with when there is none",
          %{conn: conn, fake: fake} do
-      Settings.set("tls_enforced", "false")
+      without_certificate()
       view = step(conn, "link")
       answer(view, @authentik)
       test_it(view)
@@ -398,34 +428,59 @@ defmodule HomelabWeb.SetupProviderTest do
       assert Infrastructure.acme_email() == "casey@example.com"
     end
 
-    test "says what is missing for a certificate before somebody signs in there" do
-      {:ok, provider} = SignInProvider.link("authentik", @authentik)
+    test "says what is missing for a certificate before somebody signs in there, and no longer",
+         %{conn: conn} do
+      {:ok, _} = SignInProvider.link("authentik", @authentik)
       notice = "#provider-confirm-certificate"
+      without_certificate()
+      view = step(conn)
+      refute has_element?(view, notice)
 
-      card = fn url ->
-        (&Confirm.confirm_card/1)
-        |> render_component(provider: provider, user: nil, url: url)
-        |> LazyHTML.from_fragment()
-        |> LazyHTML.query(notice)
-        |> LazyHTML.text()
-      end
-
-      https = "https://example.com"
-      assert card.(https) == ""
-
-      Settings.set("tls_enforced", "false")
-      assert card.(https) =~ "HIAB has no Cloudflare token"
+      at_https()
+      view = step(conn)
+      assert has_element?(view, notice, "HIAB has no Cloudflare token")
 
       Settings.set("acme_dns_api_token", "cf-token")
-      assert card.(https) =~ "Enter the ACME email in Settings"
+      asked_again(view)
+      assert has_element?(view, notice, "Enter the ACME email in Settings")
 
       {:ok, _} = Infrastructure.put_acme_email("casey@example.com")
       StackDaemon.put_env(:dns_readiness_check, false)
-      assert card.(https) =~ "example.com is not in DNS"
+      asked_again(view)
+      assert has_element?(view, notice, "example.com is not in DNS")
 
       StackDaemon.put_env(:dns_readiness_check, true)
-      assert card.(https) =~ "Sign in once https://example.com opens without a warning"
-      assert card.("http://localhost:4000") == ""
+      asked_again(view)
+      assert has_element?(view, notice, "opens without a warning")
+
+      Application.put_env(:homelab, :tls_probe_result, :healthy)
+      asked_again(view)
+      refute has_element?(view, notice)
+    end
+
+    test "asks for the certificate beside the page, not each time it is shown", %{conn: conn} do
+      {:ok, _} = SignInProvider.link("authentik", @authentik)
+      at_https()
+      without_certificate()
+      Settings.set("acme_dns_api_token", "cf-token")
+      {:ok, _} = Infrastructure.put_acme_email("casey@example.com")
+      test = self()
+
+      StackDaemon.put_env(:dns_readiness_check, fn domain ->
+        send(test, {:looked_up, domain, self()})
+        true
+      end)
+
+      view = step(conn)
+      assert_receive {:looked_up, "example.com", asking}
+      refute asking == view.pid
+
+      for _ <- 1..3 do
+        view |> element("button[phx-click=open_provider_unlink]") |> render_click()
+        view |> element("#unlink-provider-cancel") |> render_click()
+      end
+
+      refute_received {:looked_up, _, _}
     end
 
     test "a link that fails says why, and keeps the answers", %{conn: conn, fake: fake} do

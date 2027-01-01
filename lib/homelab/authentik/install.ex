@@ -29,12 +29,16 @@ defmodule Homelab.Authentik.Install do
   @doc "The install with what HIAB suggests: a new space, a free address, and `email`."
   def new(email \\ nil), do: %__MODULE__{domain: AppAddress.suggest(@host), email: email}
 
-  @doc "Whether it has to ask for the address certificates are registered with."
-  def asks_acme_email?,
-    do: is_nil(Infrastructure.acme_email()) and not Infrastructure.tls_enforced?()
+  @doc """
+  Whether it has to ask for the address certificates are registered with. `certificate` is
+  what `Homelab.SignInProvider.certificates/0` returned, or nil while that is not known.
+  """
+  def asks_acme_email?(certificate),
+    do: is_nil(Infrastructure.acme_email()) and certificate != {:ok, :there}
 
-  def changeset(install, attrs) do
-    emails = if asks_acme_email?(), do: [:email, :acme_email], else: [:email]
+  @doc "The install with the answers in `attrs`. `certificate` is as for `asks_acme_email?/1`."
+  def changeset(install, attrs, certificate) do
+    emails = if asks_acme_email?(certificate), do: [:email, :acme_email], else: [:email]
 
     install
     |> cast(attrs, emails)
@@ -66,7 +70,7 @@ defmodule Homelab.Authentik.Install do
   that asks for it, if nobody is signed in.
   """
   def run(attrs, browser \\ nil) do
-    changeset = changeset(new(), attrs)
+    changeset = changeset(new(), attrs, SignInProvider.certificates())
 
     with {:ok, install} <- apply_action(changeset, :insert),
          :ok <- keep_acme_email(install.acme_email, changeset) do

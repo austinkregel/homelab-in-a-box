@@ -2488,6 +2488,7 @@ defmodule HomelabWeb.SettingsLive do
       own_address?={@own_address?}
       provider={@provider}
       provider_check={@provider_check}
+      provider_certificate={@provider_certificate}
       provider_install={@provider_install}
       provider_progress={@provider_progress}
       provider_failure={@provider_failure}

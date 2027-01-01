@@ -32,6 +32,7 @@ defmodule Homelab.SignInProvider do
   alias Homelab.Accounts.User
   alias Homelab.Auth.{KnownIssuer, OidcDiscovery}
   alias Homelab.Deployments.{Access, Deployment, SpecBuilder}
+  alias Homelab.Networking.TlsProbe
   alias Homelab.SignInProviders.{Authentik, Http, StandardRegistration}
 
   @setting "auth_provider"
@@ -600,8 +601,8 @@ defmodule Homelab.SignInProvider do
 
   @doc """
   Whether HIAB has certificates, for a browser comes back from the provider to an `https://`
-  address. `:there` once one was seen, `:coming` when HIAB has what it needs to get one, or
-  what it lacks:
+  address. `:there` when the base domain serves one that browsers trust, which takes a TLS
+  handshake to find out, `:coming` when HIAB has what it needs to get one, or what it lacks:
 
     * `:no_dns_token` - a Cloudflare token, without which there is no Traefik either
     * `:no_acme_email` - the address they are registered with
@@ -611,12 +612,25 @@ defmodule Homelab.SignInProvider do
           {:ok, :there | :coming} | {:error, :no_dns_token | :no_acme_email | :not_in_dns}
   def certificates do
     cond do
-      Infrastructure.tls_enforced?() -> {:ok, :there}
+      trusted?(Config.fetch_base_domain()) -> {:ok, :there}
       is_nil(Infrastructure.dns_token_source()) -> {:error, :no_dns_token}
       is_nil(Infrastructure.acme_email()) -> {:error, :no_acme_email}
       not Infrastructure.acme_ready?() -> {:error, :not_in_dns}
       true -> {:ok, :coming}
     end
+  end
+
+  # Not `Infrastructure.tls_enforced?/0`, which stays true when the base domain changes, and
+  # becomes true hours after the certificate is there.
+  defp trusted?({:error, :base_domain_unconfigured}), do: false
+
+  defp trusted?({:ok, domain}) do
+    probe = Application.get_env(:homelab, :tls_probe, TlsProbe)
+
+    match?(
+      {:ok, %{status: status}} when status in [:valid, :expiring],
+      probe.inspect_domain(domain)
+    )
   end
 
   @doc """

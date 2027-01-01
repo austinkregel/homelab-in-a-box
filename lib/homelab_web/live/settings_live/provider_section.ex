@@ -16,7 +16,7 @@ defmodule HomelabWeb.SettingsLive.ProviderSection do
     only: [attach_hook: 4, connected?: 1, put_flash: 3, start_async: 3]
 
   alias Homelab.{Config, Deployments, SignInProvider}
-  alias HomelabWeb.ProviderLive.{Confirm, Install, Link, Unlink}
+  alias HomelabWeb.ProviderLive.{Certificate, Confirm, Install, Link, Unlink}
 
   # How long after an answer the provider is asked again, while the section is open.
   @check_again_ms 30_000
@@ -27,6 +27,7 @@ defmodule HomelabWeb.SettingsLive.ProviderSection do
 
     socket
     |> assign(provider: nil, provider_check: nil, provider_timer: nil)
+    |> Certificate.attach(&(&1.assigns.active_section == "authentication"))
     |> Install.attach(reload)
     |> Link.attach(done)
     |> Unlink.attach(done)
@@ -39,6 +40,7 @@ defmodule HomelabWeb.SettingsLive.ProviderSection do
   def load(socket) do
     socket
     |> assign(provider: SignInProvider.current(), provider_check: nil)
+    |> Certificate.ask()
     |> check()
   end
 
@@ -161,6 +163,7 @@ defmodule HomelabWeb.SettingsLive.ProviderSection do
 
   attr :provider, :map, required: true
   attr :check, :any, required: true, doc: "the assign `provider_check`"
+  attr :certificate, :any, required: true, doc: "the assign `provider_certificate`"
   attr :user, :map, required: true, doc: "who is signed in"
   attr :own_address?, :boolean, required: true, doc: "as `Confirm.confirm_button/1` takes it"
 
@@ -176,7 +179,7 @@ defmodule HomelabWeb.SettingsLive.ProviderSection do
 
     ~H"""
     <div :if={@waits?} id="provider-waits" class="flex flex-col gap-3">
-      <Confirm.confirm_card provider={@provider} user={@user} />
+      <Confirm.confirm_card provider={@provider} user={@user} certificate={@certificate} />
       <div>
         <Confirm.confirm_button
           provider={@provider}
