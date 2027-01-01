@@ -635,12 +635,8 @@ defmodule Homelab.Services.Reconciler do
     code = Map.get(service, :exit_code)
 
     cond do
-      keeps_exiting?(deployment) and code == nil ->
-        :ok
-
       keeps_exiting?(deployment) ->
-        text = keeps_exiting(deployment, code)
-        if deployment.error_message != text, do: fail_for_exits(deployment, text)
+        follow_exits(deployment, code)
 
       restarts > @restarts_tolerated and not failed_otherwise?(deployment) ->
         text = keeps_exiting(deployment, code)
@@ -657,6 +653,14 @@ defmodule Homelab.Services.Reconciler do
       true ->
         :ok
     end
+  end
+
+  # Keeps what the row says of a container that is known to keep exiting.
+  defp follow_exits(_deployment, nil), do: :ok
+
+  defp follow_exits(deployment, code) do
+    text = keeps_exiting(deployment, code)
+    if deployment.error_message != text, do: fail_for_exits(deployment, text)
   end
 
   defp failed_otherwise?(deployment) do
