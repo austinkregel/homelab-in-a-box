@@ -12,10 +12,6 @@ defmodule Homelab.ConfigTest do
       assert Config.gateway() == Homelab.Mocks.Gateway
     end
 
-    test "identity_broker/0 returns configured mock module" do
-      assert Config.identity_broker() == Homelab.Mocks.IdentityBroker
-    end
-
     test "registrar/0 returns configured mock module" do
       assert Config.registrar() == Homelab.Mocks.RegistrarProvider
     end
@@ -122,9 +118,8 @@ defmodule Homelab.ConfigTest do
       assert is_list(mods)
     end
 
-    test "identity_brokers/0 returns list of modules" do
-      mods = Config.identity_brokers()
-      assert is_list(mods)
+    test "sign_in_providers/0 lists Authentik and the standard one" do
+      assert Enum.map(Config.sign_in_providers(), & &1.driver_id()) == ["authentik", "aut_hair"]
     end
 
     test "registrars/0 returns list of modules" do

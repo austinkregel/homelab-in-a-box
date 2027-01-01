@@ -24,8 +24,9 @@ defmodule Homelab.Config do
     Homelab.Gateways.Traefik
   ]
 
-  @identity_brokers [
-    Homelab.IdentityBrokers.GenericOidc
+  @sign_in_providers [
+    Homelab.SignInProviders.Authentik,
+    Homelab.SignInProviders.StandardRegistration
   ]
 
   @registrars [
@@ -134,14 +135,13 @@ defmodule Homelab.Config do
     do: "asking the Docker daemon whether this host is a Swarm manager failed: #{inspect(reason)}"
 
   def gateway, do: active_driver(:gateway, @gateways)
-  def identity_broker, do: active_driver(:identity_broker, @identity_brokers)
   def registrar, do: active_driver(:registrar, @registrars)
   def public_dns_provider, do: active_driver(:public_dns_provider, @dns_providers)
   def internal_dns_provider, do: active_driver(:internal_dns_provider, @dns_providers)
 
   def orchestrators, do: available_drivers(:orchestrators, @orchestrators)
   def gateways, do: available_drivers(:gateways, @gateways)
-  def identity_brokers, do: available_drivers(:identity_brokers, @identity_brokers)
+  def sign_in_providers, do: available_drivers(:sign_in_providers, @sign_in_providers)
   def registrars, do: available_drivers(:registrars, @registrars)
   def dns_providers, do: available_drivers(:dns_providers, @dns_providers)
 

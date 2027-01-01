@@ -78,7 +78,6 @@ config :logger, level: :warning
 # Use mock implementations for all behaviours in tests
 config :homelab,
   orchestrator: Homelab.Mocks.Orchestrator,
-  identity_broker: Homelab.Mocks.IdentityBroker,
   gateway: Homelab.Mocks.Gateway,
   public_dns_provider: Homelab.Mocks.DnsProvider,
   internal_dns_provider: Homelab.Mocks.DnsProvider,

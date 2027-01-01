@@ -23,7 +23,6 @@ config :homelab,
   # The daemon ReqClient talks to. config/runtime.exs replaces it with DOCKER_SOCKET when
   # that is set; config/test.exs clears it.
   docker_socket: "/var/run/docker.sock",
-  identity_broker: Homelab.IdentityBrokers.GenericOidc,
   gateway: Homelab.Gateways.Traefik
 
 # Configure the endpoint

@@ -159,7 +159,9 @@ defmodule Homelab.Auth.OidcDiscovery do
     end
   end
 
-  defp parse(body) do
+  @doc "Reads a decoded discovery document."
+  @spec parse(map()) :: t()
+  def parse(body) do
     %__MODULE__{
       issuer: body["issuer"],
       authorization_endpoint: body["authorization_endpoint"],
