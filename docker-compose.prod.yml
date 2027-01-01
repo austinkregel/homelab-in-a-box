@@ -42,9 +42,10 @@ services:
       # finished, over what the setup wizard saved. Unset, it is not written.
       HOMELAB_INSTANCE_NAME: ${HOMELAB_INSTANCE_NAME:-}
       HOMELAB_BASE_DOMAIN: ${HOMELAB_BASE_DOMAIN:?set HOMELAB_BASE_DOMAIN in .env}
-      HOMELAB_OIDC_ISSUER: ${HOMELAB_OIDC_ISSUER}
-      HOMELAB_OIDC_CLIENT_ID: ${HOMELAB_OIDC_CLIENT_ID}
-      HOMELAB_OIDC_CLIENT_SECRET: ${HOMELAB_OIDC_CLIENT_SECRET:?set HOMELAB_OIDC_CLIENT_SECRET in .env}
+      # An OIDC provider of your own. Unset, the setup wizard asks for one, or installs it.
+      HOMELAB_OIDC_ISSUER: ${HOMELAB_OIDC_ISSUER:-}
+      HOMELAB_OIDC_CLIENT_ID: ${HOMELAB_OIDC_CLIENT_ID:-}
+      HOMELAB_OIDC_CLIENT_SECRET: ${HOMELAB_OIDC_CLIENT_SECRET:-}
       # Unset, the orchestrator is the one the daemon runs: Docker Swarm on a Swarm
       # manager, Docker Engine otherwise. Set, it is recorded as your choice.
       HOMELAB_ORCHESTRATOR: ${HOMELAB_ORCHESTRATOR:-}

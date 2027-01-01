@@ -41,9 +41,10 @@ HOMELAB_NETWORK_RANGE="${HOMELAB_NETWORK_RANGE:-}"
 # (prod release image also supports: bin/homelab rpc '...BreakGlass.arm!()')
 HOMELAB_BREAKGLASS_USER="${HOMELAB_BREAKGLASS_USER:-breakglass}"
 
-if [ -z "${HOMELAB_OIDC_ISSUER}" ] || [ -z "${HOMELAB_OIDC_CLIENT_SECRET}" ]; then
-  echo "WARNING: HOMELAB_OIDC_ISSUER or HOMELAB_OIDC_CLIENT_SECRET is empty — OIDC login will fail." >&2
-  echo "         Copy .env.example to .env and set them (and rotate the old secret)." >&2
+# With no issuer, the setup wizard installs or links a sign-in provider.
+if [ -n "${HOMELAB_OIDC_ISSUER}" ] && [ -z "${HOMELAB_OIDC_CLIENT_SECRET}" ]; then
+  echo "WARNING: HOMELAB_OIDC_ISSUER is set and HOMELAB_OIDC_CLIENT_SECRET is empty — OIDC login will fail." >&2
+  echo "         Set the secret in .env too, or neither to choose a provider in the setup wizard." >&2
 fi
 
 # --- Physical disks to expose for disk telemetry ---
