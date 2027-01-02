@@ -57,6 +57,13 @@ defmodule HomelabWeb.TopologyTest do
     end
   end
 
+  describe "classify_image/1" do
+    test "object storage servers are storage" do
+      assert Topology.classify_image("rustfs/rustfs:latest") == :storage
+      assert Topology.classify_image("minio/minio:latest") == :storage
+    end
+  end
+
   describe "topology/1" do
     test "renders with nodes" do
       nodes = [

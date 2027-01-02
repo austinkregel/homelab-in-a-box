@@ -261,7 +261,7 @@ defmodule HomelabWeb.DeployWizardFixesTest do
   # A database, cache or storage service of the catalog, deployed with every field left as
   # the wizard and the Catalog page show it.
   describe "infrastructure from the catalog" do
-    for name <- ~w(PostgreSQL MariaDB MySQL MongoDB Redis Valkey Minio InfluxDB) do
+    for name <- ~w(PostgreSQL MariaDB MySQL MongoDB Redis Valkey RustFS InfluxDB) do
       test "#{name} opens with no domain, no TCP route and no host port", %{conn: conn} do
         {:ok, entries} = Curated.browse()
         entry = Enum.find(entries, &(&1.name == unquote(name)))

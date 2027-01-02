@@ -828,19 +828,19 @@
     "required_env": []
   },
   {
-    "name": "Minio",
-    "image": "minio/minio:latest",
+    "name": "RustFS",
+    "image": "rustfs/rustfs:latest",
     "description": "S3-compatible object storage server",
-    "logo_url": "https://cdn.jsdelivr.net/gh/walkxcode/dashboard-icons/png/minio.png",
+    "logo_url": "https://cdn.jsdelivr.net/gh/walkxcode/dashboard-icons/png/rustfs.png",
     "categories": ["storage", "s3"],
-    "project_url": "https://min.io",
+    "project_url": "https://rustfs.com",
     "ports": [
       {"internal": 9000, "external": 9000, "role": "api"},
       {"internal": 9001, "external": 9001, "role": "web"}
     ],
     "volumes": [{"path": "/data", "description": "Object storage"}],
-    "env": {"MINIO_ROOT_USER": "minioadmin", "MINIO_ROOT_PASSWORD": "minioadmin"},
-    "required_env": []
+    "env": {"RUSTFS_ACCESS_KEY": "", "RUSTFS_SECRET_KEY": ""},
+    "required_env": ["RUSTFS_ACCESS_KEY", "RUSTFS_SECRET_KEY"]
   },
   {
     "name": "Duplicati",

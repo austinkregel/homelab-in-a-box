@@ -68,6 +68,23 @@ defmodule Homelab.Catalogs.CuratedTest do
     end
   end
 
+  # RustFS falls back to a published default key when it is given none.
+  describe "object storage" do
+    test "RustFS asks for both of its keys and suggests no value for either" do
+      assert {:ok, entry} = Curated.app_details("RustFS")
+
+      assert Enum.sort(entry.required_env) == ["RUSTFS_ACCESS_KEY", "RUSTFS_SECRET_KEY"]
+      assert entry.default_env == %{"RUSTFS_ACCESS_KEY" => "", "RUSTFS_SECRET_KEY" => ""}
+    end
+
+    # Port 9001 serves the web page and the storage API it calls, so one address is enough.
+    test "RustFS answers at the port that serves its web page" do
+      assert {:ok, entry} = Curated.app_details("RustFS")
+
+      assert [%{"internal" => 9001}] = Enum.filter(entry.required_ports, &(&1["role"] == "web"))
+    end
+  end
+
   # The catalog listed Gluetun long before anything could express what it needs, so it
   # was offered as deployable and could never open a tunnel: no NET_ADMIN, no
   # /dev/net/tun, no src_valid_mark. A VPN client without those is not degraded, it is
