@@ -2,7 +2,7 @@ defmodule Homelab.Stalwart.InstallDaemonTest do
   @moduledoc """
   Installs Stalwart's own image on a real daemon (`:integration`; see `Homelab.LiveStack`),
   behind a Traefik that orders from a certificate authority of our own, with a stand-in for
-  the DNS provider and a mail app on another network.
+  the DNS provider and mail apps on other networks.
   """
 
   use Homelab.DataCase, async: false
@@ -17,10 +17,10 @@ defmodule Homelab.Stalwart.InstallDaemonTest do
   import Homelab.Factory, only: [insert: 2]
   import Mox, only: [set_mox_global: 1]
 
-  alias Homelab.{Backups, BackupTarget}
-  alias Homelab.{Deployments, FakeDns, MailDaemon, Repo, StackDaemon, Stalwart}
-  alias Homelab.Deployments.{Deployment, ReleaseRunner}
-  alias Homelab.Docker.{Client, HelperContainer}
+  alias Homelab.{Backups, BackupTarget, Storage}
+  alias Homelab.{Deployments, FakeDns, LiveTraefik, MailDaemon, Repo, StackDaemon, Stalwart}
+  alias Homelab.Deployments.{Deployment, ReleaseRunner, RouteNetwork, SpecBuilder}
+  alias Homelab.Docker.Client
   alias Homelab.Infrastructure.AcmeCertificates
 
   alias Homelab.Stalwart.{
@@ -31,13 +31,16 @@ defmodule Homelab.Stalwart.InstallDaemonTest do
     Install,
     Password,
     Plan,
-    Records
+    Records,
+    Roles
   }
 
   @space "mail"
   @host "mail.example.test"
   @moved "post.example.test"
+  @app "hiabtest-mail-app"
   @other_app "hiabtest-other-app"
+  @neighbour "hiabtest-neighbour"
   @first_network "aaa-hiabtest"
   @answers %{
     "space" => "new",
@@ -51,12 +54,12 @@ defmodule Homelab.Stalwart.InstallDaemonTest do
   setup do
     # The last to run, once the app is off the network.
     on_exit(fn ->
-      url = System.fetch_env!("HOMELAB_TEST_DOCKER_URL")
+      url = System.fetch_env!("HOMELAB_TEST_PLAIN_DOCKER_URL")
       assert %{status: status} = Req.delete!("#{url}/networks/#{@first_network}")
       assert status in [204, 404]
     end)
 
-    start!(@space)
+    start!(@space, plain: true)
     without_ingress_or_dns!()
     StackDaemon.put_env(:mail_certificate_poll_ms, 1_000)
     StackDaemon.put_env(:mail_setup_poll_ms, 1_000)
@@ -83,6 +86,9 @@ defmodule Homelab.Stalwart.InstallDaemonTest do
     assert Enum.sort(for {port, _} <- published_ports(app), do: port) ==
              ["25/tcp", "465/tcp", "587/tcp", "993/tcp"]
 
+    start_app!([@host], @neighbour, "homelab_tenant_#{@space}")
+    shows_its_web_port_to_its_space_only!(app, traefik, machine)
+
     {:ok, password} = Password.fetch(app.id, "inbox")
     inbox = {"inbox@example.test", password}
 
@@ -99,6 +105,7 @@ defmodule Homelab.Stalwart.InstallDaemonTest do
     follows_a_renewal!(authority)
     downloads_nothing!(app)
     moves_to_another_address!(app, dns, inbox, machine)
+    starts_as_new_without_its_mail!(app, inbox)
     removes_it!(app, dns)
   end
 
@@ -106,7 +113,6 @@ defmodule Homelab.Stalwart.InstallDaemonTest do
     StackDaemon.put_env(:mail_certificate_timeout_ms, 1_000)
 
     assert {:ok, %{release: release}} = Install.run(@answers, nil)
-    keep_network!()
     assert {:cancel, {:rolled_back, reason}} = ReleaseRunner.run(release.id, owner: "t")
     assert inspect(reason) =~ "There is no Traefik container."
 
@@ -121,14 +127,26 @@ defmodule Homelab.Stalwart.InstallDaemonTest do
     StackDaemon.put_env(:mail_certificate_timeout_ms, 120_000)
   end
 
-  # A daemon in a Swarm does not always start a container on networks that no running
-  # container is on, and answers that they are not found.
-  defp keep_network! do
-    start_container!("hiabtest-network", %{
-      "Image" => HelperContainer.image(),
-      "Cmd" => ["sleep", "100000"],
-      "HostConfig" => %{"NetworkMode" => "homelab_tenant_#{@space}"}
-    })
+  # Traefik and the machine itself reach it too. Another app gets there by no name or address
+  # of the server, nor does a device.
+  defp shows_its_web_port_to_its_space_only!(app, traefik, machine) do
+    assert Enum.sort(networks(app)) ==
+             Enum.sort(["homelab_tenant_#{@space}", RouteNetwork.name(app)])
+
+    name = container_name(app)
+    endpoints = inspect!(app)["NetworkSettings"]["Networks"]
+    addresses = for {_network, %{"IPAddress" => address}} <- endpoints, do: address
+
+    assert LiveTraefik.connect(@neighbour, name, 8080) == "open"
+
+    for from <- [@app, @other_app], host <- [name | addresses] do
+      assert {^from, ^host, "closed" <> _} = {from, host, LiveTraefik.connect(from, host, 8080)}
+    end
+
+    assert {0, _} = exec!(traefik, ["nc", "-z", "-w", "3", name, "8080"])
+    for host <- addresses, do: assert({0, _} = exec!("hiabtest-host", ["nc", "-z", host, "8080"]))
+
+    assert {:error, :econnrefused} = :gen_tcp.connect(machine, 8080, [:binary], 5_000)
   end
 
   defp refuses_other_domains!({user, _} = inbox) do
@@ -299,7 +317,7 @@ defmodule Homelab.Stalwart.InstallDaemonTest do
 
     for login <- [inbox, {"admin@example.test", password}] do
       url = "http://#{container_name(app)}:8080"
-      answer = ask_for_push!(url, login, "https://push.example.net/hook", @other_app)
+      answer = ask_for_push!(url, login, "https://push.example.net/hook", @neighbour)
       assert ["error", %{"type" => "forbidden"}, _] = answer
     end
   end
@@ -327,6 +345,23 @@ defmodule Homelab.Stalwart.InstallDaemonTest do
     values = for {_type, _name, value, _port} <- FakeDns.listing(dns, ~w(MX SRV)), do: value
     assert values == List.duplicate(@moved, 6)
     assert subjects!(@moved, inbox) == kept
+  end
+
+  # Its other two volumes are still there.
+  defp starts_as_new_without_its_mail!(app, inbox) do
+    assert {:ok, app} = Deployments.stop_deployment(Deployments.get_deployment!(app.id))
+    %{source: data} = Enum.find(SpecBuilder.volumes(app), &(&1.target == Roles.data_path()))
+    assert Storage.delete_volume(data, force: true) == :ok
+    assert {:ok, release} = Deployments.start_deployment(app)
+    run!(release)
+
+    assert {550, _} = send!(@moved, 25, "news@example.net", "sam@example.org")
+    assert subjects!(@moved, inbox) == []
+    assert {:ok, certificates} = AcmeCertificates.list()
+    assert %{certificate: certificate} = AcmeCertificates.only_for(certificates, @moved)
+    for port <- [465, 993], do: assert(certificate!(@moved, port) == plain(certificate))
+    assert {:ok, _} = Exemptions.follow(nil)
+    downloads_nothing!(app)
   end
 
   defp removes_it!(app, dns) do

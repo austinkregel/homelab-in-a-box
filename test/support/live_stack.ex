@@ -12,7 +12,7 @@ defmodule Homelab.LiveStack do
 
   alias Homelab.{Deployments, StackDaemon}
   alias Homelab.Deployments.{ReleaseRunner, Releases, RouteNetwork}
-  alias Homelab.Docker.{Client, HelperContainer}
+  alias Homelab.Docker.{Client, HelperContainer, ReqClient}
   alias Homelab.Observability.{StackHttp, StackRoles}
   alias Homelab.SwarmTestDaemon
 
@@ -24,17 +24,21 @@ defmodule Homelab.LiveStack do
   @doc """
   Sets the daemon up for a stack in the space with the slug `space`, and returns the id of
   the container that stands in for HIAB's. Everything named after the space is removed when
-  the test ends.
+  the test ends. `plain: true` takes the daemon outside a swarm.
   """
-  def start!(space) do
-    SwarmTestDaemon.use!(global: true)
+  def start!(space, opts \\ []) do
+    if opts[:plain],
+      do: SwarmTestDaemon.use_plain!(global: true),
+      else: SwarmTestDaemon.use!(global: true)
+
     SwarmTestDaemon.pull!(HelperContainer.image())
     StackDaemon.put_env(:orchestrator, Homelab.Orchestrators.DockerEngine)
     hostname = System.get_env("HOSTNAME")
+    url = ReqClient.base_url()
 
     on_exit(fn ->
       if hostname, do: System.put_env("HOSTNAME", hostname), else: System.delete_env("HOSTNAME")
-      clean_up(space)
+      clean_up(space, url)
     end)
 
     self =
@@ -57,9 +61,7 @@ defmodule Homelab.LiveStack do
 
   # Straight to the daemon's URL: the client's own configuration is put back by the time
   # this runs.
-  defp clean_up(space) do
-    url = System.fetch_env!("HOMELAB_TEST_DOCKER_URL")
-
+  defp clean_up(space, url) do
     %{body: containers} =
       Req.get!("#{url}/containers/json",
         params: [all: true, filters: Jason.encode!(%{"name" => ["homelab_#{space}_"]})]

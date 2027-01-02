@@ -55,7 +55,7 @@ It sees all apps on the machine that runs Docker at one address, so HIAB keeps t
 
 The apps also share a limit of five new SMTP connections a second. Stalwart hangs up on the ones above it, and takes them again a second later.
 
-An app on a Docker network that Stalwart is on can reach its web port, 8080, without Traefik. Those are the apps in the same space, and every app that has a domain. There an app can pretend to be any address, and so have a device blocked for an hour.
+Stalwart's web port, 8080, is not published. Without Traefik it is reached only by the apps in the same space, and by what runs on the Docker host itself or on its network (`network_mode: host`). Apps in other spaces and devices on your network do not reach it. What does can pretend to be any address there, and so have a device blocked for an hour. In a space of its own, Stalwart has no such app beside it.
 
 ## Certificate
 
@@ -72,6 +72,10 @@ HIAB publishes one MX and five SRV records on your internal DNS provider, and no
 ## Backups
 
 The app is backed up every day at 03:00 UTC. Change that on its Backups tab. The certificate is left out, because HIAB can copy it again. Stalwart stops while it is backed up.
+
+Its mail, its accounts and its settings are in the volume at `/var/lib/stalwart`. If you stop Stalwart, delete that volume in **Storage** and start it again, HIAB sets it up as new, with the same two accounts and passwords and no mail.
+
+After you [restore HIAB on a new machine](operations.md#restoring-hiab-on-a-new-machine), Stalwart has no settings and takes no mail until you restore its backup too. HIAB gives it its certificate within a day, or a minute after you restart HIAB.
 
 ## Removing it
 
