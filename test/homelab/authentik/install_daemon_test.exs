@@ -93,7 +93,8 @@ defmodule Homelab.Authentik.InstallDaemonTest do
     assert {:cancel, {:rolled_back, reason}} = ReleaseRunner.run(release.id, owner: "t")
     assert reason =~ "#{@domain} did not become reachable"
 
-    assert Network.exists?(network) == {:ok, false}
+    # A Swarm manager still lists it for a moment after it has answered that it is removed.
+    assert eventually(fn -> Network.exists?(network) end, &(&1 == {:ok, false}), 30)
     assert Repo.all(Deployment) == []
     assert Homelab.Tenants.get_tenant_by_slug(@space) == {:error, :not_found}
     assert SignInProvider.current() == nil
