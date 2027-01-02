@@ -690,6 +690,15 @@ defmodule Homelab.Services.DockerEventListenerTest do
       %{listener: pid}
     end
 
+    test "a hangup, which has a container read its files again, moves nothing", %{listener: pid} do
+      d = insert_deployment(:running)
+
+      push_events(pid, [event_from(d.external_id, "kill", d.id, %{"signal" => "1"})])
+
+      assert reload_status(d.id) == :running
+      refute_received {:unpublished, _}
+    end
+
     test "a rejected replacement's removal leaves the row and its route alone", %{
       listener: pid
     } do

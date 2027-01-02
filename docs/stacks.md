@@ -5,6 +5,7 @@ A stack is a set of apps that HIAB installs and connects in one go. Find them un
 - [Observability](#observability): metrics, logs, traces and alerts
 - [Pluteus](#pluteus): a media library
 - [compute-agent-server](#compute-agent-server): a dashboard for machines that run compute-agent
+- [Stalwart](mail.md): mail, calendars and contacts that stay inside your network
 
 If an install fails, HIAB removes the apps, the volumes it made and the space it made. The reason is in the notification and on the Activity page.
 

@@ -5,19 +5,15 @@ defmodule HomelabWeb.SecretRevealTest do
 
   describe "toggle/2" do
     test "adds an id that is not revealed and removes one that is" do
-      set = SecretReveal.toggle(MapSet.new(), "2")
+      set = SecretReveal.toggle(MapSet.new(), 2)
       assert MapSet.member?(set, 2)
 
-      assert SecretReveal.toggle(set, "2") == MapSet.new()
+      assert SecretReveal.toggle(set, 2) == MapSet.new()
     end
 
-    test "a numeric id becomes the integer an index-keyed screen stores" do
-      assert SecretReveal.toggle(MapSet.new(), "0") == MapSet.new([0])
-      assert SecretReveal.toggle(MapSet.new([0]), 0) == MapSet.new()
-    end
-
-    test "a variable name stays a string" do
-      assert SecretReveal.toggle(MapSet.new(), "SMTP_PASS") == MapSet.new(["SMTP_PASS"])
+    test "a name of digits only stays a name" do
+      assert SecretReveal.toggle(MapSet.new(), "2024") == MapSet.new(["2024"])
+      assert SecretReveal.toggle(MapSet.new(["2024"]), "2024") == MapSet.new()
     end
   end
 

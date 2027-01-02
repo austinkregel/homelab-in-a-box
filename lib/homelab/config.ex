@@ -365,6 +365,35 @@ defmodule Homelab.Config do
     |> Enum.sort_by(&byte_size/1, :desc)
   end
 
+  @doc "The one of `wildcard_domains/0` whose wildcard certificate `host` is served with, or nil."
+  @spec wildcard_domain_of(term()) :: String.t() | nil
+  def wildcard_domain_of(host), do: Enum.find(wildcard_domains(), &under_wildcard?(host, &1))
+
+  @doc "Whether the wildcard certificate of `parent` covers `host`."
+  @spec under_wildcard?(term(), term()) :: boolean()
+  def under_wildcard?(parent, parent) when is_binary(parent) and parent != "" do
+    # The APEX is not one-label-under itself, but it IS the `main` name on the plane's
+    # wildcard cert (`self_ingress_yaml/2` asks for `main: <base_domain>` + `*.<base>`).
+    # An apex router (Synapse's `example.com/.well-known/matrix/*`) must reuse that cert,
+    # not order a fresh single-name one. Because `wildcard_domains/0` is sorted
+    # longest-first, this exact match is found before any shorter suffix, so the invariant
+    # that at most one parent matches a host still holds.
+    true
+  end
+
+  def under_wildcard?(host, parent)
+      when is_binary(host) and is_binary(parent) and parent != "" do
+    # Splitting on the FIRST dot is what enforces the single-label rule structurally:
+    # the head is a label that cannot itself contain a dot, so `a.b.lab.example.com`
+    # yields `"a"` + `"b.lab.example.com"` and simply fails to match the parent.
+    case String.split(host, ".", parts: 2) do
+      [label, ^parent] -> label != ""
+      _ -> false
+    end
+  end
+
+  def under_wildcard?(_host, _parent), do: false
+
   # The address Traefik's forwardAuth middleware calls to authorize a request on a
   # `:sso_protected` route. Authentik's outpost shape, because that is what this
   # default has always been.

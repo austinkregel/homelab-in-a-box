@@ -47,6 +47,14 @@ defmodule Homelab.CuratedStack do
   @doc "The role's mounts that are left out of backups."
   @callback not_backed_up(role :: atom(), context()) :: [String.t()]
 
+  @doc """
+  Stores what the stack keeps besides its apps, in the install's transaction, which
+  `Homelab.Repo.rollback/1` ends.
+  """
+  @callback created!(%{atom() => Deployment.t()}, context()) :: :ok
+
+  @optional_callbacks created!: 2
+
   @doc "The spaces that have the stack."
   @spec spaces(module()) :: [Tenant.t()]
   def spaces(stack), do: Enum.filter(Tenants.list_active_tenants(), &installed?(stack, &1))
@@ -87,6 +95,9 @@ defmodule Homelab.CuratedStack do
 
       deployments =
         for role <- stack.all(), do: app!(stack, role, space, templates[role], context)
+
+      if Code.ensure_loaded?(stack) and function_exported?(stack, :created!, 2),
+        do: :ok = stack.created!(Map.new(Enum.zip(stack.all(), deployments)), context)
 
       %{space: space, created_space: created_space, deployments: deployments}
     end)

@@ -15,6 +15,7 @@
 | **Authentication** | Issuer, client ID and secret, forward-auth address |
 | **Infrastructure** | Docker connection, [range for the networks of apps and spaces](networking.md#network-addresses), orchestrator, adoption and managed roots, orphan sweep, facts about the Docker host |
 | **DNS & Domains** | Registrar, public and internal DNS, record address, ACME email, the token used for certificates |
+| **Mail** | The [mail server](mail.md): its state, what to enter in an app, passwords, DNS records |
 | **Registry** | Your own registry and the Docker Hub cache |
 | **Registries** | Credentials for Docker Hub, GHCR and ECR |
 | **Catalog** | Which catalog sources are on |

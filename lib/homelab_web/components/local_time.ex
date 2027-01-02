@@ -13,7 +13,7 @@ defmodule HomelabWeb.LocalTime do
   """
   use Phoenix.Component
 
-  @formats ~w(datetime numeric short time)
+  @formats ~w(datetime numeric short day time)
 
   @doc """
   A UTC instant, shown in the viewer's time zone.
@@ -21,6 +21,7 @@ defmodule HomelabWeb.LocalTime do
     * `datetime` - date and time, such as "Dec 18, 2026, 4:00 AM"
     * `numeric` - date and time in digits, such as "12/18/2026, 04:00 AM"
     * `short` - month, day and time, such as "Dec 18, 04:00"
+    * `day` - month and day, such as "Dec 18"
     * `time` - the time of day alone, such as "4:00 AM"
 
   `at` nil renders `—`.
@@ -64,6 +65,7 @@ defmodule HomelabWeb.LocalTime do
         datetime: {dateStyle: "medium", timeStyle: "short"},
         numeric: {year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit"},
         short: {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"},
+        day: {month: "short", day: "numeric"},
         time: {timeStyle: "short"},
       }
 
@@ -84,6 +86,7 @@ defmodule HomelabWeb.LocalTime do
   defp utc_text(at, "datetime"), do: Calendar.strftime(at, "%b %d, %Y %H:%M UTC")
   defp utc_text(at, "numeric"), do: Calendar.strftime(at, "%Y-%m-%d %H:%M UTC")
   defp utc_text(at, "short"), do: Calendar.strftime(at, "%b %-d, %H:%M UTC")
+  defp utc_text(at, "day"), do: Calendar.strftime(at, "%b %-d UTC")
   defp utc_text(at, "time"), do: Calendar.strftime(at, "%H:%M UTC")
 
   @doc """

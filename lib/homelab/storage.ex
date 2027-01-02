@@ -45,6 +45,7 @@ defmodule Homelab.Storage do
   alias Homelab.Docker.Client
   alias Homelab.Repo
   alias Homelab.Settings
+  alias Homelab.Stalwart
   alias Homelab.System.{DockerDisk, Metrics}
 
   @roots_key "storage_mount_roots"
@@ -536,8 +537,8 @@ defmodule Homelab.Storage do
          "mount from those deployments first, or confirm the delete"}
     else
       case Client.delete("/volumes/#{name}") do
-        {:ok, _} -> :ok
-        {:error, {:not_found, _}} -> :ok
+        {:ok, _} -> Stalwart.volume_deleted(name)
+        {:error, {:not_found, _}} -> Stalwart.volume_deleted(name)
         {:error, reason} -> {:error, "Docker refused the delete: #{inspect(reason)}"}
       end
     end

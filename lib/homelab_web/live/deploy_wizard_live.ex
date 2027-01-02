@@ -543,6 +543,8 @@ defmodule HomelabWeb.DeployWizardLive do
   end
 
   def handle_event("toggle_env_visibility", %{"secret" => idx}, socket) do
+    idx = String.to_integer(idx)
+
     {:noreply,
      assign(socket, :revealed_env, SecretReveal.toggle(socket.assigns.revealed_env, idx))}
   end

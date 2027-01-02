@@ -26,6 +26,7 @@ defmodule Homelab.Deployments do
   alias Homelab.Networking.Hostname
   alias Homelab.Observability.Stacks
   alias Homelab.Services.ActivityLog
+  alias Homelab.Stalwart
 
   @route_move_kind "route_move"
 
@@ -277,21 +278,18 @@ defmodule Homelab.Deployments do
   mentioned stay.
   """
   def update_deployment(%Deployment{} = deployment, attrs) do
-    case write_with_env(deployment, attrs, &Repo.update/1) do
-      {:ok, updated} ->
-        updated = Repo.preload(updated, [:tenant, :app_template], force: true)
+    with :ok <- Stalwart.check_update(deployment, attrs),
+         {:ok, updated} <- write_with_env(deployment, attrs, &Repo.update/1) do
+      updated = Repo.preload(updated, [:tenant, :app_template], force: true)
 
-        # The Domain row is DERIVED from the deployment, and it used to be written once
-        # at first deploy and never revisited — only `do_deploy/1` touched it, and that
-        # runs on the create path only. So changing a deployment's domain left the old
-        # row (with its TLS state and DNS-zone link) claiming this deployment, and never
-        # created one for the new name at all.
-        if domain_or_exposure_changed?(deployment, updated), do: sync_domain_records(updated)
+      # The Domain row is DERIVED from the deployment, and it used to be written once
+      # at first deploy and never revisited — only `do_deploy/1` touched it, and that
+      # runs on the create path only. So changing a deployment's domain left the old
+      # row (with its TLS state and DNS-zone link) claiming this deployment, and never
+      # created one for the new name at all.
+      if domain_or_exposure_changed?(deployment, updated), do: sync_domain_records(updated)
 
-        {:ok, updated}
-
-      error ->
-        error
+      {:ok, updated}
     end
   end
 
@@ -1180,9 +1178,14 @@ defmodule Homelab.Deployments do
   end
 
   defp destroy_unless_held(deployment) do
-    with :ok <- not_held(deployment),
-         :ok <- Homelab.Networking.cleanup_deployment_dns_records(deployment.id),
-         do: do_destroy(deployment)
+    with :ok <- not_held(deployment), do: destroy_with_records(deployment)
+  end
+
+  defp destroy_with_records(deployment) do
+    Homelab.Networking.while_removing(deployment.id, fn ->
+      with :ok <- Homelab.Networking.cleanup_deployment_dns_records(deployment.id),
+           do: do_destroy(deployment)
+    end)
   end
 
   defp do_destroy(deployment) do
@@ -1393,7 +1396,7 @@ defmodule Homelab.Deployments do
     replaced = Keyword.get(opts, :replacing, [])
 
     case running_netns_donor(app) do
-      nil -> plan_companion_release(app, companions, replaced, opts[:plan])
+      nil -> plan_companion_release(app, companions, replaced, opts)
       donor when replaced == [] -> plan_stack_with_member(donor, companions)
       donor -> {:error, {:replacing_behind_running_netns_donor, donor.id}}
     end
@@ -1436,20 +1439,23 @@ defmodule Homelab.Deployments do
   # Every image is pulled before the first companion is re-created, so an app whose
   # image cannot be pulled fails the release while its companions still run the
   # containers they had.
-  defp plan_companion_release(%Deployment{} = app, companions, replaced, plan) do
+  defp plan_companion_release(%Deployment{} = app, companions, replaced, opts) do
     all_companions = companion_set(app, companions)
+    {preparing, reaching} = Stalwart.release_steps(app.id)
 
     steps =
       prepare_steps() ++
         member_steps(all_companions ++ [app]) ++
+        preparing ++
         Enum.flat_map(all_companions, &dependency_steps(app, &1)) ++
         workload_steps() ++
         name_steps() ++
         reachability_steps() ++
+        reaching ++
         Enum.map(replaced, &remove_replaced_step/1) ++
         verify_steps()
 
-    plan = plan || if(replaced == [], do: %{}, else: %{"kind" => "replace"})
+    plan = opts[:plan] || if(replaced == [], do: %{}, else: %{"kind" => "replace"})
 
     with :ok <- ensure_none_in_flight([app | all_companions] ++ replaced),
          :ok <- refuse_stranded(app, steps) do
@@ -2170,9 +2176,17 @@ defmodule Homelab.Deployments do
   # save and a Start both plan. `kind` is the Releases tab's badge.
   defp plan_replace_release(%Deployment{} = deployment, kind) do
     deployment = with_associations(deployment)
+    {preparing, reaching} = Stalwart.release_steps(deployment.id)
 
     steps =
-      prepare_steps() ++ member_steps([deployment]) ++ workload_steps() ++ ingress_steps()
+      prepare_steps() ++
+        member_steps([deployment]) ++
+        preparing ++
+        workload_steps() ++
+        name_steps() ++
+        reachability_steps() ++
+        reaching ++
+        verify_steps()
 
     plan_and_enqueue(deployment, steps, kind)
   end
@@ -2318,7 +2332,10 @@ defmodule Homelab.Deployments do
 
     # The route network first, as a release does it: a donor's firewall rules are built
     # from its subnet.
-    built = with :ok <- ensure_route_network(deployment), do: SpecBuilder.build(deployment)
+    built =
+      with :ok <- Stalwart.ready_to_run(deployment),
+           :ok <- ensure_route_network(deployment),
+           do: SpecBuilder.build(deployment)
 
     case built do
       {:ok, spec} ->

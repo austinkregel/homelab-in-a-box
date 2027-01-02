@@ -45,6 +45,7 @@ defmodule Homelab.Deployments.ReleaseSteps.DeployContainer do
   }
 
   alias Homelab.Observability.Stacks
+  alias Homelab.Stalwart
 
   @deployable_from [:pending, :deploying, :failed, :stopped]
 
@@ -54,7 +55,7 @@ defmodule Homelab.Deployments.ReleaseSteps.DeployContainer do
     lease = [lease: ctx[:lease_owner]]
     previous = record_previous(step, deployment, lease)
 
-    case SpecBuilder.build(deployment) do
+    case with(:ok <- Stalwart.ready_to_run(deployment), do: SpecBuilder.build(deployment)) do
       {:ok, spec} ->
         with {:ok, spec} <- put_pulled_image(spec, Map.get(ctx, :release), deployment.id),
              :ok <- RemovePreviousStack.remove_left_behind([deployment.id]) do

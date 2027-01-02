@@ -328,7 +328,7 @@ defmodule Homelab.Networking do
   # many did it fail to?") stays a straight count over one list.
   defp ensure_host_dns_records(deployment, host, ip_config) do
     zone_name = extract_zone_name(host)
-    addresses = requested_addresses(ip_config)
+    addresses = requested_addresses(deployment, ip_config)
 
     case get_or_create_zone(zone_name) do
       {:ok, zone} ->
@@ -351,9 +351,15 @@ defmodule Homelab.Networking do
     end
   end
 
-  defp requested_addresses(ip_config) do
-    [public: Map.get(ip_config, :public_ip), internal: Map.get(ip_config, :internal_ip)]
-    |> Enum.filter(fn {_scope, ip} -> ip end)
+  defp requested_addresses(deployment, ip_config) do
+    internal = [internal: Map.get(ip_config, :internal_ip)]
+
+    scopes =
+      if Map.get(deployment, :internal_dns_only, false),
+        do: internal,
+        else: [{:public, Map.get(ip_config, :public_ip)} | internal]
+
+    Enum.filter(scopes, fn {_scope, ip} -> ip end)
   end
 
   @doc """
@@ -426,7 +432,8 @@ defmodule Homelab.Networking do
              | :no_internal_dns_provider
              | {:unsupported_record_types, String.t(), [String.t()]}
              | {:no_dns_zone_for, String.t()}
-             | {:internal_records_busy, String.t()}}
+             | {:internal_records_busy, String.t()}
+             | {:owner_removed, String.t()}}
   defdelegate ensure_internal_records(owner, domain, specs), to: OwnedRecords, as: :ensure
 
   @doc """
@@ -441,7 +448,47 @@ defmodule Homelab.Networking do
   defdelegate remove_internal_records(owner), to: OwnedRecords, as: :remove
 
   @doc """
-  Removes a deployment's managed DNS records, at the providers first.
+  The owner of internal records that go with a deployment: `cleanup_deployment_dns_records/1`
+  removes them, so the deployment cannot be removed while they stay.
+  """
+  @spec deployment_owner(integer()) :: String.t()
+  def deployment_owner(deployment_id), do: "deployment:#{deployment_id}"
+
+  @doc "What an owner is called: the app's name for one of `deployment_owner/1`."
+  @spec owner_name(String.t() | nil) :: String.t() | nil
+  def owner_name("deployment:" <> id = owner) do
+    name =
+      Repo.one(
+        from d in Deployment,
+          join: t in assoc(d, :app_template),
+          where: d.id == ^id,
+          select: t.name
+      )
+
+    name || owner
+  end
+
+  def owner_name(owner), do: owner
+
+  @doc """
+  What the internal DNS provider holds for `specs`: which of them are published, and the other
+  records of their types at their names, besides those of `owner`.
+  """
+  @spec inspect_internal_records(String.t() | nil, String.t(), [internal_record_spec()]) ::
+          {:ok, %{published: [internal_record_spec()], others: [map()]}}
+          | {:error,
+             {:dns_list_failed, String.t()}
+             | :no_internal_dns_provider
+             | {:unsupported_record_types, String.t(), [String.t()]}
+             | {:no_dns_zone_for, String.t()}}
+  defdelegate inspect_internal_records(owner, domain, specs), to: OwnedRecords, as: :inspect
+
+  @doc "See `Homelab.Networking.OwnedRecords.addresses_of_others/1`."
+  defdelegate addresses_of_others(host), to: OwnedRecords
+
+  @doc """
+  Removes a deployment's managed DNS records, and the internal ones that
+  `deployment_owner/1` has for it, at the providers first.
 
   All of them or none: the caller keeps the deployment when this fails, so a record that was
   already deleted when another was refused is published again. Returns `:ok`, or
@@ -452,18 +499,58 @@ defmodule Homelab.Networking do
   record, and its row belongs to whichever deployment was released last; it is handed to the
   other one.
 
-  A record that never reached a provider has nothing to delete there. One whose provider is no
-  longer set up can't be deleted by HIAB at all, so its row goes and the Activity log says the
-  record may still exist.
+  A record that never reached a provider has nothing to delete there. An internal one whose
+  create was sent and never answered is looked for there by all of its fields. One whose
+  provider is no longer set up can't be deleted by HIAB at all, so its row goes and the
+  Activity log says the record may still exist.
   """
   @spec cleanup_deployment_dns_records(integer()) ::
           :ok | {:error, {:dns_deletion_failed, [{String.t(), String.t()}]}}
-  def cleanup_deployment_dns_records(deployment_id) do
-    records = deployment_id |> list_dns_records_for_deployment() |> Enum.filter(& &1.managed)
+  def cleanup_deployment_dns_records(deployment_id),
+    do: with_owned_records(deployment_id, &clean_up(deployment_id, managed(deployment_id), &1))
+
+  @doc "The managed records of `deployment` at names it does not answer on any more."
+  @spec former_dns_records(Deployment.t()) :: [DnsRecord.t()]
+  def former_dns_records(%Deployment{} = deployment) do
+    hosts = deployment |> deployment_hostnames() |> Enum.map(&normalize_name/1)
+    Enum.reject(managed(deployment.id), &(record_fqdn(&1) in hosts))
+  end
+
+  @doc "Removes `former_dns_records/1`, as `cleanup_deployment_dns_records/1` does."
+  @spec delete_former_dns_records(Deployment.t()) ::
+          :ok | {:error, {:dns_deletion_failed, [{String.t(), String.t()}]}}
+  def delete_former_dns_records(%Deployment{} = deployment),
+    do: clean_up(deployment.id, former_dns_records(deployment), [])
+
+  @doc """
+  Runs `fun`, which removes the deployment, records first. The internal records that go with
+  it cannot be published until `fun` returns, and not after it either once the deployment is
+  gone. Refused as `cleanup_deployment_dns_records/1` is while they are being published.
+  """
+  @spec while_removing(integer(), (-> result)) ::
+          result | {:error, {:dns_deletion_failed, [{String.t(), String.t()}]}}
+        when result: term()
+  def while_removing(deployment_id, fun),
+    do: with_owned_records(deployment_id, fn _ -> fun.() end)
+
+  defp with_owned_records(deployment_id, fun) do
+    case OwnedRecords.with_rows(deployment_owner(deployment_id), fun) do
+      {:error, {:internal_records_busy, _owner}} ->
+        {:error, {:dns_deletion_failed, [{"MX and SRV", "HIAB is publishing them right now"}]}}
+
+      result ->
+        result
+    end
+  end
+
+  defp managed(deployment_id),
+    do: deployment_id |> list_dns_records_for_deployment() |> Enum.filter(& &1.managed)
+
+  defp clean_up(deployment_id, records, owned) do
     others = if records == [], do: %{}, else: hostnames_of_others(deployment_id)
     {shared, own} = Enum.split_with(records, &Map.has_key?(others, record_fqdn(&1)))
 
-    with :ok <- delete_all_or_none(own) do
+    with :ok <- delete_all_or_none(owned ++ own) do
       Enum.each(shared, fn record ->
         {:ok, _} = update_dns_record(record, %{deployment_id: others[record_fqdn(record)]})
       end)
@@ -498,7 +585,7 @@ defmodule Homelab.Networking do
     end
   end
 
-  defp publish_again(%DnsRecord{provider_record_id: nil}), do: []
+  defp publish_again(%DnsRecord{provider_record_id: nil, create_sent_at: nil}), do: []
 
   defp publish_again(record) do
     {:ok, record} = record_sync(record, %{provider_record_id: nil})
@@ -647,10 +734,30 @@ defmodule Homelab.Networking do
       cond do
         refused != nil and holds_id?(records, record.provider_record_id) -> refused
         match -> provider.update_record(zone, match.id, payload(record))
-        true -> provider.create_record(zone, payload(record))
+        true -> create(provider, record, zone)
       end
     end
   end
+
+  # An owner answers for exactly its own records, so a row of one says that a create is on its
+  # way before it is sent. An answer that never comes, or that is not a refusal, leaves it so.
+  defp create(provider, %DnsRecord{owner: nil} = record, zone),
+    do: provider.create_record(zone, payload(record))
+
+  defp create(provider, record, zone) do
+    {:ok, sent} = record_sync(record, %{create_sent_at: record.create_sent_at || now()})
+    answer = provider.create_record(zone, payload(record))
+
+    if is_nil(record.create_sent_at) and refused?(answer),
+      do: {:ok, _} = record_sync(sent, %{create_sent_at: nil})
+
+    answer
+  end
+
+  defp refused?({:error, {:api_error, status, _body}}), do: status in 400..499
+  defp refused?(_answer), do: false
+
+  defp now, do: DateTime.utc_now() |> DateTime.truncate(:second)
 
   defp list_at(provider, zone) do
     with {:error, reason} <- provider.list_records(zone), do: {:error, {:list_failed, reason}}
@@ -677,7 +784,7 @@ defmodule Homelab.Networking do
       [] ->
         {:ok, _} =
           record_sync(record, %{
-            last_synced_at: DateTime.utc_now() |> DateTime.truncate(:second),
+            last_synced_at: now(),
             last_sync_error: nil
           })
 
@@ -707,12 +814,16 @@ defmodule Homelab.Networking do
       else: same_name_and_type?(provider_record, record, zone)
   end
 
-  defp same_name_and_type?(provider_record, record, zone) do
+  @doc "Whether a record at the provider has the name and the type of `record`, of `zone`."
+  @spec same_name_and_type?(map(), DnsRecord.t(), DnsZone.t()) :: boolean()
+  def same_name_and_type?(provider_record, record, zone) do
     name_in?(provider_record.name, candidate_names(record.name, zone.name)) and
       type_matches?(provider_record.type, record.type)
   end
 
-  defp same_record?(provider_record, record, zone) do
+  @doc "Whether a record at the provider is the one `record`, of `zone`, describes in full."
+  @spec same_record?(map(), DnsRecord.t(), DnsZone.t()) :: boolean()
+  def same_record?(provider_record, record, zone) do
     same_name_and_type?(provider_record, record, zone) and
       comparable_value(record.type, provider_record.value) ==
         comparable_value(record.type, record.value) and
@@ -765,7 +876,9 @@ defmodule Homelab.Networking do
   defp type_matches?(a, b), do: String.upcase(to_string(a)) == String.upcase(to_string(b))
 
   # `:ok` or `{:error, reason}`, the reason as a sentence.
-  defp push_record_deletion(%DnsRecord{provider_record_id: id}) when id in [nil, ""], do: :ok
+  defp push_record_deletion(%DnsRecord{provider_record_id: id, create_sent_at: nil})
+       when id in [nil, ""],
+       do: :ok
 
   defp push_record_deletion(%DnsRecord{} = record) do
     record = Repo.preload(record, :dns_zone)
@@ -796,6 +909,10 @@ defmodule Homelab.Networking do
 
   defp unset(provider), do: ProviderError.sentence(provider, :not_configured)
 
+  # The answer to its create never came.
+  defp delete_by_id(provider, %DnsRecord{provider_record_id: nil} = record),
+    do: delete_by_identity(provider, record, nil)
+
   defp delete_by_id(provider, %DnsRecord{dns_zone: zone} = record) do
     with {:error, reason} = refused <- provider.delete_record(zone, record.provider_record_id) do
       if unknown_id?(reason), do: delete_by_identity(provider, record, refused), else: refused
@@ -809,7 +926,7 @@ defmodule Homelab.Networking do
       match = Enum.find(records, &same_record?(&1, record, zone))
 
       cond do
-        holds_id?(records, record.provider_record_id) -> refused
+        refused != nil and holds_id?(records, record.provider_record_id) -> refused
         match -> provider.delete_record(zone, match.id)
         true -> :ok
       end

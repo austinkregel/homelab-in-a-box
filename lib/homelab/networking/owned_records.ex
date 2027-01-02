@@ -21,8 +21,9 @@ defmodule Homelab.Networking.OwnedRecords do
 
   import Ecto.Query
 
+  alias Homelab.Deployments.Deployment
   alias Homelab.Networking
-  alias Homelab.Networking.{DnsRecord, DnsZone}
+  alias Homelab.Networking.{DnsRecord, DnsZone, ProviderError}
   alias Homelab.Repo
 
   def ensure(owner, domain, specs) do
@@ -32,12 +33,112 @@ defmodule Homelab.Networking.OwnedRecords do
          :ok <- writes_types(provider, specs),
          {:ok, zone} <- zone_for(domain),
          {:ok, wanted} <- validate(specs, owner, domain, zone) do
-      locked(owner, fn -> reconcile(owner, wanted) end)
+      locked(owner, fn -> reconcile_for(owner, wanted) end)
     end
   end
 
+  defp reconcile_for(owner, wanted) do
+    with :ok <- still_there(owner), do: reconcile(owner, wanted)
+  end
+
+  # Records of an app that was removed would have nothing left to delete them.
+  defp still_there("deployment:" <> id = owner) do
+    if Repo.exists?(from d in Deployment, where: d.id == ^id),
+      do: :ok,
+      else: {:error, {:owner_removed, owner}}
+  end
+
+  defp still_there(_owner), do: :ok
+
   def remove(owner) do
     locked(owner, fn -> owner |> rows() |> Networking.delete_dns_records() end)
+  end
+
+  @doc """
+  Runs `fun` with the rows of `owner`, while nothing else changes them. Takes no lock when
+  there are none.
+  """
+  @spec with_rows(String.t(), ([DnsRecord.t()] -> result)) ::
+          result | {:error, {:internal_records_busy, String.t()}}
+        when result: term()
+  def with_rows(owner, fun) do
+    case rows(owner) do
+      [] -> fun.([])
+      _some -> locked(owner, fn -> owner |> rows() |> fun.() end)
+    end
+  end
+
+  def inspect(owner, domain, specs) do
+    domain = canonical(domain)
+
+    with {:ok, provider} <- internal_provider(),
+         :ok <- writes_types(provider, specs),
+         {:ok, zone} <- zone_for(domain),
+         {:ok, held} <- list(provider, zone) do
+      wanted = Map.new(specs, &{&1, row(&1, domain, zone)})
+      own = if owner, do: rows(owner), else: []
+      others = Enum.reject(held, fn record -> Enum.any?(own, &published_as?(&1, record)) end)
+
+      published =
+        for spec <- specs,
+            Enum.any?(held, &Networking.same_record?(&1, wanted[spec], zone)),
+            do: spec
+
+      {:ok, %{published: published, others: in_the_way(others, Map.values(wanted), zone)}}
+    end
+  end
+
+  # Whether a record at the provider is the one HIAB wrote for the row. A row whose create was
+  # sent and never answered has no id, and is known by all of its fields.
+  defp published_as?(%DnsRecord{provider_record_id: nil} = row, held),
+    do: row.create_sent_at != nil and Networking.same_record?(held, row, row.dns_zone)
+
+  defp published_as?(row, held), do: row.provider_record_id == to_string(held.id)
+
+  @doc """
+  The A, AAAA and CNAME records the internal provider holds at `host`, besides the ones HIAB
+  published for an app. An address HIAB publishes there would replace them.
+  """
+  @spec addresses_of_others(String.t()) :: {:ok, [map()]} | {:error, term()}
+  def addresses_of_others(host) do
+    host = canonical(host)
+
+    with {:ok, provider} <- internal_provider(),
+         {:ok, zone} <- zone_for(host),
+         {:ok, held} <- list(provider, zone) do
+      at_host =
+        for %{type: type, name: name} = record when is_binary(name) <- held,
+            type in ~w(A AAAA CNAME) and canonical(name) == host,
+            do: record
+
+      ids = Enum.map(at_host, &to_string(&1.id))
+
+      of_apps =
+        Repo.all(
+          from r in DnsRecord,
+            where: r.provider_record_id in ^ids and not is_nil(r.deployment_id),
+            select: r.provider_record_id
+        )
+
+      {:ok, Enum.reject(at_host, &(to_string(&1.id) in of_apps))}
+    end
+  end
+
+  defp in_the_way(held, rows, zone) do
+    for record <- held,
+        Enum.any?(rows, &Networking.same_name_and_type?(record, &1, zone)),
+        do: record
+  end
+
+  defp list(provider, zone) do
+    with {:error, reason} <- provider.list_records(zone),
+         do: {:error, {:dns_list_failed, ProviderError.sentence(provider, reason)}}
+  end
+
+  defp row(spec, domain, zone) do
+    spec
+    |> changeset("nobody", domain, zone)
+    |> Ecto.Changeset.apply_changes()
   end
 
   defp internal_provider do

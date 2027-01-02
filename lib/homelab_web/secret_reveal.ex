@@ -8,22 +8,15 @@ defmodule HomelabWeb.SecretReveal do
   So each LiveView keeps a `MapSet` of the identifiers it has revealed, and
   `HomelabWeb.CoreComponents.secret_input/1` reads it.
 
-  Identifiers are whatever addresses a row on that screen — a list index in the wizard
-  and on a deployment, a variable name in the catalog. Both arrive from the client as
-  strings, hence `toggle/2` normalising against what the set already holds.
+  Identifiers are whatever addresses a row on that screen — a list index in the wizard, a
+  variable name in the catalog, an account in Settings › Mail. They are compared as they are,
+  so a screen that stores indexes makes an integer of the one a browser sends. A name can be
+  digits only.
   """
 
-  @doc """
-  Adds `id` to `revealed`, or removes it if it is already there.
-
-  `id` is the raw `phx-value-secret` string. A wholly numeric one becomes an integer so
-  it matches the indices an index-keyed screen stores; anything else stays a string. A
-  variable name cannot be all digits, so the two never collide.
-  """
+  @doc "Adds `id` to `revealed`, or removes it if it is already there."
   @spec toggle(MapSet.t(), String.t() | integer()) :: MapSet.t()
   def toggle(revealed, id) do
-    id = normalize(id)
-
     if MapSet.member?(revealed, id) do
       MapSet.delete(revealed, id)
     else
@@ -45,15 +38,4 @@ defmodule HomelabWeb.SecretReveal do
     |> Enum.map(fn i -> if i > index, do: i - 1, else: i end)
     |> MapSet.new()
   end
-
-  # A row index reaches us as "3"; a variable name as "SMTP_PASS". Only the former is
-  # meant to become an integer.
-  defp normalize(id) when is_binary(id) do
-    case Integer.parse(id) do
-      {int, ""} -> int
-      _ -> id
-    end
-  end
-
-  defp normalize(id), do: id
 end

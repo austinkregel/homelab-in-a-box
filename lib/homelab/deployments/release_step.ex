@@ -78,6 +78,14 @@ defmodule Homelab.Deployments.ReleaseStep do
     :sync_domain,
     :publish_dns,
     :publish_ingress,
+    # A mail server only (`Homelab.Stalwart`): once, its settings are written into
+    # its volumes before its container exists.
+    :set_up_mail_server,
+    # ...and once its web admin has a route, and so a certificate, that certificate is copied
+    # to it.
+    :copy_mail_certificate,
+    # ...and once it can be connected to, the MX and SRV records of its domain are published.
+    :publish_mail_records,
     # Deletes an app this release deployed another in place of, with its volumes. After
     # everything that can roll the release back, so a release that fails has deleted
     # nothing. See `ReleaseSteps.RemoveReplacedApp`.
