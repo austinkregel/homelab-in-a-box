@@ -512,8 +512,11 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
 
       test "is opened by the release that adds the check, before it asks for the address" do
         # As long as Traefik needs to have the router of a container that has just started.
+        # Docker tells it of one at once. It asks a Swarm manager every 15 seconds.
+        has_router_ms = if unquote(daemon) == :swarm, do: 20_000, else: 5_000
+
         for {key, value} <- [
-              await_health_stable_ms: 5_000,
+              await_health_stable_ms: has_router_ms,
               url_probe: LiveTraefik,
               verify_url_timeout_ms: 15_000,
               verify_url_interval_ms: 500
