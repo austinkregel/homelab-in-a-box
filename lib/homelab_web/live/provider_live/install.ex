@@ -139,24 +139,25 @@ defmodule HomelabWeb.ProviderLive.Install do
 
   # -- the release --
 
+  # The page hears of releases too: Settings shows which apps still have to move.
   defp info({:release_updated, id}, %{assigns: %{provider_progress: %{id: id}}} = socket, done) do
     case Authentik.installing() do
       %{deployment_id: ^id} = release ->
-        {:halt, update(socket, :provider_progress, &progress(release, &1))}
+        {:cont, update(socket, :provider_progress, &progress(release, &1))}
 
       _ended ->
         case Releases.get_release(socket.assigns.provider_progress.release) do
           %{status: :running} ->
-            {:halt, ended(socket, nil, done)}
+            {:cont, ended(socket, nil, done)}
 
           # What is left of it is on the app's Releases tab.
           %{status: :rollback_failed, error_message: reason} ->
             left = "Authentik was not installed, and HIAB could not remove all of it: #{reason}"
-            {:halt, ended(socket, left, done)}
+            {:cont, ended(socket, left, done)}
 
           # `:install_undone` follows, with the reason.
           _undone ->
-            {:halt, socket}
+            {:cont, socket}
         end
     end
   end
@@ -164,9 +165,8 @@ defmodule HomelabWeb.ProviderLive.Install do
   defp info({:install_undone, reason}, %{assigns: %{provider_progress: %{}}} = socket, done),
     do: {:halt, ended(socket, reason, done)}
 
-  # What else the release's topic tells once the install has ended.
-  defp info({told, _about}, socket, _done) when told in [:release_updated, :install_undone],
-    do: {:halt, socket}
+  # It can come again once the install has ended.
+  defp info({:install_undone, _reason}, socket, _done), do: {:halt, socket}
 
   defp info(_message, socket, _done), do: {:cont, socket}
 

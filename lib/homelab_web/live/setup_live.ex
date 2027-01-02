@@ -61,6 +61,9 @@ defmodule HomelabWeb.SetupLive do
     {:noreply, maybe_check_docker(socket)}
   end
 
+  # `ProviderLive.Install` has shown how the install goes on.
+  def handle_info({:release_updated, _deployment_id}, socket), do: {:noreply, socket}
+
   defp step1_params do
     %{
       "instance_name" => Settings.get("instance_name", ""),
