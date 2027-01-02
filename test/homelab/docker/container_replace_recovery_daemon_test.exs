@@ -16,6 +16,7 @@ defmodule Homelab.Docker.ContainerReplaceRecoveryDaemonTest do
   @moduletag timeout: 300_000
 
   alias Homelab.Docker.{Client, ContainerReplace, ReqClient}
+  alias Homelab.SwarmTestDaemon
 
   @image "alpine:3"
   @name "hiab-replace-recovery"
@@ -55,8 +56,7 @@ defmodule Homelab.Docker.ContainerReplaceRecoveryDaemonTest do
       ReqClient.reset_api_version_cache()
     end)
 
-    assert :ok = Client.post_stream("/images/create?fromImage=#{@image}")
-    :ok
+    SwarmTestDaemon.pull!(@image)
   end
 
   test "a replace interrupted after the set-aside, then failing, leaves the previous " <>

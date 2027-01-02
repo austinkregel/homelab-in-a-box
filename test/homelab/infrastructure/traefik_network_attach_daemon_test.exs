@@ -20,7 +20,7 @@ defmodule Homelab.Infrastructure.TraefikNetworkAttachDaemonTest do
 
   alias Homelab.Docker.Client
   alias Homelab.Infrastructure
-  alias Homelab.SwarmTestDaemon
+  alias Homelab.{LiveStack, SwarmTestDaemon}
 
   @net "homelab_tenant_attachtest"
   @missing "homelab_tenant_nosuchnet"
@@ -35,15 +35,11 @@ defmodule Homelab.Infrastructure.TraefikNetworkAttachDaemonTest do
 
       assert status in [204, 404]
 
-      for network <- [@net, Infrastructure.internal_network()] do
-        {:ok, %Req.Response{status: status}} =
-          Req.delete("#{url}/networks/#{network}", retry: false)
-
-        assert status in [204, 404]
-      end
+      for network <- [@net, Infrastructure.internal_network()],
+          do: LiveStack.remove_network!("#{url}/networks/#{network}")
     end)
 
-    assert :ok = Client.post_stream("/images/create?fromImage=alpine:3")
+    SwarmTestDaemon.pull!("alpine:3")
     assert :ok = Infrastructure.ensure_internal_network()
     assert {:ok, _} = Client.post("/networks/create", %{"Name" => @net})
 

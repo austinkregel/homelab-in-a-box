@@ -23,8 +23,7 @@ defmodule Homelab.Orchestrators.DockerSwarmPinnedImageDaemonTest do
   @second "busybox:1.36"
 
   setup do
-    # The `on_exit` cleanups run in a process of their own.
-    SwarmTestDaemon.use!(global: true)
+    SwarmTestDaemon.use!()
     name = "hiabtest#{System.unique_integer([:positive])}"
     port = 15_000 + rem(System.unique_integer([:positive]), 10_000)
 
@@ -124,7 +123,7 @@ defmodule Homelab.Orchestrators.DockerSwarmPinnedImageDaemonTest do
              })
 
     assert {:ok, id} = DockerSwarm.deploy(Map.put(spec(name, image), :image_id, pulled))
-    on_exit(fn -> :ok = DockerSwarm.undeploy(id) end)
+    SwarmTestDaemon.remove_service_after!(id, name, ["#{name}_net"])
 
     container = await_event!(events)
     Req.cancel_async_response(events)

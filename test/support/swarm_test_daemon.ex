@@ -20,6 +20,7 @@ defmodule Homelab.SwarmTestDaemon do
   import ExUnit.Callbacks
 
   alias Homelab.Docker.{Client, ReqClient}
+  alias Homelab.LiveStack
 
   @doc """
   Routes the test's Docker client to the daemon and asserts it is an active Swarm
@@ -67,11 +68,48 @@ defmodule Homelab.SwarmTestDaemon do
   container needs the image present; a service pulls its own.
   """
   def pull!(image) do
-    {name, tag} = ReqClient.split_image_ref(image)
+    case Client.get("/images/#{image}/json") do
+      {:ok, %{"Id" => _}} ->
+        :ok
 
-    assert :ok = Client.post_stream("/images/create?fromImage=#{name}&tag=#{tag}")
-    assert {:ok, %{"Id" => _}} = Client.get("/images/#{image}/json")
-    :ok
+      {:error, {:not_found, _}} ->
+        {name, tag} = ReqClient.split_image_ref(image)
+
+        assert :ok = Client.post_stream("/images/create?fromImage=#{name}&tag=#{tag}")
+        assert {:ok, %{"Id" => _}} = Client.get("/images/#{image}/json")
+        :ok
+    end
+  end
+
+  @doc """
+  Removes the service `id` after the test, with the networks called `networks`, and waits
+  until both and the containers of its tasks are gone. Swarm stops those containers after
+  it has removed the service, and until then they are on its networks.
+  """
+  def remove_service_after!(id, name, networks) do
+    url = ReqClient.base_url()
+
+    on_exit(fn ->
+      assert {:ok, %Req.Response{status: status}} =
+               Req.delete("#{url}/services/#{id}", retry: false)
+
+      assert status in [200, 404]
+
+      LiveStack.eventually(fn -> task_containers(url, name) end, &(&1 == []), 60)
+      for network <- networks, do: LiveStack.remove_network!("#{url}/networks/#{network}")
+    end)
+  end
+
+  defp task_containers(url, service) do
+    filters = Jason.encode!(%{"label" => ["com.docker.swarm.service.name=#{service}"]})
+
+    assert {:ok, %Req.Response{status: 200, body: containers}} =
+             Req.get("#{url}/containers/json",
+               params: [all: true, filters: filters],
+               retry: false
+             )
+
+    Enum.flat_map(containers, & &1["Names"])
   end
 
   @doc """

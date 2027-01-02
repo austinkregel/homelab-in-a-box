@@ -16,6 +16,7 @@ defmodule Homelab.Infrastructure.SystemContainerReplaceDaemonTest do
 
   alias Homelab.Docker.{Client, ReqClient}
   alias Homelab.Infrastructure
+  alias Homelab.{LiveStack, SwarmTestDaemon}
 
   @image "traefik:v3.6"
 
@@ -41,10 +42,7 @@ defmodule Homelab.Infrastructure.SystemContainerReplaceDaemonTest do
         assert status in [204, 404]
       end
 
-      {:ok, %Req.Response{status: status}} =
-        Req.delete("#{url}/networks/homelab-iab-internal", retry: false)
-
-      assert status in [204, 404]
+      LiveStack.remove_network!("#{url}/networks/homelab-iab-internal")
 
       Application.delete_env(:homelab, ReqClient)
       Application.delete_env(:homelab, :self_service_url)
@@ -56,8 +54,7 @@ defmodule Homelab.Infrastructure.SystemContainerReplaceDaemonTest do
         else: System.delete_env("TRAEFIK_DNS_API_TOKEN")
     end)
 
-    assert :ok = Client.post_stream("/images/create?fromImage=#{@image}")
-    assert :ok = Client.post_stream("/images/create?fromImage=alpine:3")
+    for image <- [@image, "alpine:3"], do: SwarmTestDaemon.pull!(image)
     assert :ok = Infrastructure.ensure_internal_network()
     :ok
   end
