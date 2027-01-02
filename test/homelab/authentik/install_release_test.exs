@@ -11,9 +11,11 @@ defmodule Homelab.Authentik.InstallReleaseTest do
   import Homelab.Factory
   import Mox
 
-  alias Homelab.{Authentik, Config, Deployments, Settings, SignInProvider, StackDaemon, Tenants}
+  alias Homelab.{Authentik, Config, CuratedStack, Deployments, Docker, Settings}
+  alias Homelab.{SignInProvider, StackDaemon, Tenants}
   alias Homelab.Authentik.{Roles, SetUp}
   alias Homelab.Deployments.{Deployment, Environment, EnvVar, Release, ReleaseRunner, Releases}
+  alias Homelab.Deployments.RouteNetwork
   alias Homelab.Networking.{DnsRecord, Domain}
   alias Homelab.Settings.SystemSetting
   alias Homelab.Test.{FakeAuthentik, NetnsDaemon}
@@ -397,6 +399,84 @@ defmodule Homelab.Authentik.InstallReleaseTest do
     FakeAuthentik.fail(context.fake, "POST", "/rbac/roles/", 403)
     reason = fails!(release, context)
     assert Authentik.last_failure() == reason
+  end
+
+  describe "the network of the space it makes" do
+    @network "homelab_tenant_identity"
+
+    setup %{daemon: daemon} do
+      NetnsDaemon.without_networks(daemon)
+      NetnsDaemon.put_container(daemon, "traefik", "homelab-traefik", ["homelab"])
+    end
+
+    defp failed!(release, fake) do
+      FakeAuthentik.fail(fake, "POST", "/providers/oauth2/", 403)
+      assert {:cancel, {:rolled_back, _}} = run(release)
+    end
+
+    test "goes with an install that fails, though Traefik is on it", context do
+      {release, _apps} = install!(context.fake)
+      assert is_map_key(NetnsDaemon.made_networks(context.daemon), @network)
+
+      {:ok, _} =
+        Docker.Client.post("/networks/#{@network}/connect", %{"Container" => "homelab-traefik"})
+
+      failed!(release, context.fake)
+      refute is_map_key(NetnsDaemon.made_networks(context.daemon), @network)
+      assert NetnsDaemon.named(context.daemon, "homelab-traefik").state == "running"
+    end
+
+    # What the step that made it can't remove yet, for its container is still stopping.
+    test "goes with the networks its apps have with Traefik", context do
+      {release, apps} = install!(context.fake)
+      network = RouteNetwork.name(apps.server)
+      test = self()
+
+      NetnsDaemon.on_create(context.daemon, apps.server.id, fn ->
+        send(test, {:networks, NetnsDaemon.made_networks(context.daemon)})
+        NetnsDaemon.busy_network(context.daemon, network, 2)
+      end)
+
+      failed!(release, context.fake)
+      assert_received {:networks, %{^network => _subnet}}
+      assert NetnsDaemon.made_networks(context.daemon) == %{}
+    end
+
+    test "stays when it was there before", context do
+      NetnsDaemon.make_network(context.daemon, @network)
+      {release, _apps} = install!(context.fake)
+      failed!(release, context.fake)
+      assert is_map_key(NetnsDaemon.made_networks(context.daemon), @network)
+    end
+
+    test "stays when a container of somebody else is on it", context do
+      {release, _apps} = install!(context.fake)
+      NetnsDaemon.put_container(context.daemon, "theirs", "somebody-elses", [@network])
+      failed!(release, context.fake)
+      assert is_map_key(NetnsDaemon.made_networks(context.daemon), @network)
+      assert Repo.all(Release) == []
+    end
+
+    test "stays when another app is in the space by now", context do
+      {release, apps} = install!(context.fake)
+      insert(:deployment, tenant: apps.server.tenant)
+      failed!(release, context.fake)
+      assert is_map_key(NetnsDaemon.made_networks(context.daemon), @network)
+    end
+
+    test "goes with an install that is refused before it starts", context do
+      {_release, _apps} = install!(context.fake)
+
+      assert {:error, %Ecto.Changeset{}} =
+               CuratedStack.install(Roles, %{
+                 @opts
+                 | space: %{name: "Other", slug: "other"},
+                   domain: "id2.example.com"
+               })
+
+      refute is_map_key(NetnsDaemon.made_networks(context.daemon), "homelab_tenant_other")
+      assert is_map_key(NetnsDaemon.made_networks(context.daemon), @network)
+    end
   end
 
   test "can be tried again after it failed", context do

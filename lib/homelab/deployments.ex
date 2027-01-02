@@ -1414,7 +1414,7 @@ defmodule Homelab.Deployments do
   with its volumes once the new ones are up and have their address
   (`ReleaseSteps.RemoveReplacedApp`).
 
-  `opts[:plan]` is stored on the release: `Homelab.Deployments.FailedInstall.plan/2` for an
+  `opts[:plan]` is stored on the release: `Homelab.Deployments.FailedInstall.plan/3` for an
   install that is to leave nothing behind when it fails.
 
   `opts[:set_up]` are steps that run once the app has its name and its route, and

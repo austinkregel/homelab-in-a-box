@@ -7,6 +7,8 @@ defmodule Homelab.CuratedStack do
   here, and after that by `Homelab.Deployments.FailedInstall`.
   """
 
+  require Logger
+
   import Ecto.Query
   import Homelab.Deployments.StackRows, only: [deployment!: 3, space!: 2, template!: 1]
 
@@ -156,24 +158,40 @@ defmodule Homelab.CuratedStack do
     deployment
   end
 
-  defp deploy(stack, %{space: space, deployments: deployments} = made, plan) do
-    volumes = volumes(deployments)
-    {companions, [app]} = Enum.split(deployments, -1)
-
-    plan =
-      plan
-      |> Map.merge(FailedInstall.plan(volumes, made.created_space))
-      |> Map.put("stack", stack.source())
+  defp deploy(stack, made, plan) do
+    volumes = volumes(made.deployments)
 
     with :ok <- none_exist(volumes),
-         :ok <- Network.ensure_for_workload(SpecBuilder.tenant_network(space)),
-         {:ok, release} <-
-           Deployments.deploy_release(app, companions, [plan: plan] ++ extras(stack, deployments)) do
+         {:ok, network} <- ensure_network(made),
+         plan = Map.merge(plan, FailedInstall.plan(volumes, made.created_space, network)),
+         {:ok, release} <- start(stack, made, Map.put(plan, "stack", stack.source())) do
       {:ok, release}
     else
       {:error, reason} ->
         discard(made)
         {:error, reason}
+    end
+  end
+
+  # Returns the name of the space's network when it goes with the space if the install fails:
+  # when both were made for it.
+  defp ensure_network(%{space: space, created_space: created}) do
+    name = SpecBuilder.tenant_network(space)
+
+    with {:ok, there?} <- Network.exists?(name),
+         :ok <- Network.ensure_for_workload(name),
+         do: {:ok, if(created && not there?, do: name)}
+  end
+
+  defp start(stack, %{deployments: deployments}, plan) do
+    {companions, [app]} = Enum.split(deployments, -1)
+    opts = [plan: plan] ++ extras(stack, deployments)
+
+    with {:error, reason} <- Deployments.deploy_release(app, companions, opts) do
+      with {:error, problem} <- FailedInstall.delete_network(plan["network"]),
+           do: Logger.error("#{plan["network"]} was not deleted: #{inspect(problem)}")
+
+      {:error, reason}
     end
   end
 

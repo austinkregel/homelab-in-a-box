@@ -1421,7 +1421,8 @@ defmodule Homelab.Deployments.ReleaseRunner do
 
   defp undo_install(release) do
     with :ok <- FailedInstall.delete_dns_records(release),
-         do: FailedInstall.delete_volumes(release)
+         :ok <- FailedInstall.delete_volumes(release),
+         do: FailedInstall.delete_networks(release)
   end
 
   # The highest-positioned, which is the one the walk reached first.

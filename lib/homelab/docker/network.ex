@@ -553,6 +553,16 @@ defmodule Homelab.Docker.Network do
     end
   end
 
+  @doc "Whether the network `name` exists."
+  @spec exists?(String.t()) :: {:ok, boolean()} | {:error, term()}
+  def exists?(name) do
+    case inspect_network(name) do
+      {:ok, _network} -> {:ok, true}
+      :not_found -> {:ok, false}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
   defp attached_containers(network) do
     network
     |> Map.get("Containers")
