@@ -23,7 +23,6 @@ config :homelab,
   # The daemon ReqClient talks to. config/runtime.exs replaces it with DOCKER_SOCKET when
   # that is set; config/test.exs clears it.
   docker_socket: "/var/run/docker.sock",
-  identity_broker: Homelab.IdentityBrokers.GenericOidc,
   gateway: Homelab.Gateways.Traefik
 
 # Configure the endpoint
@@ -94,6 +93,8 @@ config :homelab, :release_step_handlers, %{
   set_up_mail_server: Homelab.Deployments.ReleaseSteps.SetUpMailServer,
   copy_mail_certificate: Homelab.Deployments.ReleaseSteps.CopyMailCertificate,
   publish_mail_records: Homelab.Deployments.ReleaseSteps.PublishMailRecords,
+  # The Authentik HIAB installs, set up once it answers at its address.
+  set_up_authentik: Homelab.Authentik.SetUp,
   # An app the release deployed another in place of, deleted with its volumes.
   remove_replaced_app: Homelab.Deployments.ReleaseSteps.RemoveReplacedApp,
   # Reachability as a browser sees it, after everything that grants it has run.

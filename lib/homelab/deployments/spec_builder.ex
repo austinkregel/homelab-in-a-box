@@ -1376,14 +1376,31 @@ defmodule Homelab.Deployments.SpecBuilder do
   defp exposure_middleware_names(_owner, "service"), do: []
   defp exposure_middleware_names(_owner, _public), do: []
 
+  # The range of an IP allowlist that admits no visitor.
+  @nobody "255.255.255.255/32"
+
+  @forward_auth_headers ~w(X-authentik-username X-authentik-groups X-authentik-email)
+
+  @doc "The headers of the provider's answer that Traefik passes to an app on SSO."
+  @spec forward_auth_headers() :: [String.t()]
+  def forward_auth_headers, do: @forward_auth_headers
+
+  # While there is nobody to ask, Traefik refuses every request itself: an address that
+  # should not answer could be made to, by a wildcard DNS record or a resolver that answers
+  # for every name.
   defp exposure_middleware_definitions(router, "sso_protected") do
-    %{
-      "traefik.http.middlewares.#{router}-auth.forwardauth.address" =>
-        Homelab.Config.forward_auth_address(),
-      "traefik.http.middlewares.#{router}-auth.forwardauth.trustForwardHeader" => "true",
-      "traefik.http.middlewares.#{router}-auth.forwardauth.authResponseHeaders" =>
-        "X-authentik-username,X-authentik-groups,X-authentik-email"
-    }
+    case Homelab.Config.forward_auth_address() do
+      nil ->
+        %{"traefik.http.middlewares.#{router}-auth.ipallowlist.sourcerange" => @nobody}
+
+      address ->
+        %{
+          "traefik.http.middlewares.#{router}-auth.forwardauth.address" => address,
+          "traefik.http.middlewares.#{router}-auth.forwardauth.trustForwardHeader" => "true",
+          "traefik.http.middlewares.#{router}-auth.forwardauth.authResponseHeaders" =>
+            Enum.join(@forward_auth_headers, ",")
+        }
+    end
   end
 
   defp exposure_middleware_definitions(router, "private") do
@@ -1404,7 +1421,8 @@ defmodule Homelab.Deployments.SpecBuilder do
   until its container is replaced (`Netns.not_left_yet/1`).
 
   Every router of an app has to go through the forward-auth check for `:sso_protected`
-  and through the IP allowlist for `:private`. An app that is not to be proxied may have
+  and through the IP allowlist for `:private`. One that admits nobody, as an app on SSO has
+  while there is no provider, will do for both. An app that is not to be proxied may have
   no router at all.
 
   A container keeps the labels it was created with. When the access mode was changed and
@@ -1633,15 +1651,18 @@ defmodule Homelab.Deployments.SpecBuilder do
         do: item
   end
 
+  # A middleware that admits nobody is a check for either access mode.
   defp guards(traefik, middleware) do
     middleware = String.downcase(middleware)
+    option = &traefik["traefik.http.middlewares.#{middleware}.#{&1}"]
 
-    for {guard, option} <- [
-          sso_protected: "forwardauth.address",
-          private: "ipallowlist.sourcerange"
-        ],
-        Map.has_key?(traefik, "traefik.http.middlewares.#{middleware}.#{option}"),
-        do: guard
+    case {option.("forwardauth.address"), option.("ipallowlist.sourcerange")} do
+      {nil, @nobody} -> [:sso_protected, :private]
+      {nil, nil} -> []
+      {nil, _range} -> [:private]
+      {_address, nil} -> [:sso_protected]
+      {_address, _range} -> [:sso_protected, :private]
+    end
   end
 
   @doc """

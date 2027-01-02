@@ -21,13 +21,14 @@ defmodule Homelab.Orchestrators.DockerSwarmDaemonTest do
 
   alias Homelab.Deployments
   alias Homelab.Deployments.RouteNetwork
-  alias Homelab.Docker.Client
+  alias Homelab.Docker.{Client, ReqClient}
+  alias Homelab.{LiveStack, SwarmTestDaemon}
   alias Homelab.Orchestrators.DockerSwarm
   alias Homelab.Services.Reconciler
 
   setup do
-    # The reconciler and the `on_exit` cleanups run in processes of their own.
-    Homelab.SwarmTestDaemon.use!(global: true)
+    # The reconciler runs in a process of its own.
+    SwarmTestDaemon.use!(global: true)
     name = "hiabtest#{System.unique_integer([:positive])}"
     %{name: name}
   end
@@ -68,7 +69,7 @@ defmodule Homelab.Orchestrators.DockerSwarmDaemonTest do
   # what Swarm recorded.
   defp deploy_running!(spec) do
     assert {:ok, id} = DockerSwarm.deploy(spec)
-    on_exit(fn -> :ok = DockerSwarm.undeploy(id) end)
+    SwarmTestDaemon.remove_service_after!(id, spec.service_name, [spec.network])
 
     await_running!(id, System.monotonic_time(:millisecond) + 60_000)
     id
@@ -108,7 +109,10 @@ defmodule Homelab.Orchestrators.DockerSwarmDaemonTest do
     assert {:ok, _} = Client.delete("/containers/#{container}")
   end
 
+  # One made here is removed after the test, and after the service deployed since.
   defp attachable_network!(name) do
+    url = ReqClient.base_url()
+
     case Client.get("/networks/#{name}") do
       {:ok, %{"Id" => id}} ->
         id
@@ -121,6 +125,7 @@ defmodule Homelab.Orchestrators.DockerSwarmDaemonTest do
                    "Attachable" => true
                  })
 
+        on_exit(fn -> LiveStack.remove_network!("#{url}/networks/#{id}") end)
         id
     end
   end
@@ -160,9 +165,9 @@ defmodule Homelab.Orchestrators.DockerSwarmDaemonTest do
 
   test "a publish whose new task fails is reported rolled back, and leaves the network off",
        %{name: name} do
-    id = deploy_running!(spec(name))
     network = "#{name}-routing"
     network_id = attachable_network!(network)
+    id = deploy_running!(spec(name))
     poison!(name)
 
     result =

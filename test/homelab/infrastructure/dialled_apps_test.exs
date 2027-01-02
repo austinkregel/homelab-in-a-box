@@ -127,14 +127,17 @@ defmodule Homelab.Infrastructure.DialledAppsTest do
       assert_received {:posted, "/networks/homelab_tenant_auth/connect"}
     end
 
-    test "is found by a network alias, which the default address needs" do
+    test "is found by a network alias" do
       outpost(network_aliases_override: ["authentik-proxy"])
+      set("forward_auth_address", "http://authentik-proxy:9000/outpost/auth/nginx")
+
       assert DialledApps.traefik_networks() == ["homelab_tenant_auth"]
     end
 
     test "is Traefik's to reach where HIAB is on no Docker network itself" do
       StackDaemon.in_container(false)
-      outpost(network_aliases_override: ["authentik-proxy"])
+      outpost()
+      set("forward_auth_address", "http://homelab_auth_outpost:9000/outpost/auth/nginx")
 
       assert :ok = DialledApps.join_networks()
       assert_received {:posted, "/networks/homelab_tenant_auth/connect"}

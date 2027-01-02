@@ -74,6 +74,45 @@ defmodule Homelab.Docker.ReqClientStreamErrorTest do
              ReqClient.post_stream("/images/create?fromImage=localhost:5000/probe&tag=1")
   end
 
+  # What Docker answers when it can't reach the registry, or there is no such image.
+  for {status, error} <- [{500, {:http_error, 500}}, {404, {:not_found}}],
+      {call, path} <- [pull: "/v1.47/images/create", push: "/v1.47/images/probe/push"],
+      {call, status} != {:push, 404} do
+    test "a #{call} refused with #{status} has the daemon's reason", %{bypass: bypass} do
+      body = %{"message" => "Get \"https://registry.example.com/v2/\": no such host"}
+
+      Bypass.expect(bypass, "POST", unquote(path), fn conn ->
+        conn
+        |> Plug.Conn.put_resp_content_type("application/json")
+        |> Plug.Conn.resp(unquote(status), Jason.encode!(body))
+      end)
+
+      send(self(), :for_the_caller)
+
+      assert {:error, reason} =
+               if(unquote(call) == :pull,
+                 do: ReqClient.post_stream("/images/create?fromImage=probe&tag=1"),
+                 else: ReqClient.push("probe:1")
+               )
+
+      assert reason ==
+               Tuple.insert_at(
+                 unquote(Macro.escape(error)),
+                 tuple_size(unquote(Macro.escape(error))),
+                 body
+               )
+
+      assert_received :for_the_caller
+    end
+  end
+
+  test "a refusal that is not JSON is given as it is", %{bypass: bypass} do
+    Bypass.expect(bypass, "POST", "/v1.47/images/create", &Plug.Conn.resp(&1, 502, "Bad gateway"))
+
+    assert {:error, {:http_error, 502, "Bad gateway"}} =
+             ReqClient.post_stream("/images/create?fromImage=probe&tag=1")
+  end
+
   test "a stream with no error event is :ok without on_event", %{bypass: bypass} do
     stream(bypass, [
       ~s|{"status":"Pulling from library/alpine","id":"3"}\n|,

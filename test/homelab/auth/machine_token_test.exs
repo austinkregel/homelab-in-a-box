@@ -164,7 +164,7 @@ defmodule Homelab.Auth.MachineTokenTest do
     test "refuses when the issuer is unreachable", %{bypass: bypass} do
       Bypass.down(bypass)
 
-      assert {:error, {:connection_error, _}} = MachineToken.authenticate("tok")
+      assert {:error, {:unreachable, _}} = MachineToken.authenticate("tok")
     end
 
     test "refuses a non-binary token", %{bypass: bypass} do

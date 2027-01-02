@@ -21,6 +21,7 @@ defmodule Homelab.Services.ReconcilerClosedRoutesTest do
   alias Homelab.Orchestrators.{DockerEngine, DockerSwarm}
   alias Homelab.Repo
   alias Homelab.Services.Reconciler
+  alias Homelab.Settings
   alias Homelab.StackDaemon
   alias Homelab.Test.{DeployedLabels, NetnsDaemon}
 
@@ -36,6 +37,7 @@ defmodule Homelab.Services.ReconcilerClosedRoutesTest do
     traefik = Infrastructure.traefik_container()
     NetnsDaemon.put_container(daemon, "traefik", traefik, [Infrastructure.internal_network()])
     start_supervised!({Reconciler, interval: :manual})
+    {:ok, _} = Settings.set("forward_auth_address", "http://authelia:9091/api/verify")
 
     %{daemon: daemon, tenant: insert(:tenant, slug: "media")}
   end

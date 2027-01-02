@@ -28,7 +28,7 @@ defmodule HomelabWeb.DeploymentFrameTopologyTest do
     |> stub(:display_name, fn -> "Traefik" end)
 
     tenant = insert(:tenant, name: "Media")
-    template = insert(:app_template, name: "linuxserver/plex")
+    template = insert(:app_template, name: "linuxserver/plex", exposure_mode: :sso_protected)
 
     deployment =
       insert(:deployment,

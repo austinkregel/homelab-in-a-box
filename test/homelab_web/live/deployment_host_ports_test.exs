@@ -25,6 +25,8 @@ defmodule HomelabWeb.DeploymentHostPortsTest do
   setup :verify_on_exit!
 
   setup do
+    Homelab.Settings.set("forward_auth_address", "http://authelia:9091/api/verify")
+
     Homelab.Mocks.Orchestrator
     |> stub(:deploy, fn _spec -> {:ok, "svc_1"} end)
     |> stub(:undeploy, fn _id -> :ok end)

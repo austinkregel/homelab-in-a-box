@@ -19,10 +19,20 @@ defmodule HomelabWeb.SetupRedesignTest do
   setup do
     Homelab.Settings.set("setup_completed", "false")
 
-    {:ok, conn: Phoenix.ConnTest.build_conn()}
+    # Nothing pins an orchestrator, as in production: step 2 starts on the one in effect.
+    original = Application.get_env(:homelab, :orchestrator)
+    Application.put_env(:homelab, :orchestrator, nil)
+    Homelab.Config.reset_inferred_orchestrator()
+
+    on_exit(fn ->
+      Application.put_env(:homelab, :orchestrator, original)
+      Homelab.Config.reset_inferred_orchestrator()
+    end)
+
+    :ok
   end
 
-  @steps ["Instance", "Authentication", "Infrastructure", "First space", "Done"]
+  @steps ["Instance", "Infrastructure", "Authentication", "First space", "Done"]
 
   defp no_daisy!(html) do
     assert DaisyClasses.find(html) == []
@@ -100,7 +110,7 @@ defmodule HomelabWeb.SetupRedesignTest do
     end)
 
     view
-    |> form("#step2-form", %{"oidc" => %{"oidc_issuer" => "http://localhost:#{bypass.port}"}})
+    |> form("#oidc-form", %{"oidc" => %{"oidc_issuer" => "http://localhost:#{bypass.port}"}})
     |> render_change()
 
     render_click(view, "discover_oidc", %{})
@@ -126,7 +136,7 @@ defmodule HomelabWeb.SetupRedesignTest do
       refute has_element?(view, "#setup-back")
     end
 
-    test "Next saves the instance and moves to Authentication", %{conn: conn} do
+    test "Next saves the instance and moves to Infrastructure", %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/setup")
 
       view
@@ -136,18 +146,18 @@ defmodule HomelabWeb.SetupRedesignTest do
       |> render_submit()
 
       html = render(view)
-      assert_frame(view, html, 2, "Connect your authentication provider")
+      assert_frame(view, html, 2, "Verify infrastructure connectivity")
       assert Homelab.Settings.get("instance_name") == "Lab"
       assert Homelab.Settings.get("base_domain") == "lab.example.com"
     end
   end
 
-  describe "step 2, Authentication" do
+  describe "step 3, Authentication with another OIDC provider" do
     test "the provider values card lists what the client needs", %{conn: conn} do
       Homelab.Settings.set("base_domain", "lab.example.com")
-      {:ok, view, html} = live(conn, ~p"/setup?step=2")
+      {:ok, view, html} = live(conn, ~p"/setup?step=3&way=oidc")
 
-      assert_frame(view, html, 2, "Connect your authentication provider")
+      assert_frame(view, html, 3, "Sign-in provider")
       assert has_element?(view, "#setup-provider-values.hl-kv .hl-kv-head", "Provider values")
 
       assert has_element?(
@@ -184,32 +194,32 @@ defmodule HomelabWeb.SetupRedesignTest do
 
     test "before discovery the form asks for the issuer and offers no client fields",
          %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/setup?step=2")
+      {:ok, view, _html} = live(conn, ~p"/setup?step=3&way=oidc")
 
-      assert has_element?(view, "section.hl-card form#step2-form.hl-auth-body")
-      assert has_element?(view, "#step2-form label.hl-field", "OIDC issuer URL")
+      assert has_element?(view, "section.hl-card form#oidc-form.hl-auth-body")
+      assert has_element?(view, "#oidc-form label.hl-field", "OIDC issuer URL")
 
       assert has_element?(
                view,
-               "#step2-form input.hl-input.hl-mono[type=url][name='oidc[oidc_issuer]'][phx-blur=discover_oidc]"
+               "#oidc-form input.hl-input.hl-mono[type=url][name='oidc[oidc_issuer]'][phx-blur=discover_oidc]"
              )
 
       assert has_element?(view, "#setup-oidc-discovery-hint.hl-help")
       refute has_element?(view, "#setup-oidc-discovery")
-      refute has_element?(view, "#step2-form input[name='oidc[oidc_client_id]']")
+      refute has_element?(view, "#oidc-form input[name='oidc[oidc_client_id]']")
       assert has_element?(view, ".hl-auth-actions #setup-back", "Back")
       assert has_element?(view, ".hl-auth-actions #setup-test-oidc.hl-btn-secondary")
 
       assert has_element?(
                view,
-               ".hl-auth-actions #setup-next.hl-btn-primary[type=submit][form=step2-form]"
+               ".hl-auth-actions #setup-next.hl-btn-primary[type=submit][form=oidc-form]"
              )
     end
 
     test "a successful discovery names what the issuer supports and shows the client fields",
          %{conn: conn} do
       bypass = Bypass.open()
-      {:ok, view, _html} = live(conn, ~p"/setup?step=2")
+      {:ok, view, _html} = live(conn, ~p"/setup?step=3&way=oidc")
 
       html = discover(view, bypass, discovery_doc("http://localhost:#{bypass.port}"))
 
@@ -225,18 +235,18 @@ defmodule HomelabWeb.SetupRedesignTest do
       assert text(view, "#setup-oidc-discovered p") ==
                "Authorization code and refresh token are supported. Device code is not supported."
 
-      assert has_element?(view, "#step2-form input.hl-input.hl-mono[name='oidc[oidc_client_id]']")
+      assert has_element?(view, "#oidc-form input.hl-input.hl-mono[name='oidc[oidc_client_id]']")
 
       assert has_element?(
                view,
-               "#step2-form input[type=password][name='oidc[oidc_client_secret]']"
+               "#oidc-form input[type=password][name='oidc[oidc_client_secret]']"
              )
     end
 
     test "an issuer that supports everything says so in one sentence", %{conn: conn} do
       bypass = Bypass.open()
       issuer = "http://localhost:#{bypass.port}"
-      {:ok, view, _html} = live(conn, ~p"/setup?step=2")
+      {:ok, view, _html} = live(conn, ~p"/setup?step=3&way=oidc")
 
       discover(
         view,
@@ -249,10 +259,10 @@ defmodule HomelabWeb.SetupRedesignTest do
     end
 
     test "a failed discovery is an error notice and no client fields", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/setup?step=2")
+      {:ok, view, _html} = live(conn, ~p"/setup?step=3&way=oidc")
 
       view
-      |> form("#step2-form", %{"oidc" => %{"oidc_issuer" => "http://localhost:1"}})
+      |> form("#oidc-form", %{"oidc" => %{"oidc_issuer" => "http://localhost:1"}})
       |> render_change()
 
       html = render_click(view, "discover_oidc", %{})
@@ -265,8 +275,8 @@ defmodule HomelabWeb.SetupRedesignTest do
                "Failed to discover OIDC configuration"
              )
 
-      assert text(view, "#setup-oidc-discovery-failed p") == "Check the issuer URL."
-      refute has_element?(view, "#step2-form input[name='oidc[oidc_client_id]']")
+      assert text(view, "#setup-oidc-discovery-failed p") =~ "Could not reach"
+      refute has_element?(view, "#oidc-form input[name='oidc[oidc_client_id]']")
     end
 
     test "Test connection reports success", %{conn: conn} do
@@ -274,10 +284,10 @@ defmodule HomelabWeb.SetupRedesignTest do
 
       Bypass.expect_once(bypass, "GET", "/", fn conn -> Plug.Conn.resp(conn, 200, "ok") end)
 
-      {:ok, view, _html} = live(conn, ~p"/setup?step=2")
+      {:ok, view, _html} = live(conn, ~p"/setup?step=3&way=oidc")
 
       view
-      |> form("#step2-form", %{"oidc" => %{"oidc_issuer" => "http://localhost:#{bypass.port}/"}})
+      |> form("#oidc-form", %{"oidc" => %{"oidc_issuer" => "http://localhost:#{bypass.port}/"}})
       |> render_change()
 
       html = view |> element("#setup-test-oidc") |> render_click()
@@ -291,8 +301,23 @@ defmodule HomelabWeb.SetupRedesignTest do
              )
     end
 
+    test "Test connection does not follow the provider to another address", %{conn: conn} do
+      bypass = Bypass.open()
+
+      # A second request, to where this sends it, fails the test.
+      Bypass.expect_once(bypass, "GET", "/", fn conn ->
+        conn |> Plug.Conn.put_resp_header("location", "/login") |> Plug.Conn.resp(302, "")
+      end)
+
+      {:ok, view, _html} = live(conn, ~p"/setup?step=3&way=oidc")
+      issuer = "http://localhost:#{bypass.port}"
+      view |> form("#oidc-form", %{"oidc" => %{"oidc_issuer" => issuer}}) |> render_change()
+      view |> element("#setup-test-oidc") |> render_click()
+      assert has_element?(view, "#setup-oidc-test-result", "Connection successful")
+    end
+
     test "Test connection reports a failure", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/setup?step=2")
+      {:ok, view, _html} = live(conn, ~p"/setup?step=3&way=oidc")
 
       html = view |> element("#setup-test-oidc") |> render_click()
 
@@ -305,30 +330,18 @@ defmodule HomelabWeb.SetupRedesignTest do
              )
     end
 
-    test "Back returns to Instance", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/setup?step=2")
+    test "Back returns to Infrastructure", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/setup?step=3&way=oidc")
 
       view |> element("#setup-back") |> render_click()
 
-      assert_frame(view, render(view), 1, "Configure your Homelab instance")
+      assert_frame(view, render(view), 2, "Verify infrastructure connectivity")
     end
   end
 
-  describe "step 3, Infrastructure" do
-    # The step starts on the orchestrator in effect, so nothing pins one, as in production.
-    setup do
-      original = Application.get_env(:homelab, :orchestrator)
-      Application.put_env(:homelab, :orchestrator, nil)
-      Homelab.Config.reset_inferred_orchestrator()
-
-      on_exit(fn ->
-        Application.put_env(:homelab, :orchestrator, original)
-        Homelab.Config.reset_inferred_orchestrator()
-      end)
-    end
-
+  describe "step 2, Infrastructure" do
     test "before the live connection the Docker check is in progress", %{conn: conn} do
-      html = conn |> get(~p"/setup?step=3") |> html_response(200)
+      html = conn |> get(~p"/setup?step=2") |> html_response(200)
 
       no_daisy!(html)
       assert texts(html, "#setup-docker-checking") == ["Checking Docker connection..."]
@@ -337,9 +350,9 @@ defmodule HomelabWeb.SetupRedesignTest do
 
     test "an unreachable daemon is an error notice with the reason", %{conn: conn} do
       StackDaemon.put_env(:docker_client, UnavailableClient)
-      {:ok, view, html} = live(conn, ~p"/setup?step=3")
+      {:ok, view, html} = live(conn, ~p"/setup?step=2")
 
-      assert_frame(view, html, 3, "Verify infrastructure connectivity")
+      assert_frame(view, html, 2, "Verify infrastructure connectivity")
 
       assert has_element?(
                view,
@@ -361,7 +374,7 @@ defmodule HomelabWeb.SetupRedesignTest do
         "Swarm" => %{"LocalNodeState" => "inactive"}
       })
 
-      {:ok, view, html} = live(conn, ~p"/setup?step=3")
+      {:ok, view, html} = live(conn, ~p"/setup?step=2")
 
       no_daisy!(html)
       assert has_element?(view, "#setup-docker.hl-kv .hl-kv-head", "Docker")
@@ -386,7 +399,7 @@ defmodule HomelabWeb.SetupRedesignTest do
     test "an active swarm is shown as a success state", %{conn: conn} do
       docker_info(%{"ServerVersion" => "27.3.1", "Swarm" => %{"LocalNodeState" => "active"}})
 
-      {:ok, view, _html} = live(conn, ~p"/setup?step=3")
+      {:ok, view, _html} = live(conn, ~p"/setup?step=2")
 
       assert has_element?(view, "#setup-docker-swarm .hl-state.hl-ink-success", "Active")
     end
@@ -401,7 +414,7 @@ defmodule HomelabWeb.SetupRedesignTest do
       Homelab.Settings.set("orchestrator", selected.driver_id())
       Homelab.Settings.set("gateway", nil)
 
-      {:ok, view, html} = live(conn, ~p"/setup?step=3")
+      {:ok, view, html} = live(conn, ~p"/setup?step=2")
 
       no_daisy!(html)
       assert has_element?(view, "#setup-orchestrators .hl-heading h2", "Container orchestrator")
@@ -452,17 +465,20 @@ defmodule HomelabWeb.SetupRedesignTest do
       refute has_element?(view, "##{gateway_id}-choose")
     end
 
-    test "Next records the chosen drivers and moves to First space", %{conn: conn} do
+    test "Next records the chosen drivers and moves to Authentication", %{conn: conn} do
       [_current, other | _] = Homelab.Config.orchestrators()
       [gateway | _] = Homelab.Config.gateways()
       Homelab.Settings.set("gateway", nil)
-      {:ok, view, _html} = live(conn, ~p"/setup?step=3")
+      {:ok, view, _html} = live(conn, ~p"/setup?step=2")
 
       view |> element("#orchestrator-#{other.driver_id()}-choose") |> render_click()
       view |> element("#gateway-#{gateway.driver_id()}-choose") |> render_click()
-      view |> element(".hl-auth-actions #setup-next[phx-click=save_step_3]") |> render_click()
 
-      assert_frame(view, render(view), 4, "Create your first space")
+      view
+      |> element(".hl-auth-actions #setup-next[phx-click=save_infrastructure]")
+      |> render_click()
+
+      assert_frame(view, render(view), 3, "Sign-in provider")
       assert Homelab.Settings.get("orchestrator") == other.driver_id()
       assert Homelab.Settings.get("gateway") == gateway.driver_id()
     end
@@ -470,14 +486,14 @@ defmodule HomelabWeb.SetupRedesignTest do
     test "Next with no orchestrator recorded stays on the step", %{conn: conn} do
       StackDaemon.put_env(:docker_client, UnavailableClient)
       Homelab.Settings.set("orchestrator", nil)
-      {:ok, view, _html} = live(conn, ~p"/setup?step=3")
+      {:ok, view, _html} = live(conn, ~p"/setup?step=2")
 
       refute has_element?(view, "#setup-orchestrators .hl-pill")
       html = view |> element("#setup-next") |> render_click()
 
       no_daisy!(html)
       assert html =~ "Please select an orchestrator."
-      refute has_element?(view, "#step4-form")
+      assert has_element?(view, "#setup-orchestrators")
     end
   end
 

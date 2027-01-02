@@ -290,6 +290,8 @@ defmodule Homelab.Services.AppComesBackDaemonTest do
     app!(ctx.space, "database", [exposure_mode: :service], domain: nil, tcp_routes: [route])
     over_tcp = %{domain: route["host"]}
     assert eventually(fn -> visit(over_tcp, ctx.visitor) end, &(&1 == "200"), 40)
+    {:ok, _} = Settings.set("forward_auth_address", "http://authelia:9091/api/verify")
+    on_exit(fn -> Settings.evict("forward_auth_address") end)
 
     for mode <- ["sso_protected", "private"] do
       app = app!(ctx.space, String.replace(mode, "_", "-"), command: @breakable)

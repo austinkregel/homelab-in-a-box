@@ -18,32 +18,43 @@ defmodule Homelab.Auth.OidcDiscoveryTest do
   }
 
   describe "discover/1" do
-    test "fetches and parses OIDC discovery document" do
+    # Answers once with the document, naming `issuer`, and returns the address it is at.
+    defp serve(issuer \\ nil) do
       bypass = Bypass.open()
+      at = "http://localhost:#{bypass.port}"
 
       Bypass.expect_once(bypass, "GET", "/.well-known/openid-configuration", fn conn ->
         conn
         |> Plug.Conn.put_resp_content_type("application/json")
-        |> Plug.Conn.resp(200, Jason.encode!(@discovery_body))
+        |> Plug.Conn.resp(200, Jason.encode!(%{@discovery_body | "issuer" => issuer || at}))
       end)
 
-      assert {:ok, discovery} = OidcDiscovery.discover("http://localhost:#{bypass.port}")
-      assert discovery.issuer == "https://auth.example.com"
+      at
+    end
+
+    test "fetches and parses OIDC discovery document" do
+      at = serve()
+      assert {:ok, discovery} = OidcDiscovery.discover(at)
+      assert discovery.issuer == at
       assert discovery.authorization_endpoint == "https://auth.example.com/authorize"
       assert discovery.token_endpoint == "https://auth.example.com/token"
       assert discovery.userinfo_endpoint == "https://auth.example.com/userinfo"
     end
 
     test "strips trailing slash from issuer URL" do
-      bypass = Bypass.open()
+      at = serve()
+      assert {:ok, %{issuer: ^at}} = OidcDiscovery.discover(at <> "/")
+    end
 
-      Bypass.expect_once(bypass, "GET", "/.well-known/openid-configuration", fn conn ->
-        conn
-        |> Plug.Conn.put_resp_content_type("application/json")
-        |> Plug.Conn.resp(200, Jason.encode!(@discovery_body))
-      end)
+    test "returns the issuer the document names, whatever its address" do
+      at = serve("https://other.example.com")
+      assert {:ok, discovery} = OidcDiscovery.discover(at)
+      assert discovery.issuer == "https://other.example.com"
+      assert {:error, {:another_issuer, why}} = OidcDiscovery.check_issuer(discovery, at)
+      assert why == "the discovery document at #{at} is for the issuer https://other.example.com"
 
-      assert {:ok, _} = OidcDiscovery.discover("http://localhost:#{bypass.port}/")
+      assert OidcDiscovery.verify_code_flow(serve("https://other.example.com")) ==
+               {:ok, "https://other.example.com"}
     end
 
     test "returns error for non-200 status" do
@@ -53,13 +64,32 @@ defmodule Homelab.Auth.OidcDiscoveryTest do
         Plug.Conn.resp(conn, 404, "Not Found")
       end)
 
-      assert {:error, {:http_error, 404}} =
+      assert {:error, {:refused, 404, ""}} =
                OidcDiscovery.discover("http://localhost:#{bypass.port}")
     end
 
     test "returns error for connection failures" do
-      assert {:error, {:connection_error, _}} = OidcDiscovery.discover("http://localhost:1")
+      assert {:error, {:unreachable, _}} = OidcDiscovery.discover("http://localhost:1")
     end
+  end
+
+  test "same_origin?/2 needs the scheme, host and port to be one" do
+    at = "https://auth.example.com/base"
+
+    for url <- ["https://auth.example.com/x", "https://AUTH.example.com:443/x"],
+        do: assert(OidcDiscovery.same_origin?(url, at), url)
+
+    for url <- [
+          "http://auth.example.com/x",
+          "https://auth.example.com:8443/x",
+          "https://auth.example.com.example.net/x",
+          "https://auth.example.com@example.net/x",
+          "//auth.example.com/x",
+          "/x",
+          "https://auth.example.com/ x",
+          nil
+        ],
+        do: refute(OidcDiscovery.same_origin?(url, at), inspect(url))
   end
 
   describe "supports_grant?/2" do

@@ -188,21 +188,22 @@ defmodule Homelab.Deployments.SpecBuilderTest do
       refute Map.has_key?(spec.labels, "homelab.adopted")
     end
 
-    test "the sso_protected forwardAuth address comes from configuration, not a literal" do
+    # An address that should not answer could still be made to, by a wildcard DNS record.
+    test "without a sign-in provider Traefik refuses everybody itself, and asks nobody" do
       tenant = build_tenant(%{slug: "friends"})
       template = build_template(%{slug: "nextcloud", exposure_mode: :sso_protected})
-      deployment = build_deployment(tenant, template)
+      deployment = build_deployment(tenant, template, %{domain: "cloud.example.com"})
 
-      assert {:ok, spec} = SpecBuilder.build(deployment)
+      assert {:ok, %{labels: labels}} = SpecBuilder.build(deployment)
 
-      # Found by suffix rather than by router name so this does not also assert the
-      # domain-sanitizing scheme, which is a separate concern with its own tests.
-      assert {_key, address} =
-               Enum.find(spec.labels, fn {k, _v} ->
-                 String.ends_with?(k, ".forwardauth.address")
-               end)
+      middlewares = Map.filter(labels, fn {key, _} -> key =~ "traefik.http.middlewares." end)
 
-      assert address == Homelab.Config.forward_auth_address()
+      assert middlewares == %{
+               "traefik.http.middlewares.cloud-example-com-auth.ipallowlist.sourcerange" =>
+                 "255.255.255.255/32"
+             }
+
+      assert middlewares_on(labels, "cloud-example-com") == ["cloud-example-com-auth"]
     end
 
     test "adopted templates carry the homelab.adopted label" do
@@ -918,7 +919,7 @@ defmodule Homelab.Deployments.SpecBuilderTest do
     # that path with no forwardAuth at all — and it is worse than a leak, because the
     # PathPrefix rule is longer than the bare Host rule and Traefik ranks by rule length:
     # the UNPROTECTED router outranks the protected one it was added alongside.
-    test "an sso_protected extra route is behind forwardAuth, not wide open" do
+    test "an sso_protected extra route has the check of its app, not none" do
       tenant = build_tenant()
       template = build_template(%{exposure_mode: :sso_protected})
 
@@ -941,10 +942,7 @@ defmodule Homelab.Deployments.SpecBuilderTest do
                "the /app router references #{name}, which nothing defines"
       end)
 
-      assert Enum.any?(names, fn name ->
-               spec.labels["traefik.http.middlewares.#{name}.forwardauth.address"] ==
-                 Homelab.Config.forward_auth_address()
-             end)
+      assert names == middlewares_on(spec.labels, "example-org")
     end
 
     test "a private extra route is behind the ip allowlist, not wide open" do

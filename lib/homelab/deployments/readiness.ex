@@ -19,6 +19,7 @@ defmodule Homelab.Deployments.Readiness do
   alias Homelab.Backups.{Coverage, Failure, Keys}
   alias Homelab.Deployments
   alias Homelab.Deployments.{Access, Deployment, Environment, Netns, SpecBuilder}
+  alias Homelab.SignInProvider
 
   @type status :: :pass | :gap
   @type check :: %{
@@ -74,12 +75,22 @@ defmodule Homelab.Deployments.Readiness do
     exposure = Access.effective_exposure(deployment)
     protected? = exposure in [:sso_protected, :private]
 
-    detail =
-      if protected?,
-        do: "Protected by #{auth_word(exposure)}.",
-        else: "No authentication — require SSO or restrict access to the LAN."
+    {ready?, detail} =
+      case {exposure, SignInProvider.signs_in_at?(deployment)} do
+        {:sso_protected, true} ->
+          {false, "People sign in at this app, and behind SSO nobody can open it to do that."}
 
-    check(:auth, "Authentication", protected?, detail, "settings")
+        {:public, true} ->
+          {true, "People sign in at this app, so everybody can open it."}
+
+        {exposure, _} when protected? ->
+          {true, "Protected by #{auth_word(exposure)}."}
+
+        _unprotected ->
+          {false, "No authentication — require SSO or restrict access to the LAN."}
+      end
+
+    check(:auth, "Authentication", ready?, detail, "settings")
   end
 
   defp backups_check(deployment) do

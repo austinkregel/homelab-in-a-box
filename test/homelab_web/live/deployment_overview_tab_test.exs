@@ -42,7 +42,12 @@ defmodule HomelabWeb.DeploymentOverviewTabTest do
     on_exit(fn -> Application.delete_env(:homelab, :tls_probe_result) end)
 
     tenant = insert(:tenant)
-    template = insert(:app_template, image: "lscr.io/linuxserver/plex:1.42.2")
+
+    template =
+      insert(:app_template,
+        image: "lscr.io/linuxserver/plex:1.42.2",
+        exposure_mode: :sso_protected
+      )
 
     deployment =
       insert(:deployment,

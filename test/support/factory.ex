@@ -30,7 +30,7 @@ defmodule Homelab.Factory do
       description: "A test application",
       version: "1.0.0",
       image: "testapp:latest",
-      exposure_mode: :sso_protected,
+      exposure_mode: :private,
       auth_integration: true,
       default_env: %{"APP_ENV" => "production"},
       required_env: [],

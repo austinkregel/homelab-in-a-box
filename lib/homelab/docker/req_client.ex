@@ -78,14 +78,28 @@ defmodule Homelab.Docker.ReqClient do
         drain_json_stream(resp, "", on_event, :pull_failed)
 
       {:ok, %Req.Response{status: 404, body: body}} ->
-        {:error, {:not_found, body}}
+        {:error, {:not_found, refusal(body)}}
 
       {:ok, %Req.Response{status: status, body: body}} ->
-        {:error, {:http_error, status, body}}
+        {:error, {:http_error, status, refusal(body)}}
 
       {:error, reason} ->
         {:error, {:connection_error, reason}}
     end
+  end
+
+  # The body of an answer that is not a stream, decoded as `request/3` has it. `into: :self`
+  # leaves it in the mailbox.
+  defp refusal(%Req.Response.Async{} = body) do
+    text = Enum.join(body)
+
+    case Jason.decode(text) do
+      {:ok, decoded} -> decoded
+      {:error, _not_json} -> text
+    end
+  rescue
+    error in [Req.TransportError, Req.HTTPError] ->
+      "its reason was cut off (#{Exception.message(error)})"
   end
 
   @impl true
@@ -132,7 +146,7 @@ defmodule Homelab.Docker.ReqClient do
         drain_json_stream(resp, "", on_event, error_tag)
 
       {:ok, %Req.Response{status: status, body: body}} ->
-        {:error, {:http_error, status, body}}
+        {:error, {:http_error, status, refusal(body)}}
 
       {:error, reason} ->
         {:error, {:connection_error, reason}}
@@ -380,7 +394,7 @@ defmodule Homelab.Docker.ReqClient do
         {:ok, resp}
 
       {:ok, %Req.Response{status: status, body: body}} ->
-        {:error, {:http_error, status, body}}
+        {:error, {:http_error, status, refusal(body)}}
 
       {:error, reason} ->
         {:error, {:connection_error, reason}}

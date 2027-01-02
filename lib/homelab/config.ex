@@ -24,8 +24,9 @@ defmodule Homelab.Config do
     Homelab.Gateways.Traefik
   ]
 
-  @identity_brokers [
-    Homelab.IdentityBrokers.GenericOidc
+  @sign_in_providers [
+    Homelab.SignInProviders.Authentik,
+    Homelab.SignInProviders.StandardRegistration
   ]
 
   @registrars [
@@ -134,14 +135,13 @@ defmodule Homelab.Config do
     do: "asking the Docker daemon whether this host is a Swarm manager failed: #{inspect(reason)}"
 
   def gateway, do: active_driver(:gateway, @gateways)
-  def identity_broker, do: active_driver(:identity_broker, @identity_brokers)
   def registrar, do: active_driver(:registrar, @registrars)
   def public_dns_provider, do: active_driver(:public_dns_provider, @dns_providers)
   def internal_dns_provider, do: active_driver(:internal_dns_provider, @dns_providers)
 
   def orchestrators, do: available_drivers(:orchestrators, @orchestrators)
   def gateways, do: available_drivers(:gateways, @gateways)
-  def identity_brokers, do: available_drivers(:identity_brokers, @identity_brokers)
+  def sign_in_providers, do: available_drivers(:sign_in_providers, @sign_in_providers)
   def registrars, do: available_drivers(:registrars, @registrars)
   def dns_providers, do: available_drivers(:dns_providers, @dns_providers)
 
@@ -394,47 +394,26 @@ defmodule Homelab.Config do
 
   def under_wildcard?(_host, _parent), do: false
 
-  # The address Traefik's forwardAuth middleware calls to authorize a request on a
-  # `:sso_protected` route. Authentik's outpost shape, because that is what this
-  # default has always been.
-  @default_forward_auth_address "http://authentik-proxy:9000/outpost.goauthentik.io/auth/nginx"
-
   @doc """
-  The forward-auth endpoint for `:sso_protected` routes.
-
-  This was hardcoded in `SpecBuilder.exposure_middleware_labels/2`, naming a host,
-  `authentik-proxy`, that this application never provisions and gave the operator no way
-  to change. Deployed workloads are named `homelab_<tenant>_<app>`, so nothing deployed
-  here could ever answer to it.
-
-  Making it a Setting does not make SSO work; it makes it *possible* to point at
-  something that does. Traefik fails closed on an unreachable forwardAuth backend
-  (500, not open), so a wrong or unset value is an availability problem, not an
-  exposure one.
-
-  The default is the historical hardcoded value, so behaviour is unchanged until an
-  operator sets the `forward_auth_address` Setting.
+  The address Traefik asks whether a request to an app on SSO may pass, or nil when there
+  is none. Installing or linking a sign-in provider sets it (`Homelab.SignInProvider`), and
+  an operator who runs something else that answers forward auth can set it in Settings.
 
   Reads through `get_cached/2`, not `get/2`: `SpecBuilder.build/1` runs on every deploy
   and is exercised by no-DB unit tests, so a Repo call here turns a pure label-building
   function into one that needs a sandbox connection. `Settings.set/3` and `delete/1`
   both maintain the ETS entry, so the cached read is authoritative.
   """
+  @spec forward_auth_address() :: String.t() | nil
   def forward_auth_address do
-    case Homelab.Settings.get_cached("forward_auth_address") do
-      value when is_binary(value) ->
-        case String.trim(value) do
-          "" -> @default_forward_auth_address
-          trimmed -> trimmed
-        end
-
-      _ ->
-        @default_forward_auth_address
+    case "forward_auth_address"
+         |> Homelab.Settings.get_cached("")
+         |> to_string()
+         |> String.trim() do
+      "" -> nil
+      address -> address
     end
   end
-
-  @doc "The default forward-auth endpoint, shown as the placeholder in Settings."
-  def default_forward_auth_address, do: @default_forward_auth_address
 
   # -- Self-hosted registry --
 

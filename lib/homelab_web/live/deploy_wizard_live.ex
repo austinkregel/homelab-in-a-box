@@ -17,6 +17,7 @@ defmodule HomelabWeb.DeployWizardLive do
   alias Homelab.Catalog.Enrichers.InfraDetector
   alias Homelab.Catalog.Enrichers.PortRoles
   alias Homelab.Networking.Hostname
+  alias Homelab.SignInProvider
   alias Homelab.Storage
   alias Homelab.Tenants
   alias HomelabWeb.OneLineInput
@@ -848,7 +849,7 @@ defmodule HomelabWeb.DeployWizardLive do
       ) do
     socket =
       case key do
-        "exposure" -> assign_exposure(socket, value)
+        "exposure" -> choose_exposure(socket, value)
         _ -> socket
       end
 
@@ -958,12 +959,8 @@ defmodule HomelabWeb.DeployWizardLive do
     end
   end
 
-  def handle_event("update_auth", %{"auth" => auth}, socket) do
-    exposure = Access.exposure_for("proxy", auth)
-
-    {:noreply,
-     socket |> assign(:access, "proxy") |> assign(:auth, auth) |> assign(:exposure_mode, exposure)}
-  end
+  def handle_event("update_auth", %{"auth" => auth}, socket),
+    do: {:noreply, choose_exposure(socket, Access.exposure_for("proxy", auth))}
 
   # Keep the config-step assigns in sync as the user edits, so navigation and the
   # Review step reflect the latest ports/volumes/env (no stale-assign bug).
@@ -1642,6 +1639,8 @@ defmodule HomelabWeb.DeployWizardLive do
 
       <%= if visual_mode?(@view_mode, @selected_template) do %>
         <.visual_editor_panel
+          domain_preview={@domain_preview}
+          additional_domains={@additional_domains}
           selected_template={@selected_template}
           ports={@ports}
           volumes={@volumes}
@@ -3226,6 +3225,7 @@ defmodule HomelabWeb.DeployWizardLive do
             icon="hero-shield-check"
             title={auth_title("sso_protected")}
             desc="Requires login"
+            refusal={sso_refusal(assigns)}
           />
           <.auth_option
             auth="private"
@@ -3298,12 +3298,13 @@ defmodule HomelabWeb.DeployWizardLive do
   attr :icon, :string, required: true
   attr :title, :string, required: true
   attr :desc, :string, required: true
+  attr :refusal, :string, default: nil, doc: "why it can't be chosen"
 
   defp auth_option(assigns) do
     ~H"""
     <.list_item id={"wizard-auth-#{@auth}"} tone="subtle" status={@title} status_icon={@icon}>
       <:title>{@title}</:title>
-      <:sub>{@desc}</:sub>
+      <:sub>{@refusal || @desc}</:sub>
       <:actions>
         <div class="flex w-24 flex-none justify-end">
           <%= if @current == @auth do %>
@@ -3313,6 +3314,7 @@ defmodule HomelabWeb.DeployWizardLive do
               type="button"
               phx-click="update_auth"
               phx-value-auth={@auth}
+              disabled={@refusal != nil}
               class="hl-btn hl-btn-sm hl-btn-secondary"
             >
               Choose
@@ -3763,7 +3765,7 @@ defmodule HomelabWeb.DeployWizardLive do
   # ============================================================
 
   defp visual_editor_panel(assigns) do
-    topo = Topology.from_wizard_state(assigns)
+    topo = assigns |> Map.put(:sso_refusal, sso_refusal(assigns)) |> Topology.from_wizard_state()
 
     tenant =
       Enum.find(assigns.tenants, fn t -> to_string(t.id) == to_string(assigns.tenant_id) end)
@@ -4072,6 +4074,20 @@ defmodule HomelabWeb.DeployWizardLive do
   defp non_blank(""), do: nil
   defp non_blank(nil), do: nil
   defp non_blank(val), do: val
+
+  # What the operator picked, which SSO can refuse. A template's own access is not picked:
+  # the wizard opens on it, and the deploy is what refuses it.
+  defp choose_exposure(socket, "sso_protected") do
+    case sso_refusal(socket.assigns) do
+      nil -> assign_exposure(socket, "sso_protected")
+      why -> put_flash(socket, :error, why)
+    end
+  end
+
+  defp choose_exposure(socket, exposure), do: assign_exposure(socket, exposure)
+
+  defp sso_refusal(%{domain_preview: hosts, additional_domains: others}),
+    do: SignInProvider.sso_refusal(hosts ++ Enum.map(others, & &1["host"]))
 
   # Derive access + auth from the canonical exposure_mode (keeps the three in sync
   # whichever path sets it: the Access buttons, update_network, or topology_change).

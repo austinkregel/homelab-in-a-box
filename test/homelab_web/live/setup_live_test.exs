@@ -7,10 +7,8 @@ defmodule HomelabWeb.SetupLiveTest do
   setup :set_mox_global
   setup :verify_on_exit!
 
-  setup %{conn: _conn} do
+  setup do
     Homelab.Settings.set("setup_completed", "false")
-
-    conn = Phoenix.ConnTest.build_conn()
 
     Homelab.Mocks.Orchestrator
     |> stub(:list_services, fn -> {:ok, []} end)
@@ -23,7 +21,7 @@ defmodule HomelabWeb.SetupLiveTest do
     |> stub(:display_name, fn -> "Traefik" end)
     |> stub(:description, fn -> "Traefik reverse proxy" end)
 
-    {:ok, conn: conn}
+    :ok
   end
 
   describe "step 1 - welcome" do
@@ -60,8 +58,7 @@ defmodule HomelabWeb.SetupLiveTest do
       })
       |> render_submit()
 
-      html = render(view)
-      assert html =~ "OIDC" or html =~ "Authentication" or html =~ "Issuer"
+      assert has_element?(view, "#setup-orchestrators")
     end
   end
 
@@ -69,32 +66,30 @@ defmodule HomelabWeb.SetupLiveTest do
     test "next advances step", %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/setup")
       render_click(view, "next", %{})
-      html = render(view)
-      assert html =~ "OIDC" or html =~ "Authentication" or html =~ "Issuer"
+      assert has_element?(view, "#setup-orchestrators")
     end
 
     test "back goes to previous step", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/setup?step=2")
+      {:ok, view, _html} = live(conn, ~p"/setup?step=3&way=oidc")
       render_click(view, "back", %{})
-      html = render(view)
-      assert html =~ "Instance name" or html =~ "Base domain"
+      assert has_element?(view, "#setup-orchestrators")
     end
   end
 
-  describe "step 2 - authentication" do
+  describe "step 3 - authentication" do
     test "renders OIDC form", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/setup?step=2")
+      {:ok, view, _html} = live(conn, ~p"/setup?step=3&way=oidc")
       html = render(view)
       assert html =~ "OIDC issuer URL" or html =~ "Issuer"
-      assert has_element?(view, "#step2-form")
+      assert has_element?(view, "#oidc-form")
     end
 
     test "validate_oidc validates issuer field", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/setup?step=2")
+      {:ok, view, _html} = live(conn, ~p"/setup?step=3&way=oidc")
 
       html =
         view
-        |> form("#step2-form", %{
+        |> form("#oidc-form", %{
           "oidc" => %{"oidc_issuer" => "https://auth.example.com"}
         })
         |> render_change()
@@ -102,11 +97,11 @@ defmodule HomelabWeb.SetupLiveTest do
       assert html =~ "auth.example.com"
     end
 
-    test "save_step_2 with empty issuer shows error", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/setup?step=2")
+    test "save_oidc with empty issuer shows error", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/setup?step=3&way=oidc")
 
       view
-      |> form("#step2-form", %{
+      |> form("#oidc-form", %{
         "oidc" => %{"oidc_issuer" => ""}
       })
       |> render_submit()
@@ -115,55 +110,53 @@ defmodule HomelabWeb.SetupLiveTest do
       assert html =~ "required" or html =~ "Issuer" or html =~ "error"
     end
 
-    test "save_step_2 with valid data advances to step 3", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/setup?step=2")
+    test "save_oidc without a client ID stays on the step", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/setup?step=3&way=oidc")
 
       view
-      |> form("#step2-form", %{
+      |> form("#oidc-form", %{
         "oidc" => %{"oidc_issuer" => "https://auth.example.com"}
       })
       |> render_submit()
 
-      html = render(view)
-
-      assert html =~ "Orchestrator" or html =~ "Infrastructure" or html =~ "Docker" or
-               html =~ "required"
+      assert has_element?(view, "#oidc-form")
+      assert Homelab.Settings.get("oidc_issuer") == nil
     end
 
     test "discover_oidc with empty issuer doesn't crash", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/setup?step=2")
+      {:ok, view, _html} = live(conn, ~p"/setup?step=3&way=oidc")
       html = render_click(view, "discover_oidc", %{})
       assert html =~ "OIDC" or html =~ "Issuer"
     end
   end
 
-  describe "step 3 - infrastructure" do
+  describe "step 2 - infrastructure" do
     test "renders orchestrator and gateway selection", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/setup?step=3")
+      {:ok, view, _html} = live(conn, ~p"/setup?step=2")
       html = render(view)
       assert html =~ "Container orchestrator" or html =~ "Orchestrator" or html =~ "Docker"
     end
 
     test "select_orchestrator selects an orchestrator", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/setup?step=3")
+      {:ok, view, _html} = live(conn, ~p"/setup?step=2")
       html = render_click(view, "select_orchestrator", %{"driver" => "docker_engine"})
       assert html =~ "Docker"
     end
 
     test "select_gateway selects a gateway", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/setup?step=3")
+      {:ok, view, _html} = live(conn, ~p"/setup?step=2")
       html = render_click(view, "select_gateway", %{"driver" => "traefik"})
       assert html =~ "Traefik"
     end
 
-    test "save_step_3 saves selections and advances", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/setup?step=3")
+    test "save_infrastructure saves selections and advances", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/setup?step=2")
       render_click(view, "select_orchestrator", %{"driver" => "docker_engine"})
       render_click(view, "select_gateway", %{"driver" => "traefik"})
-      render_click(view, "save_step_3", %{})
+      render_click(view, "save_infrastructure", %{})
 
-      html = render(view)
-      assert html =~ "Space" or html =~ "Create" or html =~ "Name"
+      assert has_element?(view, "#setup-ways")
+      assert Homelab.Settings.get("orchestrator") == "docker_engine"
     end
   end
 
@@ -208,7 +201,7 @@ defmodule HomelabWeb.SetupLiveTest do
 
   describe "handle_info :check_docker" do
     test "check_docker does not crash the view", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/setup?step=3")
+      {:ok, view, _html} = live(conn, ~p"/setup?step=2")
       send(view.pid, :check_docker)
       _ = :sys.get_state(view.pid)
       html = render(view)
@@ -233,8 +226,8 @@ defmodule HomelabWeb.SetupLiveTest do
       assert html =~ "Instance name" or html =~ "Base domain" or html =~ "Setup"
     end
 
-    test "setting_changed re-renders without error on step 2", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/setup?step=2")
+    test "setting_changed re-renders without error on the OIDC form", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/setup?step=3&way=oidc")
       send(view.pid, {:setting_changed, "oidc_issuer"})
       _ = :sys.get_state(view.pid)
       html = render(view)
@@ -283,9 +276,9 @@ defmodule HomelabWeb.SetupLiveTest do
     end
   end
 
-  describe "step 3 orchestrator selection" do
+  describe "step 2 orchestrator selection" do
     test "selecting docker orchestrator highlights it", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/setup?step=3")
+      {:ok, view, _html} = live(conn, ~p"/setup?step=2")
       html = render_click(view, "select_orchestrator", %{"driver" => "docker_engine"})
 
       assert html =~ "Docker"
@@ -293,7 +286,7 @@ defmodule HomelabWeb.SetupLiveTest do
     end
 
     test "selecting a different orchestrator updates the selection", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/setup?step=3")
+      {:ok, view, _html} = live(conn, ~p"/setup?step=2")
       render_click(view, "select_orchestrator", %{"driver" => "docker_engine"})
       html = render_click(view, "select_orchestrator", %{"driver" => "docker_swarm"})
 
@@ -301,7 +294,7 @@ defmodule HomelabWeb.SetupLiveTest do
     end
 
     test "orchestrator selection persists after gateway selection", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/setup?step=3")
+      {:ok, view, _html} = live(conn, ~p"/setup?step=2")
       render_click(view, "select_orchestrator", %{"driver" => "docker_engine"})
       html = render_click(view, "select_gateway", %{"driver" => "traefik"})
 
@@ -310,9 +303,9 @@ defmodule HomelabWeb.SetupLiveTest do
     end
   end
 
-  describe "step 3 gateway selection" do
+  describe "step 2 gateway selection" do
     test "selecting traefik gateway highlights it", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/setup?step=3")
+      {:ok, view, _html} = live(conn, ~p"/setup?step=2")
       html = render_click(view, "select_gateway", %{"driver" => "traefik"})
 
       assert html =~ "Traefik"
@@ -320,13 +313,13 @@ defmodule HomelabWeb.SetupLiveTest do
     end
 
     test "gateway section shows description text", %{conn: conn} do
-      {:ok, _view, html} = live(conn, ~p"/setup?step=3")
+      {:ok, _view, html} = live(conn, ~p"/setup?step=2")
       assert html =~ "Reverse proxy"
       assert html =~ "Routes traffic"
     end
   end
 
-  describe "step 3 save without selections" do
+  describe "step 2 save without selections" do
     # The step starts on the orchestrator in effect, so nothing pins one, as in production.
     setup do
       original = Application.get_env(:homelab, :orchestrator)
@@ -341,48 +334,49 @@ defmodule HomelabWeb.SetupLiveTest do
 
     # Clearing the setting lands a row whose value is NULL -- `to_string(nil)` is "", which
     # `SystemSetting.changeset/2` drops as an empty value. With nothing recorded and a daemon
-    # that cannot be asked, step 3 renders with no orchestrator highlighted, and Next has to
+    # that cannot be asked, step 2 renders with no orchestrator highlighted, and Next has to
     # say so rather than record a driver the operator never chose.
-    test "save_step_3 with no orchestrator recorded shows the error flash", %{conn: conn} do
+    test "save_infrastructure with no orchestrator recorded shows the error flash", %{conn: conn} do
       Homelab.StackDaemon.put_env(:docker_client, Homelab.Docker.UnavailableClient)
       Homelab.Settings.set("orchestrator", nil)
 
-      {:ok, view, _html} = live(conn, ~p"/setup?step=3")
+      {:ok, view, _html} = live(conn, ~p"/setup?step=2")
 
-      html = render_click(view, "save_step_3", %{})
+      html = render_click(view, "save_infrastructure", %{})
 
       assert html =~ "Please select an orchestrator."
-      refute has_element?(view, "#step4-form")
+      assert has_element?(view, "#setup-orchestrators")
 
       assert Homelab.Settings.get("orchestrator") == nil,
-             "save_step_3 recorded an orchestrator the operator never selected"
+             "save_infrastructure recorded an orchestrator the operator never selected"
     end
 
     # The other half: `select_orchestrator` assigns whatever `driver` the client sends, so a
     # blank one lands as "" -- truthy, and therefore the shape a truthiness check waves through
     # and records as the operator's choice.
-    test "save_step_3 with a blank orchestrator selection shows the error flash", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/setup?step=3")
+    test "save_infrastructure with a blank orchestrator selection shows the error flash", %{
+      conn: conn
+    } do
+      {:ok, view, _html} = live(conn, ~p"/setup?step=2")
 
       render_click(view, "select_orchestrator", %{"driver" => ""})
-      html = render_click(view, "save_step_3", %{})
+      html = render_click(view, "save_infrastructure", %{})
 
       assert html =~ "Please select an orchestrator."
-      refute has_element?(view, "#step4-form")
+      assert has_element?(view, "#setup-orchestrators")
     end
 
-    test "save_step_3 with orchestrator selected advances to step 4", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/setup?step=3")
+    test "save_infrastructure with orchestrator selected advances to step 3", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/setup?step=2")
       render_click(view, "select_orchestrator", %{"driver" => "docker_engine"})
       render_click(view, "select_gateway", %{"driver" => "traefik"})
-      render_click(view, "save_step_3", %{})
+      render_click(view, "save_infrastructure", %{})
 
-      html = render(view)
-      assert html =~ "Space" or html =~ "Create" or html =~ "Name"
+      assert has_element?(view, "#setup-ways")
     end
   end
 
-  describe "step 2 test_oidc" do
+  describe "step 3 test_oidc" do
     test "test_oidc with a valid URL using Bypass", %{conn: conn} do
       bypass = Bypass.open()
 
@@ -390,10 +384,10 @@ defmodule HomelabWeb.SetupLiveTest do
         Plug.Conn.resp(conn, 200, Jason.encode!(%{status: "ok"}))
       end)
 
-      {:ok, view, _html} = live(conn, ~p"/setup?step=2")
+      {:ok, view, _html} = live(conn, ~p"/setup?step=3&way=oidc")
 
       view
-      |> form("#step2-form", %{
+      |> form("#oidc-form", %{
         "oidc" => %{
           "oidc_issuer" => "http://localhost:#{bypass.port}/"
         }
@@ -405,17 +399,17 @@ defmodule HomelabWeb.SetupLiveTest do
     end
 
     test "test_oidc with empty issuer shows error", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/setup?step=2")
+      {:ok, view, _html} = live(conn, ~p"/setup?step=3&way=oidc")
 
       html = render_click(view, "test_oidc", %{})
       assert html =~ "Enter an OIDC Issuer URL first"
     end
 
     test "test_oidc with unreachable URL shows error", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/setup?step=2")
+      {:ok, view, _html} = live(conn, ~p"/setup?step=3&way=oidc")
 
       view
-      |> form("#step2-form", %{
+      |> form("#oidc-form", %{
         "oidc" => %{
           "oidc_issuer" => "http://localhost:1/unreachable"
         }
@@ -429,7 +423,7 @@ defmodule HomelabWeb.SetupLiveTest do
     end
   end
 
-  describe "step 2 discover_oidc" do
+  describe "step 3 discover_oidc" do
     test "discover_oidc with valid issuer using Bypass", %{conn: conn} do
       bypass = Bypass.open()
 
@@ -450,10 +444,10 @@ defmodule HomelabWeb.SetupLiveTest do
         |> Plug.Conn.resp(200, Jason.encode!(discovery_doc))
       end)
 
-      {:ok, view, _html} = live(conn, ~p"/setup?step=2")
+      {:ok, view, _html} = live(conn, ~p"/setup?step=3&way=oidc")
 
       view
-      |> form("#step2-form", %{
+      |> form("#oidc-form", %{
         "oidc" => %{
           "oidc_issuer" => "http://localhost:#{bypass.port}"
         }
@@ -466,10 +460,10 @@ defmodule HomelabWeb.SetupLiveTest do
     end
 
     test "discover_oidc with unreachable issuer shows error", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/setup?step=2")
+      {:ok, view, _html} = live(conn, ~p"/setup?step=3&way=oidc")
 
       view
-      |> form("#step2-form", %{
+      |> form("#oidc-form", %{
         "oidc" => %{
           "oidc_issuer" => "http://localhost:1"
         }
@@ -481,7 +475,7 @@ defmodule HomelabWeb.SetupLiveTest do
     end
 
     test "discover_oidc with empty issuer is no-op", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/setup?step=2")
+      {:ok, view, _html} = live(conn, ~p"/setup?step=3&way=oidc")
 
       html = render_click(view, "discover_oidc", %{})
       assert html =~ "OIDC" or html =~ "Issuer"
@@ -503,14 +497,14 @@ defmodule HomelabWeb.SetupLiveTest do
       refute Homelab.Settings.setup_completed?(),
              "GET /setup?step=5 marked setup complete with no OIDC provider to log in against"
 
-      assert {:error, {:live_redirect, %{to: "/setup?step=2"}}} = result
+      assert {:error, {:live_redirect, %{to: "/setup?step=3"}}} = result
     end
 
     test "the URL jump lands the operator on the authentication step", %{conn: conn} do
       assert {:error, {:live_redirect, %{to: to}}} = live(conn, ~p"/setup?step=5")
 
       {:ok, view, _html} = live(conn, to)
-      assert has_element?(view, "#step2-form")
+      assert has_element?(view, "#setup-ways")
     end
 
     # The guard must not be so strict that the wizard can never finish: walking the
@@ -545,16 +539,22 @@ defmodule HomelabWeb.SetupLiveTest do
       })
       |> render_submit()
 
+      render_click(view, "select_orchestrator", %{"driver" => "docker_engine"})
+      render_click(view, "select_gateway", %{"driver" => "traefik"})
+      render_click(view, "save_infrastructure", %{})
+
+      view |> element("#setup-way-oidc") |> render_click()
+
       # The Client ID field only appears once discovery has succeeded, so the legitimate
       # path runs discovery before it can fill the credentials in.
       view
-      |> form("#step2-form", %{"oidc" => %{"oidc_issuer" => issuer}})
+      |> form("#oidc-form", %{"oidc" => %{"oidc_issuer" => issuer}})
       |> render_change()
 
       render_click(view, "discover_oidc", %{})
 
       view
-      |> form("#step2-form", %{
+      |> form("#oidc-form", %{
         "oidc" => %{
           "oidc_issuer" => issuer,
           "oidc_client_id" => "homelab",
@@ -562,10 +562,6 @@ defmodule HomelabWeb.SetupLiveTest do
         }
       })
       |> render_submit()
-
-      render_click(view, "select_orchestrator", %{"driver" => "docker_engine"})
-      render_click(view, "select_gateway", %{"driver" => "traefik"})
-      render_click(view, "save_step_3", %{})
 
       refute Homelab.Settings.setup_completed?(),
              "setup was marked complete before the wizard reached its last step"
@@ -596,13 +592,13 @@ defmodule HomelabWeb.SetupLiveTest do
     end
 
     test "step 2 shows correct subtitle", %{conn: conn} do
-      {:ok, _view, html} = live(conn, ~p"/setup?step=2")
-      assert html =~ "Connect your authentication provider"
+      {:ok, view, _html} = live(conn, ~p"/setup?step=2")
+      assert has_element?(view, "#setup-title", "Verify infrastructure connectivity")
     end
 
     test "step 3 shows correct subtitle", %{conn: conn} do
-      {:ok, _view, html} = live(conn, ~p"/setup?step=3")
-      assert html =~ "Verify infrastructure connectivity"
+      {:ok, view, _html} = live(conn, ~p"/setup?step=3&way=oidc")
+      assert has_element?(view, "#setup-title", "Sign-in provider")
     end
   end
 end

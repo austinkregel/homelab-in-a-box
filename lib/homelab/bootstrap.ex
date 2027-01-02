@@ -168,12 +168,23 @@ defmodule Homelab.Bootstrap do
   end
 
   defp seed_settings do
-    Enum.reduce_while(@seed_pairs, :ok, fn {env_key, setting_key, opts}, :ok ->
+    Enum.reduce_while(seed_pairs(), :ok, fn {env_key, setting_key, opts}, :ok ->
       case seed_from(env_key, setting_key, opts) do
         :ok -> {:cont, :ok}
         {:error, reason} -> {:halt, {:error, {:not_seeded, setting_key, env_key, reason}}}
       end
     end)
+  end
+
+  # Once HIAB signs people in at the provider that setup installed or linked, the client is
+  # the one HIAB made there, and the environment's is for some other place.
+  defp seed_pairs do
+    if Homelab.SignInProvider.active?(Homelab.SignInProvider.current()) do
+      Logger.info("Bootstrap: HOMELAB_OIDC_* is not used; HIAB signs in at its own provider")
+      Enum.reject(@seed_pairs, fn {_env, key, _opts} -> String.starts_with?(key, "oidc_") end)
+    else
+      @seed_pairs
+    end
   end
 
   defp seed_from(env_key, setting_key, opts) do
@@ -215,7 +226,7 @@ defmodule Homelab.Bootstrap do
       end
     else
       Logger.warning(
-        "Bootstrap: OIDC issuer/client_id not provided — leaving setup incomplete so the wizard runs (set HOMELAB_OIDC_ISSUER + HOMELAB_OIDC_CLIENT_ID, or use break-glass)."
+        "Bootstrap: OIDC issuer, client ID or client secret not provided — leaving setup incomplete so the wizard runs (set HOMELAB_OIDC_ISSUER, HOMELAB_OIDC_CLIENT_ID and HOMELAB_OIDC_CLIENT_SECRET, or use break-glass)."
       )
 
       :ok
@@ -306,7 +317,7 @@ defmodule Homelab.Bootstrap do
 
   defp oidc_configured? do
     present? = fn key -> Homelab.Settings.get(key) not in [nil, ""] end
-    present?.("oidc_issuer") and present?.("oidc_client_id")
+    Enum.all?(~w(oidc_issuer oidc_client_id oidc_client_secret), present?)
   end
 
   defp seed_default_tenant do

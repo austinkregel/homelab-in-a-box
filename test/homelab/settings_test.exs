@@ -29,6 +29,57 @@ defmodule Homelab.SettingsTest do
     end
   end
 
+  describe "a setting that is not there" do
+    # How often this process asks the database while `fun` runs.
+    defp queries(fun) do
+      {test, id} = {self(), make_ref()}
+
+      :telemetry.attach(
+        id,
+        [:homelab, :repo, :query],
+        fn _, _, _, _ -> if self() == test, do: send(test, id) end,
+        nil
+      )
+
+      fun.()
+      :telemetry.detach(id)
+      count(id)
+    end
+
+    defp count(id) do
+      receive do
+        ^id -> 1 + count(id)
+      after
+        0 -> 0
+      end
+    end
+
+    test "is asked for once" do
+      assert queries(fn -> for _ <- 1..5, do: Settings.get("missing") end) == 1
+      assert Settings.get("missing") == nil
+      assert Settings.get("missing", "default") == "default"
+      assert Settings.get_cached("missing", "default") == "default"
+      assert_raise RuntimeError, ~r/not found/, fn -> Settings.get!("missing") end
+    end
+
+    test "is there once it is written, and gone once it is deleted" do
+      for write <- [
+            fn -> {:ok, _} = Settings.set("late", "value") end,
+            fn -> :ok = Settings.put_all([{"late", "value"}]) end
+          ],
+          delete <- [
+            fn -> :ok = Settings.delete("late") end,
+            fn -> :ok = Settings.put_all([{:delete, "late"}]) end
+          ] do
+        assert Settings.get("late") == nil
+        write.()
+        assert Settings.get("late") == "value"
+        delete.()
+        assert Settings.get("late", "default") == "default"
+      end
+    end
+  end
+
   describe "get!/1" do
     test "returns the value when setting exists" do
       Settings.set("existing", "value")

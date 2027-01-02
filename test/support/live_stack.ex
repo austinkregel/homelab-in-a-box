@@ -95,14 +95,18 @@ defmodule Homelab.LiveStack do
   end
 
   @doc """
-  Removes the network at `url`. A Swarm manager lets go of it a moment after the last
-  container or task on it has gone.
+  Removes the network at `url`, and waits until it is gone. A Swarm manager lets go of it a
+  moment after the last container or task on it has gone, and still lists it for a moment
+  after it has answered that it is removed. A container that is put on it then cannot start.
   """
   def remove_network!(url, tries \\ 30) do
-    case Req.delete(url, retry: false) do
-      {:ok, %{status: status}} when status in [204, 404] -> :ok
-      {:ok, _in_use} when tries > 0 -> Process.sleep(1_000) && remove_network!(url, tries - 1)
-      other -> flunk("#{url} was not removed: #{inspect(other)}")
+    assert {:ok, answer} = Req.delete(url, retry: false)
+    assert {:ok, %{status: status}} = Req.get(url, retry: false)
+
+    cond do
+      status == 404 -> :ok
+      tries > 0 -> Process.sleep(1_000) && remove_network!(url, tries - 1)
+      true -> flunk("#{url} was not removed: #{inspect(answer)}")
     end
   end
 

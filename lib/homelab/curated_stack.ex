@@ -7,9 +7,12 @@ defmodule Homelab.CuratedStack do
   here, and after that by `Homelab.Deployments.FailedInstall`.
   """
 
+  require Logger
+
   import Ecto.Query
   import Homelab.Deployments.StackRows, only: [deployment!: 3, space!: 2, template!: 1]
 
+  alias Homelab.Audit.ActivityLog, as: ActivityEntry
   alias Homelab.{Backups, Deployments, Repo, Storage, Tenants}
   alias Homelab.Catalog.AppTemplate
   alias Homelab.Deployments.{Deployment, FailedInstall, Release, SpecBuilder, StackRows}
@@ -53,7 +56,38 @@ defmodule Homelab.CuratedStack do
   """
   @callback created!(%{atom() => Deployment.t()}, context()) :: :ok
 
-  @optional_callbacks created!: 2
+  @doc """
+  What its release needs besides the apps, from their deployments by role: the `:set_up`
+  steps and the `:await_health_ms` of `Homelab.Deployments.deploy_release/3`.
+  """
+  @callback release(%{atom() => Deployment.t()}) :: keyword()
+
+  @optional_callbacks created!: 2, release: 1
+
+  @doc "The release that installs the stack now, or nil."
+  @spec installing(module()) :: Release.t() | nil
+  def installing(stack) do
+    Repo.one(
+      from r in Release,
+        where: r.status in ^Release.active_statuses(),
+        where: fragment("?->>'stack' = ?", r.plan, ^stack.source()),
+        order_by: [desc: r.id],
+        limit: 1,
+        preload: [:steps, deployment: :tenant]
+    )
+  end
+
+  @doc "Why the last install of the stack that failed did, as a sentence, or nil."
+  @spec last_failure(module()) :: String.t() | nil
+  def last_failure(stack) do
+    Repo.one(
+      from a in ActivityEntry,
+        where: fragment("?->>'stack' = ?", a.metadata, ^stack.source()),
+        order_by: [desc: a.inserted_at],
+        limit: 1,
+        select: fragment("?->>'message'", a.metadata)
+    )
+  end
 
   @doc "The spaces that have the stack."
   @spec spaces(module()) :: [Tenant.t()]
@@ -68,7 +102,8 @@ defmodule Homelab.CuratedStack do
 
   @doc """
   Creates the stack's apps and starts the release that deploys them. The `space` in `opts`
-  is the id of an existing one, or the attributes of one to create; the rest is the stack's.
+  is the id of an existing one, or the attributes of one to create, and `plan`, if there is
+  one, goes into the release's plan. The rest is the stack's.
 
   Refused with `{:error, :stack_in_space}` in a space that has it, and with
   `{:error, {:volumes_exist, names}}` where an earlier one's volumes are: they would be
@@ -78,7 +113,7 @@ defmodule Homelab.CuratedStack do
           {:ok, %{space: Tenant.t(), release: Release.t()}} | {:error, term()}
   def install(stack, opts) do
     with {:ok, made} <- create(stack, opts),
-         {:ok, release} <- deploy(made) do
+         {:ok, release} <- deploy(stack, made, Map.get(opts, :plan, %{})) do
       for %{id: id} <- made.deployments, do: Backups.announce_deployment_change(id)
       ActivityLog.info("deploy", "Installing #{stack.name()} in #{made.space.name}")
       {:ok, %{space: made.space, release: release}}
@@ -123,22 +158,49 @@ defmodule Homelab.CuratedStack do
     deployment
   end
 
-  defp deploy(%{space: space, deployments: deployments} = made) do
-    volumes = volumes(deployments)
-    {companions, [app]} = Enum.split(deployments, -1)
+  defp deploy(stack, made, plan) do
+    volumes = volumes(made.deployments)
 
     with :ok <- none_exist(volumes),
-         :ok <- Network.ensure_for_workload(SpecBuilder.tenant_network(space)),
-         {:ok, release} <-
-           Deployments.deploy_release(app, companions,
-             plan: FailedInstall.plan(volumes, made.created_space)
-           ) do
+         {:ok, network} <- ensure_network(made),
+         plan = Map.merge(plan, FailedInstall.plan(volumes, made.created_space, network)),
+         {:ok, release} <- start(stack, made, Map.put(plan, "stack", stack.source())) do
       {:ok, release}
     else
       {:error, reason} ->
         discard(made)
         {:error, reason}
     end
+  end
+
+  # Returns the name of the space's network when it goes with the space if the install fails:
+  # when both were made for it.
+  defp ensure_network(%{space: space, created_space: created}) do
+    name = SpecBuilder.tenant_network(space)
+
+    with {:ok, there?} <- Network.exists?(name),
+         :ok <- Network.ensure_for_workload(name),
+         do: {:ok, if(created && not there?, do: name)}
+  end
+
+  defp start(stack, %{deployments: deployments}, plan) do
+    {companions, [app]} = Enum.split(deployments, -1)
+    opts = [plan: plan] ++ extras(stack, deployments)
+
+    with {:error, reason} <- Deployments.deploy_release(app, companions, opts) do
+      with {:error, problem} <- FailedInstall.delete_network(plan["network"]),
+           do: Logger.error("#{plan["network"]} was not deleted: #{inspect(problem)}")
+
+      {:error, reason}
+    end
+  end
+
+  defp extras(stack, deployments) do
+    Code.ensure_loaded!(stack)
+
+    if function_exported?(stack, :release, 1),
+      do: stack.all() |> Enum.zip(deployments) |> Map.new() |> stack.release(),
+      else: []
   end
 
   defp volumes(deployments) do

@@ -128,8 +128,8 @@ defmodule Homelab.Catalog.Enrichers.InfraDetector do
 
   defp describe(profile, _matched, _discovery), do: profile.description
 
-  defp discovery_error({:http_error, status}), do: "returned HTTP #{status}"
-  defp discovery_error({:connection_error, _}), do: "could not be reached"
+  defp discovery_error({:refused, status, _}), do: "returned HTTP #{status}"
+  defp discovery_error({:unreachable, _}), do: "could not be reached"
   defp discovery_error(_), do: "could not be read"
 
   defp authorize_key?(key), do: Regex.match?(~r/AUTHORIZ(E|ATION)(_|$)/, String.upcase(key))

@@ -75,6 +75,7 @@ defmodule HomelabWeb.CatalogDeployExposureIconTest do
       template: template,
       tenant: tenant
     } do
+      Homelab.Settings.set("forward_auth_address", "http://authelia:9091/api/verify")
       {:ok, view, _html} = live(conn, ~p"/catalog?template=#{template.id}")
 
       view

@@ -25,7 +25,7 @@ defmodule HomelabWeb.AuthControllerCodeFlowTest do
 
     assert conn.status == 503
     assert conn.resp_body =~ "response_types_supported"
-    assert conn.resp_body =~ "break-glass is not configured"
+    assert conn.resp_body =~ "break-glass is not armed"
   end
 
   test "with break-glass armed, it goes there and says why", %{

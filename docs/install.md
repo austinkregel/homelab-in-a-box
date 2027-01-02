@@ -30,18 +30,15 @@ HOMELAB_IMAGE_TAG=0.1.0
 HOMELAB_BASE_DOMAIN=homelab.example.com
 PHX_HOST=homelab.example.com
 
-# From your sign-in provider.
-HOMELAB_OIDC_CLIENT_SECRET=...
-
 # Cloudflare token with Zone:Read and Zone:DNS:Edit.
 TRAEFIK_DNS_API_TOKEN=...
 ```
 
-The compose file refuses to start without the two names and the client secret. Use the real client secret: until setup is finished, HIAB writes it over whatever the wizard saved every time it starts.
+The compose file refuses to start without the two names.
 
 Without `HOMELAB_IMAGE_TAG` you get `latest`, the newest full release. Pre-releases have to be named.
 
-**To skip the wizard,** also set `HOMELAB_OIDC_ISSUER` and `HOMELAB_OIDC_CLIENT_ID`. HIAB then finishes setup by itself with a space called Development, and you go straight to [step 5](#5-sign-in-with-a-one-time-token).
+**To skip the wizard,** also set `HOMELAB_OIDC_ISSUER`, `HOMELAB_OIDC_CLIENT_ID` and `HOMELAB_OIDC_CLIENT_SECRET` from a provider of your own. HIAB then finishes setup by itself with a space called Development, and you go straight to [step 5](#5-sign-in-with-a-one-time-token). Until setup is finished, HIAB writes them over whatever the wizard saved every time it starts.
 
 **If your home network or a VPN uses `172.16.0.0/16`,** also set `HOMELAB_NETWORK_RANGE`, because HIAB gives the networks of your apps addresses in that range. See [Choosing the range before HIAB starts](networking.md#choosing-the-range-before-hiab-starts).
 
@@ -85,21 +82,35 @@ Then open <http://localhost:4000>.
 
 ![The Instance step, with a name and the domain homelab.example.com](images/setup-1-instance.png)
 
-**Authentication.** The issuer, client ID and client secret. The top of the page lists what to enter at your provider. When you leave the issuer field, HIAB checks that it can reach the provider.
-
-![The Authentication step, with the issuer and client filled in](images/setup-2-authentication.png)
-
 **Infrastructure.** The Docker connection, Docker Engine or Docker Swarm, and the gateway. HIAB has already picked the one your host runs.
 
-![The Infrastructure step, showing the Docker connection](images/setup-3-infrastructure.png)
+![The Infrastructure step, showing the Docker connection](images/setup-2-infrastructure.png)
+
+**Authentication.** Where people sign in, to HIAB and to the apps you protect with SSO. [Sign-in](sign-in.md) compares the choices.
+
+![The Authentication step, with the address, space and email addresses for installing Authentik](images/setup-3-authentication.png)
+
+- **Install Authentik.** HIAB installs it and makes its own client there. This needs the Cloudflare token and the DNS records of the base domain, and waits for the certificate.
+- **Link one you run.** Enter the address of your Authentik or aut.hair, and a token or client that may make clients there.
+- **Another OIDC provider.** Enter the issuer, client ID and client secret. The top of the form lists what to enter at your provider. When you leave the issuer field, HIAB checks that it can reach the provider.
+
+After you install or link a provider, sign in there once. Setup goes on when you come back.
+
+![The Authentication step after an install, with the button to sign in to Authentik](images/setup-3-sign-in-once.png)
+
+- **If HIAB installed Authentik,** sign in as `akadmin` with the password on the page, and write it down. It is not shown again after you sign in. Only the browser you started the install in shows it. If you lost that browser, [arm break-glass](operations.md#locked-out), sign in with the token and open the page again.
+- **If you linked one,** the page says what is still missing for a certificate. Your provider sends you back to `https://homelab.example.com`, so wait until that opens without a warning.
+- **The first person to sign in becomes the administrator.** From then on only an administrator can go on with the wizard.
 
 **First space.** A space is a group of apps, such as Media.
 
 ![The First space step, with a space called Media](images/setup-4-space.png)
 
-When the last step says **Setup complete**, every page needs a sign-in.
+When the last step says **Setup complete**, every page needs a sign-in. If you installed or linked a provider, you are signed in with it already: go on with [step 7](#7-open-it-up).
 
 ## 5. Sign in with a one-time token
+
+Steps 5 and 6 are for **Another OIDC provider**, and for an install that skipped the wizard.
 
 Normal sign-in does not work yet. Your provider sends you back to `https://homelab.example.com`, and there is no certificate for it. HIAB calls the way around this *break-glass*.
 

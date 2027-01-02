@@ -242,6 +242,8 @@ defmodule Homelab.Infrastructure do
          # that do not resolve cannot complete a handshake, and the failure surfaces to
          # whoever is holding a psql prompt rather than to this process.
          _ <- ensure_postgres_tls_options(),
+         # Before a new container routes the app whose path this refuses.
+         _ <- ensure_private_forward_auth_path(),
          result when result in [{:ok, :already_running}, {:ok, :started}] <-
            ensure_traefik_current(template) do
       synced = sync_traefik_networks()
@@ -252,6 +254,7 @@ defmodule Homelab.Infrastructure do
       _ = ensure_hold_ingress()
       _ = ensure_internal_tls_transport()
       _ = ensure_postgres_tls_options()
+      _ = ensure_private_forward_auth_path()
 
       case synced do
         :ok -> result
@@ -524,6 +527,71 @@ defmodule Homelab.Infrastructure do
       "\n"
     ) <> "\n"
   end
+
+  @forward_auth_path_file "forward-auth-path.yml"
+  @forward_auth_path_router "hiab-forward-auth-path"
+
+  @doc """
+  Has Traefik refuse requests to these `hosts`, and no others, for the path it asks about
+  apps on SSO. Traefik itself asks inside Docker and is not refused.
+  """
+  @spec ensure_forward_auth_path([String.t()]) :: :ok | {:error, term()}
+  def ensure_forward_auth_path(hosts) do
+    case put_dynamic_config(@forward_auth_path_file, forward_auth_path_yaml(hosts)) do
+      written when written in [:ok, :unchanged] ->
+        :ok
+
+      {:error, reason} ->
+        Logger.warning("Infrastructure: forward-auth path upload failed: #{inspect(reason)}")
+        {:error, reason}
+    end
+  end
+
+  @doc """
+  Pure Traefik dynamic-config (YAML) for `ensure_forward_auth_path/1`. Public for testing.
+
+  The rule looks for the path anywhere, as a web server may take it behind `/index.php`.
+  Its priority is above any an app's own routes get, which is the length of their rule.
+  """
+  @spec forward_auth_path_yaml([String.t()]) :: String.t()
+  def forward_auth_path_yaml([]), do: "# Nothing is refused.\n"
+
+  def forward_auth_path_yaml(hosts) do
+    r = @forward_auth_path_router
+    any_host = Enum.map_join(hosts, " || ", &"Host(`#{&1}`)")
+
+    router = fn name, entrypoint, tls ->
+      [
+        "    #{name}:",
+        "      rule: '(#{any_host}) && PathRegexp(`(?i)outpost\\.goauthentik\\.io`)'",
+        "      priority: 100000",
+        "      entryPoints:",
+        "        - #{entrypoint}",
+        "      middlewares:",
+        "        - #{r}",
+        "      service: noop@internal"
+      ] ++ tls
+    end
+
+    # A router with `tls` is matched on TLS connections only, so it takes two.
+    Enum.join(
+      ["http:", "  routers:"] ++
+        router.(r, "websecure", ["      tls: {}"]) ++
+        router.(r <> "-http", "web", []) ++
+        [
+          "  middlewares:",
+          "    #{r}:",
+          "      ipAllowList:",
+          "        sourceRange:",
+          "          - \"255.255.255.255/32\""
+        ],
+      "\n"
+    ) <> "\n"
+  end
+
+  # Only aut.hair's path is private, and an install without one has no such file.
+  defp ensure_private_forward_auth_path,
+    do: Homelab.SignInProvider.keep_check_private(Homelab.SignInProvider.current())
 
   @hold_file "hold.yml"
 

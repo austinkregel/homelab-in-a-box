@@ -105,6 +105,38 @@ defmodule HomelabWeb.Live.Hooks do
     end
   end
 
+  # The LiveView half of `HomelabWeb.Plugs.RequireSetupAdmin`. A page can be open from
+  # before there was an administrator, so everything it does is asked again. Attached before
+  # the hooks of the page itself, which handle events of their own.
+  def on_mount(:require_setup_admin, _params, session, socket) do
+    user_id = session["user_id"]
+
+    case may_set_up(user_id) do
+      {:ok, user} ->
+        ask = fn socket ->
+          case may_set_up(user_id) do
+            {:ok, _user} -> {:cont, socket}
+            :error -> {:halt, redirect(socket, to: "/setup")}
+          end
+        end
+
+        {:cont,
+         socket
+         |> assign(current_user: user, setup_browser: session["setup_browser"])
+         |> attach_hook(:setup_admin, :handle_event, fn _event, _params, s -> ask.(s) end)
+         |> attach_hook(:setup_admin, :handle_params, fn _params, _uri, s -> ask.(s) end)
+         |> attach_hook(:setup_admin, :handle_info, fn _message, s -> ask.(s) end)}
+
+      :error ->
+        {:halt, redirect(socket, to: "/setup")}
+    end
+  end
+
+  defp may_set_up(user_id) do
+    user = user_id && Accounts.get_user(user_id)
+    if Accounts.may_set_up?(user), do: {:ok, user}, else: :error
+  end
+
   defp system_status_info({:system_status, status}, socket),
     do: {:halt, assign(socket, :system_status, status)}
 

@@ -6,6 +6,7 @@ defmodule HomelabWeb.DeploymentLive.Components do
   """
   use HomelabWeb, :html
 
+  alias Homelab.Authentik.SetUp
   alias Homelab.Deployments.Release
 
   attr :status, :atom, required: true
@@ -166,6 +167,7 @@ defmodule HomelabWeb.DeploymentLive.Components do
   def humanize_step(:set_up_mail_server), do: "Mail server set up"
   def humanize_step(:copy_mail_certificate), do: "Mail certificate copied"
   def humanize_step(:publish_mail_records), do: "Mail DNS records published"
+  def humanize_step(:set_up_authentik), do: "Authentik set up"
   def humanize_step(:remove_replaced_app), do: "Replaced app deleted"
   def humanize_step(:verify_public_url), do: "Answering at its URL"
   def humanize_step(:verify_route), do: "Answering through the reverse proxy"
@@ -242,6 +244,8 @@ defmodule HomelabWeb.DeploymentLive.Components do
 
   defp subject_of(:verify_public_url, handle, target),
     do: handle["url"] || domain_of(target)
+
+  defp subject_of(:set_up_authentik, handle, _target), do: SetUp.label(handle["part"])
 
   # The app is gone once the step has run, so its name is on the step from the start.
   defp subject_of(:remove_replaced_app, handle, _target), do: handle["app"]

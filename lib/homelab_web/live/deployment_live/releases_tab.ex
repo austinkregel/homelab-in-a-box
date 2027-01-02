@@ -270,6 +270,7 @@ defmodule HomelabWeb.DeploymentLive.ReleasesTab do
   defp stage_label(:namespace), do: "Shared network namespace"
   defp stage_label(:naming), do: "Naming"
   defp stage_label(:reachability), do: "Reachability"
+  defp stage_label(:setup), do: "Setup"
   defp stage_label(:removal), do: "Removal"
   defp stage_label(:verification), do: "Verification"
   defp stage_label(_stage), do: "Steps"

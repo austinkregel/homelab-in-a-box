@@ -4,7 +4,7 @@ defmodule HomelabWeb.SettingsLive do
   alias Homelab.Tenants
   alias Homelab.Settings
   alias Homelab.Accounts
-  alias Homelab.Auth.OidcDiscovery
+  alias Homelab.Auth.{KnownIssuer, OidcDiscovery}
   alias Homelab.Docker.Client, as: DockerClient
   alias Homelab.Infrastructure.DaemonFacts
   alias Homelab.Networking.Hostname
@@ -15,6 +15,7 @@ defmodule HomelabWeb.SettingsLive do
   alias Homelab.Observability.{ReplacedApps, Stack, StackLink, Stacks}
   alias Homelab.Orchestrators.DockerSwarm
   alias Homelab.SelfRestart
+  alias Homelab.SignInProvider
   alias Homelab.Services.BackupScheduler
   alias Homelab.Services.Reconciler
   alias Homelab.Stalwart
@@ -27,6 +28,7 @@ defmodule HomelabWeb.SettingsLive do
   alias Homelab.Backups.Retention
   alias Homelab.Backups.TargetConfig
 
+  alias HomelabWeb.ProviderLive.Confirm
   alias HomelabWeb.SecretReveal
 
   alias HomelabWeb.SettingsLive.{
@@ -42,6 +44,7 @@ defmodule HomelabWeb.SettingsLive do
     MailSection,
     ObservabilitySection,
     PendingChanges,
+    ProviderSection,
     RegistriesSection,
     RegistrySection,
     UsersSection
@@ -94,17 +97,19 @@ defmodule HomelabWeb.SettingsLive do
       |> reset_settings_form()
       |> load_section_data("general")
       |> assign_header()
+      |> ProviderSection.attach(&reload_provider/1)
 
     {:ok, socket}
   end
 
   @impl true
-  def handle_params(params, _uri, socket) do
+  def handle_params(params, uri, socket) do
     section = params["section"] || "general"
     section = if section in @sections, do: section, else: "general"
 
     {:noreply,
      socket
+     |> assign(:own_address?, Confirm.own_address?(uri))
      |> assign(:active_section, section)
      |> reset_settings_form()
      |> load_section_data(section)}
@@ -410,6 +415,22 @@ defmodule HomelabWeb.SettingsLive do
     {:noreply, assign(socket, :oidc_check, oidc_check(issuer))}
   end
 
+  # The provider is asked again, for the operator agreed to the issuer on screen only.
+  def handle_event("accept_oidc_issuer", _params, socket) do
+    issuer = Settings.get("oidc_issuer", "")
+
+    case {oidc_check(issuer), socket.assigns.oidc_check} do
+      {%{accept: named}, %{accept: named}} ->
+        case put_group([KnownIssuer.change(issuer, named)], socket) do
+          :ok -> {:noreply, assign(socket, :oidc_check, oidc_check(issuer))}
+          {:error, socket} -> {:noreply, socket}
+        end
+
+      {check, _shown} ->
+        {:noreply, assign(socket, :oidc_check, check)}
+    end
+  end
+
   def handle_event("enable_registry", _params, socket) do
     socket =
       case Settings.set("registry_enabled", "true") do
@@ -634,18 +655,14 @@ defmodule HomelabWeb.SettingsLive do
     end
   end
 
-  # Deleting `setup_completed` is not a navigation aid. `RequireAuth` deliberately lets
-  # EVERY request through while that key is false -- that fail-open is what makes the
-  # wizard reachable before any user exists -- so clearing it switches authentication
-  # off for the entire instance until the wizard is finished again. Two guards, both
-  # kept at this call site so they hold before A5's route-level `:require_admin` lands
-  # and remain true defence-in-depth after it:
+  # Deleting `setup_completed` is not a navigation aid: every page but the wizard is closed
+  # until it is finished again, and the wizard to everybody but an administrator. Two
+  # guards, besides the route's `:require_admin`:
   #
-  #   * admin only: a member could otherwise turn auth off for everybody.
+  #   * admin only: a member could otherwise close HIAB for everybody.
   #   * refuse without OIDC: re-running setup with a working issuer/client id is
-  #     recoverable -- you finish the wizard and enforcement comes back. Without one
-  #     there is nothing to finish it with, so the instance would be left open with no
-  #     way to close it except a pre-placed break-glass token.
+  #     recoverable -- an administrator signs in and finishes the wizard. Without one
+  #     nobody can sign in again except by break-glass.
   def handle_event("rerun_setup", _params, socket) do
     cond do
       not admin?(socket) ->
@@ -661,7 +678,7 @@ defmodule HomelabWeb.SettingsLive do
          put_flash(
            socket,
            :error,
-           "Refusing to re-run setup: no OIDC Issuer URL and Client ID are configured. Re-running setup turns authentication off for this instance until the wizard is finished, and without a working provider there is nothing to finish it with. Configure Authentication first."
+           "Refusing to re-run setup: no OIDC Issuer URL and Client ID are configured. Until the wizard is finished again only an administrator can open HIAB, and without a working provider nobody can sign in as one. Configure Authentication first."
          )}
 
       true ->
@@ -1104,13 +1121,16 @@ defmodule HomelabWeb.SettingsLive do
     ]
   end
 
+  # The client at a provider people sign in to HIAB with is HIAB's to change.
   defp groups("authentication", a) do
-    [
+    oidc =
       PendingChanges.group(:oidc, "oidc", [
         PendingChanges.value("issuer", "Issuer URL", a.oidc_issuer),
         PendingChanges.value("client_id", "Client ID", a.oidc_client_id),
         PendingChanges.write_only("client_secret", "Client secret")
-      ]),
+      ])
+
+    forward_auth =
       PendingChanges.group(:forward_auth, "forward_auth", [
         PendingChanges.value(
           "forward_auth_address",
@@ -1118,7 +1138,8 @@ defmodule HomelabWeb.SettingsLive do
           a.forward_auth_address
         )
       ])
-    ]
+
+    if SignInProvider.active?(a.provider), do: [forward_auth], else: [oidc, forward_auth]
   end
 
   defp groups("infrastructure", a) do
@@ -1352,13 +1373,13 @@ defmodule HomelabWeb.SettingsLive do
     secret = params["client_secret"] || ""
 
     case verify_issuer(issuer) do
-      {:error, message} ->
+      {:error, check} ->
         {:error,
          socket
-         |> assign(:oidc_check, %{ok?: false, message: message})
+         |> assign(:oidc_check, check)
          |> put_flash(:error, "Not saved — the provider could not be verified.")}
 
-      :ok ->
+      {:ok, named} ->
         # Blank means "keep the existing one" -- the form never renders the stored secret
         # back, so an empty field is the normal state of an edit that isn't rotating it.
         secret =
@@ -1366,10 +1387,13 @@ defmodule HomelabWeb.SettingsLive do
             do: [],
             else: [{"oidc_client_secret", secret, category: "auth", encrypt: true}]
 
-        changes = [
-          {"oidc_issuer", issuer, category: "auth"},
-          {"oidc_client_id", client_id, category: "auth"} | secret
-        ]
+        known = if named, do: [KnownIssuer.change(issuer, named)], else: []
+
+        changes =
+          [
+            {"oidc_issuer", issuer, category: "auth"},
+            {"oidc_client_id", client_id, category: "auth"}
+          ] ++ known ++ secret
 
         with :ok <- put_group(changes, socket) do
           {:ok,
@@ -1902,6 +1926,12 @@ defmodule HomelabWeb.SettingsLive do
     |> assign_changes()
   end
 
+  # The fields show what is in effect with the provider there is now.
+  defp reload_provider(%{assigns: %{active_section: "authentication"}} = socket),
+    do: socket |> reset_settings_form() |> load_section_data("authentication")
+
+  defp reload_provider(socket), do: socket
+
   defp load_section(socket, "general") do
     params = %{
       "instance_name" => Settings.get("instance_name", ""),
@@ -1924,11 +1954,9 @@ defmodule HomelabWeb.SettingsLive do
       if(Settings.get("oidc_client_secret"), do: "••••••••", else: "")
     )
     |> assign(:oidc_redirect_uri, oidc_redirect_uri())
-    # The RESOLVED address, not the raw setting: with the key unset this shows the
-    # default that is actually in effect, so the field never implies "nothing is
-    # configured" when a hardcoded default is doing the work.
     |> assign(:forward_auth_address, Homelab.Config.forward_auth_address())
     |> assign_new(:oidc_check, fn -> nil end)
+    |> ProviderSection.load()
   end
 
   defp load_section(socket, "infrastructure") do
@@ -2456,6 +2484,16 @@ defmodule HomelabWeb.SettingsLive do
   defp section_content(%{active_section: "authentication"} = assigns) do
     ~H"""
     <AuthenticationSection.section
+      current_user={@current_user}
+      own_address?={@own_address?}
+      provider={@provider}
+      provider_check={@provider_check}
+      provider_certificate={@provider_certificate}
+      provider_install={@provider_install}
+      provider_progress={@provider_progress}
+      provider_failure={@provider_failure}
+      provider_link={@provider_link}
+      provider_unlink={@provider_unlink}
       oidc_issuer={shown(@settings_params, "oidc", "issuer", @oidc_issuer)}
       oidc_client_id={shown(@settings_params, "oidc", "client_id", @oidc_client_id)}
       oidc_client_secret_placeholder={@oidc_client_secret_placeholder}
@@ -2741,19 +2779,48 @@ defmodule HomelabWeb.SettingsLive do
 
   defp oidc_check(issuer) do
     case verify_issuer(issuer) do
-      :ok -> %{ok?: true, message: "Discovery succeeded — the provider is reachable."}
-      {:error, message} -> %{ok?: false, message: message}
+      {:ok, _named} ->
+        %{ok?: true, message: "Discovery succeeded — the provider is reachable."}
+
+      {:error, check} ->
+        check
     end
   end
 
+  # Returns the issuer the provider's document names, or the failed check to show.
+  #
   # Clearing the issuer turns enforcement OFF, which is a legitimate thing to do -- it is
-  # how you get back to no-auth -- so an empty issuer passes.
-  defp verify_issuer(""), do: :ok
-  defp verify_issuer(nil), do: :ok
+  # how you get back to no-auth -- so an empty issuer passes. Nothing names one then.
+  defp verify_issuer(""), do: {:ok, nil}
 
   # Sign-in is the authorization code flow, so an issuer whose document rules it out
   # fails here as if discovery had.
-  defp verify_issuer(issuer), do: OidcDiscovery.verify_code_flow(issuer)
+  defp verify_issuer(issuer) do
+    with {:ok, named} <- OidcDiscovery.verify_code_flow(issuer),
+         :ok <- as_known(issuer, named) do
+      {:ok, named}
+    else
+      {:error, message} -> {:error, %{ok?: false, message: message}}
+      {:another_issuer, check} -> {:error, check}
+    end
+  end
+
+  # At the address people sign in at now. One that is only typed is not known yet.
+  defp as_known(issuer, named) do
+    saved = Settings.get("oidc_issuer", "")
+    known = if OidcDiscovery.same_issuer?(issuer, saved), do: KnownIssuer.named(saved)
+
+    if is_nil(known) or OidcDiscovery.same_issuer?(named, known) do
+      :ok
+    else
+      message =
+        "The provider names the issuer #{named} now, and HIAB knows it as #{known}, so " <>
+          "nobody can sign in. Use the new one only if you know why it changed: whoever " <>
+          "answers there decides who gets in."
+
+      {:another_issuer, %{ok?: false, message: message, accept: named}}
+    end
+  end
 
   # Which of the discovered containers already have an adopted deployment, and where.
   #

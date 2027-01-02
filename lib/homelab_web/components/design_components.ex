@@ -276,6 +276,7 @@ defmodule HomelabWeb.DesignComponents do
     default: nil,
     doc: "overrides the tone's icon; required for `info` and `subtle`"
 
+  attr :busy, :boolean, default: false, doc: "turns the status icon, while something goes on"
   attr :ident, :string, default: nil, doc: "a short mono identifier, such as a release number"
   attr :rest, :global
 
@@ -309,7 +310,12 @@ defmodule HomelabWeb.DesignComponents do
       >
         <span :if={@status_glyph == :ring} class="size-[10px] rounded-full border-2 border-current">
         </span>
-        <.icon :if={@status_glyph != :ring} name={@status_glyph} class="hl-icon size-5" />
+        <span :if={@busy} class="hl-spin"><.icon name={@status_glyph} class="hl-icon size-5" /></span>
+        <.icon
+          :if={@status_glyph != :ring and not @busy}
+          name={@status_glyph}
+          class="hl-icon size-5"
+        />
       </span>
       <span :if={@ident} class="hl-item-id">{@ident}</span>
       <div class="hl-item-text">

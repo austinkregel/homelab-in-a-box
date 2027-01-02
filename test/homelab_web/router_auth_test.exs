@@ -26,6 +26,8 @@ defmodule HomelabWeb.RouterAuthTest do
     # OIDC handshake and break-glass. Locking these would lock everyone out.
     "/auth/oidc",
     "/auth/oidc/callback",
+    # Only sends an administrator to the provider; it sends anyone else to sign in.
+    "/auth/oidc/confirm",
     "/auth/logout",
     "/auth/break-glass",
     # A container HEALTHCHECK and the post-deploy smoke test in docs/install.md call this

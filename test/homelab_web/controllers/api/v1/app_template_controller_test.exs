@@ -26,7 +26,7 @@ defmodule HomelabWeb.Api.V1.AppTemplateControllerTest do
       assert %{"data" => data} = json_response(conn, 200)
       assert data["slug"] == "nextcloud"
       assert data["name"] == "Nextcloud"
-      assert data["exposure_mode"] == "sso_protected"
+      assert data["exposure_mode"] == "private"
     end
 
     test "returns 404 for nonexistent template", %{conn: conn} do

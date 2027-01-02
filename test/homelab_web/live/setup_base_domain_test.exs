@@ -26,7 +26,7 @@ defmodule HomelabWeb.SetupBaseDomainTest do
 
     on_exit(fn -> Enum.each(~w(instance_name base_domain), &Settings.evict/1) end)
 
-    {:ok, conn: Phoenix.ConnTest.build_conn()}
+    :ok
   end
 
   for value <- ["/", "https://", " ", "lab"] do

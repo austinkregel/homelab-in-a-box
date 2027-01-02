@@ -23,6 +23,7 @@ defmodule Homelab.Services.ReconcilerUnguardedTest do
 
   setup do
     insert(:user, role: :admin)
+    Homelab.Settings.set("forward_auth_address", "http://authelia:9091/api/verify")
     test = self()
     {:ok, containers} = Agent.start_link(fn -> %{} end)
 

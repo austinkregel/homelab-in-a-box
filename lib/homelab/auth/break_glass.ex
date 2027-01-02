@@ -115,6 +115,11 @@ defmodule Homelab.Auth.BreakGlass do
     token
   end
 
+  @doc "The command that arms break-glass on the host, for the pages that send somebody there."
+  @spec arm_command() :: String.t()
+  def arm_command,
+    do: "docker exec homelab bin/homelab rpc 'IO.puts(Homelab.Auth.BreakGlass.arm!())'"
+
   defp valid_token?(t) when is_binary(t), do: byte_size(t) >= @min_token_length
   defp valid_token?(_), do: false
 

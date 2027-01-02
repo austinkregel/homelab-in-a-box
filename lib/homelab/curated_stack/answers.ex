@@ -25,11 +25,20 @@ defmodule Homelab.CuratedStack.Answers do
   @spec changeset(struct(), map(), module()) :: Ecto.Changeset.t()
   def changeset(install, attrs, stack) do
     install
-    |> cast(attrs, fields())
-    |> update_change(:domain, &Hostname.normalize/1)
-    |> validate_required(fields())
-    |> validate_space(stack)
+    |> cast(attrs, @client)
+    |> validate_required(@client)
     |> validate_change(:oidc_issuer, &validate_issuer/2)
+    |> place(attrs, stack)
+  end
+
+  @doc "Casts and checks the space and the address only."
+  @spec place(struct() | Ecto.Changeset.t(), map(), module()) :: Ecto.Changeset.t()
+  def place(install, attrs, stack) do
+    install
+    |> cast(attrs, [:space, :domain])
+    |> update_change(:domain, &Hostname.normalize/1)
+    |> validate_required([:space, :domain])
+    |> validate_space(stack)
     |> AppAddress.validate(:domain)
   end
 

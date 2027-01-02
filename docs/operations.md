@@ -72,6 +72,16 @@ HIAB now takes an app off Traefik when its container [lacks the check its access
 - **An SSO or LAN only app with an extra route to a second port,** last deployed by v0.0.24 to v0.0.34, is open on that path. After the update it is taken off Traefik, and you get a notification. Its [move to a network of its own](networking.md#apps-from-an-earlier-version) adds the check and brings it back. If HIAB doesn't move it, deploy it again.
 - **Apps that share the network of another app,** such as a VPN container, are only fully checked once that container was deployed by the new version. Until then, a route that was open before you renamed an app, changed its port or made it internal can stay open if that change was never deployed. Deploy the container once to close it.
 
+HIAB can now [install or link a sign-in provider](sign-in.md). An install that already signs people in needs nothing done.
+
+- **HIAB's own sign-in and the forward-auth address stay as they are,** and apps on SSO keep working.
+- **If apps are on SSO and you never set a forward-auth address,** HIAB writes down the one it used so far, which names an Authentik proxy called `authentik-proxy`.
+- **Without a forward-auth address and without apps on SSO,** SSO is refused until you install or link a provider, or enter an address.
+- **HIAB writes down which issuer your provider names** in its discovery document, at the first sign-in after the update. It does not have to be the address in Settings. From then on HIAB refuses to sign anybody in when the document [names another one](#when-the-provider-names-another-issuer).
+- **The issuer in Settings has to be the address the document is at.** HIAB no longer follows a provider that sends it on to another address, for example from `http://` to `https://`. If nobody can sign in after the update for that reason, the page names the address it is sent to: [use a one-time token](#locked-out) and enter that one.
+- **If you go back to the version before,** sign-in and your other apps work. The pages of the three Authentik apps that HIAB installed show an error there. While an Authentik install is under way, that version does not start: wait until the install is finished or has failed.
+- **If you moved HIAB's sign-in to another provider and then go back,** only people who have signed in there since the move can sign in. That version knows people by their number at the provider and not by their address, so it refuses everybody else. With `oidc_allowed_emails` set, they see "email has already been taken". They get in again after you update.
+
 ## Locked out
 
 When your sign-in provider is down, or there is no certificate yet, sign in with a one-time token instead. On the host:
@@ -91,6 +101,13 @@ and open <http://localhost:4000/auth/break-glass>. The whole UI works there.
 - Signing in deletes the token, so it works once. A wrong attempt does not use it up.
 - Without a token the page does not exist, and answers 404.
 - Every attempt is on the Activity page.
+
+### When the provider names another issuer
+
+Nobody can sign in, and the page names two issuers: the one in the provider's discovery document now, and the one HIAB knows. HIAB knows each person by their ID at that issuer, so it does not take another one for it by itself. If you did not change your provider, find out why it changed first. If you did, for example its address or Authentik's **Issuer mode**, sign in with a one-time token and go to **Settings → Authentication**:
+
+- **With an issuer you entered yourself,** press **Test discovery**, compare the two and press **Use this issuer**.
+- **With a provider HIAB is linked to,** [unlink it](sign-in.md#unlinking) and link it again. For an Authentik that HIAB installed you need an [API token](sign-in.md#the-rights-of-the-token) too.
 
 ## HIAB's own backup
 

@@ -6,12 +6,14 @@ defmodule Homelab.SeedFromEnvTest do
   """
   use Homelab.DataCase, async: false
 
+  import ExUnit.CaptureLog
   import Mox
 
   alias Homelab.Config
   alias Homelab.Deployments.NetworkRange
   alias Homelab.MigrationRunner
   alias Homelab.Settings
+  alias Homelab.SignInProvider
 
   setup :verify_on_exit!
 
@@ -73,6 +75,7 @@ defmodule Homelab.SeedFromEnvTest do
     test "stops the boot when setup cannot be marked complete" do
       put_env_for_test("HOMELAB_OIDC_ISSUER", "https://id.example.com")
       put_env_for_test("HOMELAB_OIDC_CLIENT_ID", "hiab")
+      put_env_for_test("HOMELAB_OIDC_CLIENT_SECRET", "s3cret")
 
       reject_as_duplicate(
         "system_settings",
@@ -97,6 +100,16 @@ defmodule Homelab.SeedFromEnvTest do
       assert error.message =~ "has already been taken"
       assert {:error, _} = Homelab.Tenants.get_tenant_by_slug("development")
     end
+  end
+
+  test "an issuer and a client without its secret leave setup unfinished, and the log says why" do
+    put_env_for_test("HOMELAB_OIDC_ISSUER", "https://id.example.com")
+    put_env_for_test("HOMELAB_OIDC_CLIENT_ID", "hiab")
+
+    log = capture_log(fn -> assert MigrationRunner.start_link([]) == :ignore end)
+
+    refute Settings.setup_completed?()
+    assert log =~ "HOMELAB_OIDC_CLIENT_SECRET"
   end
 
   # Setup is unfinished (no OIDC issuer yet), so the seed runs on every boot. The
@@ -168,16 +181,57 @@ defmodule Homelab.SeedFromEnvTest do
       assert MigrationRunner.start_link([]) == :ignore
       assert {NetworkRange.pending?(), NetworkRange.get()} == {true, "10.70.0.0/16"}
     end
+
+    test "keeps the client HIAB made at its provider, whatever .env says" do
+      :ok = SignInProvider.use_provider(provider())
+      sign_in_with("https://auth.lab.example.com", "homelab-hiab", "made-by-hiab")
+      boot_env_from_compose!(operator_env() ++ own_provider_env())
+
+      assert MigrationRunner.start_link([]) == :ignore
+      assert Settings.get("oidc_issuer") == "https://auth.lab.example.com"
+      assert Settings.get("oidc_client_id") == "homelab-hiab"
+      assert Settings.get("oidc_client_secret") == "made-by-hiab"
+      assert Settings.get("base_domain") == "lab.example.com"
+    end
+
+    test "still takes the client from .env while nobody has signed in at the provider" do
+      :ok = SignInProvider.use_provider(provider())
+      boot_env_from_compose!(operator_env() ++ own_provider_env())
+
+      assert MigrationRunner.start_link([]) == :ignore
+      assert Settings.get("oidc_issuer") == "https://id.example.com"
+      assert Settings.get("oidc_client_secret") == "s3cret"
+    end
   end
 
-  # What an operator who followed the readme has in `.env`, with no OIDC issuer yet, so
-  # setup stays incomplete and the wizard runs.
-  defp operator_env do
+  defp provider do
+    %{
+      "kind" => "authentik",
+      "client" => %{
+        "issuer" => "https://auth.lab.example.com",
+        "client_id" => "homelab-hiab",
+        "client_secret" => "made-by-hiab"
+      }
+    }
+  end
+
+  # What an operator who followed the install guide has in `.env`: no OIDC client, so setup
+  # stays incomplete and the wizard runs.
+  defp operator_env,
+    do: [{"HOMELAB_BASE_DOMAIN", "lab.example.com"}, {"PHX_HOST", "lab.example.com"}]
+
+  defp own_provider_env do
     [
-      {"HOMELAB_BASE_DOMAIN", "lab.example.com"},
-      {"HOMELAB_OIDC_CLIENT_SECRET", "secret"},
-      {"PHX_HOST", "lab.example.com"}
+      {"HOMELAB_OIDC_ISSUER", "https://id.example.com"},
+      {"HOMELAB_OIDC_CLIENT_ID", "hiab"},
+      {"HOMELAB_OIDC_CLIENT_SECRET", "s3cret"}
     ]
+  end
+
+  defp sign_in_with(issuer, id, secret) do
+    {:ok, _} = Settings.set("oidc_issuer", issuer)
+    {:ok, _} = Settings.set("oidc_client_id", id)
+    {:ok, _} = Settings.set("oidc_client_secret", secret, encrypt: true)
   end
 
   # The `homelab` service's environment as `docker compose config` renders it from

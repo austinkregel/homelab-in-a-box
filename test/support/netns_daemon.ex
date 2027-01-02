@@ -34,7 +34,9 @@ defmodule Homelab.Test.NetnsDaemon do
   the one it was created on and those it was connected to. `put_on_network/3` makes a
   container look like one created before its deployment had a route network. After
   `without_route_networks/1` a route network exists once it was created, with the addresses
-  it was created with.
+  it was created with. After `without_networks/1` that is so for every network.
+
+  A network is not deleted while a running container is on it.
   """
 
   import Mox
@@ -58,6 +60,8 @@ defmodule Homelab.Test.NetnsDaemon do
         failing_volumes: %{},
         subnets: %{},
         made_networks: nil,
+        only_made?: false,
+        busy_networks: %{},
         files: %{},
         requests: []
       }
@@ -97,12 +101,7 @@ defmodule Homelab.Test.NetnsDaemon do
         delete_volume(daemon, name)
 
       "/networks/" <> name, _opts ->
-        Agent.update(
-          daemon,
-          &%{&1 | made_networks: &1.made_networks && Map.delete(&1.made_networks, name)}
-        )
-
-        {:ok, ""}
+        delete_network(daemon, name)
     end)
 
     :ok
@@ -385,8 +384,40 @@ defmodule Homelab.Test.NetnsDaemon do
   """
   def without_route_networks(daemon), do: Agent.update(daemon, &%{&1 | made_networks: %{}})
 
-  @doc "The networks created since `without_route_networks/1`, with their subnets."
+  @doc "Has no network exist until it is created."
+  def without_networks(daemon),
+    do: Agent.update(daemon, &%{&1 | made_networks: %{}, only_made?: true})
+
+  @doc """
+  The networks created since `without_route_networks/1` or `without_networks/1`, with their
+  subnets.
+  """
   def made_networks(daemon), do: Agent.get(daemon, & &1.made_networks)
+
+  @doc "Makes `network` as somebody else would, such as an operator."
+  def make_network(daemon, network),
+    do: Agent.update(daemon, &put_in(&1.made_networks[network], "10.99.0.0/16"))
+
+  @doc "Refuses the next `times` deletes of `network`, as while a container on it stops."
+  def busy_network(daemon, network, times),
+    do: Agent.update(daemon, &put_in(&1.busy_networks[network], times))
+
+  defp delete_network(daemon, name) do
+    Agent.get_and_update(daemon, fn s ->
+      left = Map.get(s.busy_networks, name, 0)
+
+      used? =
+        Enum.any?(Map.values(s.containers), &(&1.state == "running" and name in &1.networks))
+
+      if left > 0 or used? do
+        message = "network #{name} has active endpoints"
+        s = put_in(s.busy_networks[name], max(left - 1, 0))
+        {{:error, {:http_error, 403, %{"message" => message}}}, s}
+      else
+        {{:ok, ""}, %{s | made_networks: s.made_networks && Map.delete(s.made_networks, name)}}
+      end
+    end)
+  end
 
   defp network(name, subnet) do
     %{
@@ -405,7 +436,12 @@ defmodule Homelab.Test.NetnsDaemon do
     end
   end
 
-  defp made_subnet(daemon, name), do: "10.#{number(daemon, name)}.0.0/16"
+  defp made_subnet(daemon, name) do
+    case Agent.get(daemon, & &1) do
+      %{only_made?: true, made_networks: made} -> Map.get(made, name, :missing)
+      _every_one_exists -> "10.#{number(daemon, name)}.0.0/16"
+    end
+  end
 
   defp address_in(subnet) do
     {:ok, {first, _length}} = Cidr.parse(subnet)

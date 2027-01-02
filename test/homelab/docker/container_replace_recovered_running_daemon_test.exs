@@ -20,6 +20,7 @@ defmodule Homelab.Docker.ContainerReplaceRecoveredRunningDaemonTest do
   import Ecto.Query, only: [from: 2]
 
   alias Homelab.Docker.{Client, ContainerReplace, Image, ReqClient, SetAsideContainer}
+  alias Homelab.{LiveStack, SwarmTestDaemon}
   alias Homelab.Orchestrators.DockerEngine
 
   @image "alpine:3"
@@ -47,17 +48,14 @@ defmodule Homelab.Docker.ContainerReplaceRecoveredRunningDaemonTest do
         assert status in [204, 404]
       end
 
-      {:ok, %Req.Response{status: status}} =
-        Req.delete("#{url}/networks/#{@network}", retry: false)
-
-      assert status in [204, 404]
+      LiveStack.remove_network!("#{url}/networks/#{@network}")
 
       Application.delete_env(:homelab, ReqClient)
       Application.delete_env(:homelab, :await_health_interval_ms)
       ReqClient.reset_api_version_cache()
     end)
 
-    assert :ok = Client.post_stream("/images/create?fromImage=#{@image}")
+    SwarmTestDaemon.pull!(@image)
     {:ok, image_id} = Image.id(@image)
     %{image_id: image_id}
   end

@@ -1,6 +1,6 @@
 defmodule HomelabWeb.SetupOidcFixesTest do
   @moduledoc """
-  Setup step 2: discovery fails, and says why, for an issuer that cannot do the
+  Setup's own-OIDC form: discovery fails, and says why, for an issuer that cannot do the
   authorization code flow; and the copy buttons own their contents.
   """
   use HomelabWeb.ConnCase, async: false
@@ -24,7 +24,7 @@ defmodule HomelabWeb.SetupOidcFixesTest do
     |> stub(:display_name, fn -> "Traefik" end)
     |> stub(:description, fn -> "Traefik reverse proxy" end)
 
-    {:ok, conn: Phoenix.ConnTest.build_conn()}
+    :ok
   end
 
   defp discover(conn, doc) do
@@ -37,10 +37,10 @@ defmodule HomelabWeb.SetupOidcFixesTest do
       |> Plug.Conn.resp(200, Jason.encode!(doc.(issuer)))
     end)
 
-    {:ok, view, _html} = live(conn, ~p"/setup?step=2")
+    {:ok, view, _html} = live(conn, ~p"/setup?step=3&way=oidc")
 
     view
-    |> form("#step2-form", %{"oidc" => %{"oidc_issuer" => issuer}})
+    |> form("#oidc-form", %{"oidc" => %{"oidc_issuer" => issuer}})
     |> render_change()
 
     render_click(view, "discover_oidc", %{})
@@ -54,6 +54,7 @@ defmodule HomelabWeb.SetupOidcFixesTest do
           "issuer" => issuer,
           "authorization_endpoint" => "#{issuer}/authorize",
           "token_endpoint" => "#{issuer}/token",
+          "userinfo_endpoint" => "#{issuer}/userinfo",
           "jwks_uri" => "#{issuer}/jwks"
         },
         fields
@@ -116,7 +117,7 @@ defmodule HomelabWeb.SetupOidcFixesTest do
   end
 
   test "each copy button is left to its hook between renders", %{conn: conn} do
-    {:ok, view, html} = live(conn, ~p"/setup?step=2")
+    {:ok, view, html} = live(conn, ~p"/setup?step=3&way=oidc")
 
     buttons =
       html

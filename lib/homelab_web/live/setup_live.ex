@@ -5,11 +5,15 @@ defmodule HomelabWeb.SetupLive do
   use HomelabWeb, :live_view
 
   alias Homelab.Settings
-  alias Homelab.Auth.OidcDiscovery
+  alias Homelab.Auth.{KnownIssuer, OidcDiscovery}
   alias Homelab.Docker.Client, as: DockerClient
   alias Homelab.Networking.Hostname
+  alias Homelab.SignInProvider
   alias Homelab.Tenants
   alias Homelab.Tenants.Tenant
+  alias HomelabWeb.ProviderLive.{Certificate, Confirm, Install, Link, Unlink}
+
+  @authentication 3
 
   @impl true
   def mount(params, _session, socket) do
@@ -21,12 +25,18 @@ defmodule HomelabWeb.SetupLive do
 
     socket =
       socket
+      |> Certificate.attach(&(&1.assigns.step == @authentication))
+      |> Install.attach(&load_provider/1)
+      |> Link.attach(fn socket, said -> socket |> put_flash(:info, said) |> load_provider() end)
+      |> Unlink.attach(fn socket, said -> socket |> put_flash(:info, said) |> load_provider() end)
+      |> assign(:provider, SignInProvider.current())
+      |> assign(:way, nil)
       |> assign(:step, step)
       |> assign(:page_title, "Setup")
       |> assign(:instance_name, Settings.get("instance_name", ""))
       |> assign(:base_domain, Settings.get("base_domain", ""))
       |> assign(:step1_form, step1_form(step1_params()))
-      |> assign(:oidc_form, step2_form(step2_params()))
+      |> assign(:oidc_form, oidc_form(oidc_params()))
       |> assign(:oidc_discovery, nil)
       |> assign(:oidc_test_result, nil)
       |> assign(:docker_info, nil)
@@ -51,6 +61,9 @@ defmodule HomelabWeb.SetupLive do
     {:noreply, maybe_check_docker(socket)}
   end
 
+  # `ProviderLive.Install` has shown how the install goes on.
+  def handle_info({:release_updated, _deployment_id}, socket), do: {:noreply, socket}
+
   defp step1_params do
     %{
       "instance_name" => Settings.get("instance_name", ""),
@@ -58,7 +71,7 @@ defmodule HomelabWeb.SetupLive do
     }
   end
 
-  defp step2_params do
+  defp oidc_params do
     %{
       "oidc_issuer" => Settings.get("oidc_issuer", ""),
       "oidc_client_id" => Settings.get("oidc_client_id", ""),
@@ -67,10 +80,10 @@ defmodule HomelabWeb.SetupLive do
   end
 
   defp step1_form(params), do: to_form(params, as: :step1)
-  defp step2_form(params), do: to_form(params, as: :oidc)
+  defp oidc_form(params), do: to_form(params, as: :oidc)
 
   defp maybe_check_docker(socket) do
-    if socket.assigns.step == 3 and connected?(socket) do
+    if socket.assigns.step == 2 and connected?(socket) do
       case DockerClient.get("/info") do
         {:ok, info} ->
           swarm_active? = get_in(info, ["Swarm", "LocalNodeState"]) == "active"
@@ -109,16 +122,19 @@ defmodule HomelabWeb.SetupLive do
   end
 
   @impl true
-  def handle_params(params, _uri, socket) do
+  def handle_params(params, uri, socket) do
     step = parse_step(params)
-    socket = assign(socket, :step, step)
+    socket = assign(socket, step: step, own_address?: Confirm.own_address?(uri))
 
     socket =
       cond do
-        step == 3 ->
+        step == 2 ->
           socket
           |> maybe_check_docker()
           |> preselect_orchestrator()
+
+        step == @authentication ->
+          socket |> Certificate.ask() |> choose_way(params["way"])
 
         step == 5 ->
           mark_setup_completed(socket)
@@ -128,6 +144,31 @@ defmodule HomelabWeb.SetupLive do
       end
 
     {:noreply, socket}
+  end
+
+  # How HIAB gets somewhere to sign people in: it installs a provider, links one, or is given
+  # the client of any other. Without an answer, the one that is in use already.
+  defp choose_way(socket, way) do
+    way =
+      cond do
+        way in ~w(install link oidc) -> way
+        oidc_configured?() -> "oidc"
+        true -> "install"
+      end
+
+    socket = assign(socket, :way, way)
+
+    case way do
+      "install" when is_nil(socket.assigns.provider_install) -> Install.open(socket, nil)
+      "link" when is_nil(socket.assigns.provider_link) -> Link.open(socket)
+      _ -> socket
+    end
+  end
+
+  defp load_provider(socket) do
+    provider = SignInProvider.current()
+    socket = assign(socket, :provider, provider)
+    if provider, do: socket, else: choose_way(socket, socket.assigns.way)
   end
 
   defp parse_step(params) do
@@ -166,9 +207,14 @@ defmodule HomelabWeb.SetupLive do
       socket
       |> put_flash(
         :error,
-        "Setup can't be finished yet: an OIDC Issuer URL and Client ID are required. Completing setup without them would enforce login against a provider that doesn't exist and lock everyone out."
+        if(SignInProvider.pending(),
+          do:
+            "Setup can't be finished yet: sign in at #{SignInProvider.name(socket.assigns.provider)} once. Until that works, finishing setup would lock everyone out.",
+          else:
+            "Setup can't be finished yet: HIAB has nowhere to sign people in. Finishing it now would lock everyone out."
+        )
       )
-      |> push_patch(to: ~p"/setup?step=2")
+      |> push_patch(to: ~p"/setup?step=#{@authentication}")
     end
   end
 
@@ -216,7 +262,7 @@ defmodule HomelabWeb.SetupLive do
     {:noreply, assign(socket, :step1_form, form)}
   end
 
-  # Step 2: Authentication
+  # Step 3: Authentication, with the client of any OIDC provider
   def handle_event("discover_oidc", _params, socket) do
     url = get_oidc_issuer_from_form(socket)
 
@@ -225,8 +271,11 @@ defmodule HomelabWeb.SetupLive do
     result =
       if url != "" do
         with {:ok, discovery} <- OidcDiscovery.discover(url),
-             :ok <- OidcDiscovery.check_code_flow(discovery),
-             do: {:ok, discovery}
+             :ok <- OidcDiscovery.check_code_flow(discovery) do
+          {:ok, discovery}
+        else
+          {:error, problem} -> {:error, OidcDiscovery.describe(problem, url)}
+        end
       else
         nil
       end
@@ -242,8 +291,13 @@ defmodule HomelabWeb.SetupLive do
 
     result =
       if url != "" do
-        case Req.get(String.trim_trailing(url, "/"), retry: false, receive_timeout: 5_000) do
-          {:ok, %Req.Response{status: status}} when status in 200..299 ->
+        # Sent on to a page of its own, a provider answers, and HIAB does not go there.
+        case Req.get(String.trim_trailing(url, "/"),
+               retry: false,
+               redirect: false,
+               receive_timeout: 5_000
+             ) do
+          {:ok, %Req.Response{status: status}} when status in 200..399 ->
             {:ok, "Connection successful"}
 
           {:ok, %Req.Response{status: status}} ->
@@ -260,11 +314,11 @@ defmodule HomelabWeb.SetupLive do
   end
 
   def handle_event("validate_oidc", %{"oidc" => params}, socket) do
-    form = step2_form(params)
+    form = oidc_form(params)
     {:noreply, assign(socket, :oidc_form, form)}
   end
 
-  def handle_event("save_step_2", %{"oidc" => oidc_params}, socket) do
+  def handle_event("save_oidc", %{"oidc" => oidc_params}, socket) do
     issuer = oidc_params["oidc_issuer"] || ""
     client_id = oidc_params["oidc_client_id"] || ""
     secret = oidc_params["oidc_client_secret"] || ""
@@ -275,9 +329,9 @@ defmodule HomelabWeb.SetupLive do
     if issuer == "" or client_id == "" do
       {:noreply, put_flash(socket, :error, "Issuer URL and Client ID are required.")}
     else
-      with :ok <- OidcDiscovery.verify_code_flow(issuer),
-           :ok <- store_oidc(issuer, client_id, secret) do
-        {:noreply, push_patch(socket, to: ~p"/setup?step=3")}
+      with {:ok, named} <- OidcDiscovery.verify_code_flow(issuer),
+           :ok <- store_oidc(issuer, named, client_id, secret) do
+        {:noreply, push_patch(socket, to: ~p"/setup?step=4")}
       else
         {:error, %Ecto.Changeset{} = changeset} ->
           {:noreply, put_refusal(socket, changeset)}
@@ -343,7 +397,7 @@ defmodule HomelabWeb.SetupLive do
   # step starts on when the daemon cannot say which orchestrator the host runs. "" is the
   # one a truthiness check does not cover. `select_orchestrator` assigns whatever `driver`
   # the client sends, so a non-blank id is recorded only when it names a driver.
-  def handle_event("save_step_3", _params, socket) do
+  def handle_event("save_infrastructure", _params, socket) do
     driver_id = socket.assigns.selected_orchestrator
 
     if blank?(driver_id) do
@@ -394,9 +448,14 @@ defmodule HomelabWeb.SetupLive do
 
   # A blank secret is not written: the field is never rendered back, so blank means the
   # stored one stays.
-  defp store_oidc(issuer, client_id, secret) do
+  defp store_oidc(issuer, named, client_id, secret) do
     secret = if secret == "", do: [], else: [{"oidc_client_secret", secret, encrypt: true}]
-    Settings.put_all([{"oidc_issuer", issuer}, {"oidc_client_id", client_id} | secret])
+
+    Settings.put_all([
+      {"oidc_issuer", issuer},
+      KnownIssuer.change(issuer, named),
+      {"oidc_client_id", client_id} | secret
+    ])
   end
 
   defp put_refusal(socket, changeset),
@@ -430,7 +489,8 @@ defmodule HomelabWeb.SetupLive do
     |> String.trim("-")
   end
 
-  @steps ["Instance", "Authentication", "Infrastructure", "First space", "Done"]
+  # Authentication comes after Infrastructure, for installing a provider deploys apps.
+  @steps ["Instance", "Infrastructure", "Authentication", "First space", "Done"]
 
   @impl true
   def render(assigns) do
@@ -438,27 +498,29 @@ defmodule HomelabWeb.SetupLive do
 
     ~H"""
     <Layouts.setup flash={@flash} page_title={@page_title} steps={@steps} current={@step}>
-      <:title>{step_title(@step, @setup_refusal)}</:title>
+      <:title>{step_title(@step, assigns)}</:title>
       {step_content(assigns)}
       <:actions>{step_actions(assigns)}</:actions>
     </Layouts.setup>
     """
   end
 
-  defp step_title(5, refusal) when is_binary(refusal), do: "Setup is not finished"
-  defp step_title(step, _refusal), do: step_title(step)
+  defp step_title(1, _assigns), do: "Configure your Homelab instance"
+  defp step_title(2, _assigns), do: "Verify infrastructure connectivity"
+  defp step_title(3, %{provider_progress: %{}}), do: "Installing Authentik"
+  defp step_title(3, _assigns), do: "Sign-in provider"
+  defp step_title(4, _assigns), do: "Create your first space"
 
-  defp step_title(1), do: "Configure your Homelab instance"
-  defp step_title(2), do: "Connect your authentication provider"
-  defp step_title(3), do: "Verify infrastructure connectivity"
-  defp step_title(4), do: "Create your first space"
-  defp step_title(5), do: "You’re all set"
+  defp step_title(5, %{setup_refusal: refusal}) when is_binary(refusal),
+    do: "Setup is not finished"
+
+  defp step_title(5, _assigns), do: "You’re all set"
 
   defp step_content(assigns) do
     case assigns.step do
       1 -> render_step1(assigns)
-      2 -> render_step2(assigns)
-      3 -> render_step3(assigns)
+      2 -> render_infrastructure(assigns)
+      3 -> render_authentication(assigns)
       4 -> render_step4(assigns)
       5 -> render_step5(assigns)
     end
@@ -482,6 +544,79 @@ defmodule HomelabWeb.SetupLive do
   defp step_actions(%{step: 2} = assigns) do
     ~H"""
     <.back_button />
+    <button
+      id="setup-next"
+      type="button"
+      phx-click="save_infrastructure"
+      class="hl-btn hl-btn-primary hl-btn-lifted"
+    >
+      Next
+    </button>
+    """
+  end
+
+  defp step_actions(%{step: 3, provider: %{"sign_in" => "pending"}} = assigns) do
+    ~H"""
+    <.back_button />
+    <div class="hl-row">
+      <button
+        id="setup-unlink-provider"
+        type="button"
+        phx-click="open_provider_unlink"
+        class="hl-btn hl-btn-secondary"
+      >
+        Use another provider
+      </button>
+      <Confirm.confirm_button
+        provider={@provider}
+        own_address?={@own_address?}
+        page={~p"/setup?step=3"}
+        class="hl-btn hl-btn-primary hl-btn-lifted"
+      />
+    </div>
+    """
+  end
+
+  defp step_actions(%{step: 3, provider: %{}} = assigns) do
+    ~H"""
+    <.back_button />
+    <button
+      id="setup-next"
+      type="button"
+      phx-click="next"
+      class="hl-btn hl-btn-primary hl-btn-lifted"
+    >
+      Next
+    </button>
+    """
+  end
+
+  defp step_actions(%{step: 3, provider_progress: %{}} = assigns) do
+    ~H"""
+    <.back_button disabled />
+    <button id="setup-next" type="button" disabled class="hl-btn hl-btn-primary hl-btn-lifted">
+      Next
+    </button>
+    """
+  end
+
+  defp step_actions(%{step: 3, way: "install"} = assigns) do
+    ~H"""
+    <.back_button />
+    <Install.install_button install={@provider_install} lifted />
+    """
+  end
+
+  defp step_actions(%{step: 3, way: "link"} = assigns) do
+    ~H"""
+    <.back_button />
+    <div class="hl-row"><Link.link_buttons link={@provider_link} /></div>
+    """
+  end
+
+  defp step_actions(%{step: 3} = assigns) do
+    ~H"""
+    <.back_button />
     <div class="hl-row">
       <button id="setup-test-oidc" type="button" phx-click="test_oidc" class="hl-btn hl-btn-secondary">
         Test connection
@@ -489,26 +624,12 @@ defmodule HomelabWeb.SetupLive do
       <button
         id="setup-next"
         type="submit"
-        form="step2-form"
+        form="oidc-form"
         class="hl-btn hl-btn-primary hl-btn-lifted"
       >
         Next
       </button>
     </div>
-    """
-  end
-
-  defp step_actions(%{step: 3} = assigns) do
-    ~H"""
-    <.back_button />
-    <button
-      id="setup-next"
-      type="button"
-      phx-click="save_step_3"
-      class="hl-btn hl-btn-primary hl-btn-lifted"
-    >
-      Next
-    </button>
     """
   end
 
@@ -541,13 +662,24 @@ defmodule HomelabWeb.SetupLive do
     """
   end
 
+  attr :disabled, :boolean, default: false
+
   defp back_button(assigns) do
     ~H"""
-    <button id="setup-back" type="button" phx-click="back" class="hl-btn">Back</button>
+    <button id="setup-back" type="button" phx-click="back" disabled={@disabled} class="hl-btn">
+      Back
+    </button>
     """
   end
 
   defp render_step1(assigns) do
+    assigns =
+      assign(
+        assigns,
+        :domain_warning,
+        SignInProvider.base_domain_warning(assigns.step1_form["base_domain"].value)
+      )
+
     ~H"""
     <section class="hl-card">
       <.form
@@ -570,12 +702,93 @@ defmodule HomelabWeb.SetupLive do
           placeholder="lab.example.com"
           class="hl-input hl-mono"
         />
+        <.notice
+          :if={@domain_warning}
+          id="setup-domain-warning"
+          tone="warning"
+          title="The sign-in provider depends on the base domain"
+        >
+          {@domain_warning}
+        </.notice>
       </.form>
     </section>
     """
   end
 
-  defp render_step2(assigns) do
+  @ways [
+    {"install", "Install one"},
+    {"link", "Use one you run"},
+    {"oidc", "Another OIDC provider"}
+  ]
+
+  defp render_authentication(%{provider: %{"sign_in" => "pending"}} = assigns) do
+    ~H"""
+    <Confirm.confirm_card
+      provider={@provider}
+      user={@current_user}
+      browser={@setup_browser}
+      certificate={@provider_certificate}
+      own_address?={@own_address?}
+    />
+    <Unlink.unlink_dialog :if={@provider_unlink} unlink={@provider_unlink} />
+    """
+  end
+
+  defp render_authentication(%{provider: %{}} = assigns) do
+    ~H"""
+    <.kv_card
+      id="setup-provider"
+      title={"HIAB signs people in at #{SignInProvider.name(@provider)}"}
+      icon="hero-check"
+    >
+      <.kv_row label="Address">
+        <span class="hl-mono">{@provider["access"]["address"]}</span>
+      </.kv_row>
+    </.kv_card>
+    """
+  end
+
+  defp render_authentication(%{provider_progress: %{}} = assigns) do
+    ~H"""
+    <Install.progress_list progress={@provider_progress} />
+    """
+  end
+
+  defp render_authentication(assigns) do
+    assigns = assign(assigns, :ways, @ways)
+
+    ~H"""
+    <Install.failure :if={@provider_failure} reason={@provider_failure} />
+
+    <div id="setup-ways" class="hl-row" role="group" aria-label="Sign-in provider">
+      <.link
+        :for={{way, label} <- @ways}
+        id={"setup-way-#{way}"}
+        patch={~p"/setup?step=3&way=#{way}"}
+        aria-current={@way == way && "true"}
+        class={["hl-btn hl-btn-sm hl-btn-secondary", @way == way && "hl-primary"]}
+      >
+        {label}
+      </.link>
+    </div>
+
+    <section :if={@way == "install"} class="hl-card">
+      <div class="hl-auth-body">
+        <Install.install_form install={@provider_install} certificate={@provider_certificate} />
+      </div>
+    </section>
+    <section :if={@way == "link"} class="hl-card">
+      <div class="hl-auth-body">
+        <Link.link_form link={@provider_link} certificate={@provider_certificate} />
+      </div>
+    </section>
+    <%= if @way == "oidc" do %>
+      {render_oidc(assigns)}
+    <% end %>
+    """
+  end
+
+  defp render_oidc(assigns) do
     callback_url = build_callback_url(assigns.base_domain)
 
     assigns = assign(assigns, :callback_url, callback_url)
@@ -610,9 +823,9 @@ defmodule HomelabWeb.SetupLive do
     <section class="hl-card">
       <.form
         for={@oidc_form}
-        id="step2-form"
+        id="oidc-form"
         phx-change="validate_oidc"
-        phx-submit="save_step_2"
+        phx-submit="save_oidc"
         class="hl-auth-body"
       >
         <.input
@@ -652,7 +865,7 @@ defmodule HomelabWeb.SetupLive do
                 tone="error"
                 title="Failed to discover OIDC configuration"
               >
-                {discovery_failure(reason)}
+                {reason}
               </.notice>
             <% nil -> %>
               <p class="hl-help">
@@ -676,9 +889,6 @@ defmodule HomelabWeb.SetupLive do
     </section>
     """
   end
-
-  defp discovery_failure({:code_flow_unsupported, reason}), do: reason
-  defp discovery_failure(_reason), do: "Check the issuer URL."
 
   # Names the capabilities discovery found, and the ones it did not, as one or two sentences:
   # "Authorization code, device code and refresh token are supported."
@@ -734,7 +944,7 @@ defmodule HomelabWeb.SetupLive do
     """
   end
 
-  defp render_step3(assigns) do
+  defp render_infrastructure(assigns) do
     orchestrators = Homelab.Config.orchestrators()
     gateways = Homelab.Config.gateways()
 

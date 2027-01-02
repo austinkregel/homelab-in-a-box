@@ -955,11 +955,11 @@ defmodule HomelabWeb.DeployWizardLiveTest do
       {:ok, view, _html} = live(conn, ~p"/deploy/new?step=network&template_id=#{template.id}")
 
       view
-      |> element("[phx-click=update_auth][phx-value-auth=private]")
+      |> element("[phx-click=update_auth][phx-value-auth=public]")
       |> render_click()
 
-      assert has_element?(view, "#wizard-auth-private", "Selected")
-      refute has_element?(view, "#wizard-auth-public", "Selected")
+      assert has_element?(view, "#wizard-auth-public", "Selected")
+      refute has_element?(view, "#wizard-auth-private", "Selected")
     end
 
     test "Host ports access reveals the host-binding step and hides the domain", %{

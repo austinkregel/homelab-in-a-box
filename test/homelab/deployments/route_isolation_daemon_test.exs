@@ -512,8 +512,11 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
 
       test "is opened by the release that adds the check, before it asks for the address" do
         # As long as Traefik needs to have the router of a container that has just started.
+        # Docker tells it of one at once. It asks a Swarm manager every 15 seconds.
+        has_router_ms = if unquote(daemon) == :swarm, do: 20_000, else: 5_000
+
         for {key, value} <- [
-              await_health_stable_ms: 5_000,
+              await_health_stable_ms: has_router_ms,
               url_probe: LiveTraefik,
               verify_url_timeout_ms: 15_000,
               verify_url_interval_ms: 500
@@ -549,9 +552,7 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
         old = deployed_before!(app)
         start_supervised!({Reconciler, interval: :manual})
         :ok = Reconciler.sync_now(60_000)
-
-        {:ok, _} =
-          Deployments.update_deployment(reload(app), %{exposure_mode_override: "sso_protected"})
+        set_to_sso!(app)
 
         LiveTraefik.watch!(app.domain)
         assert eventually(fn -> LiveTraefik.watched() end, &(&1 == ["200"]))
@@ -705,10 +706,17 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
   end
 
   defp behind_sso!(app) do
+    set_to_sso!(app)
+    :ok = Reconciler.sync_now(60_000)
+  end
+
+  # Nothing runs at the address, so nobody is let in.
+  defp set_to_sso!(app) do
+    {:ok, _} = Settings.set("forward_auth_address", "http://authelia:9091/api/verify")
+    on_exit(fn -> Settings.evict("forward_auth_address") end)
+
     {:ok, _} =
       Deployments.update_deployment(reload(app), %{exposure_mode_override: "sso_protected"})
-
-    :ok = Reconciler.sync_now(60_000)
   end
 
   defp answers!(app, path, answer),

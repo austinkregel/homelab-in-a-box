@@ -50,7 +50,7 @@ The operator homelab uses `tecnativa/docker-socket-proxy` with restricted flags 
 ## Auth boundaries
 
 - LiveView: `RequireAuth` + `:require_auth` on_mount hook
-- Setup wizard bypass until `Settings.setup_completed?/0`
+- Setup wizard: until `Settings.setup_completed?/0`, and once there is an administrator only for one (`RequireSetupAdmin` + `:require_setup_admin` on_mount hook, which also asks at every event)
 - API: no plug today — flag any new routes that skip auth
 
 ## MCP config hygiene

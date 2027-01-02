@@ -214,20 +214,14 @@ defmodule HomelabWeb.SettingsInstanceTest do
       assert has_element?(view, "#setting-oidc-test #oidc-check-result.hl-ink-success")
     end
 
-    test "the forward-auth address is marked as the default only while it is", %{conn: conn} do
+    test "the forward-auth address is blank until there is one", %{conn: conn} do
       view = open(conn, "authentication")
-
-      assert has_element?(
-               view,
-               "#forward-auth-address[value='#{Homelab.Config.default_forward_auth_address()}']"
-             )
-
-      assert has_element?(view, "#setting-forward-auth-address #forward-auth-default")
+      refute has_element?(view, "#forward-auth-address[value^='http']")
 
       Settings.set("forward_auth_address", "http://authelia:9091/api/verify")
       view = open(conn, "authentication")
 
-      refute has_element?(view, "#forward-auth-default")
+      assert has_element?(view, "#forward-auth-address[value='http://authelia:9091/api/verify']")
     end
   end
 
