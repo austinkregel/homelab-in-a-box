@@ -60,12 +60,16 @@ config :homelab, :release_step_handlers, %{
   ensure_ingress_proxy: Homelab.Deployments.ReleaseSteps.EnsureIngressProxy,
   # A netns stack's images, pulled before the donor or any child is replaced.
   pull_image: Homelab.Deployments.ReleaseSteps.PullImage,
+  # The network a routed container shares with Traefik, made before anything is replaced.
+  ensure_route_network: Homelab.Deployments.ReleaseSteps.EnsureRouteNetwork,
   # A Reclaim's Swarm service, removed once its image is pulled.
   remove_swarm_service: Homelab.Deployments.ReleaseSteps.RemoveSwarmService,
   # ...and its task containers, awaited gone before the container step deploys.
   await_swarm_tasks: Homelab.Deployments.ReleaseSteps.AwaitSwarmTasks,
-  # A netns stack's previous containers, set aside before any member is replaced and
-  # removed once every new member is proven.
+  # What works before an app is moved onto its route network, asked right before that.
+  record_routes: Homelab.Deployments.ReleaseSteps.RecordRoutes,
+  # The previous containers of a netns stack, or of an app moved onto its route network,
+  # set aside before any member is replaced and removed once every new member is proven.
   set_aside_stack: Homelab.Deployments.ReleaseSteps.SetAsideStack,
   remove_previous_stack: Homelab.Deployments.ReleaseSteps.RemovePreviousStack,
   dependency_container: Homelab.Deployments.ReleaseSteps.DeployContainer,
@@ -90,6 +94,8 @@ config :homelab, :release_step_handlers, %{
   remove_replaced_app: Homelab.Deployments.ReleaseSteps.RemoveReplacedApp,
   # Reachability as a browser sees it, after everything that grants it has run.
   verify_public_url: Homelab.Deployments.ReleaseSteps.VerifyPublicUrl,
+  # Whether Traefik gets an answer from an app moved onto its route network.
+  verify_route: Homelab.Deployments.ReleaseSteps.VerifyRoute,
   # Adoption steps.
   backup_verify: Homelab.Deployments.ReleaseSteps.BackupVerify,
   quiesce_old: Homelab.Deployments.ReleaseSteps.QuiesceOld,

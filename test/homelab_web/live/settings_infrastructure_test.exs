@@ -8,6 +8,7 @@ defmodule HomelabWeb.SettingsInfrastructureTest do
   import Phoenix.LiveViewTest
   import Mox
 
+  alias Homelab.Docker.{HostRoutesStub, Network}
   alias Homelab.Services.Reconciler
   alias Homelab.Settings
   alias HomelabWeb.DaisyClasses
@@ -36,7 +37,7 @@ defmodule HomelabWeb.SettingsInfrastructureTest do
         else: Application.delete_env(:homelab, :docker_client)
 
       Enum.each(
-        ~w(orchestrator gateway reconciler_sweep_mode adoption_root managed_root),
+        ~w(orchestrator gateway reconciler_sweep_mode adoption_root managed_root network_range),
         &Settings.evict/1
       )
 
@@ -90,10 +91,13 @@ defmodule HomelabWeb.SettingsInfrastructureTest do
     )
   end
 
-  defp stub_engine(info) do
+  defp stub_engine(info, networks \\ []) do
     stub(Homelab.Mocks.DockerClient, :get, fn
       "/info", _ -> {:ok, info}
       "/version", _ -> {:ok, %{"Version" => "27.3.1"}}
+      "/containers/json?all=true" <> _filters, _ -> {:ok, []}
+      "/services", _ -> {:ok, []}
+      "/networks", _ -> {:ok, networks}
       _, _ -> {:error, {:not_found, %{}}}
     end)
   end
@@ -138,6 +142,12 @@ defmodule HomelabWeb.SettingsInfrastructureTest do
       "/version", _ ->
         {:ok, %{"Version" => "26.1.4"}}
 
+      "/containers/json?all=true" <> _filters, _ ->
+        {:ok, []}
+
+      "/services", _ ->
+        {:ok, []}
+
       _, _ ->
         {:error, {:not_found, %{}}}
     end)
@@ -157,7 +167,7 @@ defmodule HomelabWeb.SettingsInfrastructureTest do
       view = open(conn)
 
       assert group_ids(view) ==
-               ~w(infra-docker-connection infra-daemon infra-orchestration storage-roots infra-danger)
+               ~w(infra-docker-connection infra-network-addresses infra-daemon infra-orchestration storage-roots infra-danger)
 
       refute has_element?(view, "#infra-swarm")
       refute has_element?(view, "#swarm-settings")
@@ -475,6 +485,127 @@ defmodule HomelabWeb.SettingsInfrastructureTest do
       assert Settings.get("gateway") == "traefik"
       assert has_element?(view, "#flash-info", "Gateway updated")
       refute has_element?(view, "#settings-savebar")
+    end
+  end
+
+  describe "network addresses" do
+    @range "#settings-form #infra-network-addresses #network-range"
+
+    defp save_range(view, range) do
+      view
+      |> form("#settings-form", %{"network_addresses" => %{"range" => range}})
+      |> render_submit()
+    end
+
+    test "the field shows the range in use, and says how an app gets on a new one",
+         %{conn: conn} do
+      stub_engine(engine_info())
+      view = open(conn)
+
+      assert has_element?(view, @range <> "[value='172.16.0.0/16']")
+      assert has_element?(view, "#infra-network-addresses", "stop the app and start it again")
+      assert has_element?(view, "#infra-network-addresses", "A space keeps the addresses it has")
+    end
+
+    test "each half says what it is for and has room for, as the range is typed",
+         %{conn: conn} do
+      stub_engine(engine_info())
+      view = open(conn)
+      assert has_element?(view, "#infra-network-range-apps", "172.16.0.0/17")
+      assert has_element?(view, "#infra-network-range-apps", "512 apps")
+      assert has_element?(view, "#infra-network-range-spaces", "172.16.128.0/17")
+      assert has_element?(view, "#infra-network-range-spaces", "128 spaces")
+
+      typed = fn range ->
+        view
+        |> form("#settings-form", %{"network_addresses" => %{"range" => range}})
+        |> render_change()
+      end
+
+      typed.("10.60.0.0/20")
+      assert has_element?(view, "#infra-network-range-apps", "10.60.0.0/21")
+      assert has_element?(view, "#infra-network-range-apps", "32 apps")
+      assert has_element?(view, "#infra-network-range-spaces", "8 spaces")
+
+      typed.("10.60.0.0/21")
+      assert has_element?(view, "#network-range-error", "too small")
+      refute has_element?(view, "#infra-network-range-apps")
+    end
+
+    test "the half for apps is not one to trust while the network of a space is in it",
+         %{conn: conn} do
+      stub_engine(engine_info())
+      assert conn |> open() |> has_element?("#infra-network-range-apps", "give it this range")
+
+      old = %{
+        "Name" => "homelab_tenant_old",
+        "IPAM" => %{"Config" => [%{"Subnet" => "172.16.2.0/24"}]}
+      }
+
+      stub_engine(engine_info(), [old])
+      view = open(conn)
+      refute has_element?(view, "#infra-network-range-apps", "give it this range")
+      assert has_element?(view, "#infra-network-range-apps", "homelab_tenant_old (172.16.2.0/24)")
+
+      view
+      |> form("#settings-form", %{"network_addresses" => %{"range" => "10.60.0.0/16"}})
+      |> render_change()
+
+      assert has_element?(view, "#infra-network-range-apps", "give it this range")
+    end
+
+    test "another range saves from the save bar", %{conn: conn} do
+      stub_engine(engine_info())
+      view = open(conn)
+
+      view
+      |> form("#settings-form", %{"network_addresses" => %{"range" => "10.60.0.0/16"}})
+      |> render_change()
+
+      assert has_element?(view, "#settings-savebar", "Network addresses")
+      view |> form("#settings-form") |> render_submit()
+
+      assert Settings.get("network_range") == "10.60.0.0/16"
+      assert has_element?(view, @range <> "[value='10.60.0.0/16']")
+      refute has_element?(view, "#settings-savebar")
+    end
+
+    test "one that is none, or that this host uses, is refused and stays unsaved",
+         %{conn: conn} do
+      stub_engine(engine_info())
+      HostRoutesStub.stage("10.60.0.0/24 dev wg0 scope link")
+      view = open(conn)
+
+      save_range(view, "10.60.0.0")
+      assert has_element?(view, "#flash-error", "no range of IPv4 addresses")
+
+      save_range(view, "10.60.0.0/16")
+      assert has_element?(view, "#flash-error", "10.60.0.0/24 dev wg0")
+      assert has_element?(view, @range <> "[value='10.60.0.0/16']")
+      assert has_element?(view, "#settings-savebar", "Network addresses")
+      assert Settings.get("network_range") == nil
+    end
+
+    test "say why the range of .env is refused, until another one is saved", %{conn: conn} do
+      stub_engine(engine_info())
+      System.put_env("HOMELAB_NETWORK_RANGE", "10.60.0.0")
+      on_exit(fn -> System.delete_env("HOMELAB_NETWORK_RANGE") end)
+      ExUnit.CaptureLog.capture_log(&Network.settle_range/0)
+      view = open(conn)
+
+      assert has_element?(view, @range <> "[value='10.60.0.0']")
+      assert has_element?(view, "#network-range-refused[role=alert]", "HOMELAB_NETWORK_RANGE")
+      assert has_element?(view, "#network-range-refused", "no range of IPv4 addresses")
+      refute has_element?(view, "#network-range-error")
+
+      save_range(view, "10.70.0.0/16")
+      assert has_element?(view, @range <> "[value='10.70.0.0/16']")
+      refute has_element?(view, "#network-range-refused")
+    end
+
+    test "is not there on Docker Swarm, where Docker chooses them", %{conn: conn} do
+      stub_swarm(@active_manager)
+      refute conn |> open() |> has_element?("#infra-network-addresses")
     end
   end
 

@@ -81,7 +81,7 @@ defmodule Homelab.Backups.Instance.PostgresTools do
       "Cmd" => [],
       "Tty" => true,
       "Env" => ["PGAPPNAME=#{application_name(purpose)}" | env(connection)],
-      "Labels" => labels(connection, purpose),
+      "Labels" => HelperContainer.labels(purpose, connection),
       "HostConfig" => %{
         "NetworkMode" => network,
         "LogConfig" => %{"Type" => "json-file", "Config" => %{}}
@@ -91,13 +91,6 @@ defmodule Homelab.Backups.Instance.PostgresTools do
     with {:error, reason} <- HelperContainer.create_from(body),
          do: {:error, {:postgres_tools_unavailable, reason}}
   end
-
-  # Another HIAB can use the same daemon, with a database of its own.
-  defp labels(%{host: host, port: port, database: database}, purpose),
-    do: %{
-      "homelab.helper" => purpose,
-      "homelab.helper.database" => "#{host}:#{port}/#{database}"
-    }
 
   defp env(connection) do
     tls =
@@ -330,15 +323,10 @@ defmodule Homelab.Backups.Instance.PostgresTools do
   """
   @spec remove_left(String.t()) :: :ok | {:error, term()}
   def remove_left(purpose) do
-    labels = for {name, value} <- labels(Database.connection(), purpose), do: "#{name}=#{value}"
-    filters = Jason.encode!(%{"label" => labels})
-
-    case Client.get("/containers/json?all=true&filters=#{URI.encode_www_form(filters)}") do
-      {:ok, left} ->
-        left |> Enum.map(&HelperContainer.remove(&1["Id"])) |> Enum.find(:ok, &(&1 != :ok))
-
-      {:error, reason} ->
-        {:error, {:postgres_tools_unavailable, reason}}
+    case HelperContainer.remove_left(purpose) do
+      {:error, {:helper_not_removed, _id, _reason}} = error -> error
+      {:error, reason} -> {:error, {:postgres_tools_unavailable, reason}}
+      :ok -> :ok
     end
   end
 

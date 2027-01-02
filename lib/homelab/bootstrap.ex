@@ -12,7 +12,7 @@ defmodule Homelab.Bootstrap do
 
   alias Homelab.Backups.Instance.Interrupted
   alias Homelab.Crypto.KeyCheck
-  alias Homelab.Docker.Client
+  alias Homelab.Docker.{Client, HostRoutes}
 
   # Names are prefixed `homelab-iab-` so this app's self-provisioned Postgres
   # never collides with an unrelated `homelab-postgres` container that may
@@ -90,6 +90,9 @@ defmodule Homelab.Bootstrap do
   The check comes before the rest because migrations and the seed encrypt with that key.
   A key that is missing or is not the database's (`Homelab.Crypto.KeyCheck`), and a
   migration that fails, each raise a `RuntimeError`, so the boot stops there.
+
+  A helper container that read the host's routes when HIAB was killed is removed as well
+  (`Homelab.Docker.HostRoutes.remove_left/0`).
   """
   @spec run_migrations() :: :ok | {:error, term()}
   def run_migrations do
@@ -102,6 +105,7 @@ defmodule Homelab.Bootstrap do
     migrate!(Homelab.ObanRepo)
 
     :ok = KeyCheck.record!()
+    :ok = HostRoutes.remove_left()
 
     maybe_seed_from_env()
   end
@@ -134,7 +138,8 @@ defmodule Homelab.Bootstrap do
     {"HOMELAB_OIDC_CLIENT_ID", "oidc_client_id", []},
     {"HOMELAB_OIDC_CLIENT_SECRET", "oidc_client_secret", [encrypt: true]},
     {"HOMELAB_ORCHESTRATOR", "orchestrator", []},
-    {"HOMELAB_GATEWAY", "gateway", []}
+    {"HOMELAB_GATEWAY", "gateway", []},
+    {"HOMELAB_NETWORK_RANGE", "network_range", []}
   ]
 
   @doc """
@@ -182,6 +187,14 @@ defmodule Homelab.Bootstrap do
     with {:ok, _module} <- Homelab.Config.put_orchestrator(value), do: :ok
   end
 
+  # A range has to be checked against the host before it is saved, which
+  # `Homelab.Deployments.NetworkRange.settle/1` does while none is.
+  defp seed_setting("network_range" = key, value, _opts) do
+    if Homelab.Settings.get(key) == String.trim(value),
+      do: :ok,
+      else: Homelab.Settings.delete(key)
+  end
+
   defp seed_setting(key, value, opts) do
     with {:ok, _setting} <- Homelab.Settings.set(key, value, opts), do: :ok
   end
@@ -211,10 +224,8 @@ defmodule Homelab.Bootstrap do
 
   # An environment variable's value, or nil when it is unset or blank.
   defp env_value(env_key) do
-    case System.get_env(env_key) do
-      value when value in [nil, ""] -> nil
-      value -> value
-    end
+    value = System.get_env(env_key, "")
+    if String.trim(value) != "", do: value
   end
 
   @doc """

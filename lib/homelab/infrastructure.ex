@@ -5,21 +5,29 @@ defmodule Homelab.Infrastructure do
   """
 
   require Logger
+  alias Homelab.Deployments
+  alias Homelab.Deployments.Netns
+  alias Homelab.Deployments.RouteNetwork
   alias Homelab.Deployments.SpecBuilder
   alias Homelab.Docker.Client
   alias Homelab.Docker.ContainerReplace
   alias Homelab.Docker.Network
   alias Homelab.Infrastructure.CertResolver
+  alias Homelab.Infrastructure.ClosedRoutes
+  alias Homelab.Infrastructure.DialledApps
   alias Homelab.Networking.DnsReadiness
   alias Homelab.Networking.Hostname
   alias Homelab.Observability.Stacks
   alias Homelab.Services.ActivityLog
 
   @system_label "homelab.system"
-  # The plane's own backbone (system services + the Traefik<->deployment routing
-  # fabric). Namespaced `homelab-iab-` so it never collides with an existing
-  # stack's `homelab-internal`. Keep in sync with the orchestrators' routing net.
+  # The plane's own backbone: HIAB, its two Postgres servers, the registries and Traefik.
+  # No app joins it; an app and Traefik meet on the app's own route network
+  # (`Homelab.Deployments.RouteNetwork`). Namespaced `homelab-iab-` so it never collides
+  # with an existing stack's `homelab-internal`.
   @network "homelab-iab-internal"
+
+  @traefik "homelab-traefik"
 
   # The catch-all router, its errors middleware and its service all carry this one name.
   # Traefik namespaces the three separately, so one name is not a collision; it is what
@@ -173,6 +181,9 @@ defmodule Homelab.Infrastructure do
 
   @doc "The shared internal Docker network all system services sit on."
   def internal_network, do: @network
+
+  @doc "The name of the container HIAB runs Traefik in."
+  def traefik_container, do: @traefik
 
   @doc "The label marking a container as a homelab system service."
   def system_label, do: @system_label
@@ -648,6 +659,36 @@ defmodule Homelab.Infrastructure do
     end
   end
 
+  @closed_file "closed.yml"
+
+  @doc """
+  Has Traefik answer 503 for `routes` and no others: those of apps whose running container
+  lacks the SSO or LAN only check they are to have
+  (`Homelab.Deployments.SpecBuilder.unguarded_routes/2`). `others` are the routers of every
+  other app, which are to go on as they do (`Homelab.Infrastructure.ClosedRoutes`).
+
+  Such a container is also taken off the network Traefik reaches it on, and that alone is
+  not enough everywhere. Traefik falls back to any other network of a container when the one
+  its labels name is missing, and it is on the space's network in a few spaces
+  (`sync_traefik_tenant_networks/0`), which an app cannot be taken off: it needs its
+  database.
+
+  The file is only written when the routes are others than before. Traefik can read the
+  directory while Docker replaces it, and then closes none of them until its next reload,
+  about two seconds later.
+  """
+  @spec close_routes([SpecBuilder.router()], [ClosedRoutes.other()]) :: :ok | {:error, term()}
+  def close_routes(routes, others) do
+    content = ClosedRoutes.yaml(routes, others)
+
+    case read_dynamic_config(@closed_file) do
+      {:ok, ^content} -> :ok
+      :missing when routes == [] -> :ok
+      {:error, reason} -> {:error, reason}
+      _missing_or_another -> upload_dynamic_config(@closed_file, content)
+    end
+  end
+
   # Writes `filename` into Traefik's dynamic-config dir unless it has this content already.
   #
   # Docker unpacks an archive over a file by deleting it and creating it again, and Traefik
@@ -656,16 +697,22 @@ defmodule Homelab.Infrastructure do
   # answers 404 until Traefik's next reload about two seconds later. HIAB makes sure of these
   # files every few minutes, so writing one that has not changed would do that all day.
   defp put_dynamic_config(filename, content) do
+    case read_dynamic_config(filename) do
+      {:ok, ^content} -> :unchanged
+      {:error, reason} -> {:error, reason}
+      _missing_or_another -> upload_dynamic_config(filename, content)
+    end
+  end
+
+  defp read_dynamic_config(filename) do
     path = URI.encode_www_form(Path.join(@traefik_dynamic_dir, filename))
 
     case Client.get("/containers/homelab-traefik/archive?path=#{path}") do
       {:ok, tar} when is_binary(tar) ->
-        if untar_one(tar) == {:ok, content},
-          do: :unchanged,
-          else: upload_dynamic_config(filename, content)
+        with {:error, _not_one_file} <- untar_one(tar), do: :unreadable
 
       {:error, {:not_found, _body}} ->
-        upload_dynamic_config(filename, content)
+        :missing
 
       {:ok, other} ->
         {:error, {:dynamic_config_unreadable, filename, other}}
@@ -810,10 +857,12 @@ defmodule Homelab.Infrastructure do
   """
   @spec recreate_gateway() :: {:ok, term()} | {:error, term()}
   def recreate_gateway do
-    with {:ok, template} <- build_traefik_template() do
-      result = put_system_container("homelab-traefik", template)
+    with {:ok, template} <- build_traefik_template(),
+         :ok <- pull(template),
+         {:ok, _started} = started <-
+           one_at_a_time(@traefik, fn -> put_system_container(@traefik, template) end) do
       _ = ensure_self_ingress()
-      result
+      with :ok <- sync_traefik_networks(), do: started
     end
   end
 
@@ -1204,42 +1253,87 @@ defmodule Homelab.Infrastructure do
     end
   end
 
+  # Runs `fun`, which may replace the container named `container`, while nothing else does.
+  # The gateway provisioner and a release of a routed app both look at Traefik in the first
+  # seconds after HIAB starts, and would both replace one that is out of date, each renaming
+  # and removing the containers of the other. The one that waits looks at what the first left.
+  #
+  # `fun` pulls no image: that can take minutes, and a page may be what waits.
+  #
+  # The lock goes when the process that holds it does.
+  defp one_at_a_time(container, fun),
+    do: :global.trans({{__MODULE__, container}, self()}, fun, [node()])
+
   # Like provision_template/2, but force-recreates Traefik when its running
   # command/env drifts from the desired ACME config, or when it does not publish every
   # port the template binds — otherwise the idempotent "already running" short-circuit
   # would never apply a challenge-type change, or leave a proxy without 443 as it is.
   defp ensure_traefik_current(template) do
-    container = "homelab-traefik"
+    with {:ok, _why} <- replace_traefik_for(template),
+         :ok <- pull(template) do
+      one_at_a_time(@traefik, fn -> replace_traefik(template) end)
+    end
+    |> case do
+      :up_to_date -> {:ok, :already_running}
+      result -> result
+    end
+  end
 
-    case Client.get("/containers/#{container}/json") do
-      {:ok, %{"State" => %{"Running" => true}, "Config" => config} = inspected} ->
-        unpublished = unpublished_ports(inspected, template)
+  defp replace_traefik(template) do
+    with {:ok, why} <- replace_traefik_for(template) do
+      Logger.info("Infrastructure: #{why}, creating it anew")
+      put_system_container(@traefik, template)
+    end
+  end
 
-        cond do
-          unpublished != [] ->
-            Logger.info(
-              "Infrastructure: Traefik does not publish #{Enum.join(unpublished, ", ")}, " <>
-                "recreating"
-            )
+  # `{:ok, why}` when Traefik has to be created, or replaced by a new one.
+  defp replace_traefik_for(template) do
+    case Client.get("/containers/#{@traefik}/json") do
+      {:ok, %{"State" => %{"Running" => true}, "Config" => _} = inspected} ->
+        if outdated = outdated(inspected, template), do: {:ok, outdated}, else: :up_to_date
 
-            put_system_container(container, template)
-
-          traefik_config_drifted?(config, template) ->
-            Logger.info("Infrastructure: Traefik ACME config drift detected, recreating")
-            put_system_container(container, template)
-
-          true ->
-            {:ok, :already_running}
-        end
-
-      {:ok, _} ->
-        put_system_container(container, template)
+      {:ok, _stopped} ->
+        {:ok, "Traefik is not running"}
 
       {:error, {:not_found, _}} ->
-        put_system_container(container, template)
+        {:ok, "there is no Traefik"}
 
       {:error, reason} ->
         {:error, reason}
+    end
+  end
+
+  # What a running Traefik has to be replaced for, or nil.
+  defp outdated(%{"Config" => config} = inspected, template) do
+    unpublished = unpublished_ports(inspected, template)
+
+    cond do
+      unpublished != [] -> "Traefik does not publish #{Enum.join(unpublished, ", ")}"
+      traefik_config_drifted?(config, template) -> "Traefik ACME config drift detected"
+      true -> nil
+    end
+  end
+
+  @doc """
+  Whether a running Traefik is as `ensure_traefik/0` would start it:
+  `{:error, :due_for_replacement}` when the next call replaces it, which stops the traffic
+  of every app until the new one serves, or until a new one that does not start is given up
+  on. `:ok` for one that `ensure_traefik/0` leaves alone, for want of a DNS token, and when
+  another gateway is used.
+  """
+  @spec traefik_up_to_date() :: :ok | {:error, term()}
+  def traefik_up_to_date do
+    with Homelab.Gateways.Traefik <- Homelab.Config.gateway(),
+         {:ok, template} <- build_traefik_template(),
+         {:ok, inspected} <- Client.get("/containers/#{@traefik}/json") do
+      if get_in(inspected, ["State", "Running"]) == true and outdated(inspected, template),
+        do: {:error, :due_for_replacement},
+        else: :ok
+    else
+      {:error, :dns_token_missing} -> :ok
+      {:error, {:not_found, _body}} -> :ok
+      {:error, reason} -> {:error, reason}
+      _other_gateway -> :ok
     end
   end
 
@@ -1286,6 +1380,7 @@ defmodule Homelab.Infrastructure do
     container_name = "homelab-#{service_key}"
 
     with :ok <- ensure_network(@network) do
+      Logger.info("Infrastructure: provisioning #{template.name}")
       provision_template(container_name, template)
     end
   end
@@ -1299,8 +1394,19 @@ defmodule Homelab.Infrastructure do
   end
 
   defp provision_template(container_name, template) do
-    Logger.info("Infrastructure: provisioning #{template.name}")
+    start = fn -> start_existing(container_name) end
 
+    with :no_usable_container <- one_at_a_time(container_name, start),
+         :ok <- pull(template),
+         do: one_at_a_time(container_name, fn -> start_or_put(container_name, template) end)
+  end
+
+  defp start_or_put(container_name, template) do
+    with :no_usable_container <- start_existing(container_name),
+         do: put_system_container(container_name, template)
+  end
+
+  defp start_existing(container_name) do
     case Client.get("/containers/#{container_name}/json") do
       {:ok, %{"State" => %{"Running" => true}}} ->
         {:ok, :already_running}
@@ -1311,40 +1417,77 @@ defmodule Homelab.Infrastructure do
             {:ok, :started}
 
           {:error, _reason} ->
-            Logger.warning("Infrastructure: stale container #{container_name}, recreating")
-            put_system_container(container_name, template)
+            Logger.warning("Infrastructure: stale container #{container_name} does not start")
+            :no_usable_container
         end
 
       {:error, {:not_found, _}} ->
-        put_system_container(container_name, template)
+        :no_usable_container
 
       {:error, reason} ->
         {:error, reason}
     end
   end
 
-  # Creates and starts the system container `name`, replacing the one holding the name if
-  # there is one. The image is pulled first, so a failed pull changes nothing; a container
-  # being replaced keeps running until its replacement does (`ContainerReplace`).
-  defp put_system_container(name, template) do
+  defp pull(template) do
     Logger.info("Infrastructure: pulling image #{template.image}...")
 
-    case Client.post_stream("/images/create?fromImage=#{URI.encode(template.image)}") do
-      :ok ->
-        start = fn id -> Client.post("/containers/#{id}/start") end
+    with {:error, reason} <-
+           Client.post_stream("/images/create?fromImage=#{URI.encode(template.image)}") do
+      Logger.error("Infrastructure: failed to pull #{template.image}: #{inspect(reason)}")
+      {:error, {:pull_failed, template.image, reason}}
+    end
+  end
 
-        case ContainerReplace.put(name, system_owner(template), create_fun(name, template), start) do
-          {:ok, _id} ->
-            Logger.info("Infrastructure: #{template.name} started")
-            {:ok, :started}
+  # Creates and starts the system container `name`, replacing the one holding the name if
+  # there is one. The image is pulled before (`pull/1`), so a failed pull changes nothing; a
+  # container being replaced keeps running until its replacement does (`ContainerReplace`).
+  defp put_system_container(name, template) do
+    # Read while the container being replaced still runs.
+    networks = networks_to_start_on(name)
 
-          {:error, reason} ->
-            {:error, {:create_failed, reason}}
-        end
+    start = fn id ->
+      join_before_start(id, networks)
+      Client.post("/containers/#{id}/start")
+    end
+
+    case ContainerReplace.put(name, system_owner(template), create_fun(name, template), start) do
+      {:ok, _id} ->
+        Logger.info("Infrastructure: #{template.name} started")
+        {:ok, :started}
 
       {:error, reason} ->
-        Logger.error("Infrastructure: failed to pull #{template.image}: #{inspect(reason)}")
-        {:error, {:pull_failed, template.image, reason}}
+        {:error, {:create_failed, reason}}
+    end
+  end
+
+  # Traefik serves an app over the app's route network, so a Traefik that starts on the
+  # system network alone serves no app until it has been put on the others.
+  defp networks_to_start_on(@traefik) do
+    {route_networks, route_failures} = route_networks_wanted()
+    {tenant_networks, tenant_failures} = tenant_networks_wanted()
+
+    for {network, reason} <- route_failures ++ tenant_failures do
+      Logger.warning(
+        "Infrastructure: Traefik starts without what is behind #{inspect(network)}: " <>
+          inspect(reason)
+      )
+    end
+
+    route_networks ++ tenant_networks
+  end
+
+  defp networks_to_start_on(_name), do: []
+
+  # One that cannot be joined does not keep Traefik from starting for the others.
+  # `sync_traefik_networks/0`, which follows, tries it again and reports it.
+  defp join_before_start(id, networks) do
+    for network <- networks,
+        {:error, reason} <-
+          [Client.post("/networks/#{network}/connect", %{"Container" => id})] do
+      Logger.warning(
+        "Infrastructure: Traefik starts without network #{network}: #{inspect(reason)}"
+      )
     end
   end
 
@@ -1463,7 +1606,7 @@ defmodule Homelab.Infrastructure do
 
   # Traefik's id and the networks it is on, `:absent` when there is no Traefik container.
   defp traefik_attachments do
-    case Client.get("/containers/homelab-traefik/json") do
+    case Client.get("/containers/#{@traefik}/json") do
       {:ok, %{"Id" => id, "NetworkSettings" => %{"Networks" => networks}}}
       when is_map(networks) ->
         {:ok, id, networks}
@@ -1476,6 +1619,36 @@ defmodule Homelab.Infrastructure do
 
       {:error, reason} ->
         {:error, reason}
+    end
+  end
+
+  @doc """
+  The address of the running Traefik on HIAB's own network.
+
+  `{:error, :traefik_not_running}` when there is no such container or it is stopped.
+  """
+  @spec traefik_address() :: {:ok, String.t()} | {:error, term()}
+  def traefik_address do
+    case Client.get("/containers/#{@traefik}/json") do
+      {:ok,
+       %{
+         "State" => %{"Running" => true},
+         "NetworkSettings" => %{"Networks" => %{@network => %{"IPAddress" => address}}}
+       }}
+      when is_binary(address) and address != "" ->
+        {:ok, address}
+
+      {:ok, %{"State" => %{"Running" => true}}} ->
+        {:error, {:traefik_not_on_network, @network}}
+
+      {:ok, _stopped} ->
+        {:error, :traefik_not_running}
+
+      {:error, {:not_found, _}} ->
+        {:error, :traefik_not_running}
+
+      {:error, reason} ->
+        {:error, {:traefik_unreadable, reason}}
     end
   end
 
@@ -1493,61 +1666,101 @@ defmodule Homelab.Infrastructure do
   end
 
   @doc """
-  Re-attaches currently-running, ingress-published workloads to the shared ingress
-  network after Traefik starts.
+  Puts Traefik and every running routed workload on the networks they meet on, after
+  Traefik starts.
 
   Fail-closed: it deliberately does NOT re-attach unready, failed or orphaned
   deployments — that is the reconciler's job to enforce continuously. Nor is one whose
   container lacks the guard its access mode asks for (`:unguarded`); that is no failure
   here, because it is off the network on purpose.
 
-  This used to connect TRAEFIK to each deployment's own `homelab_<t>_<a>_net`, a
-  network nothing is ever attached to, so it did nothing at all. Traefik itself is
-  permanently on `homelab-iab-internal` (`NetworkMode` at container create), so the
-  side that can actually be missing is the WORKLOAD's.
-
-  A deployment left off the ingress network serves nothing on its route, so every
-  deployment and every tenant network is attempted, and `:ok` means all of them are where
-  Traefik needs them. Otherwise `{:error, {:traefik_networks_not_synced, failures}}`:
-  `sync_traefik_tenant_networks/0`'s failures, after one `{ingress_network,
+  A deployment left off its network serves nothing on its route, so every deployment and
+  every network is attempted, and `:ok` means all of them are where Traefik needs them.
+  Otherwise `{:error, {:traefik_networks_not_synced, failures}}`: one `{route_network,
   {:deployment_not_published, deployment_id, reason}}` for each deployment that could not
-  join the ingress network.
+  be published, then `sync_traefik_route_networks/0`'s and
+  `sync_traefik_tenant_networks/0`'s failures.
   """
   def sync_traefik_networks do
     unpublished =
-      for deployment <- Homelab.Deployments.list_published_running(),
-          {:error, reason} <- [Homelab.Deployments.publish_deployment(deployment)],
-          do: {@network, {:deployment_not_published, deployment.id, reason}}
+      for deployment <- Deployments.list_published_running(),
+          {:error, reason} <- [Deployments.publish_deployment(deployment)],
+          do: {RouteNetwork.name(deployment), {:deployment_not_published, deployment.id, reason}}
 
-    tenant_failures =
-      case sync_traefik_tenant_networks() do
-        :ok -> []
-        {:error, {:traefik_networks_not_synced, failures}} -> failures
-      end
+    not_synced(
+      unpublished ++
+        failures(sync_traefik_route_networks()) ++ failures(sync_traefik_tenant_networks())
+    )
+  end
 
-    case unpublished ++ tenant_failures do
-      [] -> :ok
-      failures -> {:error, {:traefik_networks_not_synced, failures}}
+  defp failures(:ok), do: []
+  defp failures({:error, {:traefik_networks_not_synced, failures}}), do: failures
+
+  defp not_synced([]), do: :ok
+  defp not_synced(failures), do: {:error, {:traefik_networks_not_synced, failures}}
+
+  @doc """
+  Puts Traefik on the route network of every deployment that carries a route, and removes
+  the route networks no deployment routes over any more
+  (`Homelab.Deployments.RouteNetwork`).
+
+  A route network left behind by a route switched off or a deployment deleted loses Traefik
+  first, then goes once no container is on it. One that still holds a container is reported,
+  `{network, {:network_in_use, network, names}}`, and not torn down.
+
+  Every network is attempted. Returns `:ok` or `{:error, {:traefik_networks_not_synced,
+  failures}}` listing `{network, reason}`; `{:route_networks, reason}` when the networks
+  could not be listed.
+  """
+  def sync_traefik_route_networks do
+    case route_networks() do
+      {:ok, wanted, unwanted} ->
+        synced =
+          Enum.map(wanted, &{&1, connect_traefik_to_network(&1)}) ++
+            Enum.map(unwanted, &{&1, RouteNetwork.remove(&1)})
+
+        not_synced(for {network, {:error, reason}} <- synced, do: {network, reason})
+
+      {:error, reason} ->
+        not_synced([{:route_networks, reason}])
+    end
+  end
+
+  # The route networks there are, those a deployment routes over and the others.
+  #
+  # The networks are listed before the deployments are read: a release creates a route
+  # network after the deployment's row exists, so every network listed here that a
+  # deployment wants has its row in the read that follows.
+  defp route_networks do
+    with {:ok, existing} <- Network.names_starting(RouteNetwork.prefix()) do
+      wanted = MapSet.new(Deployments.list_route_carriers(), &RouteNetwork.name/1)
+      {wanted, unwanted} = Enum.split_with(existing, &MapSet.member?(wanted, &1))
+      {:ok, wanted, unwanted}
+    end
+  end
+
+  defp route_networks_wanted do
+    case route_networks() do
+      {:ok, wanted, _unwanted} -> {wanted, []}
+      {:error, reason} -> {[], [{:route_networks, reason}]}
     end
   end
 
   @doc """
-  Attaches Traefik to the tenant networks that TCP routes need and to the observability
-  stack's, whose vmagent scrapes Traefik's metrics there, and detaches it from the ones
-  that need it no longer.
+  Attaches Traefik to the space networks it needs, and detaches it from every other one: the
+  observability stack's, whose vmagent scrapes Traefik's metrics there, and that of the app
+  forward auth asks, which may have no route of its own
+  (`Homelab.Infrastructure.DialledApps.traefik_networks/0`).
 
-  This is the inverse of how an HTTP route is made reachable, and deliberately so. An
-  HTTP-routed workload joins the shared ingress network; a TCP-routed one — in practice a
-  datastore — must not, because ingress is one flat segment carrying every tenant's routed
-  workloads, and a database placed there is reachable at L3 by all of them with no proxy,
-  no SNI and no certificate in the way. Moving Traefik instead inverts what is granted:
-  Traefik already reaches every routed workload, so a tenant network is no new capability
-  for it, while the datastore gains reach to nothing.
+  A TCP-routed workload created before route networks existed is still reached on its
+  space's network, which its label names, so Traefik stays there until a release moves it
+  onto its route network. When a workload's label cannot be read, Traefik stays too, and
+  the failure is reported.
 
-  The desired set is recomputed whole rather than diffed against what asked for it, so a
-  removed TCP route detaches Traefik on the next sync without needing to have recorded why
-  it was attached. Only TENANT networks are considered — the ingress network and the
-  proxy's own attachments are never candidates for removal here.
+  The desired set is recomputed whole rather than diffed against what asked for it, so
+  Traefik leaves a network on the next sync without anything having recorded why it was
+  there. Only TENANT networks are considered: the system network and the proxy's own
+  attachments are never candidates for removal here.
 
   Every network is attempted. Returns `:ok`, or `{:error, {:traefik_networks_not_synced,
   failures}}` listing `{network, reason}` for each network Traefik could not be moved onto
@@ -1555,39 +1768,55 @@ defmodule Homelab.Infrastructure do
   for the prune.
   """
   def sync_traefik_tenant_networks do
-    desired =
-      Homelab.Deployments.list_tcp_routed()
-      |> Enum.filter(& &1.tenant)
-      |> Enum.map(&SpecBuilder.tenant_network(&1.tenant))
-      |> Enum.concat(Stacks.scrape_networks())
-      |> MapSet.new()
-
+    {desired, unread} = tenant_networks_wanted()
     connected = Enum.map(desired, &{&1, connect_traefik_to_network(&1)})
 
     pruned =
       case traefik_tenant_networks() do
         {:ok, networks} ->
           networks
-          |> Enum.reject(&MapSet.member?(desired, &1))
+          |> Enum.reject(&(&1 in desired))
           |> Enum.map(&{&1, disconnect_traefik_from_network(&1)})
 
         {:error, reason} ->
           [{:prune, {:error, {:traefik_unreadable, reason}}}]
       end
 
-    case for({network, {:error, reason}} <- connected ++ pruned, do: {network, reason}) do
-      [] -> :ok
-      failures -> {:error, {:traefik_networks_not_synced, failures}}
-    end
+    not_synced(
+      unread ++ for({network, {:error, reason}} <- connected ++ pruned, do: {network, reason})
+    )
   end
 
-  # Traefik's CURRENT tenant-network memberships. Matched on the `homelab_tenant_` prefix
-  # `SpecBuilder.tenant_network/1` builds, so the ingress network, the default bridge and
-  # anything an operator attached by hand are all out of scope for the prune above.
+  # The space networks Traefik has to be on, and what could not be read of that.
+  defp tenant_networks_wanted do
+    {routed_over, unread} = tenant_networks_routed_over()
+
+    {Enum.uniq(routed_over ++ Stacks.scrape_networks() ++ DialledApps.traefik_networks()), unread}
+  end
+
+  # The space networks a running TCP-routed workload's label still names, and a
+  # `{network, reason}` for each workload whose label could not be read. A netns child's
+  # route is on its donor's container.
+  defp tenant_networks_routed_over do
+    Deployments.list_tcp_routed()
+    |> Enum.filter(& &1.tenant)
+    |> Enum.reduce({[], []}, fn deployment, {networks, unread} ->
+      network = SpecBuilder.tenant_network(deployment.tenant)
+
+      case Deployments.running_route_network(Netns.donor(deployment) || deployment) do
+        {:ok, ^network} -> {[network | networks], unread}
+        {:ok, _other} -> {networks, unread}
+        {:error, reason} -> {[network | networks], unread ++ [{network, reason}]}
+      end
+    end)
+  end
+
+  # Traefik's CURRENT tenant-network memberships. The ingress network, the default bridge
+  # and anything an operator attached by hand are all out of scope for the prune above.
   defp traefik_tenant_networks do
     case traefik_attachments() do
       {:ok, _id, networks} ->
-        {:ok, networks |> Map.keys() |> Enum.filter(&String.starts_with?(&1, "homelab_tenant_"))}
+        {:ok, networks |> Map.keys() |> Enum.filter(&SpecBuilder.tenant_network?/1)}
 
       :absent ->
         {:ok, []}

@@ -7,6 +7,7 @@ defmodule Homelab.BootMigrationsTest do
   use ExUnit.Case, async: false
 
   alias Homelab.MigrationRunner
+  alias Homelab.Mocks.DockerClient
   alias Homelab.ObanRepo
   alias Homelab.Repo
   alias Homelab.ScratchDatabase
@@ -102,6 +103,27 @@ defmodule Homelab.BootMigrationsTest do
     end
 
     refute table?(Repo, "schema_migrations")
+  end
+
+  test "a boot removes the container that read the host's routes when HIAB was killed" do
+    Mox.set_mox_global()
+    Homelab.StackDaemon.put_env(:docker_client, DockerClient)
+    test = self()
+
+    Mox.stub(DockerClient, :get, fn "/containers/json?all=true&filters=" <> filters, _opts ->
+      if URI.decode_www_form(filters) =~ "homelab.helper=host-routes",
+        do: {:ok, [%{"Id" => "left"}]},
+        else: {:ok, []}
+    end)
+
+    Mox.stub(DockerClient, :delete, fn path, _opts ->
+      send(test, {:deleted, path})
+      {:ok, ""}
+    end)
+
+    assert MigrationRunner.start_link([]) == :ignore
+    assert_received {:deleted, "/containers/left?" <> _}
+    refute_received {:deleted, _another}
   end
 
   test "a boot does not wait for the locks of a restore or a dump that was cut off" do

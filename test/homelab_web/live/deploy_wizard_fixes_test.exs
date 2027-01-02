@@ -9,7 +9,8 @@ defmodule HomelabWeb.DeployWizardFixesTest do
   import Homelab.Factory
   import Mox
 
-  alias Homelab.Deployments.Deployment
+  alias Homelab.Catalogs.Curated
+  alias Homelab.Deployments.{Access, Deployment, SpecBuilder}
   alias Homelab.Repo
   alias HomelabWeb.Topology
 
@@ -199,6 +200,88 @@ defmodule HomelabWeb.DeployWizardFixesTest do
       assert deployment.exposure_mode_override == "public"
       assert [%{"internal" => "3000"}] = deployment.ports_override
       assert [%{"container_path" => "/srv/git"}] = deployment.volumes_override
+    end
+
+    # With the app on the host's network, a database that took the app's access would
+    # listen on the host's ports.
+    for {what, event, params, image} <- [
+          {"a suggested database", "add_companion_db", %{"db-type" => "postgres"},
+           "postgres:16-alpine"},
+          {"a cache added by its image", "add_companion_custom", %{"image" => "redis:7"},
+           "redis:7"},
+          {"a storage service from the search", "add_companion_entry",
+           %{"entry" => ~s({"name": "MinIO", "full_ref": "minio/minio:latest"})},
+           "minio/minio:latest"}
+        ],
+        access <- ["host", "host_network", "proxy"] do
+      test "#{what} stays internal beside an app reached by #{access}", ctx do
+        template = gitea(default_env: %{"POSTGRES_HOST" => "", "POSTGRES_PASSWORD" => ""})
+        {:ok, view, _html} = open(ctx.conn, template, "network")
+        render_click(view, "update_access", %{"access" => unquote(access)})
+        render_click(view, unquote(event), unquote(Macro.escape(params)))
+
+        render_submit(view, "deploy_compose", %{
+          "tenant_id" => to_string(ctx.tenant.id),
+          "domain" => "",
+          "ports" => %{},
+          "volumes" => %{},
+          "env" => %{}
+        })
+
+        assert [added] =
+                 Deployment
+                 |> Repo.all()
+                 |> Repo.preload(:app_template)
+                 |> Enum.filter(&(&1.app_template.image == unquote(image)))
+
+        assert Access.effective_exposure(added) == :service
+        assert SpecBuilder.host_bindings(added) == []
+        assert added.domain == nil
+        assert added.tcp_routes == []
+      end
+    end
+
+    test "an app added beside another keeps taking its access", ctx do
+      {:ok, view, _html} = open(ctx.conn, gitea(), "network")
+      render_click(view, "update_access", %{"access" => "host_network"})
+      render_click(view, "add_companion_custom", %{"image" => "act-runner:1"})
+
+      render_submit(view, "deploy_compose", %{
+        "tenant_id" => to_string(ctx.tenant.id),
+        "ports" => %{},
+        "volumes" => %{},
+        "env" => %{}
+      })
+
+      template = Repo.get_by!(Homelab.Catalog.AppTemplate, image: "act-runner:1")
+      assert template.exposure_mode == :host_network
+    end
+  end
+
+  # A database, cache or storage service of the catalog, deployed with every field left as
+  # the wizard and the Catalog page show it.
+  describe "infrastructure from the catalog" do
+    for name <- ~w(PostgreSQL MariaDB MySQL MongoDB Redis Valkey Minio InfluxDB) do
+      test "#{name} opens with no domain, no TCP route and no host port", %{conn: conn} do
+        {:ok, entries} = Curated.browse()
+        entry = Enum.find(entries, &(&1.name == unquote(name)))
+        refute Enum.any?(entry.required_ports, &(&1["published"] == true))
+
+        template =
+          gitea(slug: "db", name: entry.name, image: entry.full_ref, ports: entry.required_ports)
+          |> Ecto.Changeset.change(exposure_mode: %Homelab.Catalog.AppTemplate{}.exposure_mode)
+          |> Repo.update!()
+
+        {:ok, view, _html} = open(conn, template, "network")
+
+        assert has_element?(view, "input[name='network[domain]'][value='']")
+        refute has_element?(view, "#wizard-access-host", "Selected")
+        refute has_element?(view, "#wizard-access-host_network", "Selected")
+
+        render_click(view, "go_step", %{"step" => "config"})
+        assert has_element?(view, "input[name^='ports['][name$='[published]']")
+        refute has_element?(view, "input[name^='ports['][name$='[published]'][checked]")
+      end
     end
   end
 end

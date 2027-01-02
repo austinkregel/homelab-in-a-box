@@ -3,7 +3,7 @@ defmodule Homelab.Deployments.ReleaseSteps.VerifyPublicUrl do
   The step that means what the release claims: this deployment is reachable at its URL.
 
   `PublishIngress` — the step this one follows, and which used to end every routed
-  release — asserts that the workload is attached to the shared ingress network. That is
+  release — asserts that the workload is attached to its route network. That is
   a precondition of reachability, not reachability. A release could reach `:running`
   with the container attached, the Domain row written and the A records published, while
   a browser still got a hold page: Traefik rebuilds its router from the container's START
@@ -19,8 +19,9 @@ defmodule Homelab.Deployments.ReleaseSteps.VerifyPublicUrl do
        as a side effect of needing them, and separates "ACME has not issued yet" (Traefik
        serves its default cert) from "the name does not resolve".
     2. **A request reaches the app.** Via `UrlProbe`, which distinguishes the workload's
-       own answer from `HomelabWeb.Plugs.HoldingPage`'s interstitial by the `x-hiab-hold`
-       header. Any status the app produces counts — see `UrlProbe`.
+       own answer from `HomelabWeb.Plugs.HoldingPage`'s interstitial, and from the 503 of a
+       closed route (`Homelab.Infrastructure.ClosedRoutes`), by the `x-hiab-hold` header.
+       Any status the app produces counts — see `UrlProbe`.
 
   ## Advisory: it reports, it does not roll back
 

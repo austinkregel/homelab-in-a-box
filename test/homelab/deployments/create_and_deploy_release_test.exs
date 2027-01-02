@@ -73,6 +73,7 @@ defmodule Homelab.Deployments.CreateAndDeployReleaseTest do
                :ensure_ingress_proxy,
                :provision_credentials,
                :pull_image,
+               :ensure_route_network,
                :app_container,
                :await_health,
                :ensure_databases,

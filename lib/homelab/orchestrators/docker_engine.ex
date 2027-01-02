@@ -32,7 +32,7 @@ defmodule Homelab.Orchestrators.DockerEngine do
   def description, do: "Standalone containers — no Swarm required"
 
   # Docker gives the default route to whichever endpoint attached last at equal priority,
-  # and ingress always attaches last. Anything above the default 0 outranks it.
+  # and the route network always attaches last. Anything above the default 0 outranks it.
   @primary_gw_priority 100
 
   # `GwPriority` landed in Engine 28.0. Older daemons drop the field without erroring.
@@ -47,8 +47,8 @@ defmodule Homelab.Orchestrators.DockerEngine do
   # cleanup, a sibling deploy's rollback, or a prune — before the container ever
   # attached, surfacing as "network <name> not found" at create time. Ensuring the
   # network right before the create closes that window.
-  def deploy(%{previous_set_aside: true} = spec) do
-    with :ok <- image_on_host(spec),
+  def deploy(%{set_aside: %{}} = spec) do
+    with {:ok, spec} <- image_on_host(spec),
          {:ok, spec} <- LogConfig.put(spec),
          :ok <- ensure_network(spec.network) do
       deploy_beside_set_aside(spec, build_container_payload(spec))
@@ -56,8 +56,9 @@ defmodule Homelab.Orchestrators.DockerEngine do
   end
 
   def deploy(spec) do
-    with :ok <- image_on_host(spec),
+    with {:ok, spec} <- image_on_host(spec),
          :ok <- recover_interrupted_replace(spec),
+         :ok <- give_current_name(spec),
          {:ok, spec} <- LogConfig.put(spec),
          :ok <- ensure_network(spec.network) do
       body = build_container_payload(spec)
@@ -110,6 +111,30 @@ defmodule Homelab.Orchestrators.DockerEngine do
     end
   end
 
+  # The name is what finds the container to replace. It is made of the space's slug, and one
+  # that was changed since would leave this deployment's container running under the old name
+  # beside the new one, on the same data. A container that HIAB did not make for this
+  # deployment keeps its name.
+  defp give_current_name(%{replaces: id, service_name: name} = spec) when is_binary(id) do
+    case Client.get("/containers/#{id}/json") do
+      {:ok, %{"Id" => id} = container} ->
+        if container_deployment(container) == deployment_label(spec),
+          do: ContainerReplace.ensure_named(id, name),
+          else: :ok
+
+      {:ok, other} ->
+        {:error, {:unexpected_inspect_body, other}}
+
+      {:error, {:not_found, _}} ->
+        :ok
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp give_current_name(_spec), do: :ok
+
   defp owner(deployment_id), do: {"homelab.deployment_id", deployment_id}
 
   defp deployment_label(spec), do: get_in(spec, [:labels, "homelab.deployment_id"])
@@ -117,7 +142,7 @@ defmodule Homelab.Orchestrators.DockerEngine do
   defp container_deployment(container),
     do: get_in(container, ["Config", "Labels", "homelab.deployment_id"])
 
-  # --- Setting a whole stack aside ---
+  # --- Setting a container, or a whole stack, aside ---
   #
   # A network-namespace stack is replaced as one unit (see
   # `Homelab.Deployments.ReleaseSteps.SetAsideStack`). Stopping its donor ends the
@@ -176,12 +201,15 @@ defmodule Homelab.Orchestrators.DockerEngine do
   end
 
   # Whatever now holds the name is the replacement the stack is not keeping: it carries
-  # the same deployment label and is not the container being brought back. It is removed
-  # before the previous container gets its name back, and the previous container is
-  # started only if it was running when it was set aside.
+  # the same deployment label and is not the container being brought back. So is one the
+  # caller says the deploy may have created (`"created"`), which has another name when the
+  # slug the name is made of was changed since. Both are removed before the previous
+  # container gets its name back, and the previous container is started only if it was
+  # running when it was set aside.
   @impl true
   def reinstate(%{"id" => id, "name" => name, "restart_policy" => %{} = restart_policy} = record) do
-    with :ok <- remove_unproven_holder(name, record),
+    with :ok <- remove_created(Map.get(record, "created", []), record),
+         :ok <- remove_unproven_holder(name, record),
          :ok <- ContainerReplace.ensure_named(id, name),
          :ok <- ContainerReplace.put_restart_policy(id, restart_policy),
          :ok <- start_if_was_running(id, record["running"]) do
@@ -200,6 +228,23 @@ defmodule Homelab.Orchestrators.DockerEngine do
       {:error, {:not_found, _}} -> :ok
       {:error, reason} -> {:error, {:previous_container_not_removed, id, reason}}
     end
+  end
+
+  defp remove_created(refs, %{"id" => id, "deployment_label" => label}) do
+    Enum.reduce_while(refs, :ok, fn ref, :ok ->
+      with {:ok, %{"Id" => created} = container} when created != id <-
+             Client.get("/containers/#{ref}/json"),
+           true <- container_deployment(container) == label,
+           :ok <- ContainerReplace.remove_new(created) do
+        {:cont, :ok}
+      else
+        {:ok, %{"Id" => ^id}} -> {:cont, :ok}
+        false -> {:cont, :ok}
+        {:error, {:not_found, _}} -> {:cont, :ok}
+        {:ok, other} -> {:halt, {:error, {:unexpected_inspect_body, other}}}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
   end
 
   defp remove_unproven_holder(name, %{"id" => id, "deployment_label" => label}) do
@@ -234,8 +279,9 @@ defmodule Homelab.Orchestrators.DockerEngine do
 
   # The deploy of one member of a stack set aside as above. The name is free, so this
   # creates, starts and proves the new container exactly as a replace does, and removes
-  # it again if it is not proven. The previous container is left as it is: bringing it
-  # back is the stack's job, because a child can only be started once its donor runs.
+  # it again if it is not proven, unless the spec says not to wait (`:await_up`). The
+  # previous container is left as it is: bringing it back is the stack's job, because a
+  # child can only be started once its donor runs.
   #
   # A container already holding the name is a replacement an earlier attempt at this
   # same deploy created and never proved (the step is re-run after a crash), so it is
@@ -243,15 +289,21 @@ defmodule Homelab.Orchestrators.DockerEngine do
   defp deploy_beside_set_aside(spec, body) do
     with {:ok, new_id} <- create_in_free_name(spec, body) do
       with {:ok, _} <- attach_then_start(new_id, spec),
-           :ok <-
-             ContainerReplace.await_proven(new_id,
-               restarts_allowed: Map.get(spec, :restarts_allowed)
-             ) do
+           :ok <- await_up(new_id, spec) do
         {:ok, new_id}
       else
         {:error, reason} -> ContainerReplace.remove_unproven_new(new_id, reason)
       end
     end
+  end
+
+  defp await_up(_id, %{await_up: false}), do: :ok
+
+  defp await_up(id, spec) do
+    ContainerReplace.await_proven(id,
+      timeout_ms: spec[:await_up],
+      restarts_allowed: spec[:restarts_allowed]
+    )
   end
 
   defp create_in_free_name(spec, body) do
@@ -283,7 +335,7 @@ defmodule Homelab.Orchestrators.DockerEngine do
   # is a gateway timeout on an app whose container is healthy and correctly attached, with
   # only a warning in Traefik's log to say so:
   #
-  #     Could not find network named "homelab-iab-internal" for container "/<name>".
+  #     Could not find network named "homelab_route_<id>" for container "/<name>".
   #     Defaulting to first available network ("homelab_tenant_<tenant>").
   #
   # A created-but-unstarted container can be connected to a network — the endpoint is
@@ -293,7 +345,7 @@ defmodule Homelab.Orchestrators.DockerEngine do
   # merely unlikely.
   #
   # This is also what the Swarm driver has always done: `build_networks/1` declares the
-  # primary, the bridges and ingress together in the service spec, so a Swarm service was
+  # primary, the bridges and the route network together in the service spec, so a Swarm service was
   # never exposed to this. The two drivers now agree.
   defp attach_then_start(id, spec) do
     with :ok <- maybe_connect_routing_network(id, spec),
@@ -513,12 +565,10 @@ defmodule Homelab.Orchestrators.DockerEngine do
     }
   end
 
-  # Connects the workload container to its extra networks. Only a ROUTED tier
-  # (`traefik.enable=true`, i.e. the web) is attached to the shared INGRESS network
-  # so Traefik can reach it; `:service` datastores are deliberately NOT joined to
-  # ingress — they live on the private app network only and are never publicly
-  # reachable. (Cross-app sharing of a datastore is done by multi-homing it onto
-  # the consuming app's network, not by parking it on the ingress mesh.)
+  # Connects the workload container to its extra networks. Only a ROUTED one is attached
+  # to a route network, so Traefik can reach it; a `:service` datastore lives on the
+  # private app network only and is never publicly reachable. (Cross-app sharing of a
+  # datastore is done by multi-homing it onto the consuming app's network.)
   #
   # A host-network container is attached to nothing: it has no endpoint of its own, and
   # `/networks/<n>/connect` on it fails outright ("container sharing network namespace
@@ -528,13 +578,13 @@ defmodule Homelab.Orchestrators.DockerEngine do
 
   # Nor is a container in ANOTHER container's namespace: the daemon rejects
   # `/networks/<n>/connect` on it with the identical error, for the identical reason.
-  # Its route is carried by its donor, which IS attached to ingress — see
+  # Its route is carried by its donor, which IS attached to a route network — see
   # Homelab.Deployments.Netns.
   defp maybe_connect_routing_network(_container_id, %{netns_child: true}), do: :ok
 
   # Every result here used to be discarded, and `deploy/1` returned `{:ok, id}` regardless.
   # These two calls are the ones that decide whether Traefik can reach the container at
-  # all: a routed app that failed to join ingress deployed "successfully", went `:running`,
+  # all: a routed app that failed to join its route network deployed "successfully", went `:running`,
   # and served 502s with nothing in any log. Same for a gluetun donor that must be
   # multi-homed so its children's routes resolve.
   #
@@ -542,11 +592,7 @@ defmodule Homelab.Orchestrators.DockerEngine do
   # that ordering is load-bearing rather than incidental.
   defp maybe_connect_routing_network(container_id, spec) do
     # `routing_networks` is the spec's own statement of which networks Traefik must be
-    # able to reach this container on. It used to be re-derived here from
-    # `traefik.enable`, which cannot answer the question any more: a TCP-routed datastore
-    # sets that label and must stay OFF ingress, because ingress is one flat segment
-    # shared with every other tenant's routed workload. Traefik joins the datastore's
-    # tenant network instead.
+    # able to reach this container on. The driver does not infer it from a label.
     networks = Map.get(spec, :bridge_networks, []) ++ Map.get(spec, :routing_networks, [])
 
     networks
@@ -596,7 +642,7 @@ defmodule Homelab.Orchestrators.DockerEngine do
   # routing. `Force` because the container may be running — that is the whole point.
   #
   # Detaches from THIS network only. A routed workload is multi-homed (its private tenant
-  # network plus ingress), and severing its public path must not cut it off from its own
+  # network plus its route network), and severing its public path must not cut it off from its own
   # datastores.
   def unpublish(container_id, network) when is_binary(container_id) and is_binary(network) do
     case Client.post("/networks/#{network}/disconnect", %{
@@ -631,7 +677,7 @@ defmodule Homelab.Orchestrators.DockerEngine do
   #
   # A container sharing another's network namespace cannot be attached at all, and
   # swallowing THAT would be the "report success having done nothing" pattern this code
-  # exists to avoid. `Deployments.publish_deployment/1` already declines to call this
+  # exists to avoid. `Deployments.publish_deployment/2` already declines to call this
   # for such a workload; this is the backstop if something else does.
   #
   # The other two both answer "already exists in network", and the message cannot tell
@@ -640,7 +686,7 @@ defmodule Homelab.Orchestrators.DockerEngine do
   # endpoint after its container, so a redeploy collides with its own predecessor's
   # leftovers whenever the old container went away without its endpoint. Reading that
   # second case as success is the same silent no-op in a quieter costume: the workload
-  # is not on ingress, Traefik resolves no backend, and the release reports a route that
+  # is not on its route network, Traefik resolves no backend, and the release reports a route that
   # 502s. So ask the network who is actually on it rather than trusting the string.
   defp already_attached_or_error(container_id, network, body) do
     cond do
@@ -778,21 +824,58 @@ defmodule Homelab.Orchestrators.DockerEngine do
     end
   end
 
+  @impl true
+  def running_image(container_id, image) do
+    case Client.get("/containers/#{container_id}/json") do
+      {:ok, %{"Image" => "sha256:" <> _ = image_id, "Config" => %{"Image" => ^image}}} ->
+        {:ok, image_id}
+
+      {:ok, %{"Config" => %{"Image" => _other}}} ->
+        :other_image
+
+      {:ok, other} ->
+        {:error, {:unexpected_inspect_body, other}}
+
+      {:error, {:not_found, _}} ->
+        {:error, :not_found}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
   # A release pulls every image before it stops or replaces anything
   # (`ReleaseSteps.PullImage`) and passes the id it pulled as `:image_id`. Pulling again
   # here would let a registry that fails after that pull fail this deploy after the
   # release had already replaced something. The reference is checked to still name the
   # pulled image, so the container runs the image the release pulled, or the deploy
   # fails before anything is touched.
-  defp image_on_host(%{image_id: image_id, image: image}) when is_binary(image_id) do
-    case Image.id(image) do
-      {:ok, ^image_id} -> :ok
-      {:ok, other} -> {:error, {:image_changed_since_pull, image, image_id, other}}
-      {:error, reason} -> {:error, reason}
+  #
+  # A deploy that keeps the running image (`:keep_image`) runs that image by its id once
+  # the reference names another, or none: a tag pulled again since the container was
+  # created is a newer version nobody asked this deploy for.
+  defp image_on_host(%{image_id: image_id, image: image} = spec) when is_binary(image_id) do
+    case {Image.id(image), Map.get(spec, :keep_image, false)} do
+      {{:ok, ^image_id}, _keep?} ->
+        {:ok, spec}
+
+      {{:ok, _other}, true} ->
+        {:ok, %{spec | image: image_id}}
+
+      {{:error, {:image_not_on_host, _image, {:not_found, _}}}, true} ->
+        {:ok, %{spec | image: image_id}}
+
+      {{:ok, other}, false} ->
+        {:error, {:image_changed_since_pull, image, image_id, other}}
+
+      {{:error, reason}, _keep?} ->
+        {:error, reason}
     end
   end
 
-  defp image_on_host(spec), do: pull_image(spec.image, image_source(spec))
+  defp image_on_host(spec) do
+    with :ok <- pull_image(spec.image, image_source(spec)), do: {:ok, spec}
+  end
 
   # Whether this spec's image has a registry behind it. A spec that does not say is
   # treated as `:registry` -- fail closed, because the failure mode of guessing
@@ -958,7 +1041,7 @@ defmodule Homelab.Orchestrators.DockerEngine do
   end
 
   # Pins a donor's default route to the tenant network it is created on, so gluetun's
-  # kill-switch rules bind to the tunnel's egress and not to ingress. Gated on
+  # kill-switch rules bind to the tunnel's egress and not to the route network. Gated on
   # `bridge_networks`, which only a donor with routed children sets.
   defp maybe_put_gw_priority(payload, %{host_network: true}), do: payload
   defp maybe_put_gw_priority(payload, %{netns_child: true}), do: payload
@@ -1239,8 +1322,16 @@ defmodule Homelab.Orchestrators.DockerEngine do
       image: container["Image"] || "",
       labels: labels,
       networks: Map.keys(get_in(container, ["NetworkSettings", "Networks"]) || %{}),
+      network_of: network_of(container),
       exit_code: parse_exit_code(container["Status"])
     }
+  end
+
+  defp network_of(container) do
+    case get_in(container, ["HostConfig", "NetworkMode"]) do
+      "container:" <> id -> id
+      _own_or_unsaid -> nil
+    end
   end
 
   # `/containers/json` has the exit code only in the Status string: "Restarting (3) 5
@@ -1269,6 +1360,7 @@ defmodule Homelab.Orchestrators.DockerEngine do
          replicas: if(state["Running"], do: 1, else: 0),
          image: config["Image"] || "",
          labels: config["Labels"] || %{},
+         network_of: network_of(container),
          started_at: started_at,
          restarts: container["RestartCount"] || 0,
          # The daemon reports 0 while a run is going.

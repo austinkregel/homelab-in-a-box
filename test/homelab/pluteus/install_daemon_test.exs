@@ -17,7 +17,7 @@ defmodule Homelab.Pluteus.InstallDaemonTest do
   import Mox, only: [set_mox_global: 1]
 
   alias Homelab.{Backups, BackupTarget, Deployments, Pluteus, Repo}
-  alias Homelab.Deployments.{Deployment, Environment, ReleaseRunner}
+  alias Homelab.Deployments.{Deployment, Environment, ReleaseRunner, RouteNetwork}
   alias Homelab.Docker.HelperContainer
   alias Homelab.Pluteus.Roles
   alias Homelab.{StackDaemon, SwarmTestDaemon}
@@ -64,7 +64,11 @@ defmodule Homelab.Pluteus.InstallDaemonTest do
       assert {role, published_ports(app)} == {role, []}
 
       assert {role, Enum.sort(networks(app))} ==
-               {role, if(role == :app, do: Enum.sort([@network, ingress()]), else: [@network])}
+               {role,
+                if(role == :app,
+                  do: Enum.sort([@network, RouteNetwork.name(app)]),
+                  else: [@network]
+                )}
     end
 
     assert {_, ping} = exec!(apps.app, ["curl", "-sS", "http://127.0.0.1:4000/rest/ping"])

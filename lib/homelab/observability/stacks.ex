@@ -750,13 +750,29 @@ defmodule Homelab.Observability.Stacks do
   defp refresh_member(%{role: role, deployment: deployment} = member, hosts, received) do
     with :ok <- sources_present(role, hosts),
          {:ok, :changed} <- write_config(member, hosts, received),
-         true <- StackRoles.restart_on_change?(role) and is_binary(deployment.external_id),
-         {:ok, _} <- Deployments.restart_deployment(deployment) do
-      :ok
+         true <- StackRoles.restart_on_change?(role) and is_binary(deployment.external_id) do
+      restart_with_config(member)
     else
       {:ok, :unchanged} -> :ok
       false -> :ok
       {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # An app that could not be restarted still runs with what it read before. The digest it
+  # had goes back on it, so the next refresh asks for the restart again.
+  defp restart_with_config(%{deployment: deployment, config_digest: before} = member) do
+    case Deployments.restart_deployment(deployment) do
+      {:ok, _restarted} ->
+        :ok
+
+      {:error, reason} ->
+        member
+        |> Ecto.Changeset.change()
+        |> Ecto.Changeset.force_change(:config_digest, before)
+        |> Repo.update!()
+
+        {:error, reason}
     end
   end
 

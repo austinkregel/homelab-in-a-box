@@ -332,5 +332,8 @@ defmodule Homelab.Observability.StackLink do
   def describe({:release_in_flight, _id}),
     do: "One of the apps is being deployed. Try again after."
 
+  def describe({:moving_to_own_network, _id}),
+    do: "One of the apps is being moved to another network. Try again after."
+
   def describe(reason), do: StackInstall.describe(reason)
 end

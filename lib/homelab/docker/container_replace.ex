@@ -222,7 +222,8 @@ defmodule Homelab.Docker.ContainerReplace do
   its tunnel comes up), so the wait goes on until it is healthy or the deadline passes.
   The deadline is the one a first deploy waits for its container to be ready
   (`AwaitHealth.timeout_ms/0`), so a first deploy and a replace give a container the
-  same time. At the deadline the replace has failed, with the last health report.
+  same time, unless `opts[:timeout_ms]` gives another. At the deadline the replace has
+  failed, with the last health report.
 
   It has failed at once when the container has exited or died, or when the daemon has
   restarted it more than `opts[:restarts_allowed]` times: under a restart policy that never
@@ -238,7 +239,8 @@ defmodule Homelab.Docker.ContainerReplace do
   """
   @spec await_proven(String.t(), keyword()) :: :ok | {:error, term()}
   def await_proven(id, opts \\ []) do
-    deadline = System.monotonic_time(:millisecond) + AwaitHealth.timeout_ms()
+    timeout_ms = opts[:timeout_ms] || AwaitHealth.timeout_ms()
+    deadline = System.monotonic_time(:millisecond) + timeout_ms
     await_proven(id, deadline, opts[:restarts_allowed], nil)
   end
 

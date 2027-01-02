@@ -35,8 +35,15 @@ defmodule Homelab.Deployments.ReleaseSteps.DeployContainer do
   require Logger
 
   alias Homelab.Deployments
-  alias Homelab.Deployments.{Releases, SpecBuilder}
-  alias Homelab.Deployments.ReleaseSteps.{PullImage, RemovePreviousStack, SetAsideStack}
+  alias Homelab.Deployments.{DeployFailure, Releases, SpecBuilder}
+
+  alias Homelab.Deployments.ReleaseSteps.{
+    PullImage,
+    RecordRoutes,
+    RemovePreviousStack,
+    SetAsideStack
+  }
+
   alias Homelab.Observability.Stacks
 
   @deployable_from [:pending, :deploying, :failed, :stopped]
@@ -51,7 +58,11 @@ defmodule Homelab.Deployments.ReleaseSteps.DeployContainer do
       {:ok, spec} ->
         with {:ok, spec} <- put_pulled_image(spec, Map.get(ctx, :release), deployment.id),
              :ok <- RemovePreviousStack.remove_left_behind([deployment.id]) do
-          spec = Map.put(spec, :on_wait, &Releases.record_step_note(step, &1, lease))
+          spec =
+            spec
+            |> Map.put(:on_wait, &Releases.record_step_note(step, &1, lease))
+            |> put_proof(step, Map.get(ctx, :release), deployment.id)
+
           deploy(spec, ctx, deployment, previous)
         else
           {:error, reason} ->
@@ -75,8 +86,8 @@ defmodule Homelab.Deployments.ReleaseSteps.DeployContainer do
   # runs it without asking the registry again. See `ReleaseSteps.PullImage`.
   defp put_pulled_image(spec, release, deployment_id) do
     case PullImage.pulled(release, deployment_id) do
-      {:ok, %{image: image, image_id: image_id}} when image == spec.image ->
-        {:ok, Map.put(spec, :image_id, image_id)}
+      {:ok, %{image: image, image_id: image_id, keep: keep?}} when image == spec.image ->
+        {:ok, Map.merge(spec, %{image_id: image_id, keep_image: keep?})}
 
       {:ok, %{image: pulled}} ->
         {:error, {:spec_image_not_pulled, deployment_id, spec.image, pulled}}
@@ -86,13 +97,23 @@ defmodule Homelab.Deployments.ReleaseSteps.DeployContainer do
     end
   end
 
+  # How long the deploy waits for the container to be up, for a release that says so.
+  defp put_proof(spec, step, release, deployment_id) do
+    case {RecordRoutes.wait_for(release, deployment_id), step.resource_handle["timeout_ms"]} do
+      {{:skip, _why}, _ms} -> Map.put(spec, :await_up, false)
+      {:run, ms} when is_integer(ms) -> Map.put(spec, :await_up, ms)
+      {:run, nil} -> spec
+    end
+  end
+
   defp deploy(spec, ctx, deployment, previous) do
     # Secrets are merged by `SpecBuilder.build_env/5`, the seam every deploy path
     # shares, not here.
     spec =
-      if SetAsideStack.set_aside?(Map.get(ctx, :release), deployment.id),
-        do: Map.put(spec, :previous_set_aside, true),
-        else: spec
+      case SetAsideStack.record_of(Map.get(ctx, :release), deployment.id) do
+        nil -> Map.put(spec, :replaces, previous["previous_external_id"])
+        record -> Map.put(spec, :set_aside, record)
+      end
 
     case orchestrator().deploy(Stacks.label_log_lines(spec)) do
       {:ok, external_id} ->
@@ -185,7 +206,7 @@ defmodule Homelab.Deployments.ReleaseSteps.DeployContainer do
   failure itself is on the release, the Activity log and the rollback notification.
   """
   def mark_failed(%{external_id: nil} = deployment, reason) do
-    _ = Deployments.update_status(deployment, :failed, error: inspect(reason))
+    _ = Deployments.update_status(deployment, :failed, error: DeployFailure.text(reason))
     :ok
   end
 
@@ -239,16 +260,16 @@ defmodule Homelab.Deployments.ReleaseSteps.DeployContainer do
   When the orchestrator cannot say whether the previous container exists, compensation
   fails and the release settles `:rollback_failed`, with nothing removed.
 
-  A member of a network-namespace stack whose previous container `SetAsideStack` set
-  aside is left to that step: it brings the whole previous stack back in order, donor
-  first, or keeps the new one once `RemovePreviousStack` has run.
+  A deployment whose previous container `SetAsideStack` set aside is left to that step: it
+  brings everything it set aside back in order, a donor before its children, or keeps the
+  new containers once `RemovePreviousStack` has run.
   """
   @impl true
   def compensate(step, ctx) do
     case step.resource_handle do
       %{"external_id" => external_id, "deployment_id" => deployment_id} = handle
       when is_binary(external_id) ->
-        if SetAsideStack.set_aside?(Map.get(ctx, :release), deployment_id),
+        if SetAsideStack.record_of(Map.get(ctx, :release), deployment_id),
           do: :ok,
           else: give_back(handle, external_id, Deployments.get_deployment(deployment_id))
 

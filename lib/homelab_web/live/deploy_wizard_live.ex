@@ -21,6 +21,7 @@ defmodule HomelabWeb.DeployWizardLive do
   alias Homelab.Tenants
   alias HomelabWeb.OneLineInput
   alias HomelabWeb.SecretReveal
+  alias HomelabWeb.Topology
 
   require Logger
 
@@ -627,14 +628,16 @@ defmodule HomelabWeb.DeployWizardLive do
           %{"key" => k, "value" => v, "required" => true}
         end)
 
-      companion_service = %{
-        name: companion_slug,
-        image: suggestion.image,
-        ports: suggestion.companion_ports,
-        volumes: suggestion.companion_volumes,
-        env: companion_env_list,
-        depends_on: []
-      }
+      companion_service =
+        %{
+          name: companion_slug,
+          image: suggestion.image,
+          ports: suggestion.companion_ports,
+          volumes: suggestion.companion_volumes,
+          env: companion_env_list,
+          depends_on: []
+        }
+        |> keep_infrastructure_internal()
 
       compose_services = socket.assigns.compose_services ++ [companion_service]
 
@@ -717,14 +720,16 @@ defmodule HomelabWeb.DeployWizardLive do
           %{"key" => k, "value" => v, "required" => false, "secret" => secret?}
         end)
 
-      companion_service = %{
-        name: slug,
-        image: entry.full_ref,
-        ports: ports,
-        volumes: volumes,
-        env: env,
-        depends_on: []
-      }
+      companion_service =
+        %{
+          name: slug,
+          image: entry.full_ref,
+          ports: ports,
+          volumes: volumes,
+          env: env,
+          depends_on: []
+        }
+        |> keep_infrastructure_internal()
 
       compose_services = socket.assigns.compose_services ++ [companion_service]
 
@@ -759,14 +764,16 @@ defmodule HomelabWeb.DeployWizardLive do
       if already_added do
         {:noreply, put_flash(socket, :error, "#{slug} is already added.")}
       else
-        companion_service = %{
-          name: slug,
-          image: image,
-          ports: [],
-          volumes: [],
-          env: [],
-          depends_on: []
-        }
+        companion_service =
+          %{
+            name: slug,
+            image: image,
+            ports: [],
+            volumes: [],
+            env: [],
+            depends_on: []
+          }
+          |> keep_infrastructure_internal()
 
         compose_services = socket.assigns.compose_services ++ [companion_service]
 
@@ -1164,6 +1171,8 @@ defmodule HomelabWeb.DeployWizardLive do
                 # imported, so every compose service arrived on the platform default
                 # regardless of what its file said.
                 restart_policy_override: svc[:restart],
+                # Named here too: a template with this name may exist with another access.
+                exposure_mode_override: svc[:exposure_mode],
                 network_parent_id: netns_parent_id
               }
               # The Advanced panel describes ONE workload, so it applies to the app and
@@ -1380,6 +1389,20 @@ defmodule HomelabWeb.DeployWizardLive do
         end
     end
   end
+
+  # A database, cache or storage service added beside the app is reached on the space's
+  # network. The app's access is not passed on to it: with the app on the host's network,
+  # the service would listen on the host's ports too, which nobody asked for.
+  defp keep_infrastructure_internal(service) do
+    infrastructure? =
+      Topology.classify_image(service.image) in [:database, :cache, :storage] or
+        Enum.any?(service.ports, &(&1["role"] == "database"))
+
+    if infrastructure?, do: Map.put(service, :exposure_mode, "service"), else: service
+  end
+
+  defp compose_exposure_mode(_app_mode, %{exposure_mode: mode}),
+    do: String.to_existing_atom(mode)
 
   # A child has no ports of its own to bind, so `Netns` refuses both host modes. The
   # proxy modes stand: its Traefik labels are emitted onto the donor.
@@ -3448,7 +3471,7 @@ defmodule HomelabWeb.DeployWizardLive do
     tenant =
       Enum.find(assigns.tenants, fn t -> to_string(t.id) == to_string(assigns.tenant_id) end)
 
-    topo = HomelabWeb.Topology.from_wizard_state(assigns)
+    topo = Topology.from_wizard_state(assigns)
 
     assigns =
       assign(assigns, :tenant, tenant) |> assign(:template, template) |> assign(:topo, topo)
@@ -3738,7 +3761,6 @@ defmodule HomelabWeb.DeployWizardLive do
   # ============================================================
 
   defp visual_editor_panel(assigns) do
-    alias HomelabWeb.Topology
     topo = Topology.from_wizard_state(assigns)
 
     tenant =
@@ -4549,6 +4571,11 @@ defmodule HomelabWeb.DeployWizardLive do
     do:
       "another deployment in this stack is already being provisioned. Wait for that " <>
         "release to finish and deploy again."
+
+  defp deploy_error_message({:moving_to_own_network, _deployment_id}),
+    do:
+      "an app it is deployed with is being moved to another network. Deploy again " <>
+        "once Settings › Infrastructure no longer shows it as moving."
 
   defp deploy_error_message({:netns_donor_not_running, _donor_id}),
     do:

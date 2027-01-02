@@ -8,7 +8,8 @@ defmodule Homelab.Deployments.ReleaseStep do
   the step's compensation can undo it idempotently without re-deriving anything.
 
   `stage` is the lifecycle band the step belongs to, and every release is planned with
-  every stage present, except `:removal`, which only a release that replaces apps has. A
+  every stage present, except `:removal`, which only a release that replaces apps has, and
+  a move onto route networks, which changes no name (`Homelab.Deployments.RouteMove`). A
   step that does not apply is skipped at runtime, with its `reason_type` and
   `reason_message`.
   """
@@ -28,6 +29,10 @@ defmodule Homelab.Deployments.ReleaseStep do
     # the image its pull step pulled, so an image that cannot be pulled fails the release
     # while every previous container is still the one running.
     :pull_image,
+    # Makes one deployment's route network and puts Traefik on it, before the release
+    # replaces anything. One per container a release deploys, skipped for one with no route.
+    # See `ReleaseSteps.EnsureRouteNetwork`.
+    :ensure_route_network,
     # A Reclaim's: removes the Swarm service a stranded deployment still runs under, once
     # its image is pulled and before its container is deployed. See
     # `ReleaseSteps.RemoveSwarmService`.
@@ -56,6 +61,10 @@ defmodule Homelab.Deployments.ReleaseStep do
     # back, donor first. See `ReleaseSteps.SetAsideStack`.
     :set_aside_stack,
     :remove_previous_stack,
+    # Which routes answer and which containers are up, asked before a move onto a route
+    # network sets them aside: what the move then has to bring back. See
+    # `ReleaseSteps.RecordRoutes`.
+    :record_routes,
     :app_container,
     # A container that joins another deployment's network namespace, and so must be
     # (re)created AFTER the container that owns it — the donor's id is part of the
@@ -75,7 +84,7 @@ defmodule Homelab.Deployments.ReleaseStep do
     :remove_replaced_app,
     # The last step of a routed release, and the only one that asserts the thing the
     # operator actually wants: that `https://<domain>/` answers, and that the app is what
-    # answered. `:publish_ingress` proves the workload is ON the ingress network, which
+    # answered. `:publish_ingress` proves the workload is ON its route network, which
     # is a precondition of reachability rather than reachability itself — Traefik still
     # has to rebuild its router, ACME still has to issue, DNS still has to propagate, and
     # all three windows sat after the release had already reported success.
@@ -83,6 +92,11 @@ defmodule Homelab.Deployments.ReleaseStep do
     # Advisory in `ReleaseRunner`: it fails loudly and does NOT roll back, because
     # everything it waits on is outside the deploy.
     :verify_public_url,
+    # Whether Traefik gets an answer over the app's route network, asked while the previous
+    # container can still be brought back. Only the move onto route networks plans it, and
+    # it is not advisory: a move whose route does not answer is undone. See
+    # `ReleaseSteps.VerifyRoute`.
+    :verify_route,
     # Adoption steps (taking over an existing stack in place). `:backup_verify`
     # is the fail-closed gate; `:adopt_credentials` imports existing secrets
     # rather than generating; `:quiesce_old` stops the old container (and
@@ -115,8 +129,9 @@ defmodule Homelab.Deployments.ReleaseStep do
   ]
 
   # The lifecycle backbone, in execution order. `:dependencies` and `:namespace` are as
-  # wide as the deployment is, and so are `:prepare` (one `:pull_image` per container the
-  # release deploys) and `:removal` (one step per app it replaces); the rest are singletons.
+  # wide as the deployment is, and so are `:prepare` (one `:pull_image` and one
+  # `:ensure_route_network` per container the release deploys) and `:removal` (one step
+  # per app it replaces); the rest are singletons.
   @stages [
     :prepare,
     :dependencies,

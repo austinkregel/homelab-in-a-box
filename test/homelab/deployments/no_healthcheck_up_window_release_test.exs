@@ -107,7 +107,7 @@ defmodule Homelab.Deployments.NoHealthcheckUpWindowReleaseTest do
       {release, took_ms} = run(release)
 
       assert release.status == :rolled_back
-      assert release.error_message =~ "stopped_before_up"
+      assert release.error_message =~ "did not come up: its container started and stopped again."
       assert took_ms < @window_ms * 2, "the exit was found #{took_ms}ms in, not at once"
     end
 
@@ -118,7 +118,7 @@ defmodule Homelab.Deployments.NoHealthcheckUpWindowReleaseTest do
       {release, took_ms} = run(release)
 
       assert release.status == :rolled_back
-      assert release.error_message =~ "restarted_before_up"
+      assert release.error_message =~ "its container stopped and Docker started it again."
       assert took_ms < @window_ms * 2, "the restart was found #{took_ms}ms in, not at once"
     end
 

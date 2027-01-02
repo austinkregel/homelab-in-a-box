@@ -104,6 +104,154 @@ defmodule Homelab.Docker.NetworkTest do
     end
   end
 
+  describe "workloads_on/1" do
+    defp stub_daemon(services) do
+      stub(Homelab.Mocks.DockerClient, :get, fn
+        "/containers/json?all=true&filters=" <> filters, _opts ->
+          assert Jason.decode!(URI.decode_www_form(filters)) == %{"network" => ["app_net"]}
+          {:ok, [%{"Id" => "c1", "Names" => ["/one"]}]}
+
+        "/services", _opts ->
+          services
+
+        "/networks/app_net", _opts ->
+          {:ok, %{"Id" => "net-id", "Name" => "app_net"}}
+      end)
+    end
+
+    defp service(id, target) do
+      %{"ID" => id, "Spec" => %{"TaskTemplate" => %{"Networks" => [%{"Target" => target}]}}}
+    end
+
+    test "are its containers, and the services whose spec names it by id or by name" do
+      stub_daemon(
+        {:ok,
+         [
+           service("by-id", "net-id"),
+           service("by-name", "app_net"),
+           service("elsewhere", "other-id"),
+           %{"ID" => "none", "Spec" => %{"TaskTemplate" => %{}}}
+         ]}
+      )
+
+      assert Network.workloads_on("app_net") == {:ok, MapSet.new(~w(c1 by-id by-name))}
+    end
+
+    test "are its containers alone on a daemon that is no Swarm manager" do
+      stub_daemon({:error, {:http_error, 503, %{"message" => "not a swarm manager"}}})
+      assert Network.workloads_on("app_net") == {:ok, MapSet.new(["c1"])}
+    end
+
+    test "are unknown when the daemon does not list its services" do
+      stub_daemon({:error, :timeout})
+      assert Network.workloads_on("app_net") == {:error, {:services_unlisted, :timeout}}
+    end
+  end
+
+  describe "survey/1 and describe/2" do
+    @containers [
+      %{
+        "Id" => "c1",
+        "Names" => ["/Web"],
+        "State" => "running",
+        "Labels" => %{"app" => "web"},
+        "NetworkSettings" => %{"Networks" => %{"app_net" => %{}, "other" => %{}}}
+      },
+      %{"Id" => "gone", "Names" => ["/gone"], "State" => "exited", "Labels" => nil}
+    ]
+
+    defp stub_described(answers) do
+      stub(Homelab.Mocks.DockerClient, :get, fn
+        "/containers/json?all=true", _opts ->
+          {:ok, @containers}
+
+        path, _opts ->
+          Map.get(answers, path, {:error, {:not_found, %{}}})
+      end)
+    end
+
+    @not_a_manager {:error, {:http_error, 503, %{"message" => "not a swarm manager"}}}
+
+    @container %{
+      "Name" => "/Web",
+      "Config" => %{
+        "Env" => ["URL=http://db:80/?a=b", "EMPTY=", "UNSET"],
+        "Cmd" => ["serve", "--to", "db"],
+        "Entrypoint" => ["/init"]
+      },
+      "NetworkSettings" => %{
+        "Networks" => %{
+          "app_net" => %{"Aliases" => ["frontend"], "DNSNames" => ["Web", "frontend", "abc"]},
+          "other" => %{"Aliases" => ["elsewhere"]}
+        }
+      }
+    }
+
+    test "a container on the network or off it, and what it is known as and runs with" do
+      stub_described(%{"/services" => @not_a_manager, "/containers/c1/json" => {:ok, @container}})
+
+      assert {:ok, [on, off] = workloads} = Network.survey("app_net")
+
+      assert %{id: "c1", kind: :container, on?: true, running?: true, names: ["web"]} = on
+      assert %{labels: %{"app" => "web"}, networks: ["app_net", "other"], runs_with: nil} = on
+      assert %{id: "gone", on?: false, running?: false, labels: %{}, networks: []} = off
+
+      # `gone` was removed since the list was read.
+      assert {:ok, %{"c1" => %{names: names, runs_with: runs_with}} = described} =
+               Network.describe("app_net", workloads)
+
+      assert map_size(described) == 1
+      assert Enum.sort(names) == ["abc", "frontend", "web"]
+      assert runs_with == ["http://db:80/?a=b", "", "serve", "--to", "db", "/init"]
+    end
+
+    test "a service, from its spec" do
+      spec = %{
+        "Name" => "Web",
+        "TaskTemplate" => %{
+          "Networks" => [
+            %{"Target" => "net-id", "Aliases" => ["Frontend"]},
+            %{"Target" => "other-id", "Aliases" => ["elsewhere"]}
+          ],
+          "ContainerSpec" => %{"Env" => ["URL=db"], "Command" => ["/init"], "Args" => ["--to"]}
+        }
+      }
+
+      off = %{"Name" => "Off", "Labels" => %{"a" => "b"}, "TaskTemplate" => %{}}
+
+      stub_described(%{
+        "/services" => {:ok, [%{"ID" => "s1", "Spec" => spec}, %{"ID" => "s2", "Spec" => off}]},
+        "/networks/app_net" => {:ok, %{"Id" => "net-id"}},
+        "/networks" => {:ok, [%{"Id" => "net-id", "Name" => "app_net"}]}
+      })
+
+      assert {:ok, workloads} = Network.survey("app_net")
+      assert [service, off] = for(%{kind: :service} = workload <- workloads, do: workload)
+
+      assert %{id: "s1", on?: true, running?: true, names: ["web", "frontend"]} = service
+      assert service.runs_with == ["db", "/init", "--to"]
+      # By its id where Docker does not say what it is called.
+      assert service.networks == ["app_net", "other-id"]
+      assert %{id: "s2", on?: false, names: ["off"], labels: %{"a" => "b"}} = off
+      assert Network.describe("app_net", [service]) == {:ok, %{"s1" => service}}
+    end
+
+    test "is unknown when a container cannot be read, or the lists cannot" do
+      stub_described(%{
+        "/services" => @not_a_manager,
+        "/containers/c1/json" => {:error, :timeout}
+      })
+
+      assert {:ok, workloads} = Network.survey("app_net")
+
+      assert Network.describe("app_net", workloads) ==
+               {:error, {:container_unreadable, "c1", :timeout}}
+
+      stub(Homelab.Mocks.DockerClient, :get, fn _path, _opts -> {:error, :timeout} end)
+      assert Network.survey("app_net") == {:error, {:containers_unlisted, :timeout}}
+    end
+  end
+
   # Docker's built-in networks are neither creatable nor removable. `host` in particular
   # is named by every host-network workload, and its driver ("host") never matches the
   # bridge/overlay this daemon wants — which lands squarely in the driver-mismatch path.

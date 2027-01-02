@@ -8,6 +8,7 @@ defmodule Homelab.Services.ReconcilerTest do
   alias Homelab.Backups.Hold
   alias Homelab.Deployments
   alias Homelab.Deployments.{ReleaseRunner, Releases}
+  alias Homelab.Infrastructure.TraefikAccessStub
   alias Homelab.Notifications.Notification
   alias Homelab.Repo
   alias Homelab.Services.Reconciler
@@ -84,6 +85,9 @@ defmodule Homelab.Services.ReconcilerTest do
     )
   end
 
+  defp labels(deployment),
+    do: %{"homelab.managed" => "true", "homelab.deployment_id" => to_string(deployment.id)}
+
   describe "status convergence" do
     test "un-sticks :deploying -> :running when the container is healthy" do
       record_orchestrator_io(self())
@@ -131,6 +135,43 @@ defmodule Homelab.Services.ReconcilerTest do
       start_and_sync!()
 
       assert Deployments.get_deployment!(dep.id).status == :deploying
+    end
+
+    # The workloads take a moment to list, and a release can finish in it: its row then
+    # names a container the list does not have.
+    test "leaves alone the app of a release that finishes while the workloads are listed" do
+      record_orchestrator_io(self())
+      dep = insert(:deployment, status: :running, external_id: "old", domain: "blog.acme.test")
+      {:ok, release} = Releases.plan_release(dep, [%{type: :app_container}])
+      {:ok, _} = Releases.acquire_lease(release, "runner")
+
+      stub(Homelab.Mocks.Orchestrator, :list_services, fn ->
+        Deployments.record_external_id(dep, "new")
+        Releases.transition_release(release, :running, [:planning])
+        Releases.clear_lease(release.id, "runner")
+        {:ok, [svc("old", %{labels: labels(dep)})]}
+      end)
+
+      start_supervised!({Reconciler, interval: :manual})
+      _ = Reconciler.list_orphans()
+      assert %{status: :running, error_message: nil} = Deployments.get_deployment!(dep.id)
+      refute_received {:unpublished, _}
+    end
+
+    test "leaves alone the app a release takes while the workloads are listed" do
+      record_orchestrator_io(self())
+      dep = insert(:deployment, status: :running, external_id: "old", domain: "blog.acme.test")
+
+      stub(Homelab.Mocks.Orchestrator, :list_services, fn ->
+        {:ok, release} = Releases.plan_release(dep, [%{type: :app_container}])
+        {:ok, _} = Releases.acquire_lease(release, "runner")
+        Deployments.record_external_id(dep, "new")
+        {:ok, [svc("old", %{labels: labels(dep)})]}
+      end)
+
+      start_supervised!({Reconciler, interval: :manual})
+      _ = Reconciler.list_orphans()
+      assert Deployments.get_deployment!(dep.id).status == :running
     end
 
     test "promotes a checkless container once it has been stable" do
@@ -426,11 +467,21 @@ defmodule Homelab.Services.ReconcilerTest do
     # leaving an endpoint behind that outlives the container.
     test "an app already attached, or waiting to be started again, is not attached again" do
       record_orchestrator_io(self())
-      attached = [Homelab.Infrastructure.internal_network(), "homelab_tenant_acme"]
+
+      # On its own route network, and on the shared one its label names if it was created
+      # before there were route networks.
+      own = fn network ->
+        %{
+          labels: %{"homelab.managed" => "true", "traefik.docker.network" => network},
+          networks: [network, "homelab_tenant_acme"]
+        }
+      end
+
+      shared = Homelab.Infrastructure.internal_network()
 
       list!([
-        routed!("up", :public, :running, %{health: :healthy, networks: attached}),
-        routed!("stopped", :public, :stopped, %{state: :stopped, networks: attached}),
+        routed!("up", :public, :running, Map.put(own.("homelab_route_7"), :health, :healthy)),
+        routed!("stopped", :public, :stopped, Map.put(own.(shared), :state, :stopped)),
         routed!("looping", :public, :failed, %{state: :restarting, networks: []}),
         routed!("detached", :public, :running, %{health: :healthy, networks: ["other"]})
       ])
@@ -455,6 +506,94 @@ defmodule Homelab.Services.ReconcilerTest do
       assert_received {:unpublished, "internal"}
       assert_received {:unpublished, "internal-stopped"}
       refute_received {:published, _}
+    end
+
+    # HIAB was killed in the middle of a move: the previous container is stopped and set
+    # aside, and the release holds no lease until it is resumed.
+    test "a container set aside by an interrupted release is left as the release put it" do
+      record_orchestrator_io(self())
+
+      app =
+        insert(:deployment,
+          app_template: insert(:app_template, exposure_mode: :public),
+          status: :stopped,
+          external_id: "c1",
+          domain: "live.acme.test"
+        )
+
+      {:ok, release} =
+        Releases.plan_release(app, [
+          %{type: :set_aside_stack, resource_handle: %{"rows" => [], "set_aside" => []}},
+          %{type: :app_container},
+          %{type: :remove_previous_stack}
+        ])
+
+      stub(Homelab.Mocks.Orchestrator, :list_services, fn ->
+        {:ok, [svc("c1", %{state: :stopped})]}
+      end)
+
+      start_and_sync!()
+      refute_received {:unpublished, "c1"}
+      refute_received {:published, "c1"}
+
+      # Settled, it is an ordinary stopped app again, which keeps its network.
+      {:ok, _} = Releases.transition_release(release, :rolled_back, [:planning])
+      :ok = Reconciler.sync_now()
+      assert_received {:published, "c1"}
+    end
+
+    test "a running app still on the shared network is moved onto its own" do
+      record_orchestrator_io(self())
+      TraefikAccessStub.stage(%{ready: fn -> :ok end})
+      labels = %{"homelab.managed" => "true", "traefik.docker.network" => "homelab-iab-internal"}
+
+      app =
+        insert(:deployment,
+          app_template: insert(:app_template, exposure_mode: :public),
+          status: :running,
+          external_id: "c1",
+          domain: "live.acme.test"
+        )
+
+      stub(Homelab.Mocks.Orchestrator, :list_services, fn ->
+        {:ok, [svc("c1", %{labels: labels})]}
+      end)
+
+      start_and_sync!()
+
+      assert %{plan: %{"kind" => "route_move"}} = Releases.get_active_release(app.id)
+    end
+
+    # The access was changed to internal and the container has not been replaced yet: it
+    # still carries the label, and its route network is where Traefik reaches it.
+    test "a route switched off is cut on the network the container's label names" do
+      record_orchestrator_io(self())
+      test_pid = self()
+
+      app =
+        insert(:deployment,
+          app_template: insert(:app_template, exposure_mode: :service),
+          status: :running,
+          external_id: "c1",
+          domain: "off.acme.test"
+        )
+
+      route_network = "homelab_route_#{app.id}"
+
+      Homelab.Mocks.Orchestrator
+      |> stub(:list_services, fn ->
+        labels = %{"homelab.managed" => "true", "traefik.docker.network" => route_network}
+        {:ok, [svc("c1", %{labels: labels})]}
+      end)
+      |> stub(:unpublish, fn id, network ->
+        send(test_pid, {:unpublished, id, network})
+        :ok
+      end)
+
+      start_and_sync!()
+
+      assert_received {:unpublished, "c1", ^route_network}
+      refute_received {:published, "c1"}
     end
 
     # A gluetun donor holds no name of its own — every domain in the stack belongs to a
@@ -662,6 +801,85 @@ defmodule Homelab.Services.ReconcilerTest do
       # Second pass: grace elapsed -> removed.
       :ok = Reconciler.sync_now()
       assert_receive {:undeployed, "rogue1"}, 2_000
+    end
+
+    test "an orphan's route is cut on the network its label names" do
+      record_orchestrator_io(self())
+      test_pid = self()
+
+      Homelab.Mocks.Orchestrator
+      |> stub(:list_services, fn ->
+        orphan = orphan_svc("rogue1")
+        labels = Map.put(orphan.labels, "traefik.docker.network", "homelab_route_7")
+        {:ok, [%{orphan | labels: labels}, orphan_svc("rogue2")]}
+      end)
+      |> stub(:unpublish, fn id, network ->
+        send(test_pid, {:unpublished, id, network})
+        :ok
+      end)
+
+      start_and_sync!()
+
+      assert_received {:unpublished, "rogue1", "homelab_route_7"}
+
+      # One with no such label is one from before route networks existed.
+      ingress = Homelab.Infrastructure.internal_network()
+      assert_received {:unpublished, "rogue2", ^ingress}
+    end
+
+    for {labels, says, says_not} <- [
+          {%{"traefik.http.routers.a.rule" => "x", "traefik.tcp.routers.a.rule" => "x"},
+           "Its public route was severed.", "still answers"},
+          {%{"traefik.tcp.routers.a.rule" => "x"}, "It still answers on its TCP route", "severed"}
+        ] do
+      test "the alert says what became of its route: #{says}" do
+        record_orchestrator_io(self())
+        orphan = orphan_svc("rogue1")
+        labels = Map.merge(orphan.labels, unquote(Macro.escape(labels)))
+        orphan = %{orphan | labels: Map.put(labels, "traefik.docker.network", "homelab_route_7")}
+        stub(Homelab.Mocks.Orchestrator, :list_services, fn -> {:ok, [orphan]} end)
+
+        start_and_sync!()
+
+        assert [%{body: body}] = Repo.all(Notification)
+        assert body =~ unquote(says)
+        refute body =~ unquote(says_not)
+        assert body =~ "NOT be removed automatically"
+      end
+    end
+
+    test "the alert says so when its route could not be cut" do
+      record_orchestrator_io(self())
+
+      Homelab.Mocks.Orchestrator
+      |> stub(:list_services, fn -> {:ok, [orphan_svc("rogue1")]} end)
+      |> stub(:unpublish, fn _id, _network -> {:error, :timeout} end)
+
+      start_and_sync!()
+
+      assert [%{body: body}] = Repo.all(Notification)
+      assert body =~ "Its public route could not be severed: :timeout."
+    end
+
+    # Settings › Infrastructure lists them, and a pass can take longer than a page waits.
+    test "are listed while a pass is running" do
+      record_orchestrator_io(self())
+      test_pid = self()
+      stub(Homelab.Mocks.Orchestrator, :list_services, fn -> {:ok, [orphan_svc("rogue1")]} end)
+      start_and_sync!()
+
+      stub(Homelab.Mocks.Orchestrator, :list_services, fn ->
+        send(test_pid, {:listing, self()})
+        receive(do: (:go_on -> {:ok, []}))
+      end)
+
+      Reconciler.request_sync()
+      assert_receive {:listing, reconciler}
+      assert [%{id: "rogue1"}] = Reconciler.list_orphans()
+
+      send(reconciler, :go_on)
+      _ = :sys.get_state(reconciler)
+      assert Reconciler.list_orphans() == []
     end
 
     test "default (sever-only) severs and lists the orphan but never removes it" do

@@ -108,7 +108,12 @@ defmodule Homelab.Deployments.AdoptionRoutingTest do
       tenant = insert(:tenant)
       result = readopt(tenant, "proxy-pg", %{domain: "proxy-pg.example.test"})
 
-      assert [:ensure_ingress_proxy, :provision_credentials, :backup_verify | _] =
+      assert [
+               :ensure_ingress_proxy,
+               :provision_credentials,
+               :ensure_route_network,
+               :backup_verify | _
+             ] =
                step_types(result)
     end
 

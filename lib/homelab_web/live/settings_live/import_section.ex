@@ -6,6 +6,7 @@ defmodule HomelabWeb.SettingsLive.ImportSection do
   """
   use HomelabWeb, :html
 
+  alias Homelab.Deployments
   alias Homelab.Deployments.Releases
 
   attr :stranded, :list, required: true
@@ -449,32 +450,21 @@ defmodule HomelabWeb.SettingsLive.ImportSection do
       Release <span class="hl-mono">#{@existing.active_release.id}</span>
       is still <span class="hl-mono">{@existing.active_release.status}</span>, so a retry is
       blocked.
-      <%= case lease_runner(@existing.active_release) do %>
-        <% {:live, holder, expires} -> %>
-          <div id={"import-abandon-lease-#{@existing.active_release.id}"} class="mt-1">
+      <div id={"import-abandon-lease-#{@existing.active_release.id}"} class="mt-1">
+        <%= case lease_runner(@existing.active_release) do %>
+          <% {:live, holder, expires} -> %>
             Runner <span class="hl-mono">{holder}</span>
             holds its lease until <span class="hl-mono">{format_lease_time(expires)}</span>
             and renews it while it works.
-          </div>
-          <div id={"import-abandon-effect-#{@existing.active_release.id}"} class="mt-1">
-            Abandoning marks it finished. The step or compensation that runner is running
-            finishes first, then nothing else runs; a retry waits for it.
-          </div>
-        <% {:lapsed, holder, expires} -> %>
-          <div id={"import-abandon-lease-#{@existing.active_release.id}"} class="mt-1">
+          <% {:lapsed, holder, expires} -> %>
             No runner holds its lease: <span class="hl-mono">{holder}</span>'s ran out at <span class="hl-mono">{format_lease_time(expires)}</span>.
-          </div>
-          <div id={"import-abandon-effect-#{@existing.active_release.id}"} class="mt-1">
-            Abandoning marks it finished. It stops nothing and deletes nothing.
-          </div>
-        <% :none -> %>
-          <div id={"import-abandon-lease-#{@existing.active_release.id}"} class="mt-1">
+          <% :none -> %>
             No runner holds its lease.
-          </div>
-          <div id={"import-abandon-effect-#{@existing.active_release.id}"} class="mt-1">
-            Abandoning marks it finished. It stops nothing and deletes nothing.
-          </div>
-      <% end %>
+        <% end %>
+      </div>
+      <div id={"import-abandon-effect-#{@existing.active_release.id}"} class="mt-1">
+        {abandon_effect(@existing.active_release)}
+      </div>
       <div class="mt-2">
         <button
           type="button"
@@ -491,10 +481,39 @@ defmodule HomelabWeb.SettingsLive.ImportSection do
     """
   end
 
+  defp abandon_effect(release) do
+    live? = match?({:live, _holder, _expires}, lease_runner(release))
+
+    cond do
+      Deployments.route_move?(release) and live? ->
+        "It moves the app to another network. Abandoning it puts the app's previous " <>
+          "container back, once the step that runner is running has finished."
+
+      Deployments.route_move?(release) ->
+        "It moves the app to another network. Abandoning it puts the app's previous " <>
+          "container back."
+
+      live? ->
+        "Abandoning marks it finished. The step or compensation that runner is running " <>
+          "finishes first, then nothing else runs; a retry waits for it."
+
+      true ->
+        "Abandoning marks it finished. It stops nothing and deletes nothing."
+    end
+  end
+
   # The confirmation is part of the fix, not decoration: it names what will and will not be
   # touched, because the operation's whole value is that it is the exit which destroys
   # nothing, and an operator has no other way to know that.
   defp abandon_confirm(service, existing) do
+    if Deployments.route_move?(existing.active_release),
+      do:
+        "Abandon release ##{existing.active_release.id} for #{service}?\n\n" <>
+          abandon_effect(existing.active_release),
+      else: abandon_confirm_untouched(service, existing)
+  end
+
+  defp abandon_confirm_untouched(service, existing) do
     "Abandon release ##{existing.active_release.id} for #{service}?\n\n" <>
       "WILL happen: the release is marked finished (failed) and stops blocking a retry " <>
       "of deployment ##{existing.deployment_id}.\n\n" <>

@@ -9,6 +9,10 @@ defmodule Homelab.Deployments.ReleaseRunner do
   evaluated first, against the `ReleaseFacts` built for the step's target: a skip
   records the step `:skipped` with its reason rather than running it.
 
+  When no step is left, every deployment a health step saw up is marked `:running`, and
+  then the release is: the reconciler takes over from there, and on Docker Swarm it cuts the
+  route of a deployment that is not `:running`.
+
   On a step failure it flips the release to `:rolling_back` and walks the completed
   steps in **descending** position, compensating each, then settles at `:rolled_back`
   (or `:rollback_failed`). A skipped step never enters that walk. A compensation that
@@ -51,18 +55,23 @@ defmodule Homelab.Deployments.ReleaseRunner do
 
   alias Homelab.Backups.Hold
   alias Homelab.CrashReports
+  alias Homelab.Deployments
   alias Homelab.Repo
 
   alias Homelab.Deployments.{
+    Access,
+    DeployFailure,
     FailedInstall,
     LeaseLostError,
     Release,
     ReleaseFacts,
     Releases,
-    ReleaseSteps
+    ReleaseSteps,
+    RouteMoveFailure,
+    SpecBuilder
   }
 
-  alias Homelab.Services.ActivityLog
+  alias Homelab.Services.{ActivityLog, DockerEventListener, Reconciler}
 
   # Step types that bring a workload into existence. Their completion is the saga's
   # equivalent of `do_deploy/1`'s one "<app> deployed" entry, and the only per-step
@@ -302,6 +311,11 @@ defmodule Homelab.Deployments.ReleaseRunner do
       Release.terminal?(release) ->
         stand_down(release, owner)
 
+      # An operator abandoned a move while its runner was inside a step
+      # (`Deployments.abandon_release/2`).
+      release.status == :rolling_back ->
+        compensate_and_settle(release_id, owner, release.error_message)
+
       true ->
         continue(release, release_id, owner)
     end
@@ -411,7 +425,90 @@ defmodule Homelab.Deployments.ReleaseRunner do
     end
   end
 
+  # The deployments are marked before the release settles: from the moment it is terminal
+  # they are the reconciler's, which on Docker Swarm cuts the route of one whose row is not
+  # `:running`.
   defp finalize(release, owner) do
+    case Releases.renew_lease(release.id, owner, lease_ttl_seconds()) do
+      :ok ->
+        mark_proven_running(release)
+        settle_running(release, owner)
+
+      :lost ->
+        lost_lease(release.id, owner, lease_holder(release.id), :before_running)
+    end
+  end
+
+  # Every deployment a health step of the release saw up, in the container the release gave
+  # it. A rollback keeps a container whose predecessor is gone, so that one is marked too;
+  # a deployment that got its previous container back has its previous status with it.
+  defp mark_proven_running(release) do
+    created =
+      for %{type: type, resource_handle: %{"deployment_id" => id, "external_id" => container}} <-
+            release.steps,
+          type in @workload_steps,
+          into: %{},
+          do: {to_string(id), container}
+
+    for %{type: :await_health, status: status, resource_handle: %{"deployment_id" => id}} <-
+          release.steps,
+        status in [:completed, :compensated],
+        do: mark_running(id, created[to_string(id)])
+
+    :ok
+  end
+
+  # A row can say stopped or failed for a container that is up: replacing a Swarm task or
+  # an Engine container stops the previous one, and the event listener records that stop.
+  # So the orchestrator is asked. One that has gone down since its health step keeps the
+  # status it has, which the reconciler takes further.
+  defp mark_running(_id, nil), do: :ok
+
+  defp mark_running(id, container) do
+    with {:ok, %{external_id: ^container} = deployment} <- Deployments.get_deployment(id),
+         [_ | _] = from_states <- running_from(deployment),
+         {:ok, _running} <-
+           Deployments.transition_status(deployment, :running, from_states,
+             container: container,
+             error: nil
+           ) do
+      Phoenix.PubSub.broadcast(
+        Homelab.PubSub,
+        DockerEventListener.topic(),
+        {:deployment_status, deployment.id, :running}
+      )
+    end
+  end
+
+  # The statuses `deployment` may be moved to `:running` from. An orchestrator that cannot
+  # be asked leaves the health step's own answer, which says nothing about a container
+  # that was recorded as down.
+  defp running_from(deployment) do
+    case Homelab.Config.orchestrator().get_service(deployment.external_id) do
+      {:ok, service} ->
+        if up?(deployment, service), do: [:pending, :deploying, :stopped, :failed], else: []
+
+      {:error, :not_found} ->
+        []
+
+      {:error, reason} ->
+        Logger.warning(
+          "[release] deployment #{deployment.id} could not be looked at as its release " <>
+            "finished (#{inspect(reason)}); its health step saw it up"
+        )
+
+        [:pending, :deploying]
+    end
+  end
+
+  defp up?(deployment, %{state: :running} = service) do
+    not SpecBuilder.declares_healthcheck?(Access.effective_health_check(deployment)) or
+      Map.get(service, :health, :none) in [:healthy, :none]
+  end
+
+  defp up?(_deployment, _service), do: false
+
+  defp settle_running(release, owner) do
     case Releases.transition_release(release, :running, [:provisioning, :planning], lease: owner) do
       {:ok, _} ->
         activity(:info, "deploy", "#{release_label(release)} deployed", release.deployment_id)
@@ -529,6 +626,7 @@ defmodule Homelab.Deployments.ReleaseRunner do
         end
 
       {:error, reason} ->
+        reason = DeployFailure.describe(reason) || reason
         fail_step(step, ctx, reason, format_error(reason), owner)
 
       {:lease_lost, holder} ->
@@ -945,9 +1043,17 @@ defmodule Homelab.Deployments.ReleaseRunner do
   defp rollback(release_id, owner, reason) do
     release = Releases.get_release(release_id)
 
-    if Release.terminal?(release),
-      do: stand_down(release, owner),
-      else: roll_back(release, owner, reason)
+    cond do
+      Release.terminal?(release) ->
+        stand_down(release, owner)
+
+      # Abandoned while the step that failed was running: that is why it is undone.
+      release.status == :rolling_back ->
+        compensate_and_settle(release_id, owner, release.error_message)
+
+      true ->
+        roll_back(release, owner, reason)
+    end
   end
 
   # The lease is taken before anything is written. A step can return after another
@@ -1018,8 +1124,12 @@ defmodule Homelab.Deployments.ReleaseRunner do
     # step is compensated, and the runner stands down. Abandoning promises that nothing
     # this release did is undone.
     settled? = fn -> Release.terminal?(Releases.get_release(release_id)) end
+    walked = compensation_walk(release, owner, ctx, settled?)
 
-    case compensation_walk(release, owner, ctx, settled?) do
+    # An app can be back in a container, or on a Swarm spec, without the check it is to have.
+    Reconciler.close_unguarded_routes()
+
+    case walked do
       {:lease_lost, holder, moment} ->
         lost_lease(release_id, owner, holder, moment)
 
@@ -1029,9 +1139,16 @@ defmodule Homelab.Deployments.ReleaseRunner do
       :ok ->
         release = Releases.get_release(release_id)
 
-        if FailedInstall.install?(release),
-          do: settle_undone_install(release, owner, ctx, reason),
-          else: settle_rolled_back(release, owner, ctx, reason)
+        cond do
+          FailedInstall.install?(release) ->
+            settle_undone_install(release, owner, ctx, reason)
+
+          Deployments.route_move?(release) ->
+            settle_failed_move(release, owner, ctx, format_error(reason))
+
+          true ->
+            settle_rolled_back(release, owner, ctx, rolled_back_text(ctx, format_error(reason)))
+        end
 
       {:error, comp_reason} ->
         Logger.error("[release] #{release_id} rollback FAILED: #{format_error(comp_reason)}")
@@ -1039,8 +1156,39 @@ defmodule Homelab.Deployments.ReleaseRunner do
     end
   end
 
-  defp settle_rolled_back(release, owner, ctx, reason) do
-    case Releases.transition_release(release, :rolled_back, [:rolling_back], lease: owner) do
+  # Watching the containers that were put back takes a while, and nothing else may act on
+  # them meanwhile.
+  defp settle_failed_move(release, owner, ctx, why) do
+    case with_lease_heartbeat(release.id, owner, fn ->
+           {:ok, RouteMoveFailure.describe(release, why)}
+         end) do
+      {:ok, text} ->
+        settle_rolled_back(release, owner, ctx, text)
+
+      {:lease_lost, holder} ->
+        lost_lease(release.id, owner, holder, :before_rolled_back)
+
+      {:error, _lease_not_held} ->
+        settle_rolled_back(release, owner, ctx, RouteMoveFailure.unknown(release, why))
+    end
+  end
+
+  defp rolled_back_text(ctx, why) do
+    %{
+      title: "Release rolled back",
+      reason: why,
+      notice:
+        "The release for #{deployment_label(ctx.deployment)} failed and was rolled back: #{why}"
+    }
+  end
+
+  defp settle_rolled_back(release, owner, ctx, text) do
+    mark_proven_running(release)
+
+    case Releases.transition_release(release, :rolled_back, [:rolling_back],
+           error: text.reason,
+           lease: owner
+         ) do
       {:ok, _} ->
         activity(
           :error,
@@ -1051,13 +1199,8 @@ defmodule Homelab.Deployments.ReleaseRunner do
 
         hand_back_lease(release.id, owner)
 
-        notify_admins_rollback(
-          ctx.deployment,
-          "Release rolled back",
-          "The release for #{deployment_label(ctx.deployment)} failed and was rolled back: #{format_error(reason)}"
-        )
-
-        {:cancel, {:rolled_back, format_error(reason)}}
+        notify_admins_rollback(ctx.deployment, text.title, text.notice)
+        {:cancel, {:rolled_back, text.reason}}
 
       # Settled by someone else after the last compensation: it was not rolled back,
       # so nothing says it was.
@@ -1413,6 +1556,5 @@ defmodule Homelab.Deployments.ReleaseRunner do
   # holding the environment of the deployment.
   defp crash_message(exception), do: exception |> CrashReports.scrub() |> Exception.message()
 
-  defp format_error(reason) when is_binary(reason), do: reason
-  defp format_error(reason), do: inspect(reason)
+  defp format_error(reason), do: DeployFailure.text(reason)
 end

@@ -32,7 +32,7 @@ Spaces keep things tidy. They do not keep people apart: everyone who can sign in
 
 A new app is open to your home network only, unless you choose otherwise here. See [Access modes](networking.md#access-modes).
 
-**Configure it.** Ports, volumes and environment variables, and under advanced settings memory, CPU, GPU, devices, restart policy and more. When an app needs a database, HIAB offers to add one and generates the password.
+**Configure it.** Ports, volumes and environment variables, and under advanced settings memory, CPU, GPU, devices, restart policy and more. When an app needs a database, HIAB offers to add one and generates the password. Only the apps in its space can reach it, whatever access the app has.
 
 A new variable is secret: its value is hidden on the page. Turn off **Secret** for one you want to be able to read at a glance. See [Environment](#environment).
 
@@ -68,7 +68,7 @@ Each app has tabs for its settings, traffic, logs, environment, volumes, backups
 
 ![The overview of an app called Navidrome](images/app-overview.png)
 
-HIAB compares every app with its container every 20 seconds, and corrects its status. An app that is stopped, or whose healthcheck fails, cannot be reached at its address until it is up again.
+HIAB compares every app with its container about every 20 seconds, and corrects its status. An app that is stopped, or whose healthcheck fails, cannot be reached at its address until it is up again.
 
 An app without a healthcheck can be reached as soon as its container starts, so a visitor may get an error from it for a moment. With a healthcheck, Traefik waits until it passes.
 

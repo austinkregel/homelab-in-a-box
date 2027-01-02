@@ -97,5 +97,6 @@ defmodule Homelab.Observability.StackInstall do
   def describe({:docker_unreachable, reason}), do: "Docker does not answer: #{inspect(reason)}."
   def describe({:undecryptable_env, keys}), do: Environment.describe_unreadable(keys)
 
+  def describe(reason) when is_binary(reason), do: reason
   def describe(reason), do: "It stopped with #{inspect(reason)}."
 end

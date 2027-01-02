@@ -12,22 +12,28 @@
 
 ## Upgrades
 
-Set `HOMELAB_IMAGE_TAG` in `.env` to the new release, without the `v`, then:
+> **Before the first update to a release that gives each app a network of its own,** check that nothing of yours uses `172.16.0.0/16`. HIAB starts moving your apps onto networks in that range at the first start, before you can change it in Settings. Run `ip route` on the host: what is listed there, such as a VPN that is connected, HIAB sees and skips. It cannot skip a route for all of the range or for a whole half of it, such as `172.16.0.0/12` or `172.16.0.0/17`. And it cannot see a VLAN or a VPN behind your router, or a VPN on the host that is not connected at that moment. In each of these cases, [set another range in `.env`](networking.md#choosing-the-range-before-hiab-starts) first. **If that range is outside `172.16.0.0/12`, check your apps first:** one that [trusts `172.16.0.0/12` as a proxy](networking.md#apps-that-ask-for-a-trusted-proxy), such as qBittorrent, can open to everyone without a password. Without another range, a route for the half for apps stops the moves: your apps keep running where they were, and deploying one with a domain or a TCP route fails.
+
+First press **Back up now** under **Settings → Backups → Homelab data**: [HIAB's own backup](#hiabs-own-backup) is the way back. If you have 0.1.0-rc.7 or earlier, [copy it by hand](#from-010-rc7-or-earlier).
+
+Then set `HOMELAB_IMAGE_TAG` in `.env` to the new release, without the `v`, and run:
 
 ```bash
 docker compose -f docker-compose.prod.yml pull
 docker compose -f docker-compose.prod.yml up -d
 ```
 
-First press **Back up now** under **Settings → Backups → Homelab data**: [HIAB's own backup](#hiabs-own-backup) is the way back. If you have 0.1.0-rc.7 or earlier, [copy it by hand](#from-010-rc7-or-earlier). Every start runs the database migrations. If one fails, HIAB stops and says so in `docker logs homelab`.
+Every start runs the database migrations. If one fails, HIAB stops and says so in `docker logs homelab`.
 
 If you use `latest`, the same two commands move you to the newest full release. Pre-releases always have to be named.
+
+The first update to a release that gives each app a network of its own restarts every app with a domain or a TCP route once, one after another. See [Apps from an earlier version](networking.md#apps-from-an-earlier-version).
 
 > **If your compose file is an old copy,** check that the `homelab-iab-secrets` volume has `external: true`. Without it, `docker compose down -v` deletes the encryption key and keeps the database, and every stored password is lost.
 
 ### From 0.1.0-rc.7 or earlier
 
-The first start encrypts the environment variables of every app. **There is no way back:** the older version cannot use the database afterwards. Those versions do not back themselves up, so copy the app database and the secrets volume by hand before you upgrade. To return to the older version, restore both.
+The first start encrypts the environment variables of every app. **There is no way back:** the older version cannot use the database afterwards. Those versions do not back themselves up, so copy the app database and the secrets volume by hand before you upgrade. To return to the older version, restore both. Apps that had [moved to a network of their own](networking.md#apps-from-an-earlier-version) keep running then, but show as failed with `Container not found`. Press **Start** on each, or deploy it.
 
 ```bash
 docker exec homelab-iab-postgres pg_dump -U homelab homelab_prod | gzip > homelab-$(date +%F).sql.gz
@@ -37,6 +43,14 @@ docker run --rm -v homelab-iab-secrets:/secrets:ro -v "$PWD":/out alpine \
 ```
 
 `pg_dump` warns about circular foreign keys in three TimescaleDB tables. The dump is still written. The second file holds the keys to everything. Store it like a password.
+
+After you return to the older version, an address that the newer one had [closed for lack of a check](networking.md#access-modes) still answers `503`, because the older version does not know the file that closes it. Deploy the app with the access it is to have, then delete the file:
+
+```bash
+docker exec homelab-traefik rm -f /dynamic/closed.yml
+```
+
+What to expect from the upgrade:
 
 - Apps keep running, and get the same environment as before the next time they are deployed.
 - If a value cannot be moved, HIAB stops before it changes anything, and names the variable and the app. The usual cause is a password that was encrypted with another key. The message says how to encrypt it again, or remove it.
@@ -55,7 +69,7 @@ Apps now [come back when Docker or the host restarts](using.md#when-an-app-stops
 
 HIAB now takes an app off Traefik when its container [lacks the check its access asks for](networking.md#access-modes).
 
-- **An SSO or LAN only app with an extra route to a second port,** last deployed by v0.0.24 to v0.0.34, is open on that path. After the update it is taken off Traefik, and you get a notification. Deploy it again to add the check and bring it back.
+- **An SSO or LAN only app with an extra route to a second port,** last deployed by v0.0.24 to v0.0.34, is open on that path. After the update it is taken off Traefik, and you get a notification. Its [move to a network of its own](networking.md#apps-from-an-earlier-version) adds the check and brings it back. If HIAB doesn't move it, deploy it again.
 - **Apps that share the network of another app,** such as a VPN container, are only fully checked once that container was deployed by the new version. Until then, a route that was open before you renamed an app, changed its port or made it internal can stay open if that change was never deployed. Deploy the container once to close it.
 
 ## Locked out

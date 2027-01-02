@@ -109,6 +109,17 @@ config :homelab,
   # Nor a real HTTPS request: `verify_public_url` is planned on every routed release, and
   # the factory's domains are made-up names.
   url_probe: Homelab.Networking.UrlProbeStub,
+  # Nor a request to a Traefik, which is asked whether a moved app's route answers.
+  traefik_access: Homelab.Infrastructure.TraefikAccessStub,
+  # Nor a helper container on the network of a host, for its routes.
+  host_routes: Homelab.Docker.HostRoutesStub,
+  # Nothing is kept of them from one test to the next, and they are read by the one who asks.
+  host_routes_ms: 0,
+  host_routes_again_ms: 0,
+  host_routes_in: :caller,
+  route_move_timeout_ms: 50,
+  route_record_within_ms: 20,
+  verify_route_interval_ms: 5,
   # Nor a real registry or GitHub request: catalog metadata enrichment fans out to
   # registry-1.docker.io, ghcr.io and raw.githubusercontent.com from a Task started on
   # mount, for whatever image the entry names. The seam is at the caller

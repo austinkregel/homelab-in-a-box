@@ -2,6 +2,7 @@ defmodule Homelab.Catalog.Enrichers.InfraDetectorTest do
   use Homelab.DataCase, async: false
 
   alias Homelab.Catalog.Enrichers.InfraDetector
+  alias Homelab.Deployments.NetworkRange
 
   setup do
     Homelab.Settings.init_cache()
@@ -202,14 +203,64 @@ defmodule Homelab.Catalog.Enrichers.InfraDetectorTest do
   end
 
   describe "resolve_proxy/3" do
-    test "suggests trusted proxy CIDR for TRUSTED_PROXIES" do
-      result = InfraDetector.resolve_proxy(["TRUSTED_PROXIES"], %{}, "")
-      assert result["TRUSTED_PROXIES"] =~ "172.16.0.0/12"
+    @trust ["TRUSTED_PROXIES", "SET_REAL_IP_FROM", "PROXY_TRUSTED"]
+
+    defp on_orchestrator(module) do
+      previous = Application.get_env(:homelab, :orchestrator)
+      Application.put_env(:homelab, :orchestrator, module)
+      on_exit(fn -> Application.put_env(:homelab, :orchestrator, previous) end)
     end
 
-    test "suggests CIDR for REAL_IP vars" do
-      result = InfraDetector.resolve_proxy(["SET_REAL_IP_FROM"], %{}, "")
-      assert result["SET_REAL_IP_FROM"] =~ "172.16.0.0/12"
+    # No other container of the app's space is in it, and Traefik is.
+    test "says to trust the half of HIAB's range that Traefik reaches apps from" do
+      on_orchestrator(Homelab.Orchestrators.DockerEngine)
+
+      assert InfraDetector.resolve_proxy(@trust, %{}, "") ==
+               Map.new(@trust, &{&1, "172.16.0.0/17"})
+
+      on_exit(fn -> Homelab.Settings.evict(NetworkRange.setting()) end)
+      {:ok, _} = Homelab.Settings.set(NetworkRange.setting(), "10.60.0.0/20")
+
+      assert InfraDetector.resolve_proxy(@trust, %{}, "") ==
+               Map.new(@trust, &{&1, "10.60.0.0/21"})
+    end
+
+    for saved <- ["", "garbage", "172.16.0.0", "8.8.0.0/16"] do
+      test "says no address while #{inspect(saved)} is saved as HIAB's range" do
+        on_orchestrator(Homelab.Orchestrators.DockerEngine)
+        on_exit(fn -> Homelab.Settings.evict(NetworkRange.setting()) end)
+        {:ok, _} = Homelab.Settings.set(NetworkRange.setting(), unquote(saved))
+
+        assert InfraDetector.resolve_proxy(@trust, %{}, "") == %{}
+      end
+    end
+
+    test "says no address while the network of a space is in the half for apps" do
+      on_orchestrator(Homelab.Orchestrators.DockerEngine)
+      Process.put(:docker_client, Homelab.Mocks.DockerClient)
+
+      Mox.stub(Homelab.Mocks.DockerClient, :get, fn "/networks", _opts ->
+        config = [%{"Subnet" => "172.16.2.0/24"}]
+        {:ok, [%{"Name" => "homelab_tenant_old", "IPAM" => %{"Config" => config}}]}
+      end)
+
+      assert InfraDetector.resolve_proxy(@trust, %{}, "") == %{}
+    end
+
+    test "says private ranges on Docker Swarm, where Docker chooses the addresses" do
+      on_orchestrator(Homelab.Orchestrators.DockerSwarm)
+      result = InfraDetector.resolve_proxy(@trust, %{}, "")
+      assert result["TRUSTED_PROXIES"] == "172.16.0.0/12,10.0.0.0/8,192.168.0.0/16"
+      assert result["SET_REAL_IP_FROM"] == "172.16.0.0/12"
+    end
+
+    test "says no address while Docker cannot be asked which kind of network an app gets" do
+      on_orchestrator(nil)
+      Process.put(:docker_client, Homelab.Mocks.DockerClient)
+      Mox.stub(Homelab.Mocks.DockerClient, :get, fn _path, _opts -> {:error, :timeout} end)
+
+      assert InfraDetector.resolve_proxy(["FORWARDED_FOR" | @trust], %{}, "") ==
+               %{"FORWARDED_FOR" => "X-Forwarded-For"}
     end
 
     test "suggests header for FORWARDED vars" do

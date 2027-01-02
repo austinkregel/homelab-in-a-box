@@ -9,6 +9,7 @@ defmodule HomelabWeb.SettingsLive do
   alias Homelab.Infrastructure.DaemonFacts
   alias Homelab.Networking.Hostname
   alias Homelab.Deployments.{Adoption, AdoptionPolicy, PermanentHome, Reclaim}
+  alias Homelab.Deployments.{NetworkRange, Releases, RouteMove}
   alias Homelab.Infrastructure.SwarmSettings
   alias Homelab.Observability
   alias Homelab.Observability.{ReplacedApps, Stack, StackLink, Stacks}
@@ -60,9 +61,15 @@ defmodule HomelabWeb.SettingsLive do
   # How often the Observability section reads again what is arriving.
   @observability_refresh_ms 10_000
 
+  # How often at most the Infrastructure section reads again where the moves stand.
+  @route_move_refresh_ms 2_000
+
   @impl true
   def mount(_params, _session, socket) do
-    if connected?(socket), do: Phoenix.PubSub.subscribe(Homelab.PubSub, Instance.topic())
+    if connected?(socket) do
+      Phoenix.PubSub.subscribe(Homelab.PubSub, Instance.topic())
+      Phoenix.PubSub.subscribe(Homelab.PubSub, Releases.topic())
+    end
 
     tenants = Tenants.list_active_tenants()
 
@@ -73,6 +80,7 @@ defmodule HomelabWeb.SettingsLive do
       |> assign(:nav, @nav)
       |> assign(:hiab_version, hiab_version())
       |> assign(:active_section, "general")
+      |> assign(:route_move_refresh, nil)
       |> reset_settings_form()
       |> load_section_data("general")
       |> assign_header()
@@ -496,14 +504,15 @@ defmodule HomelabWeb.SettingsLive do
   # The only exit from a release that got stuck (interrupted mid-compensation, before the
   # recent fix). It marks the release terminal and touches NOTHING else — see
   # `Releases.abandon_release/2` for why driving a distrusted release through compensation
-  # is deliberately not offered anywhere in this UI.
+  # is deliberately not offered anywhere in this UI. A move onto a route network is the
+  # exception, and puts the app's previous container back (`Deployments.abandon_release/2`).
   def handle_event("abandon_release", %{"id" => id}, socket) do
     case Homelab.Deployments.Releases.get_release(String.to_integer(id)) do
       nil ->
         {:noreply, put_flash(socket, :error, "That release no longer exists.")}
 
       release ->
-        case Homelab.Deployments.Releases.abandon_release(release, by: current_user_label(socket)) do
+        case Homelab.Deployments.abandon_release(release, by: current_user_label(socket)) do
           {:ok, abandoned} ->
             {:noreply,
              socket
@@ -516,7 +525,7 @@ defmodule HomelabWeb.SettingsLive do
              put_flash(
                socket,
                :error,
-               "Release ##{release.id} had already finished; nothing to abandon."
+               already_over(release)
              )}
         end
     end
@@ -666,6 +675,23 @@ defmodule HomelabWeb.SettingsLive do
       {:error, changeset} ->
         {:noreply, put_flash(socket, :error, Settings.describe_refusal(changeset))}
     end
+  end
+
+  def handle_event("retry_route_moves", _params, socket) do
+    socket =
+      case RouteMove.retry_failed() do
+        :ok ->
+          put_flash(
+            socket,
+            :info,
+            "HIAB is looking again. The running apps that still have to move are moved one at a time."
+          )
+
+        {:error, changeset} ->
+          put_flash(socket, :error, Settings.describe_refusal(changeset))
+      end
+
+    {:noreply, load_section_data(socket, "infrastructure")}
   end
 
   def handle_event("remove_orphan", %{"id" => id}, socket) do
@@ -911,6 +937,38 @@ defmodule HomelabWeb.SettingsLive do
 
   def handle_info(:instance_backup_changed, socket), do: {:noreply, socket}
 
+  # A release began, moved on or ended, and any release can be what moves an app. One tells
+  # of every step it takes, and `RouteMove.status/0` reads every app and container, so what
+  # comes soon after a refresh waits for the next one.
+  def handle_info(
+        {:release_updated, _deployment_id},
+        %{assigns: %{active_section: "infrastructure", route_move_refresh: nil}} = socket
+      ),
+      do: {:noreply, refresh_route_move(socket)}
+
+  def handle_info({:release_updated, _id}, %{assigns: %{route_move_refresh: nil}} = socket),
+    do: {:noreply, socket}
+
+  def handle_info({:release_updated, _deployment_id}, socket),
+    do: {:noreply, assign(socket, :route_move_refresh, :again)}
+
+  def handle_info(
+        :route_move_refreshed,
+        %{assigns: %{active_section: "infrastructure", route_move_refresh: :again}} = socket
+      ),
+      do: {:noreply, refresh_route_move(socket)}
+
+  def handle_info(:route_move_refreshed, socket),
+    do: {:noreply, assign(socket, :route_move_refresh, nil)}
+
+  defp refresh_route_move(socket) do
+    Process.send_after(self(), :route_move_refreshed, @route_move_refresh_ms)
+
+    socket
+    |> assign(:route_move, RouteMove.status())
+    |> assign(:route_move_refresh, :waiting)
+  end
+
   defp settings_groups(%{active_section: section} = assigns), do: groups(section, assigns)
 
   defp groups("general", a) do
@@ -968,6 +1026,9 @@ defmodule HomelabWeb.SettingsLive do
 
     swarm ++
       [
+        PendingChanges.group(:network_range, "network_addresses", [
+          PendingChanges.required("range", "Network addresses", a.network_range)
+        ]),
         PendingChanges.group(:adoption_root, "storage", [
           PendingChanges.required("adoption_root", "Adoption root", a.adoption_root)
         ]),
@@ -1261,6 +1322,19 @@ defmodule HomelabWeb.SettingsLive do
          socket
          |> put_flash(:error, "Saved, but not all of it worked. " <> stack_error(reason))
          |> load_section_data("observability")}
+    end
+  end
+
+  defp save_group(%{id: :network_range}, params, socket) do
+    case NetworkRange.put(params["range"]) do
+      :ok ->
+        {:ok,
+         socket
+         |> put_flash(:info, "Networks made from now on get addresses in the new range.")
+         |> load_section_data("infrastructure")}
+
+      {:error, message} ->
+        {:error, put_flash(socket, :error, message)}
     end
   end
 
@@ -1748,6 +1822,9 @@ defmodule HomelabWeb.SettingsLive do
       |> assign(:managed_root, resolved_root(PermanentHome.fetch_managed_root()))
       |> assign(:swarm_mode?, swarm_mode?)
       |> assign(:swarm_fields, SwarmSettings.fields())
+      |> assign(:route_move, RouteMove.status())
+      |> assign(:network_range, NetworkRange.get())
+      |> assign(:network_range_refusal, NetworkRange.refusal())
       |> assign(:sweep_mode, Settings.get("reconciler_sweep_mode", "sever_only"))
       |> assign(:orphans, Reconciler.list_orphans())
 
@@ -1764,7 +1841,9 @@ defmodule HomelabWeb.SettingsLive do
       |> assign(:swarm_state, swarm_state)
       |> assign(:swarm_values, values)
     else
-      assign(socket, :daemon_facts, DaemonFacts.load())
+      socket
+      |> assign(:daemon_facts, DaemonFacts.load())
+      |> assign(:network_range_untrusted, NetworkRange.untrusted())
     end
   end
 
@@ -2208,6 +2287,9 @@ defmodule HomelabWeb.SettingsLive do
       swarm_errors={@swarm_errors}
       swarm_state={@swarm_state}
       swarm_values={Map.merge(@swarm_values, Map.get(@settings_params, "swarm", %{}))}
+      route_move={@route_move}
+      network_range={shown(@settings_params, "network_addresses", "range", @network_range)}
+      network_range_refusal={@network_range_refusal}
       sweep_mode={@sweep_mode}
       orphans={@orphans}
     />
@@ -2230,6 +2312,10 @@ defmodule HomelabWeb.SettingsLive do
       swarm_fields={@swarm_fields}
       swarm_errors={@swarm_errors}
       daemon_facts={@daemon_facts}
+      route_move={@route_move}
+      network_range={shown(@settings_params, "network_addresses", "range", @network_range)}
+      network_range_refusal={@network_range_refusal}
+      network_range_untrusted={@network_range_untrusted}
       sweep_mode={@sweep_mode}
       orphans={@orphans}
     />
@@ -2482,6 +2568,18 @@ defmodule HomelabWeb.SettingsLive do
       %{email: email} when is_binary(email) -> email
       _ -> nil
     end
+  end
+
+  defp already_over(%{status: :rolling_back} = release),
+    do: "Release ##{release.id} is already being undone."
+
+  defp already_over(release),
+    do: "Release ##{release.id} had already finished; nothing to abandon."
+
+  # A move, which is undone rather than left where it stopped.
+  defp abandoned_flash(%{status: :rolling_back} = abandoned) do
+    "Release ##{abandoned.id} abandoned. The app's previous container is put back, and the " <>
+      "release is finished once it is."
   end
 
   # `abandon_release/2` leaves a live lease with the runner that holds it, so a release

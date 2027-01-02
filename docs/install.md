@@ -43,6 +43,8 @@ Without `HOMELAB_IMAGE_TAG` you get `latest`, the newest full release. Pre-relea
 
 **To skip the wizard,** also set `HOMELAB_OIDC_ISSUER` and `HOMELAB_OIDC_CLIENT_ID`. HIAB then finishes setup by itself with a space called Development, and you go straight to [step 5](#5-sign-in-with-a-one-time-token).
 
+**If your home network or a VPN uses `172.16.0.0/16`,** also set `HOMELAB_NETWORK_RANGE`, because HIAB gives the networks of your apps addresses in that range. See [Choosing the range before HIAB starts](networking.md#choosing-the-range-before-hiab-starts).
+
 All variables are in [Configuration](configuration.md#environment-variables).
 
 ## 3. Start it

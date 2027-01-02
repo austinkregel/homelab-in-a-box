@@ -35,9 +35,11 @@ defmodule Homelab.LiveApp do
 
   @doc """
   Starts a Traefik with HIAB's provider settings, which answers to `aliases` too. It reads
-  the daemon over its TCP port, at the address the daemon has on its bridge.
+  the daemon over its TCP port, at the address the daemon has on its bridge, and its
+  services too on a Swarm manager. Its API is on 8080 and it reads the files HIAB writes in
+  `/dynamic`, as HIAB's own does. `flags` are added to its command.
   """
-  def start_traefik!(aliases \\ []) do
+  def start_traefik!(aliases \\ [], flags \\ []) do
     SwarmTestDaemon.pull!(@traefik)
     assert :ok = Infrastructure.ensure_internal_network()
 
@@ -46,17 +48,34 @@ defmodule Homelab.LiveApp do
 
     start_container!("homelab-traefik", %{
       "Image" => @traefik,
-      "Cmd" => [
-        "--entrypoints.web.address=:80",
-        "--entrypoints.websecure.address=:443",
-        "--providers.docker=true",
-        "--providers.docker.endpoint=tcp://#{host}:2375",
-        "--providers.docker.exposedbydefault=false",
-        "--providers.docker.network=#{ingress()}"
-      ],
-      "HostConfig" => %{"NetworkMode" => ingress()},
+      "Cmd" =>
+        [
+          "--api.insecure=true",
+          "--entrypoints.web.address=:80",
+          "--entrypoints.websecure.address=:443",
+          "--providers.file.directory=/dynamic",
+          "--providers.file.watch=true"
+        ] ++ flags ++ Enum.flat_map(providers(), &provider_flags(&1, host)),
+      "HostConfig" => %{
+        "NetworkMode" => ingress(),
+        "Mounts" => [%{"Type" => "volume", "Target" => "/dynamic"}]
+      },
       "NetworkingConfig" => %{"EndpointsConfig" => %{ingress() => %{"Aliases" => aliases}}}
     })
+  end
+
+  defp providers do
+    assert {:ok, %{"Swarm" => %{"LocalNodeState" => state}}} = Client.get("/info")
+    if state == "active", do: ["docker", "swarm"], else: ["docker"]
+  end
+
+  defp provider_flags(provider, host) do
+    [
+      "--providers.#{provider}=true",
+      "--providers.#{provider}.endpoint=tcp://#{host}:2375",
+      "--providers.#{provider}.exposedbydefault=false",
+      "--providers.#{provider}.network=#{ingress()}"
+    ]
   end
 
   @doc """

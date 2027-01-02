@@ -52,6 +52,27 @@ defmodule Homelab.Deployments.ReadinessTest do
       assert %{status: :gap, detail: "The running version has no SSO check" <> _} =
                check(d, :ingress)
     end
+
+    test "gaps while another app's container keeps its address closed" do
+      home = insert(:tenant, name: "Home")
+      template = build(:app_template, name: "Wiki")
+      wiki = insert(:deployment, tenant: home, app_template: template, status: :running)
+
+      d =
+        insert(:deployment,
+          domain: "app.example.com",
+          closed_by_id: wiki.id,
+          app_template: build(:app_template, exposure_mode: :sso_protected)
+        )
+
+      assert %{status: :gap, detail: detail} = check(d, :ingress)
+      assert detail =~ "Deploy, stop or delete Wiki in Home"
+
+      # An open page has the row as it was before the other app was deleted.
+      Repo.delete!(wiki)
+      assert %{status: :gap, detail: detail} = check(d, :ingress)
+      assert detail =~ "opens it at its next check"
+    end
   end
 
   describe "auth gate" do

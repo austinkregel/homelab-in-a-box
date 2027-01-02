@@ -8,6 +8,7 @@ defmodule HomelabWeb.SettingsImportAbandonTest do
   import Homelab.Factory
   import Mox
 
+  alias Homelab.Deployments
   alias Homelab.Deployments.{Release, Releases}
   alias Homelab.Repo
   alias Homelab.Settings
@@ -193,5 +194,37 @@ defmodule HomelabWeb.SettingsImportAbandonTest do
 
     refute confirm_text(view, "#import-abandon-#{release.id}") =~ "Still running"
     assert_clean(view)
+  end
+
+  test "a move onto the app's own network says its previous container is put back", ctx do
+    %{conn: conn, deployment: deployment, release: release} = ctx
+    Repo.delete!(release)
+
+    {:ok, move} =
+      Releases.plan_release(deployment, [%{type: :app_container}],
+        plan: %{"kind" => Deployments.route_move_kind()}
+      )
+
+    view = open_discovered(conn)
+
+    assert has_element?(
+             view,
+             "#import-abandon-effect-#{move.id}",
+             "puts the app's previous container back"
+           )
+
+    confirm = confirm_text(view, "#import-abandon-#{move.id}")
+    assert confirm =~ "puts the app's previous container back"
+    refute confirm =~ "no container is stopped, started or removed"
+    assert_clean(view)
+
+    view |> element("#import-abandon-#{move.id}") |> render_click()
+
+    assert %{status: :rolling_back} = Releases.get_release(move.id)
+    assert has_element?(view, "#flash-info", "previous container is put back")
+
+    # The page still offers it until the runner is done; asking again changes nothing.
+    render_click(view, "abandon_release", %{"id" => to_string(move.id)})
+    assert has_element?(view, "#flash-error", "already being undone")
   end
 end

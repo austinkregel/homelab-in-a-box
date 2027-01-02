@@ -191,11 +191,16 @@ defmodule Homelab.Deployments.ReleaseSteps.GreenfieldTest do
     end
   end
 
-  # This step attaches the WORKLOAD to the shared ingress network, and its compensation
-  # detaches it. Both used to act on `homelab_<tenant>_<app>_net` — a network nothing was
-  # ever on — so the moduledoc's promise that "a rolled-back release is never left
-  # externally reachable" was false: Traefik kept routing to it.
+  # This step attaches the WORKLOAD to its route network, and its compensation detaches it.
   describe "PublishIngress" do
+    setup do
+      stub(Homelab.Mocks.Orchestrator, :get_service, fn id ->
+        {:ok, %{id: id, state: :running, labels: %{}}}
+      end)
+
+      :ok
+    end
+
     test "attaches the app's container, and compensate detaches it" do
       app =
         insert(:deployment,

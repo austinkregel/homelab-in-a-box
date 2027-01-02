@@ -64,6 +64,14 @@ defmodule Homelab.Services.GatewayProvisioner do
     ArgumentError -> :provisioner_not_running
   end
 
+  @doc """
+  Whether Traefik has been ensured once since HIAB started, which may have replaced it. True
+  as well where nothing will: the gateway is not Traefik, or there is no provisioner.
+  """
+  @spec settled?() :: boolean()
+  def settled?,
+    do: last_result() != :not_yet_ensured or Config.gateway() != Homelab.Gateways.Traefik
+
   @impl true
   def init(_opts) do
     :ets.new(@table, [:named_table, :protected, read_concurrency: true])

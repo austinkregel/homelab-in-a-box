@@ -178,8 +178,9 @@ defmodule Homelab.Deployments.Adoption do
   # refuses to delete a `Domain` row it only reclaimed.
   # An adoption's cutover IS its workload stage: the phases replace the container the
   # deployment is served by.
-  defp steps(service, donor, _deployment) do
+  defp steps(service, donor, deployment) do
     Deployments.prepare_steps() ++
+      [Deployments.route_network_step(deployment)] ++
       staged(service.phase1, :workload) ++
       donor_barrier(donor) ++
       staged(service.phase2, :workload) ++

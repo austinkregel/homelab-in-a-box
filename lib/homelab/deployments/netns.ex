@@ -18,7 +18,7 @@ defmodule Homelab.Deployments.Netns do
     * **Its own networks.** `/networks/<n>/connect` fails with the same error host
       networking gets ("container sharing network namespace with another container or
       host cannot be connected to any other network"), so a child is never multi-homed
-      and never joins ingress.
+      and never on a route network.
     * **Its own DNS name.** No endpoint, no embedded-DNS record. Siblings reach each
       other on `localhost`, which is also why two children cannot both want port 8080.
     * **Replicas.** Every task would join the same namespace and collide identically.
@@ -32,7 +32,7 @@ defmodule Homelab.Deployments.Netns do
 
   The way out is that the child's ports ARE the donor's ports: reaching the donor's IP
   on port 8989 reaches the child listening there. So the child's Traefik labels are
-  emitted onto the DONOR, which is multi-homed onto the ingress network for exactly
+  emitted onto the DONOR, which is multi-homed onto its own route network for exactly
   this reason, and `SpecBuilder` builds them per child.
 
   The cost is a cascade, and it is deliberate: a donor re-create mints a new container
@@ -89,6 +89,54 @@ defmodule Homelab.Deployments.Netns do
     |> preload([:app_template, :tenant])
     |> Repo.all()
   end
+
+  @doc """
+  The deployments that are to leave this one's namespace, or have their own back, and whose
+  container still lives in it: it was created there, and no deploy has replaced it since.
+  With their templates.
+
+  A row that an earlier version wrote can name this container after its app was deployed on
+  its own, so Docker is asked. When it does not answer, the row counts.
+  """
+  @spec not_left_yet(Deployment.t()) :: [Deployment.t()]
+  def not_left_yet(%Deployment{external_id: nil}), do: []
+
+  def not_left_yet(%Deployment{id: id, external_id: container}) do
+    Deployment
+    |> where([d], d.netns_parent_external_id == ^container and not is_nil(d.external_id))
+    |> where([d], is_nil(d.network_parent_id) or d.network_parent_id != ^id)
+    |> order_by([d], asc: d.id)
+    |> preload([:app_template, :tenant])
+    |> Repo.all()
+    |> Enum.filter(&uses_network_of?(&1, container))
+  end
+
+  defp uses_network_of?(%Deployment{external_id: id}, container) do
+    case Homelab.Config.orchestrator().get_service(id) do
+      {:ok, workload} -> workload[:network_of] == container
+      {:error, :not_found} -> false
+      {:error, _unanswered} -> true
+    end
+  end
+
+  @doc """
+  Whether the deployment's container lives in the namespace it was last recorded to be
+  created in, whatever the deployment's settings say now (`not_left_yet/1`).
+  """
+  @spec still_in_anothers?(Deployment.t()) :: boolean()
+  def still_in_anothers?(%Deployment{external_id: nil}), do: false
+  def still_in_anothers?(%Deployment{netns_parent_external_id: nil}), do: false
+
+  def still_in_anothers?(%Deployment{netns_parent_external_id: container} = deployment),
+    do: uses_network_of?(deployment, container)
+
+  @doc """
+  Whether the container `workload` of `deployment` lives in another container's namespace,
+  which is not what `child?/1` says while a change of it waits for a deploy.
+  """
+  @spec shares_network?(Deployment.t(), map() | nil) :: boolean()
+  def shares_network?(_deployment, %{network_of: container}), do: container != nil
+  def shares_network?(deployment, _none_or_unsaid), do: child?(deployment)
 
   @doc "The deployment whose namespace this one lives in, or nil."
   def donor(%Deployment{network_parent_id: nil}), do: nil

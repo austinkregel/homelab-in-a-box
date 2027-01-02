@@ -123,6 +123,8 @@ defmodule HomelabWeb.DeploymentLifecycle do
   defp describe(_action, :held_for_backup),
     do: "a backup or restore of it is running, and starts it again when it is done"
 
+  defp describe(_action, {:moving_to_own_network, _id}), do: Deployments.moving_message()
+
   defp describe(_action, {:stranded_on_swarm, _id, _service_id} = reason),
     do: Reclaim.refusal_message(reason)
 

@@ -33,6 +33,7 @@ defmodule Homelab.Application do
       # borrowing the bounded worker supervisor would let a handful of open deployment
       # pages starve real background jobs.
       {Task.Supervisor, name: Homelab.TlsProbeSupervisor},
+      Homelab.Deployments.OperatorAction,
       Homelab.Services.ActivityLog,
       Homelab.MigrationRunner,
       # Needs the settings the runner just migrated and cached; stops the app before

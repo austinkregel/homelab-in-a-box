@@ -14,6 +14,7 @@ defmodule Homelab.Services.DockerEventListenerIntegrationTest do
 
   alias Homelab.Deployments
   alias Homelab.Docker.Client
+  alias Homelab.Orchestrators.DockerEngine
   alias Homelab.Services.DockerEventListener
   alias Homelab.SwarmTestDaemon
 
@@ -86,6 +87,8 @@ defmodule Homelab.Services.DockerEventListenerIntegrationTest do
   test "a container exiting non-zero fails its deployment and stays on its network", %{
     listener: listener
   } do
+    stub(Homelab.Mocks.Orchestrator, :get_service, &DockerEngine.get_service/1)
+
     deployment = insert(:deployment, status: :running, external_id: nil)
     deployment_id = deployment.id
     id = labelled_container!(deployment, ["sh", "-c", "exit 3"])

@@ -965,6 +965,14 @@ defmodule HomelabWeb.DeploymentLive do
       {:error, {:release_in_flight, _id}} ->
         {:noreply, put_flash(socket, :error, @release_in_flight_flash)}
 
+      {:error, {:moving_to_own_network, _id}} ->
+        {:noreply,
+         put_flash(
+           socket,
+           :error,
+           "Could not start a new release: " <> Deployments.moving_message()
+         )}
+
       {:error, {:stranded_on_swarm, _id, _service_id} = reason} ->
         {:noreply,
          put_flash(
@@ -1020,6 +1028,10 @@ defmodule HomelabWeb.DeploymentLive do
            :error,
            "A backup or restore of this app is running. Delete it when that is done."
          )}
+
+      {:error, {:moving_to_own_network, _id}} ->
+        {:noreply,
+         put_flash(socket, :error, "The app was not deleted: " <> Deployments.moving_message())}
 
       {:error, _reason} ->
         {:noreply, put_flash(socket, :error, "Failed to delete deployment.")}
@@ -1453,7 +1465,7 @@ defmodule HomelabWeb.DeploymentLive do
     # nothing in any log says so.
     |> assign(
       :netns_donor_env,
-      SpecBuilder.donor_env(deployment.app_template, deployment.tenant, children)
+      SpecBuilder.donor_env(deployment, children)
     )
   end
 
@@ -1628,6 +1640,9 @@ defmodule HomelabWeb.DeploymentLive do
          "Saved, but not applied yet: this deployment is being driven by a release that " <>
            "cannot be handed over — an import, a rollback, or a deploy anchored on " <>
            "another deployment in its stack. Re-run the deploy once that one finishes."}
+
+      {:error, {:moving_to_own_network, _id}} ->
+        {:error, "Saved, but not applied yet: " <> Deployments.moving_message()}
 
       {:error, {:stranded_on_swarm, _id, _service_id} = reason} ->
         {:error, "Saved, but not applied: " <> Reclaim.refusal_message(reason)}

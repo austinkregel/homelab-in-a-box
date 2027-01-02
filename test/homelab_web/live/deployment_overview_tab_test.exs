@@ -311,9 +311,27 @@ defmodule HomelabWeb.DeploymentOverviewTabTest do
       refute has_element?(view, "#production-ready")
     end
 
+    test "an app whose address another app's container keeps closed says which", %{
+      conn: conn,
+      deployment: dep
+    } do
+      wiki =
+        insert(:deployment,
+          tenant: insert(:tenant, name: "Home"),
+          app_template: insert(:app_template, name: "Wiki")
+        )
+
+      dep |> Ecto.Changeset.change(closed_by_id: wiki.id) |> Homelab.Repo.update!()
+      view = open(conn, dep)
+
+      assert has_element?(view, "#deployment-address-closed[role=alert]", "Wiki in Home")
+      refute has_element?(view, "#production-ready")
+    end
+
     test "a running deployment shows no notice", %{conn: conn, deployment: dep} do
       view = open(conn, dep)
 
+      refute has_element?(view, "#deployment-address-closed")
       refute has_element?(view, "#deployment-unguarded")
       refute has_element?(view, "#deployment-error")
       refute has_element?(view, "#release-failure")

@@ -12,10 +12,13 @@ defmodule Homelab.Services.ReconcilerFollowContainersTest do
   alias Homelab.Backups.Hold
   alias Homelab.Deployments
   alias Homelab.Deployments.Releases
+  alias Homelab.Docker.PlainEngineClient
+  alias Homelab.Infrastructure
   alias Homelab.Notifications.Notification
   alias Homelab.Repo
   alias Homelab.Services.ActivityLog
   alias Homelab.Services.Reconciler
+  alias Homelab.StackDaemon
 
   @moduletag :capture_log
 
@@ -283,6 +286,66 @@ defmodule Homelab.Services.ReconcilerFollowContainersTest do
       loop!(containers, [5], 3)
       assert row(app).error_message =~ "keeps exiting with code 3"
       assert alerts() == ["Container keeps exiting"]
+    end
+
+    # It is still on the network the apps shared, and the app it may have a name of in a file
+    # is not.
+    test "is told what may be the cause once an app of another space has moved", %{
+      containers: containers
+    } do
+      insert(:deployment,
+        tenant: insert(:tenant),
+        app_template: insert(:app_template, exposure_mode: :public),
+        domain: "web.example.com",
+        external_id: "moved"
+      )
+
+      on_shared_network!("c1")
+      app = app!(status: :running)
+      loop!(containers, 1..6, 3)
+
+      hint = "An app in another space can no longer be reached by name once it has moved"
+      assert row(app).error_message =~ "keeps exiting with code 3"
+      assert row(app).error_message =~ hint
+      assert [%{body: body}] = Repo.all(Notification)
+      assert body =~ hint
+
+      # Both follow what it exits with, and the error goes once it is up.
+      loop!(containers, [7], 137)
+      assert row(app).error_message =~ "keeps exiting with code 137"
+      assert row(app).error_message =~ hint
+      assert alerts() == ["Container keeps exiting"]
+
+      container!(containers, "c1", up_s: 11, restarts: 8)
+      sync!()
+      assert %{status: :running, error_message: nil} = row(app)
+    end
+
+    defp on_shared_network!(id) do
+      StackDaemon.put_env(:docker_client, Homelab.Mocks.DockerClient)
+      shared = Infrastructure.internal_network()
+
+      stub(Homelab.Mocks.DockerClient, :get, fn path, opts ->
+        case path do
+          "/containers/json?" <> _ ->
+            {:ok,
+             [
+               %{
+                 "Id" => id,
+                 "Names" => ["/#{id}"],
+                 "State" => "running",
+                 "Labels" => %{"homelab.managed" => "true"},
+                 "NetworkSettings" => %{"Networks" => %{shared => %{}}}
+               }
+             ]}
+
+          "/containers/" <> ^id <> "/json" ->
+            {:ok, %{}}
+
+          _other ->
+            PlainEngineClient.get(path, opts)
+        end
+      end)
     end
 
     test "keeps the reason a failed deploy left on its row", %{containers: containers} do

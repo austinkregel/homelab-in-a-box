@@ -28,6 +28,8 @@ HOMELAB_OIDC_CLIENT_SECRET="${HOMELAB_OIDC_CLIENT_SECRET:-}"
 # Docker Engine otherwise.
 HOMELAB_ORCHESTRATOR="${HOMELAB_ORCHESTRATOR:-}"
 HOMELAB_GATEWAY="${HOMELAB_GATEWAY:-traefik}"
+# Empty means the default range for the networks of apps and spaces.
+HOMELAB_NETWORK_RANGE="${HOMELAB_NETWORK_RANGE:-}"
 
 # Emergency, non-OIDC admin login. Since the OIDC provider is itself hosted here,
 # break-glass is what lets you reach the UI (to adopt/repair that provider) when
@@ -193,6 +195,7 @@ if [ "$MODE" = "prod" ]; then
     -e HOMELAB_OIDC_CLIENT_SECRET="${HOMELAB_OIDC_CLIENT_SECRET}" \
     -e HOMELAB_ORCHESTRATOR="${HOMELAB_ORCHESTRATOR}" \
     -e HOMELAB_GATEWAY="${HOMELAB_GATEWAY}" \
+    -e HOMELAB_NETWORK_RANGE="${HOMELAB_NETWORK_RANGE}" \
     -e HOMELAB_BREAKGLASS_USER="${HOMELAB_BREAKGLASS_USER}" \
     -e PHX_HOST="${HOMELAB_BASE_DOMAIN}" \
     -e PHX_SCHEME="https" \
@@ -215,7 +218,7 @@ else
   # or the caller.
   export HOMELAB_BASE_DOMAIN HOMELAB_INSTANCE_NAME HOMELAB_OIDC_ISSUER \
     HOMELAB_OIDC_CLIENT_ID HOMELAB_OIDC_CLIENT_SECRET HOMELAB_ORCHESTRATOR \
-    HOMELAB_GATEWAY HOMELAB_BREAKGLASS_USER
+    HOMELAB_GATEWAY HOMELAB_NETWORK_RANGE HOMELAB_BREAKGLASS_USER
   docker compose -f "${SCRIPT_DIR}/docker-compose.yml" up --build
 fi
 

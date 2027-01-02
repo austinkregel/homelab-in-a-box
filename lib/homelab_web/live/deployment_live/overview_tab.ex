@@ -167,6 +167,15 @@ defmodule HomelabWeb.DeploymentLive.OverviewTab do
         {Deployments.unguarded_reason(@deployment)}
       </.notice>
 
+      <.notice
+        :if={@deployment.closed_by_id}
+        id="deployment-address-closed"
+        tone="error"
+        title="Address closed"
+      >
+        {Deployments.closed_by_reason(@deployment.closed_by_id)}
+      </.notice>
+
       <%!-- A donor that is not stopped offers no Start; this child's own Start runs it in
             the donor's network as it is now. --%>
       <.notice :if={@donor_stop_reason} id="donor-stopped" tone="info" title={@donor_stop_reason}>
@@ -183,7 +192,7 @@ defmodule HomelabWeb.DeploymentLive.OverviewTab do
         tone="error"
         title="The last deploy failed"
       >
-        <span class="hl-mono">{@driving_release.error_message}</span>.
+        <span class="hl-mono">{String.trim_trailing(@driving_release.error_message || "", ".")}</span>.
         The previous version is still running.
         <button
           id="last-deploy-failed-releases"

@@ -5,6 +5,9 @@ defmodule HomelabWeb.DeploymentLiveTest do
   import Homelab.Factory
   import Mox
 
+  alias Homelab.Deployments
+  alias Homelab.Deployments.Releases
+
   setup :set_mox_global
   setup :verify_on_exit!
 
@@ -2773,6 +2776,48 @@ defmodule HomelabWeb.DeploymentLiveTest do
 
       # The sibling was never in the release, so nothing planned against it either.
       refute Homelab.Deployments.Releases.driving_release(sibling.id)
+    end
+  end
+
+  describe "while the app is moved onto its own network" do
+    setup %{deployment: dep} do
+      {:ok, release} =
+        Releases.plan_release(dep, [%{type: :app_container}],
+          plan: %{"kind" => Deployments.route_move_kind()}
+        )
+
+      %{move: release}
+    end
+
+    for action <- ["stop", "restart", "delete"] do
+      test "#{action} says so and leaves the container alone", %{conn: conn, deployment: dep} do
+        deny(Homelab.Mocks.Orchestrator, :undeploy, 1)
+        deny(Homelab.Mocks.Orchestrator, :restart, 1)
+
+        {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}")
+        render_click(view, unquote(action), %{})
+        render_async(view)
+
+        assert has_element?(view, "#flash-error", "moving it to another network")
+        assert Deployments.get_deployment!(dep.id).status == :running
+      end
+    end
+
+    test "a settings save is kept, and says when to deploy it",
+         %{conn: conn, deployment: dep, move: move} do
+      {:ok, view, _html} = live(conn, ~p"/deployments/#{dep.id}")
+      render_click(view, "switch_tab", %{"tab" => "settings"})
+      render_click(view, "start_settings_edit")
+
+      save_settings(view, %{
+        "routes" => %{"0" => %{"host" => "new.example.com", "port" => "8080"}}
+      })
+
+      assert has_element?(view, "#flash-error", "Saved, but not applied yet")
+      assert has_element?(view, "#flash-error", "moving it to another network")
+      assert Deployments.get_deployment!(dep.id).domain == "new.example.com"
+      assert [%{id: id}] = Releases.list_releases_for_deployment(dep.id)
+      assert id == move.id
     end
   end
 

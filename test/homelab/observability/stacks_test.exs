@@ -544,6 +544,22 @@ defmodule Homelab.Observability.StacksTest do
       assert restarted() == []
     end
 
+    test "an app that could not be restarted is restarted the next time", %{stack: stack} do
+      Repo.update_all(StackMember, set: [config_digest: "older"])
+      dashboards = member(stack, :dashboards)
+      busy = "c-#{dashboards.deployment_id}"
+
+      stub(Homelab.Mocks.Orchestrator, :restart, fn id ->
+        if id == busy, do: {:error, :busy}, else: :ok
+      end)
+
+      assert {:error, [{%{role: :dashboards}, :busy}]} = Stacks.refresh_config()
+
+      expect_restarts()
+      assert :ok = Stacks.refresh_config()
+      assert restarted() == [busy]
+    end
+
     test "an app that reads from a deleted one keeps its configuration", %{stack: stack} do
       expect_restarts()
       Repo.delete!(member(stack, :containers).deployment)

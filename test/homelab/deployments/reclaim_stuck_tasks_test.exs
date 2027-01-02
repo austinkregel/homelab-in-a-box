@@ -17,6 +17,7 @@ defmodule Homelab.Deployments.ReclaimStuckTasksTest do
 
   alias Homelab.Deployments
   alias Homelab.Deployments.{Reclaim, Release, ReleaseRunner, Releases}
+  alias Homelab.Docker.PlainEngineClient
 
   setup :set_mox_global
   setup :verify_on_exit!
@@ -65,6 +66,10 @@ defmodule Homelab.Deployments.ReclaimStuckTasksTest do
 
       "/containers/json?all=true&filters=" <> _rest, _opts ->
         {:ok, Enum.map(Agent.get(swarm, & &1.tasks), &task_container/1)}
+
+      # The app's route network, and no Traefik.
+      path, opts ->
+        PlainEngineClient.get(path, opts)
     end)
 
     stub(Homelab.Mocks.DockerClient, :delete, fn "/services/" <> id, _opts ->

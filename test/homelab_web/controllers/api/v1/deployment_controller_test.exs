@@ -4,7 +4,8 @@ defmodule HomelabWeb.Api.V1.DeploymentControllerTest do
   import Homelab.Factory
   import Mox
 
-  alias Homelab.Deployments.Deployment
+  alias Homelab.Deployments
+  alias Homelab.Deployments.{Deployment, Releases}
   alias Homelab.Repo
 
   setup :set_mox_global
@@ -284,6 +285,23 @@ defmodule HomelabWeb.Api.V1.DeploymentControllerTest do
       assert response(conn, 502)
 
       assert Homelab.Repo.get(Homelab.Deployments.Deployment, deployment.id) != nil
+    end
+
+    test "returns 409 and removes nothing while the app is moved onto its own network",
+         %{conn: conn, tenant: tenant} do
+      deployment =
+        insert(:deployment, tenant: tenant, status: :running, external_id: "container_moving")
+
+      {:ok, _move} =
+        Releases.plan_release(deployment, [%{type: :app_container}],
+          plan: %{"kind" => Deployments.route_move_kind()}
+        )
+
+      deny(Homelab.Mocks.Orchestrator, :undeploy, 1)
+
+      conn = delete(conn, ~p"/api/v1/spaces/#{tenant.id}/deployments/#{deployment.id}")
+      assert json_response(conn, 409)
+      assert Repo.get(Deployment, deployment.id)
     end
 
     test "returns 502 with the DNS provider's reason and keeps the app", context do

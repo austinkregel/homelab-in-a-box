@@ -229,6 +229,7 @@ defmodule Homelab.Deployments.NetnsTest do
       assert spec.ports == []
       assert spec.network_aliases == []
       assert spec.bridge_networks == []
+      assert spec.routing_networks == []
     end
 
     test "emits NO Traefik labels of its own — it has no endpoint to resolve to", ctx do
@@ -266,13 +267,16 @@ defmodule Homelab.Deployments.NetnsTest do
                "8989"
     end
 
-    test "is multi-homed onto ingress so Traefik can actually reach it", ctx do
+    test "is multi-homed onto its route network so Traefik can actually reach it", ctx do
       assert {:ok, spec} = SpecBuilder.build(Deployments.get_deployment!(ctx.donor.id))
 
-      assert Homelab.Infrastructure.internal_network() in spec.bridge_networks
+      route_network = "homelab_route_#{ctx.donor.id}"
+      assert spec.bridge_networks == [route_network]
+      assert spec.labels["traefik.docker.network"] == route_network
+      refute inspect(spec, limit: :infinity) =~ Homelab.Infrastructure.internal_network()
     end
 
-    test "a donor with no ROUTED children stays off ingress", ctx do
+    test "a donor with no ROUTED children is on no route network", ctx do
       {:ok, _} = Deployments.update_deployment(ctx.child, %{domain: nil})
 
       assert {:ok, spec} = SpecBuilder.build(Deployments.get_deployment!(ctx.donor.id))
@@ -284,7 +288,7 @@ defmodule Homelab.Deployments.NetnsTest do
     # The case this whole feature started from: a database behind the tunnel. The child
     # has no endpoint, so its TCP router is built onto the donor exactly as an HTTP one
     # is, resolving the child's port against the donor's address.
-    test "carries a TCP-only child's router, without putting the donor on ingress", ctx do
+    test "carries a TCP-only child's router over the same route network", ctx do
       {:ok, _} =
         Deployments.update_deployment(ctx.child, %{
           domain: nil,
@@ -300,11 +304,9 @@ defmodule Homelab.Deployments.NetnsTest do
                "traefik.tcp.services.postgres-media-example-com-5432.loadbalancer.server.port"
              ] == "5432"
 
-      # Traefik joins the tenant network to reach it; the donor does NOT join ingress,
-      # where every other tenant's routed workload could then reach the database at L3.
-      assert spec.bridge_networks == []
-      assert spec.routing_networks == []
-      assert spec.labels["traefik.docker.network"] =~ "homelab_tenant_"
+      route_network = "homelab_route_#{ctx.donor.id}"
+      assert spec.bridge_networks == [route_network]
+      assert spec.labels["traefik.docker.network"] == route_network
     end
   end
 
@@ -318,6 +320,27 @@ defmodule Homelab.Deployments.NetnsTest do
       assert {:ok, spec} = SpecBuilder.build(Deployments.get_deployment!(ctx.donor.id))
 
       assert spec.env["FIREWALL_INPUT_PORTS"] == "8989"
+    end
+
+    # Traefik's request comes from the donor's route network, and the space's containers
+    # are on the other: the kill-switch drops a reply to any subnet not named.
+    test "lets replies back to the space's network and the donor's route network", ctx do
+      {:ok, _child} = Deployments.create_deployment(child_attrs(ctx.tenant, ctx.donor))
+
+      subnets = %{
+        "homelab_tenant_#{ctx.tenant.slug}" => "192.0.2.0/27",
+        "homelab_route_#{ctx.donor.id}" => "198.51.100.0/27",
+        Homelab.Infrastructure.internal_network() => "203.0.113.0/27"
+      }
+
+      Process.put(:docker_client, Homelab.Mocks.DockerClient)
+
+      Mox.stub(Homelab.Mocks.DockerClient, :get, fn "/networks/" <> name, _opts ->
+        {:ok, %{"Name" => name, "IPAM" => %{"Config" => [%{"Subnet" => subnets[name]}]}}}
+      end)
+
+      assert {:ok, spec} = SpecBuilder.build(Deployments.get_deployment!(ctx.donor.id))
+      assert spec.env["FIREWALL_OUTBOUND_SUBNETS"] == "192.0.2.0/27,198.51.100.0/27"
     end
 
     test "an operator's own value always wins", ctx do
@@ -388,6 +411,16 @@ defmodule Homelab.Deployments.NetnsTest do
       {:ok, child} = Deployments.update_deployment(ctx.child, %{netns_parent_external_id: nil})
 
       refute Netns.stale?(child, ctx.donor)
+    end
+
+    test "a container created on its own is no longer recorded in the donor's network", ctx do
+      in_donor = %{netns_child: true, network: "container:gluetun-container-2"}
+      assert :ok = Deployments.record_netns_parent(ctx.child, in_donor)
+      child = Deployments.get_deployment!(ctx.child.id)
+      assert child.netns_parent_external_id == "gluetun-container-2"
+
+      assert :ok = Deployments.record_netns_parent(child, %{network: "homelab_tenant_media"})
+      assert Deployments.get_deployment!(child.id).netns_parent_external_id == nil
     end
   end
 
@@ -581,6 +614,8 @@ defmodule Homelab.Deployments.NetnsTest do
                {:prepare, :provision_credentials},
                {:prepare, :pull_image},
                {:prepare, :pull_image},
+               {:prepare, :ensure_route_network},
+               {:prepare, :ensure_route_network},
                {:workload, :set_aside_stack},
                {:workload, :app_container},
                {:workload, :await_health},

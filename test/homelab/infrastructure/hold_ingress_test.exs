@@ -16,6 +16,7 @@ defmodule Homelab.Infrastructure.HoldIngressTest do
 
   import Mox
 
+  alias Homelab.Deployments.SpecBuilder
   alias Homelab.Infrastructure
 
   setup :verify_on_exit!
@@ -244,6 +245,30 @@ defmodule Homelab.Infrastructure.HoldIngressTest do
         apply(Infrastructure, unquote(writer), [])
         assert_received {:uploaded, unquote(file)}
       end
+    end
+
+    test "is written by close_routes/2 only when the closed routes change" do
+      dynamic_dir()
+
+      [route, other] =
+        for name <- ["app", "other"] do
+          labels = %{"traefik.http.routers.#{name}.rule" => "Host(`#{name}.example.test`)"}
+          [router] = SpecBuilder.http_routers(labels)
+          router
+        end
+
+      assert :ok = Infrastructure.close_routes([], [])
+      refute_received {:uploaded, _file}
+
+      assert :ok = Infrastructure.close_routes([route], [])
+      assert_received {:uploaded, "closed.yml"}
+      assert :ok = Infrastructure.close_routes([route, route], [{"docker", other}])
+      refute_received {:uploaded, _file}
+
+      assert :ok = Infrastructure.close_routes([], [{"docker", other}])
+      assert_received {:uploaded, "closed.yml"}
+      assert :ok = Infrastructure.close_routes([], [])
+      refute_received {:uploaded, _file}
     end
 
     test "is left alone when it cannot be read" do

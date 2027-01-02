@@ -10,10 +10,11 @@ defmodule Homelab.Docker.HelperContainer do
   archive endpoints, mounts included, so a helper only runs while it has a script to run.
 
   The image is `:migrate_helper_image` (default `alpine:3.20`), pulled when the daemon
-  does not have it. `create/2` labels every helper `homelab.helper` and not
+  does not have it. `create/3` labels every helper `homelab.helper` and not
   `homelab.managed`, so the reconciler never sees one.
   """
 
+  alias Homelab.Backups.Instance.Database
   alias Homelab.Docker.{Client, ReqClient}
 
   require Logger
@@ -48,26 +49,72 @@ defmodule Homelab.Docker.HelperContainer do
   end
 
   @doc """
-  Creates a helper for `run/2`, with `mounts` in the Engine API's form and no network.
-  `purpose` is the value of its label.
+  Creates a helper for `run/2`, with `mounts` in the Engine API's form. It has no network
+  unless `network` names one. `purpose` is the value of its label. With `labels/2` in its
+  place the helper also says which HIAB made it, for `remove_left/1`.
   """
-  @spec create([map()], String.t()) :: {:ok, String.t()} | {:error, term()}
-  def create(mounts, purpose) do
+  @spec create([map()], String.t() | labels(), String.t()) ::
+          {:ok, String.t()} | {:error, term()}
+  def create(mounts, purpose_or_labels, network \\ "none")
+
+  def create(mounts, purpose, network) when is_binary(purpose),
+    do: create(mounts, %{"homelab.helper" => purpose}, network)
+
+  def create(mounts, %{} = labels, network) do
     with :ok <- ensure_image() do
       create_from(%{
         "Image" => image(),
         "Cmd" => ["/bin/sh", "/" <> @step_path],
         "Tty" => true,
-        "Labels" => %{"homelab.helper" => purpose},
+        "Labels" => labels,
         "HostConfig" => %{
           "Mounts" => mounts,
-          "NetworkMode" => "none",
+          "NetworkMode" => network,
           # `run/2` reads its output back through the daemon, which not every log driver
           # the host may default to can do.
           "LogConfig" => %{"Type" => "json-file", "Config" => %{}}
         }
       })
     end
+  end
+
+  @type labels :: %{String.t() => String.t()}
+
+  @doc """
+  The labels of a helper made for `purpose` by the HIAB whose database is at `connection`:
+  another HIAB can use the same daemon, with a database of its own.
+  """
+  @spec labels(String.t(), Database.connection()) :: labels()
+  def labels(purpose, %{host: host, port: port, database: database} \\ Database.connection()) do
+    %{
+      "homelab.helper" => purpose,
+      "homelab.helper.database" => "#{host}:#{port}/#{database}"
+    }
+  end
+
+  @doc """
+  Removes the helpers this HIAB made for `purpose` with `labels/2` that are still there,
+  running or not.
+  """
+  @spec remove_left(String.t()) :: :ok | {:error, term()}
+  def remove_left(purpose) do
+    with {:ok, left} <- list_left(purpose),
+         do: left |> Enum.map(&remove(&1["Id"])) |> Enum.find(:ok, &(&1 != :ok))
+  end
+
+  @doc """
+  The id of a helper as `remove_left/1` finds them that does not run, for `run/2`, or nil.
+  """
+  @spec idle(String.t()) :: {:ok, String.t() | nil} | {:error, term()}
+  def idle(purpose) do
+    with {:ok, left} <- list_left(purpose),
+         do: {:ok, Enum.find_value(left, &(&1["State"] in ["created", "exited"] && &1["Id"]))}
+  end
+
+  defp list_left(purpose) do
+    labels = for {name, value} <- labels(purpose), do: "#{name}=#{value}"
+    filters = Jason.encode!(%{"label" => labels})
+    Client.get("/containers/json?all=true&filters=#{URI.encode_www_form(filters)}")
   end
 
   @doc "Creates a container from the Engine API `body` and returns its id."

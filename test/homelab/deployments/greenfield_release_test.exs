@@ -78,6 +78,8 @@ defmodule Homelab.Deployments.GreenfieldReleaseTest do
              :provision_credentials,
              :pull_image,
              :pull_image,
+             :ensure_route_network,
+             :ensure_route_network,
              :dependency_container,
              :await_health,
              :ensure_databases,
@@ -92,6 +94,8 @@ defmodule Homelab.Deployments.GreenfieldReleaseTest do
            ]
 
     assert release.steps |> Enum.sort_by(& &1.position) |> Enum.map(& &1.stage) == [
+             :prepare,
+             :prepare,
              :prepare,
              :prepare,
              :prepare,
@@ -122,6 +126,7 @@ defmodule Homelab.Deployments.GreenfieldReleaseTest do
              :ensure_ingress_proxy,
              :provision_credentials,
              :pull_image,
+             :ensure_route_network,
              :app_container,
              :await_health,
              :ensure_databases,

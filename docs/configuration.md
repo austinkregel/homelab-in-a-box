@@ -13,7 +13,7 @@
 |---|---|
 | **General** | Instance name, base domain, other wildcard certificates, HTTPS, exporting the settings, running the setup wizard again |
 | **Authentication** | Issuer, client ID and secret, forward-auth address |
-| **Infrastructure** | Docker connection, orchestrator, adoption and managed roots, orphan sweep, facts about the Docker host |
+| **Infrastructure** | Docker connection, [range for the networks of apps and spaces](networking.md#network-addresses), orchestrator, adoption and managed roots, orphan sweep, facts about the Docker host |
 | **DNS & Domains** | Registrar, public and internal DNS, record address, ACME email, the token used for certificates |
 | **Registry** | Your own registry and the Docker Hub cache |
 | **Registries** | Credentials for Docker Hub, GHCR and ECR |
@@ -67,6 +67,7 @@ While setup is unfinished, HIAB writes each of these into its settings **every t
 | `HOMELAB_OIDC_CLIENT_ID` | None | |
 | `HOMELAB_ORCHESTRATOR` | What the host runs | `docker_engine` or `docker_swarm`; anything else stops the start. It also replaces a stored value that names neither, after setup too. |
 | `HOMELAB_GATEWAY` | `traefik` | |
+| `HOMELAB_NETWORK_RANGE` | `172.16.0.0/16` | The [range for the networks of apps and spaces](networking.md#network-addresses). After setup too, it counts for as long as no range is saved in Settings. HIAB checks it against the host and then saves it there. While it cannot be used, HIAB makes no network for an app or a space and moves no app. Not used on Docker Swarm. |
 
 ### Certificates
 

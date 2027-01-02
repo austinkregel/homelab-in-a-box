@@ -7,7 +7,7 @@ defmodule Homelab.Orchestrators.DockerEngineCommandTest do
   inherits; `[]` is the operator emptying the field, and has to reach the daemon as `[]`.
   """
 
-  use ExUnit.Case, async: true
+  use Homelab.DataCase, async: true
 
   import Mox
 
@@ -24,6 +24,7 @@ defmodule Homelab.Orchestrators.DockerEngineCommandTest do
 
     stub(Homelab.Mocks.DockerClient, :get, fn
       "/info", _opts -> {:ok, %{"Swarm" => %{"LocalNodeState" => "inactive"}}}
+      "/networks", _opts -> {:ok, []}
       "/networks/" <> _rest, _opts -> {:error, {:not_found, "nope"}}
       _path, _opts -> {:ok, %{}}
     end)

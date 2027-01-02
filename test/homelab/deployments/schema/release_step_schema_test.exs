@@ -315,6 +315,7 @@ defmodule Homelab.Deployments.ReleaseStepSchemaTest do
                # implemented — which is why the routed steps are asserted here too.
                :ensure_ingress_proxy,
                :pull_image,
+               :ensure_route_network,
                :remove_swarm_service,
                :await_swarm_tasks,
                :dependency_container,
@@ -323,6 +324,7 @@ defmodule Homelab.Deployments.ReleaseStepSchemaTest do
                :ensure_databases,
                :set_aside_stack,
                :remove_previous_stack,
+               :record_routes,
                :app_container,
                :netns_child_container,
                :sync_domain,
@@ -330,6 +332,7 @@ defmodule Homelab.Deployments.ReleaseStepSchemaTest do
                :publish_ingress,
                :remove_replaced_app,
                :verify_public_url,
+               :verify_route,
                :backup_verify,
                :adopt_credentials,
                :quiesce_old,

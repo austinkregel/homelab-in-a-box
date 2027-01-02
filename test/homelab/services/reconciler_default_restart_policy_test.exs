@@ -50,6 +50,9 @@ defmodule Homelab.Services.ReconcilerDefaultRestartPolicyTest do
            }
          end}
 
+      "/services", _opts ->
+        {:error, {:http_error, 503, "This node is not a swarm manager."}}
+
       "/containers/" <> rest, _opts ->
         id = String.trim_trailing(rest, "/json")
         send(test_pid, {:inspected, id})

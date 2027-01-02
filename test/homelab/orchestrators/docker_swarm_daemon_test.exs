@@ -8,7 +8,7 @@ defmodule Homelab.Orchestrators.DockerSwarmDaemonTest do
   return that, so a failure is reported, not hidden by the rollback.
 
   The reconciler publishes every routed running deployment on every pass. Against a
-  service already attached to the ingress network, that changes nothing: Swarm stores
+  service already attached to the network its route runs over, that changes nothing: Swarm stores
   the attachment by network ID, and the publish compares IDs.
   """
 
@@ -19,6 +19,8 @@ defmodule Homelab.Orchestrators.DockerSwarmDaemonTest do
 
   import Homelab.Factory
 
+  alias Homelab.Deployments
+  alias Homelab.Deployments.RouteNetwork
   alias Homelab.Docker.Client
   alias Homelab.Orchestrators.DockerSwarm
   alias Homelab.Services.Reconciler
@@ -61,35 +63,33 @@ defmodule Homelab.Orchestrators.DockerSwarmDaemonTest do
     )
   end
 
-  # Creates the service and returns once the daemon has started its task's container,
-  # which it reports on its event stream.
+  # Creates the service and returns once Swarm reports its task running. Swarm records that
+  # a moment after the daemon has started the task's container, and everything below reads
+  # what Swarm recorded.
   defp deploy_running!(spec) do
-    assert {:ok, events} =
-             Client.stream_events(%{
-               "type" => ["container"],
-               "event" => ["start"],
-               "label" => ["com.docker.swarm.service.name=#{spec.service_name}"]
-             })
-
     assert {:ok, id} = DockerSwarm.deploy(spec)
     on_exit(fn -> :ok = DockerSwarm.undeploy(id) end)
 
-    await_event!(events)
-    Req.cancel_async_response(events)
+    await_running!(id, System.monotonic_time(:millisecond) + 60_000)
     id
   end
 
-  defp await_event!(events) do
-    receive do
-      message ->
-        case Req.parse_message(events, message) do
-          {:ok, [data: data]} when data != "" -> :ok
-          {:ok, _} -> await_event!(events)
-          :unknown -> await_event!(events)
-          {:error, reason} -> flunk("the daemon's event stream failed: #{inspect(reason)}")
-        end
-    after
-      60_000 -> flunk("the daemon started no container for the service within 60s")
+  defp await_running!(id, deadline) do
+    tasks = current_tasks(id)
+
+    cond do
+      running_containers(tasks) != [] ->
+        :ok
+
+      System.monotonic_time(:millisecond) >= deadline ->
+        flunk(
+          "Swarm reported no running task of the service within 60s, last: " <>
+            inspect(Enum.map(tasks, &Map.take(&1, ["ID", "DesiredState", "Status"])))
+        )
+
+      true ->
+        Process.sleep(200)
+        await_running!(id, deadline)
     end
   end
 
@@ -141,14 +141,8 @@ defmodule Homelab.Orchestrators.DockerSwarmDaemonTest do
     assert state in ["rollback_completed", "completed"]
     assert service["PreviousSpec"] == nil
 
-    assert {:ok, tasks} =
-             Client.get(
-               "/tasks?filters=" <>
-                 URI.encode(Jason.encode!(%{"service" => [id], "_up-to-date" => ["true"]}))
-             )
-
     assert [%{"Status" => %{"State" => "running"}}] =
-             Enum.filter(tasks, &(&1["DesiredState"] == "running"))
+             Enum.filter(current_tasks(id), &(&1["DesiredState"] == "running"))
   end
 
   test "a restart whose new task fails is reported rolled back", %{name: name} do
@@ -233,13 +227,21 @@ defmodule Homelab.Orchestrators.DockerSwarmDaemonTest do
     assert most_running_at_once(first, received) == 1
   end
 
-  defp running_containers(id) do
+  # The service's tasks on its current spec.
+  defp current_tasks(id) do
     assert {:ok, tasks} =
              Client.get(
                "/tasks?filters=" <>
                  URI.encode(Jason.encode!(%{"service" => [id], "_up-to-date" => ["true"]}))
              )
 
+    tasks
+  end
+
+  defp running_containers(id) when is_binary(id),
+    do: id |> current_tasks() |> running_containers()
+
+  defp running_containers(tasks) do
     for %{"DesiredState" => "running", "Status" => %{"State" => "running"} = status} <- tasks,
         do: status["ContainerStatus"]["ContainerID"]
   end
@@ -283,10 +285,34 @@ defmodule Homelab.Orchestrators.DockerSwarmDaemonTest do
     most
   end
 
-  test "a reconciler pass leaves a routed, running service as it is", %{name: name} do
-    ingress = Homelab.Infrastructure.internal_network()
-    ingress_id = attachable_network!(ingress)
-    id = deploy_running!(spec(name, %{routing_networks: [ingress]}))
+  for {where, network} <- [
+        {"on its route network", :own},
+        {"still on the network it shares with HIAB", :shared}
+      ] do
+    test "a reconciler pass leaves a routed, running service #{where} as it is", ctx do
+      left_as_it_is!(ctx.name, unquote(network))
+    end
+  end
+
+  defp left_as_it_is!(name, where) do
+    deployment =
+      insert(:deployment,
+        tenant: insert(:tenant),
+        app_template: insert(:app_template),
+        domain: "#{name}.example.test",
+        status: :pending
+      )
+
+    network =
+      if where == :own,
+        do: RouteNetwork.name(deployment),
+        else: Homelab.Infrastructure.internal_network()
+
+    network_id = attachable_network!(network)
+    service = spec(name, %{routing_networks: [network]})
+    service = put_in(service.labels["traefik.swarm.network"], network)
+    id = deploy_running!(service)
+    {:ok, _} = Deployments.update_deployment(deployment, %{status: :running, external_id: id})
 
     # The reconciler treats a route on Swarm differently from one on Docker Engine, and
     # tells them apart by the configured driver.
@@ -299,14 +325,6 @@ defmodule Homelab.Orchestrators.DockerSwarmDaemonTest do
 
     insert(:user, role: :admin)
 
-    insert(:deployment,
-      tenant: insert(:tenant),
-      app_template: insert(:app_template),
-      domain: "#{name}.example.test",
-      status: :running,
-      external_id: id
-    )
-
     assert {:ok, before} = Client.get("/services/#{id}")
 
     start_supervised!({Reconciler, interval: :manual})
@@ -316,7 +334,7 @@ defmodule Homelab.Orchestrators.DockerSwarmDaemonTest do
     assert {:ok, now} = Client.get("/services/#{id}")
 
     attachments =
-      &Enum.count(&1["Spec"]["TaskTemplate"]["Networks"], fn n -> n["Target"] == ingress_id end)
+      &Enum.count(&1["Spec"]["TaskTemplate"]["Networks"], fn n -> n["Target"] == network_id end)
 
     assert {now["Version"], attachments.(now)} == {before["Version"], 1}
   end
