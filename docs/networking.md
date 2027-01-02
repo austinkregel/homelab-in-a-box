@@ -178,9 +178,11 @@ Do this when one of these uses addresses in `172.16.0.0/16`:
 - **A VLAN or VPN behind your router**, or a VPN on the host that is not connected at that moment. HIAB cannot see those.
 - **A route on the host for all of the range, or for a whole half of it.** To see them, run `ip route` on the host. Each line starts with the addresses it is for. HIAB skips one for a smaller part, such as `172.16.4.0/24`, without this. One such as `172.16.0.0/12` leaves nothing to skip to. If it takes the half for apps (`172.16.0.0/17`), no app moves, and deploying one that needs a network of its own fails. If it takes the half for spaces (`172.16.128.0/17`), the first app in a new space cannot be deployed.
 
+**A range outside `172.16.0.0/12`, such as `10.60.0.0/16`, can open an app to everyone without a password.** Before you upgrade, [check which proxies your apps trust](#apps-that-ask-for-a-trusted-proxy).
+
 HIAB checks the range against the networks and routes of the host, as it does in Settings, and then saves it there. Once setup is finished, the range that is saved counts, and the variable no longer does: change it in Settings from then on.
 
-When the range cannot be used, or overlaps something the host has, HIAB makes no network for an app or a space and moves no app. Your apps keep running on the network they were on, and deploying one with a domain or a TCP route fails with the reason. **Settings → Infrastructure → Network addresses** and `docker logs homelab` say what is wrong. Correct it in `.env` and run `docker compose -f docker-compose.prod.yml up -d` again, or save a range in Settings.
+When the range cannot be used, or overlaps something the host has, HIAB makes no network for an app or a space and moves no app. Your apps keep running on the network they were on, and deploying one with a domain or a TCP route fails with the reason. **Settings → Infrastructure → Network addresses** and `docker logs homelab` say what is wrong. Correct it in `.env` and run `docker compose -f docker-compose.prod.yml up -d` again, or save a range in Settings. If the range only overlapped something that is gone by now, the moves start by themselves after a few minutes.
 
 #### Apps that ask for a trusted proxy
 
@@ -195,7 +197,7 @@ If Docker was given address pools of its own that start at `172.16.0.0`, a space
 
 HIAB does not change what an app already has. An app that trusts `172.16.0.0/12`, which **New Deployment** suggested for some apps in an earlier version, keeps working in the default range. To keep other containers in its space from passing as Traefik, change the value to the half for apps and deploy the app.
 
-**With a range outside `172.16.0.0/12`,** such an app no longer trusts Traefik, and takes it for the visitor. An app that asks no password of visitors from a private address then asks none of anybody. So before you choose such a range, look at what your apps trust, and add the half for apps there. HIAB cannot see it when an app keeps that in its own settings, as qBittorrent does.
+**With a range outside `172.16.0.0/12`,** such an app no longer trusts Traefik, and takes it for the visitor. An app that asks no password of visitors from a private address then asks none of anybody. So before you choose such a range, look at what your apps trust, and add the half for apps there. HIAB cannot see it when an app keeps that in its own settings, as qBittorrent does. qBittorrent separates two ranges with a semicolon, as in `172.16.0.0/12;10.60.0.0/17`. With a comma it trusts neither.
 
 ### When Docker runs out of network addresses
 

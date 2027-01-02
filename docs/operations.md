@@ -12,16 +12,18 @@
 
 ## Upgrades
 
-> **Before the first update to a release that gives each app a network of its own,** check that nothing of yours uses `172.16.0.0/16`. HIAB starts moving your apps onto networks in that range at the first start, before you can change it in Settings. Run `ip route` on the host: what is listed there, such as a VPN that is connected, HIAB sees and skips. It cannot skip a route for all of the range or for a whole half of it, such as `172.16.0.0/12` or `172.16.0.0/17`. And it cannot see a VLAN or a VPN behind your router, or a VPN on the host that is not connected at that moment. In each of these cases, [set another range in `.env`](networking.md#choosing-the-range-before-hiab-starts) first. Without one, a route for the half for apps stops the moves: your apps keep running where they were, and deploying one with a domain or a TCP route fails.
+> **Before the first update to a release that gives each app a network of its own,** check that nothing of yours uses `172.16.0.0/16`. HIAB starts moving your apps onto networks in that range at the first start, before you can change it in Settings. Run `ip route` on the host: what is listed there, such as a VPN that is connected, HIAB sees and skips. It cannot skip a route for all of the range or for a whole half of it, such as `172.16.0.0/12` or `172.16.0.0/17`. And it cannot see a VLAN or a VPN behind your router, or a VPN on the host that is not connected at that moment. In each of these cases, [set another range in `.env`](networking.md#choosing-the-range-before-hiab-starts) first. **If that range is outside `172.16.0.0/12`, check your apps first:** one that [trusts `172.16.0.0/12` as a proxy](networking.md#apps-that-ask-for-a-trusted-proxy), such as qBittorrent, can open to everyone without a password. Without another range, a route for the half for apps stops the moves: your apps keep running where they were, and deploying one with a domain or a TCP route fails.
 
-Set `HOMELAB_IMAGE_TAG` in `.env` to the new release, without the `v`, then:
+First press **Back up now** under **Settings → Backups → Homelab data**: [HIAB's own backup](#hiabs-own-backup) is the way back. If you have 0.1.0-rc.7 or earlier, [copy it by hand](#from-010-rc7-or-earlier).
+
+Then set `HOMELAB_IMAGE_TAG` in `.env` to the new release, without the `v`, and run:
 
 ```bash
 docker compose -f docker-compose.prod.yml pull
 docker compose -f docker-compose.prod.yml up -d
 ```
 
-First press **Back up now** under **Settings → Backups → Homelab data**: [HIAB's own backup](#hiabs-own-backup) is the way back. If you have 0.1.0-rc.7 or earlier, [copy it by hand](#from-010-rc7-or-earlier). Every start runs the database migrations. If one fails, HIAB stops and says so in `docker logs homelab`.
+Every start runs the database migrations. If one fails, HIAB stops and says so in `docker logs homelab`.
 
 If you use `latest`, the same two commands move you to the newest full release. Pre-releases always have to be named.
 

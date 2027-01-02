@@ -274,12 +274,16 @@ defmodule Homelab.Deployments.NetworkRange do
          {:read, {:ok, networks}} <- {:read, listed_networks()},
          {:read, {:ok, routes}} <- {:read, readable(routes_now(reading))},
          :ok <- clear_of_others(range, networks, routes) do
-      # One can have been saved while the routes were read, in Settings or for another deploy.
-      alone(fn -> if pending?(), do: save(Cidr.to_string(range)), else: :ok end)
+      alone(fn -> save_pending(range) end)
     else
       {:read, {:error, message}} -> {:error, message}
       {:error, message} -> refuse(text, message)
     end
+  end
+
+  # One can have been saved while the routes were read, in Settings or for another deploy.
+  defp save_pending(range) do
+    if pending?(), do: save(Cidr.to_string(range)), else: :ok
   end
 
   defp routes_now(:wait), do: KnownRoutes.read_since(KnownRoutes.now())
