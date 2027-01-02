@@ -7,7 +7,7 @@ defmodule Homelab.Stalwart do
   import Ecto.Query
 
   alias Homelab.{CuratedStack, Deployments}
-  alias Homelab.Deployments.{Deployment, Release}
+  alias Homelab.Deployments.{Deployment, Release, SpecBuilder}
   alias Homelab.Docker.Client
   alias Homelab.Repo
   alias Homelab.Stalwart.{Helpers, Preflight, Records, Roles, Server}
@@ -93,6 +93,21 @@ defmodule Homelab.Stalwart do
     case Repo.one(from s in Server, where: s.deployment_id in ^ids) do
       nil -> :ok
       server -> with :ok <- Helpers.remove_all(), do: Server.forget_set_up!(server)
+    end
+  end
+
+  @doc """
+  Has the next release set the mail server up again when the volume `name`, which is deleted,
+  was the one of its database. Its mail and its settings are in that one only.
+  """
+  @spec volume_deleted(String.t()) :: :ok
+  def volume_deleted(name) do
+    with %Server{deployment: deployment} = server <- server(),
+         mounts = SpecBuilder.volumes(deployment),
+         true <- Enum.any?(mounts, &(&1.target == Roles.data_path() and &1.source == name)) do
+      Server.forget_set_up!(server)
+    else
+      _another -> :ok
     end
   end
 

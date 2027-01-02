@@ -50,27 +50,40 @@ defmodule Homelab.Stalwart.Server do
   def certificate_changeset(server, attrs),
     do: cast(server, attrs, [:certificate_name, :certificate_expires_at, :certificate_error])
 
-  @doc "Stores that its volumes are set up, and the key HIAB signs in to it with."
+  @doc """
+  Stores that its volumes are set up, and the key HIAB signs in to it with. It has no
+  certificate then: the volume of that one is cleared with the others.
+  """
   @spec set_up!(t(), String.t()) :: :ok
   def set_up!(%__MODULE__{} = server, key) do
     {:ok, _} =
       Repo.transact(fn ->
         :ok = Password.put!(server.deployment_id, @api_key, key)
-        put_set_up_at!(server, DateTime.utc_now(:second))
+
+        store(server,
+          set_up_at: DateTime.utc_now(:second),
+          certificate_name: nil,
+          certificate_expires_at: nil,
+          certificate_error: nil
+        )
       end)
 
     :ok
   end
 
-  @doc "Stores that its volumes are not set up any more, before they are deleted."
+  @doc "Stores that its volumes are not set up any more. The next release sets them up."
   @spec forget_set_up!(t()) :: :ok
   def forget_set_up!(%__MODULE__{} = server) do
-    {:ok, _} = put_set_up_at!(server, nil)
+    {:ok, _} = store(server, set_up_at: nil)
     :ok
   end
 
-  defp put_set_up_at!(server, at),
-    do: server |> change() |> force_change(:set_up_at, at) |> Repo.update()
+  # Whatever `server` was read with.
+  defp store(server, fields) do
+    fields
+    |> Enum.reduce(change(server), fn {field, value}, set -> force_change(set, field, value) end)
+    |> Repo.update()
+  end
 
   @doc """
   How HIAB signs in to it: with a key of its own, because the administrator can change their

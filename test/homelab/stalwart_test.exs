@@ -10,10 +10,10 @@ defmodule Homelab.StalwartTest do
   import Homelab.Factory
   import Mox
 
-  alias Homelab.{Backups, Crypto, CuratedStack, Deployments, MailDaemon, Stalwart}
+  alias Homelab.{Backups, Crypto, CuratedStack, Deployments, MailDaemon, Stalwart, Storage}
   alias Homelab.Deployments.{Deployment, FailedInstall, Releases, SpecBuilder}
-  alias Homelab.Deployments.ReleaseSteps.DeployContainer
-  alias Homelab.Mocks.Orchestrator
+  alias Homelab.Deployments.ReleaseSteps.{DeployContainer, SetUpMailServer}
+  alias Homelab.Mocks.{DockerClient, Orchestrator}
   alias Homelab.Stalwart.{Password, Roles, Server}
 
   setup :verify_on_exit!
@@ -151,6 +151,42 @@ defmodule Homelab.StalwartTest do
       assert length(deleted) == 3
       assert Enum.all?(deleted, &match?({:deleted_volume, "homelab-mail-stalwart-" <> _}, &1))
       assert Stalwart.server().set_up_at == nil
+    end
+  end
+
+  describe "one that is set up, when a volume of it is deleted in Storage" do
+    setup do
+      {app, _release} = install!()
+
+      Stalwart.server()
+      |> Server.certificate_changeset(%{certificate_name: app.domain})
+      |> Repo.update!()
+
+      :ok = Server.set_up!(Stalwart.server(), "API_key")
+      volumes = Map.new(SpecBuilder.volumes(app), &{&1.target, &1.source})
+      %{app: app, data: volumes[Roles.data_path()], config: volumes[Roles.config_path()]}
+    end
+
+    test "is set up again by the next release when it was the one with its mail", context do
+      assert Storage.delete_volume(context.data, force: true) == :ok
+
+      assert Stalwart.server().set_up_at == nil
+      assert {:error, {:mail_server_not_set_up, _id}} = Stalwart.ready_to_run(context.app)
+      assert SetUpMailServer.skip?(%{}, %{deployment: context.app}) == :run
+    end
+
+    test "is not when its mail is still there", context do
+      assert Storage.delete_volume(context.config, force: true) == :ok
+      assert Storage.delete_volume("homelab-other-app-data", force: true) == :ok
+
+      expect(DockerClient, :delete, fn _path, _opts -> {:error, :in_use} end)
+      assert {:error, _in_use} = Storage.delete_volume(context.data, force: true)
+
+      assert %DateTime{} = Stalwart.server().set_up_at
+    end
+
+    test "is given its certificate again once it is set up, as that volume is cleared too" do
+      assert Stalwart.server().certificate_name == nil
     end
   end
 

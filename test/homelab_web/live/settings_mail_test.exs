@@ -32,11 +32,12 @@ defmodule HomelabWeb.SettingsMailTest do
     deployment = installing!(inbox)
     expires = DateTime.utc_now() |> DateTime.add(80, :day) |> DateTime.truncate(:second)
 
+    Server.set_up!(Stalwart.server(), "API_key")
+
     Stalwart.server()
     |> Server.certificate_changeset(%{certificate_name: @host, certificate_expires_at: expires})
     |> Repo.update!()
 
-    Server.set_up!(Stalwart.server(), "API_key")
     assert Records.publish(Stalwart.server()) == :ok
 
     MailDaemon.answer_cli(context.daemon, fn
