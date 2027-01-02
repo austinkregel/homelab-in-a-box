@@ -549,9 +549,7 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
         old = deployed_before!(app)
         start_supervised!({Reconciler, interval: :manual})
         :ok = Reconciler.sync_now(60_000)
-
-        {:ok, _} =
-          Deployments.update_deployment(reload(app), %{exposure_mode_override: "sso_protected"})
+        set_to_sso!(app)
 
         LiveTraefik.watch!(app.domain)
         assert eventually(fn -> LiveTraefik.watched() end, &(&1 == ["200"]))
@@ -705,10 +703,17 @@ defmodule Homelab.Deployments.RouteIsolationDaemonTest do
   end
 
   defp behind_sso!(app) do
+    set_to_sso!(app)
+    :ok = Reconciler.sync_now(60_000)
+  end
+
+  # Nothing runs at the address, so nobody is let in.
+  defp set_to_sso!(app) do
+    {:ok, _} = Settings.set("forward_auth_address", "http://authelia:9091/api/verify")
+    on_exit(fn -> Settings.evict("forward_auth_address") end)
+
     {:ok, _} =
       Deployments.update_deployment(reload(app), %{exposure_mode_override: "sso_protected"})
-
-    :ok = Reconciler.sync_now(60_000)
   end
 
   defp answers!(app, path, answer),

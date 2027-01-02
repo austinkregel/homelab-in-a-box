@@ -13,6 +13,7 @@ defmodule Homelab.Services.ReconcilerDockerRequestsTest do
   alias Homelab.Infrastructure
   alias Homelab.Orchestrators.DockerEngine
   alias Homelab.Services.Reconciler
+  alias Homelab.Settings
   alias Homelab.StackDaemon
   alias Homelab.Test.{DeployedLabels, NetnsDaemon}
 
@@ -111,6 +112,7 @@ defmodule Homelab.Services.ReconcilerDockerRequestsTest do
   describe "have Traefik close the route of an app without its guard" do
     setup ctx do
       [one, other] = for slug <- ["one", "other"], do: app(ctx, slug)
+      {:ok, _} = Settings.set("forward_auth_address", "http://authelia:9091/api/verify")
       {:ok, one} = Deployments.update_deployment(one, %{exposure_mode_override: "sso_protected"})
       start_supervised!({Reconciler, interval: :manual})
       :ok = Reconciler.sync_now()

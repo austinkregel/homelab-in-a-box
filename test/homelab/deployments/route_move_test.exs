@@ -272,6 +272,7 @@ defmodule Homelab.Deployments.RouteMoveTest do
       old = deployed_before(ctx.daemon, app)
       labels = Map.put(DeployedLabels.of(app), "traefik.docker.network", "homelab-iab-internal")
       NetnsDaemon.put_labels(ctx.daemon, old, labels)
+      {:ok, _} = Settings.set("forward_auth_address", "http://authelia:9091/api/verify")
       {:ok, _} = Deployments.update_deployment(app, %{exposure_mode_override: "sso_protected"})
 
       start_supervised!({Reconciler, interval: :manual})

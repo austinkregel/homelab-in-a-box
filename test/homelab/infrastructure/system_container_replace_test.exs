@@ -19,6 +19,7 @@ defmodule Homelab.Infrastructure.SystemContainerReplaceTest do
   alias Homelab.Deployments.RouteNetwork
   alias Homelab.Infrastructure
   alias Homelab.Infrastructure.Registry
+  alias Homelab.Settings
 
   @moduletag :capture_log
 
@@ -312,11 +313,11 @@ defmodule Homelab.Infrastructure.SystemContainerReplaceTest do
       gone = "homelab_route_999999"
       Agent.update(daemon, &Map.put(&1, :route_networks, [RouteNetwork.name(app), gone]))
 
-      # At the default forward auth address.
+      {:ok, _} = Settings.set("forward_auth_address", "http://homelab_auth_outpost:9000/")
+
       insert(:deployment,
         tenant: insert(:tenant, slug: "auth"),
         app_template: insert(:app_template, slug: "outpost", exposure_mode: :service),
-        network_aliases_override: ["authentik-proxy"],
         domain: nil,
         external_id: "c-outpost"
       )
