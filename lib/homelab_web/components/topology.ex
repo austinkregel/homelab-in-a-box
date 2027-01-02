@@ -641,7 +641,7 @@ defmodule HomelabWeb.Topology do
   @gateway_patterns ~w(traefik nginx caddy haproxy envoy)
   @database_patterns ~w(postgres mysql mariadb mongo cockroach sqlite)
   @cache_patterns ~w(redis memcached valkey dragonfly keydb)
-  @storage_patterns ~w(minio seaweedfs garage lakeFS)
+  @storage_patterns ~w(minio rustfs seaweedfs garage lakeFS)
 
   @doc """
   Classifies a Docker image into a node type based on image name patterns.
